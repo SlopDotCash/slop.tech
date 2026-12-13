@@ -303,6 +303,16 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       try cells.advance(60_000)
       const takenDown = (try route(config, routeKeys.app(app))) as { readonly publishedState: string }
       try same([refusedWrite.publishedState, takenDown.publishedState], ["stopped", "down"])
+
+      const r2Fails = (times: number) => Effect.tryPromise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__twin/fail`, { namespace: cells.namespace, body: { route: "versions/6.source.json", status: 503, times } }))
+      try r2Fails(1)
+      try passMain(cells, ref, 6)
+      try cells.advance(60_000)
+      try cells.settle()
+      try r2Fails(1)
+      const whileR2Fails = try call(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
+      const codeKept = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
+      try same([whileR2Fails.ok, atob(codeKept.source?.[0]?.base64 ?? "")], [false, `${org} source 6`])
       try cells.close()
     }
   },

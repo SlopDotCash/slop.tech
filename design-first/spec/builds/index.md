@@ -689,9 +689,11 @@ keeps it.
 
 ### Download app code is offered only once a build made the app's preview
 
-Owners and people who can edit see it. Before the app was first built there
-is no code to download, and it is not offered; it is first offered when a
-build's preview is ready.
+Owners and people who can edit see it, on Free as on any plan and while
+their account is paused
+([Hosting](../hosting/index.md#exporting-a-version-does-not-depend-on-the-plan-on-a-pause-of-the-published-app-or-on-a-paused-account)).
+Before the app was first built there is no code to download, and it is not
+offered; it is first offered when a build's preview is ready.
 
 ```quint
 pure def codeOffered(bs: Builds): bool = bs.built >= 0
@@ -721,9 +723,8 @@ ended, checks what a run found of the rules, hosting that the preview
 went live, and names the name the project claimed. Billing, which holds
 the person's address with their plan, emails them how the build ended,
 with a link to the project's App tab.
-Creating, updating, stopping and dismissing a notice, and downloading the
-app's code, need the right to build; reading a build needs the right to open
-the preview; a task's helper
+Creating, updating, stopping and dismissing a notice need the right to
+build; reading a build needs the right to open the preview; a task's helper
 reads its brief with the run token of the container that holds the task.
 
 ```quint

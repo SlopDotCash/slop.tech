@@ -351,8 +351,8 @@ effect function builtVersion(app: AppAt, version: number) {
   const run = try runOfVersion(version)
   const staged = run === undefined ? undefined : try provider.builtApp(runBundle(app, run))
   if (staged === undefined) throw new HostingProviderError({ retryable: false, message: `version ${version} of the app was never built` })
-  try provider.keepBuiltApp(versionBundle(app, version), staged)
   try provider.keepBuiltSource(runBundle(app, run ?? ""), versionBundle(app, version))
+  try provider.keepBuiltApp(versionBundle(app, version), staged)
   try provider.dropBuiltApp(runBundle(app, run ?? ""))
   return staged
 }
@@ -1155,7 +1155,7 @@ const hostingTools = bindTools(
         const key = versionBundle(projectAt(request).cell, request.version)
         const bundle = provider.builtApp(key) catch () => undefined
         if (bundle?.commit === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
-        const source = provider.builtSource(key) catch () => undefined
+        const source = provider.builtSource(key) catch effect () => { throw { kind: "Rejected" as const, event: "downloadSource" } }
         const customerData = { status: "kept-on-slop", addresses: ["preview", "published"], included: false } as const
         return { commit: bundle.commit, files: request.archive === "project" ? bundle.files : [], ...(source === undefined ? {} : { source }), customerData }
       },

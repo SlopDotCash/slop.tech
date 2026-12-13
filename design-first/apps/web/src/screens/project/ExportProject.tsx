@@ -37,10 +37,11 @@ interface ExportProps {
   readonly owner: boolean
   readonly design: number | undefined
   readonly app: App | undefined
+  readonly advanced: boolean
   readonly onClose: () => void
 }
 
-export function ExportProject({ place, name, owner, design, app, onClose }: ExportProps) {
+export function ExportProject({ place, name, owner, design, app, advanced, onClose }: ExportProps) {
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
   const version = versions.find((v) => v === picked) ?? versions.find((v) => v === app?.live) ?? versions[0]
@@ -54,11 +55,11 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
     try {
       const built = await attempt(place.runtime, sourceOf(place.org, place.project, version, kind))
       if (built.kind !== "ok") {
-        setProblem("Source unavailable for that version. Check your access or build a new preview.")
+        setProblem("That version could not be downloaded just now. Try again in a moment, or pick another version.")
         return
       }
       if (built.value.source === undefined) {
-        setProblem(`Version ${version} was built before slop.tech kept app code, so it has none to download. Every version built from now on keeps its code.`)
+        setProblem(`Version ${version} was built before slop.tech kept what a download needs, so it has none. Every version built from now on keeps it.`)
         return
       }
       const { source, files, commit, customerData } = built.value
@@ -80,7 +81,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
       }
       setCopy(zipCopy(`${name}-${kind}-v${version}`, archive))
     } catch {
-      setProblem("The archive could not be created. Try a different version.")
+      setProblem("The download could not be made. Try a different version.")
     } finally {
       setBusy(undefined)
     }
@@ -92,25 +93,25 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
         {problem === undefined ? null : <Alert variant="destructive">{problem}</Alert>}
         {design === undefined ? null : (
           <div className="flex flex-col items-start gap-2">
-            <p className="text-sm">Design version {design} includes screens and stories in one JSON file.</p>
+            <p className="text-sm">Design version {design}, with its screens and stories.</p>
             <DownloadDesign place={place} version={design} />
           </div>
         )}
         {version === undefined || app === undefined ? (
-          <p className="text-sm text-muted-foreground">When a checked app is available, you can also download its source.</p>
+          <p className="text-sm text-muted-foreground">Once the app is built, you can download it here too.</p>
         ) : (
           <div className="flex flex-col gap-3 border-t border-border pt-4">
             <Label htmlFor="export-version">App version</Label>
             <Select id="export-version" value={String(version)} disabled={busy !== undefined} onValueChange={(next) => setPicked(Number(next))}>
               {versions.map((v) => <SelectOption key={v} value={String(v)}>Version {v}{v === app.live ? " · Preview" : ""}{v === app.published && app.online ? " · Live" : ""}</SelectOption>)}
             </Select>
-            {owner ? (
-              <p className="text-sm">The project ZIP combines this app’s source and website with the current design and stories. The design may have changed since the build.</p>
-            ) : <p className="text-sm">You can download the source. Only the owner can export the full project.</p>}
-            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app. They are not in this download. Downloads also leave out platform credentials, environment files and anything held by other services or browsers.</p>
+            <p className="text-sm">{owner
+              ? "The project download holds this version of the app with the current design and stories. The design may have changed since this version was built."
+              : advanced ? "You can download this version's app code. Only the owner can download the whole project." : "Only the owner can download the whole project."}</p>
+            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app, and are not in the download. Passwords and keys for other services, and anything saved in a browser, are not in it either.</p>
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download source ZIP</Button>
-              {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project ZIP</Button> : null}
+              {advanced ? <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download app code</Button> : null}
+              {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project</Button> : null}
             </div>
           </div>
         )}

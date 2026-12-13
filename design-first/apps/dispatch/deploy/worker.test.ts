@@ -60,7 +60,7 @@ const put = (url: string, key: string, record: AppRoute | DomainRoute | NameRout
 const visit = (url: string, host: string, path = "/", headers: Record<string, string> = {}) =>
   Effect.promise(() => fetch(`${url}${path}`, { redirect: "manual", headers: { "x-test-host": host, ...headers } }));
 
-test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
+test(`Publish and go back: the Dispatch Worker boots in local workerd with its routes namespace and tenant Worker, routes the published and preview addresses, refuses old thread addresses, strips platform cookies, serves a connected domain once it is Active, and ends each page a person opens on a published app with the bar naming the app, its maker and its address, with Report this page, answering 304 to a browser that already holds that page (spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/review/index.md, "Story: Take down what breaks the rules")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
 
@@ -128,7 +128,10 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     "https://slop.tech/report?page=recipe.slop.tech",
   ]);
   expect([page.headers.get("cache-control"), page.headers.get("content-security-policy")]).toEqual(["private, no-cache", "frame-ancestors 'self' https://slop.tech"]);
-  for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
+  for (const name of ["last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
+  const tag = page.headers.get("etag") ?? "";
+  const again = yield* visit(url, "recipe.slop.tech", "/page", { ...navigation, "if-none-match": tag });
+  expect([tag.startsWith('W/"'), tag.includes("original"), again.status, yield* Effect.promise(() => again.text())]).toEqual([true, false, 304, ""]);
   const fetched = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
   const download = yield* visit(url, "recipe.slop.tech", "/download", navigation);
   for (const untouched of [fetched, download]) {
@@ -192,7 +195,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
   yield* put(url, "named:org_acme/prj_soup", { name: "soup", app: "org_acme/prj_soup" });
   yield* put(url, "app:org_acme/prj_soup", app);
 
-  const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", app: "org_acme/prj_soup", host: "", maker: true, now: 0, from: "", report: "", sent: { app: 0, account: 0 } }) };
+  const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", app: "org_acme/prj_soup", host: "", maker: true, now: 0, from: "", email: "", report: "" }) };
   const asked = yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls" }, spoof);
   const mails = yield* Effect.promise(() => fetch(`${mail}/__twin/messages?to=ada@soup.test`).then((r) => r.json() as Promise<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>));
   const link = new URL(mails.messages.at(-1)?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? "https://nowhere.invalid/");

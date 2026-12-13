@@ -17,7 +17,7 @@ import { to } from "../../routes.ts"
 import { acted, type Place, sent } from "./acting.tsx"
 import { StoryRules } from "./App.tsx"
 import { litDocument } from "./bridge.ts"
-import { capital, elementIn, offerSaid, partName, usesSaid } from "./words.ts"
+import { capital, elementIn, endedSaid, offerSaid, partName, usesSaid } from "./words.ts"
 
 interface StoriesProps {
   readonly place: Place
@@ -65,7 +65,7 @@ export function StoriesPane({ place, shown, talk, account, canEdit, builds }: St
     navigate(to.tab(place.project, "design"))
   }
   const peek = pointed !== 0 && litBy(doc, pointed).length > 0 ? pointed : firstLinked(shown)
-  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} draft={draft} cost={cost} asking={state?.asking === "AskingStory"} send={send} />
+  const editor = draft === undefined ? null : <Editor key={`draft-${draft.story}`} place={place} shown={shown} talk={talk} draft={draft} cost={cost} asking={state?.asking === "AskingStory"} send={send} />
 
   if (doc.stories.length === 0 && draft === undefined) {
     return (
@@ -234,15 +234,17 @@ function Peek({ shown, step, onOpen }: { readonly shown: Shown; readonly step: n
 interface EditorProps {
   readonly place: Place
   readonly shown: Shown
+  readonly talk: Conversation | undefined
   readonly draft: Draft
   readonly cost: Cost
   readonly asking: boolean
   readonly send: Send
 }
 
-function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
+function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const [sentFrom, setSentFrom] = useState<number>()
   const { doc } = shown.view
   const ahead = savesAhead(doc, draft)
   const gone = draft.story > 0 && keptStory(doc, draft) === 0
@@ -257,8 +259,11 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
   }
   const saveAndUpdate = async () => {
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
+    setSentFrom(talk?.next ?? 0)
     await sent(place, sendStory(place.org, place.project, cost.size, doc, draft))
   }
+  const answered = sentFrom === undefined || out ? undefined : talk?.done.findLast((turn) => turn.id >= sentFrom && turn.cause === "StoryEdit")
+  const answer = answered === undefined ? undefined : answered.phase === "AskedBack" && answered.reply !== "" ? answered.reply : endedSaid(answered) ?? answered.reply
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (out || asking) return
@@ -273,6 +278,7 @@ function Editor({ place, shown, draft, cost, asking, send }: EditorProps) {
     <form aria-label={draft.story === 0 ? "New story" : "Edit story"} onSubmit={submit} className="flex flex-col gap-3 rounded-xl border border-ring bg-card p-4">
       {gone ? <Flag>This story was deleted. Save keeps it as a new story.</Flag> : null}
       {out ? <Flag>Updating the design</Flag> : null}
+      {answer === undefined || answer === "" ? null : <p role="status" className="text-sm whitespace-pre-wrap md:hidden">{answer}</p>}
       <fieldset disabled={out || asking} className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="story-title">Story name</Label>

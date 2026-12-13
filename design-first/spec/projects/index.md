@@ -14,6 +14,10 @@ Why: [PRD, Projects](../product/prd.md#projects).
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has signed in, the
 project is made from it and opens with the prompt as its first message.
+The project is named after what the prompt is for ("a booking page for my
+yoga studio" is Yoga Studio), or else after the prompt's first phrase ("A
+small shop that sells house plants" is Small shop), never cut off inside a
+phrase; that name is also the address Create app suggests.
 
 ### A project is absent, provisioning, active, deleted or purged
 

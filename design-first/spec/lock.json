@@ -441,7 +441,7 @@
         "dcd46b3dd4a4"
       ],
       "Story: Download the app's code / Download app code is offered only once a build made the app's preview": [
-        "d16e665feec9",
+        "dcf6dcc090a4",
         "c6274250514d",
         "64aafb7d0902"
       ],
@@ -449,7 +449,7 @@
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "821ddc799861",
+        "d7f5239071eb",
         "617e585fe6f2",
         "a15a689da579"
       ]
@@ -1861,6 +1861,11 @@
         "acbe88bfe702",
         "294cf450702f"
       ],
+      "Story: Publish and go back / Exporting a version does not depend on the plan, on a pause of the published app or on a paused account": [
+        "eeea00dbd4f1",
+        "a34b067216d8",
+        "5bd1f6d62def"
+      ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "e0457b546d38",
         "a09ea5f54979",
@@ -1930,16 +1935,21 @@
         "fcabd3c2d98d",
         "c20486225bf2"
       ],
-      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account": [
-        "f7bb5d774ed2",
-        "37c6ce9fc034"
+      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and an account sends at most 5 an hour to one email, 20 an hour for one place, 200 a day for one app and 1,000 a day in all": [
+        "ee71d40412db",
+        "5cfb25b4c568"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room": [
         "07c3e719587d",
         "13cbd1c128df"
       ],
+      "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there": [
+        "49df9f02c37a",
+        "980344f15b40",
+        "5889feb1a247"
+      ],
       "## Story: Wire and tool bindings for hosting": [
-        "1c0564668dec"
+        "20261d50b458"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
@@ -2130,7 +2140,7 @@
         "950be5f6935b"
       ],
       "## Story: Start a project from a prompt": [
-        "13bc6e42c62f"
+        "46315fe89d18"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "2e54b97c2e23",
@@ -2291,7 +2301,7 @@
         "83717f1f75b8"
       ],
       "## Story: Take down what breaks the rules": [
-        "8bf825a48e63"
+        "a67dcf42f216"
       ],
       "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
         "9520464455e1",
@@ -2901,7 +2911,7 @@
         "b8a876c0f0f0"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
-        "ec60b29b48ea",
+        "6f55a89c38ed",
         "a3d3875b2151",
         "b8a876c0f0f0"
       ],

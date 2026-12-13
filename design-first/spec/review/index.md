@@ -244,13 +244,15 @@ pure val eval_witness_sometimesBackOnWithItsLink =
 A shared design carries "Report this page" at its foot. Every page of an
 app preview or published app ends in a slim bar with its address and
 "Report this page". A public page also names the app and its maker when
-the directory answers. An invitation-only preview keeps those details
+the directory answers: the maker's name, or for someone who never gave one,
+their email address without its domain. An invitation-only preview keeps those details
 inside slop.tech. Only someone with current access may read them there.
 The report page checks access again on submission. A public page needs
 no sign-in. A private page needs the same access as the preview.
 The page and its report carry a receipt for the address, project, part
 and served version. A change of target or preview audience invalidates
-the form. One person, or one place while nobody is signed in, reports one
+the form: it reads the page again, keeps what was typed and asks to send
+it again. One person, or one place while nobody is signed in, reports one
 version of a page once: a repeat, whatever its key or reason, counts once,
 so a script cannot bury staff's Reports or a project's record. One place is
 one IPv4 address or one IPv6 network of 64 bits. The bar is slop.tech's best

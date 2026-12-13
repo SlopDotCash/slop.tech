@@ -283,6 +283,18 @@ pure def stepRestoreOnlySelectsARelease(before: App, via: str, after: App): bool
     after.preview == before.preview and after.live == before.live and publishedAnswers(after))
 ```
 
+### Exporting a version does not depend on the plan, on a pause of the published app or on a paused account
+
+Owners and people who can edit export a version's code on Free as on any
+plan, while billing has paused the published app, and while their own
+account is paused, as they download the design and its stories: who may
+export which version never turns on a plan or a pause.
+
+```quint
+pure def lawAPauseLeavesExportsAlone(a: App, version: int, by: Sender): bool =
+  mayExportVersion({ ...a, paused: true }, version, by) iff mayExportVersion({ ...a, paused: false }, version, by)
+```
+
 ### Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back
 
 The preview stays. The toast's Undo, and publishing again later, are
@@ -583,35 +595,50 @@ pure val sesValues = Set(
 )
 ```
 
-### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account
+### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and an account sends at most 5 an hour to one email, 20 an hour for one place, 200 a day for one app and 1,000 a day in all
 
 Its subject is "Sign in to" and the address, and its text says the link
 works once for 15 minutes, to ignore it if you did not ask, and how to
-report the app. Asking to sign in answers the same whether or not a mail
-went, except when a limit is reached. The preview and the published app
-share their app's 200, and every app of an account shares its 1,000, so
-making more addresses sends no more mail.
+report the app. The link carries only its own token: where the app asked to
+go once signed in stays with slop.tech. Asking to sign in answers the same
+whether or not a mail went, except when a limit is reached. Every limit
+belongs to the account: the preview and the published app share their app's
+200, every app of an account shares its 1,000, and an email or a place is
+counted across all of them, so making more addresses sends no more mail.
+One place is one IPv4 address or one IPv6 network of 64 bits, so no one
+place can spend an app's day, or an account's, and keep its users from
+signing in. An ask counts against every limit at once, as it is made, so
+asks made together never pass a limit; an ask whose mail could not go out
+is given back.
 
 ```quint
 pure val mailsPerEmailHour = 5
+pure val mailsPerPlaceHour = 20
 pure val mailsPerAppDay = 200
 pure val mailsPerAccountDay = 1000
 
-pure def mayMail(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
-  toEmailThisHour < mailsPerEmailHour and fromAppToday < mailsPerAppDay and fromAccountToday < mailsPerAccountDay
+pure def mayMail(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  toEmailThisHour < mailsPerEmailHour and fromPlaceThisHour < mailsPerPlaceHour and
+  fromAppToday < mailsPerAppDay and fromAccountToday < mailsPerAccountDay
 
 pure val toEmailThisHourValues = Set(0, 4, 5, 6)
+pure val fromPlaceThisHourValues = Set(0, 19, 20, 21)
 pure val fromAppTodayValues = Set(0, 199, 200, 201)
 pure val fromAccountTodayValues = Set(0, 999, 1000, 1001)
 
-pure def lawTheSixthMailAnHourToOneEmailIsRefused(fromAppToday: int, fromAccountToday: int): bool =
-  not(mayMail(5, fromAppToday, fromAccountToday))
-pure def lawThe201stMailADayFromOneAppIsRefused(toEmailThisHour: int, fromAccountToday: int): bool =
-  not(mayMail(toEmailThisHour, 200, fromAccountToday))
-pure def lawThe1001stMailADayFromOneAccountIsRefused(toEmailThisHour: int, fromAppToday: int): bool =
-  not(mayMail(toEmailThisHour, fromAppToday, 1000))
-pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
-  (toEmailThisHour <= 4 and fromAppToday <= 199 and fromAccountToday <= 999) implies mayMail(toEmailThisHour, fromAppToday, fromAccountToday)
+pure def lawTheSixthMailAnHourToOneEmailIsRefused(fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(5, fromPlaceThisHour, fromAppToday, fromAccountToday))
+pure def lawThe21stMailAnHourForOnePlaceIsRefused(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, 20, fromAppToday, fromAccountToday))
+pure def lawThe201stMailADayFromOneAppIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, fromPlaceThisHour, 200, fromAccountToday))
+pure def lawThe1001stMailADayFromOneAccountIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int): bool =
+  not(mayMail(toEmailThisHour, fromPlaceThisHour, fromAppToday, 1000))
+pure def lawOnePlaceCannotSpendAnAppsDayInAnHour(fromPlaceThisHour: int): bool =
+  mayMail(0, fromPlaceThisHour, 0, 0) implies fromPlaceThisHour + 1 < mailsPerAppDay
+pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  (toEmailThisHour <= 4 and fromPlaceThisHour <= 19 and fromAppToday <= 199 and fromAccountToday <= 999) implies
+    mayMail(toEmailThisHour, fromPlaceThisHour, fromAppToday, fromAccountToday)
 ```
 
 ### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room
@@ -645,11 +672,37 @@ pure def lawTheInboxStopsAtEitherRate(fromPlaceThisMinute: int, inAllThisMinute:
   (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300) implies not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute))
 ```
 
+### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there
+
+Signing in costs only an email address, so no one user may fill the app's
+room or flood a guestbook: past either limit they are told so, while
+everyone else keeps adding. What a user keeps counts until they remove it or
+delete themselves. The app's makers are never held to it.
+
+```quint
+pure val userBytes = 67108864
+pure val userAddsPerMinute = 60
+
+pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
+pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
+
+pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
+pure val addedThisMinuteValues = Set(0, 59, 60, 61)
+
+pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int): bool =
+  userFits(bytes, userKept) implies userKept + bytes < addressBytes
+pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
+  addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
+```
+
 ## Story: Wire and tool bindings for hosting
 
 > As the control plane, I want hosting's cross-area wires and tools declared
 > beside its machine, so that checks, publishing, billing's pauses and the
 > project's record are checked against the spec.
+
+Downloading a version's code, through Export project or Advanced mode's
+Download app code, needs the right to build and only reads.
 
 ### Hosting declares its cross-area wires and tools
 

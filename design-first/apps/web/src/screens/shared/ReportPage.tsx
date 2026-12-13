@@ -35,8 +35,16 @@ type Submission =
   | { readonly kind: "ready" | "sending" | "sent" | "closed" }
   | { readonly kind: "failed"; readonly why: string; readonly idem: IdemKey }
 
-function ReportForm({ runtime, card }: { readonly runtime: AppRuntime; readonly card: PageCard }) {
-  const [why, setWhy] = useState("")
+interface FormProps {
+  readonly runtime: AppRuntime
+  readonly card: PageCard
+  readonly why: string
+  readonly onWhy: (why: string) => void
+  readonly changed: boolean
+  readonly onChanged: () => void
+}
+
+function ReportForm({ runtime, card, why, onWhy, changed, onChanged }: FormProps) {
   const [state, setState] = useState<Submission>({ kind: "ready" })
   const said = why.trim()
   const busy = state.kind === "sending"
@@ -47,6 +55,7 @@ function ReportForm({ runtime, card }: { readonly runtime: AppRuntime; readonly 
     setState({ kind: "sending" })
     const outcome = await attempt(runtime, reportPage(card, said, idem))
     if (outcome.kind === "ok") setState({ kind: "sent" })
+    else if (outcome.error?.kind === "Unavailable" && outcome.error.status === 409 && !changed) onChanged()
     else setState(closed(outcome.error) ? { kind: "closed" } : { kind: "failed", why: said, idem })
   }
   if (state.kind === "closed") return <Closed />
@@ -60,7 +69,8 @@ function ReportForm({ runtime, card }: { readonly runtime: AppRuntime; readonly 
       {state.kind === "sent" ? <p role="status">Thank you. slop.tech will look at it.</p> : (
         <form className="flex flex-col gap-3" onSubmit={(event) => void submit(event)}>
           <Label htmlFor="page-report-why">What is wrong with this page?</Label>
-          <Textarea id="page-report-why" maxLength={longestWhy} disabled={busy} value={why} onChange={(event) => setWhy(event.target.value)} />
+          <Textarea id="page-report-why" maxLength={longestWhy} disabled={busy} value={why} onChange={(event) => onWhy(event.target.value)} />
+          {changed ? <Alert variant="info">This page changed while you were writing. Check it above, then send your report.</Alert> : null}
           {state.kind === "failed" ? <Alert variant="destructive">We couldn’t confirm your report. Try again.</Alert> : null}
           <Button type="submit" className="self-end" disabled={busy || said === ""}>Send report</Button>
         </form>
@@ -70,15 +80,16 @@ function ReportForm({ runtime, card }: { readonly runtime: AppRuntime; readonly 
 }
 
 export function ReportPage({ runtime, page, person }: { readonly runtime: AppRuntime; readonly page: string; readonly person: PersonId | undefined }) {
-  const key = `page/${person ?? ""}/${page}`
-  const card = useLive(runtime, key, () => pageCardOf(page))
+  const [why, setWhy] = useState("")
+  const [stale, setStale] = useState<string>()
+  const card = useLive(runtime, `page/${person ?? ""}/${page}/${stale ?? ""}`, () => pageCardOf(page))
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-6 px-4 pt-safe-top pb-16">
       <div className="pt-6"><Brand /></div>
       <h1 className="text-2xl font-semibold tracking-tight">Report this page</h1>
       {card.kind === "waiting" ? <Skeleton className="h-20 rounded-xl" /> : card.kind === "failed"
         ? closed(card.error) ? <Closed /> : <LoadFailed why={card.error} retry={card.retry} subject="The page" />
-        : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} />}
+        : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} why={why} onWhy={setWhy} changed={stale !== undefined} onChanged={() => setStale(card.value.receipt)} />}
     </main>
   )
 }

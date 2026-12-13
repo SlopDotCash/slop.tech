@@ -56,9 +56,9 @@ effect function pageAt(raw: string) {
 effect function makerOf(org: OrgId) {
   const lists = try Effect.serviceOption(ListsService)
   if (Option.isNone(lists)) return ""
-  const [named] = Effect.tryPromise(() => lists.value.store.named([ownerOfSpace(org)])) catch () => []
-  const name = named?.kind === "Person" ? named.name : ""
-  return name.split("@")[0]?.trim() ?? ""
+  const named = Effect.tryPromise(() => lists.value.store.named([ownerOfSpace(org), org])) catch () => []
+  const said = named.map((each) => each.kind === "Person" ? (each.account ? each.name.trim() || each.address : "") : each.name).find((name) => name.trim() !== "") ?? ""
+  return said.split("@")[0]?.trim() ?? ""
 }
 
 export effect function pageCard(request: Request, url: URL) {
@@ -66,7 +66,7 @@ export effect function pageCard(request: Request, url: URL) {
   if (page === undefined) return notHere()
   if (!page.anyone && (try visitorOf(request, page.cell)).kind !== "admitted") return notHere()
   const maker = try makerOf(page.cell.org)
-  return json({ app: page.app, maker, address: page.host, part: page.part, receipt: page.receipt }, 200, page.anyone ? "public, max-age=300" : "private, no-store")
+  return json({ app: page.app, maker, address: page.host, part: page.part, receipt: page.receipt })
 }
 
 const visitorAt = (page: Page): Acting => ({

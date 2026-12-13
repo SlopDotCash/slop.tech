@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A maker is someone whose slop.tech account may build the project: its owner and its editors"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"
 // spec/review/index.md, "Story: Take down what breaks the rules"
 import { answerApp, appAddress, isAppData, problem } from "./api.ts"
-import { barred, cardOf, reportUrl, withBar } from "./bar.ts"
+import { barred, barredPage, cardOf, reportUrl } from "./bar.ts"
 import { parseDispatchHost, type Part } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
@@ -42,10 +42,10 @@ effect function redeem(db: DispatchEnv["ROUTES_DB"], pass: PreviewPass, now: num
   }) catch () => undefined
 }
 
-effect function pageResponse(response: WebResponse, env: DispatchEnv, host: string, part: Part | undefined) {
+effect function pageResponse(request: WebRequest, response: WebResponse, env: DispatchEnv, at: { readonly host: string; readonly app: string; readonly part: Part | undefined }) {
   const origin = controlFromEnv(env)
-  const asking = { control: controlFetcherFromEnv(env), cache: cardCacheFromEnv(env), origin, host, part }
-  return try Effect.try(() => withBar(response, origin, host, cardOf(asking)))
+  const asking = { control: controlFetcherFromEnv(env), cache: cardCacheFromEnv(env), origin, ...at }
+  return try tryPromise(() => barredPage(request, response, origin, at.host, cardOf(asking)))
 }
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
@@ -94,7 +94,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const result = (effect {
     const served = framedOnlyHere(hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded))), controlFromEnv(env))
     const part = resolved.kind === "serve" ? "published" : resolved.audience === "Anyone" ? "preview" : undefined
-    const output = barred(request, served) ? try pageResponse(served, env, parsed.host, part) : { response: served, readEgress: undefined }
+    const output = barred(request, served) ? try pageResponse(request, served, env, { host: parsed.host, app, part }) : { response: served, readEgress: undefined }
     return { ...output, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)

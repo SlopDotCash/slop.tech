@@ -22,10 +22,22 @@ const subjectOf = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
   return subject.length > 0 && subject.length <= 4 ? subject.map(capitalised) : []
 }
 
+const articles = ["a", "an", "the"]
+
+const phraseOf = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const stopped = words.findIndex((word, i) => i > 0 && stops.includes(bare(word).toLowerCase()))
+  const clause = stopped < 0 ? words : words.slice(0, stopped)
+  const ends = clause.findIndex((word) => /[.,;:!?]$/.test(word))
+  const phrase = (ends < 0 ? clause : clause.slice(0, ends + 1)).map(bare).filter(Boolean)
+  const named = phrase.length > 1 && articles.includes(phrase[0]?.toLowerCase() ?? "") ? phrase.slice(1) : phrase
+  return named.length <= 6 ? named : []
+}
+
 export const titleOf = (prompt: string): string => {
   const words = prompt.trim().split(/\s+/).filter(Boolean)
   const subject = subjectOf(words)
-  const chosen = (subject.length > 0 ? subject : words.map(bare).filter(Boolean).slice(0, 6)).join(" ")
+  const phrase = subject.length > 0 ? subject : phraseOf(words)
+  const chosen = (phrase.length > 0 ? phrase : words.map(bare).filter(Boolean).slice(0, 6)).join(" ")
   return chosen === "" ? "Untitled" : capitalised(chosen.length > 40 ? chosen.slice(0, 40).trimEnd() : chosen)
 }
 

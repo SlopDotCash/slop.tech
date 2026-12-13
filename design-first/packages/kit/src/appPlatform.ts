@@ -15,7 +15,7 @@ export const RecordSent = Schema.Struct({ data: Schema.Unknown })
 export type AppDataRoute =
   | { readonly kind: "me"; readonly method: "GET"; readonly path: "/_slop/me"; readonly says: string }
   | { readonly kind: "signIn"; readonly method: "POST"; readonly path: "/_slop/sign-in"; readonly says: string }
-  | { readonly kind: "link"; readonly method: "GET"; readonly path: "/_slop/sign-in?token=&next="; readonly says: string }
+  | { readonly kind: "link"; readonly method: "GET"; readonly path: "/_slop/sign-in?token="; readonly says: string }
   | { readonly kind: "useLink"; readonly method: "POST"; readonly path: "/_slop/sign-in/link"; readonly says: string }
   | { readonly kind: "signOut"; readonly method: "POST"; readonly path: "/_slop/sign-out"; readonly says: string }
   | { readonly kind: "leave"; readonly method: "DELETE"; readonly path: "/_slop/me"; readonly says: string }
@@ -29,7 +29,7 @@ export type AppDataRoute =
 export const appDataRoutes = [
   { kind: "me", method: "GET", path: "/_slop/me", says: "who is signed in: {user: {id, email} | null, maker: boolean}" },
   { kind: "signIn", method: "POST", path: "/_slop/sign-in", says: "body {email, next?}: emails a sign-in link from slop.tech; answers 202 {sent: true}, or 429 too_many. next is a path on this address, such as /orders" },
-  { kind: "link", method: "GET", path: "/_slop/sign-in?token=&next=", says: "the emailed link itself: a slop.tech page whose Sign in button signs the user in for 30 days and goes to next" },
+  { kind: "link", method: "GET", path: "/_slop/sign-in?token=", says: "the emailed link itself: a slop.tech page whose Sign in button signs the user in for 30 days and goes to the next path sign-in was asked with" },
   { kind: "useLink", method: "POST", path: "/_slop/sign-in/link", says: "what that page's Sign in button sends; the app never calls it" },
   { kind: "signOut", method: "POST", path: "/_slop/sign-out", says: "signs the user out" },
   { kind: "leave", method: "DELETE", path: "/_slop/me", says: "deletes the signed-in user and everything they own here" },
@@ -59,6 +59,7 @@ export const appDataErrors = {
   inbox_full: { status: 507, message: "This inbox has no room for more. Try again after the app's makers tidy it." },
   unavailable: { status: 503, message: "Saving is not open just now. Try again in a moment." },
   full: { status: 507, message: "This app has no room for more. Remove something first." },
+  user_full: { status: 507, message: "You have saved as much as this app keeps for one person. Remove something first." },
 } as const satisfies Readonly<Record<string, { readonly status: number; readonly message: string }>>
 
 export type AppDataError = keyof typeof appDataErrors
