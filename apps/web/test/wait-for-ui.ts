@@ -12,6 +12,7 @@ export async function waitForUi<T>(read: () => T, { timeout = 1000 } = {}) {
       const remaining = deadline - performance.now()
       if (remaining <= 0) throw error
       await act(() => Effect.runPromise(Effect.sleep(Math.min(50, remaining))))
+      if (performance.now() >= deadline) throw error
     }
   }
 }

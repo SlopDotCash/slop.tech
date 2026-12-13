@@ -231,7 +231,7 @@ async function startRealShapeServer() {
           title: "Simple todo app",
           turns: [
             { id: "t-user-1", clientId: input.clientId, role: "user", kind: "message", mode: "Build", text: promptText, createdAt: Date.now() },
-            { id: "t-ack-1", role: "assistant", kind: "ack", text: "Got it — spinning up a container and building your simple todo app.", createdAt: Date.now() },
+            { id: "t-ack-1", role: "assistant", kind: "ack", text: threads.length === 1 ? "Got it — spinning up a container and building your simple todo app." : "The new thread has a build container.", createdAt: Date.now() },
           ],
           draftAttachments: [],
           buildState: {
@@ -773,6 +773,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${created}`)
     assert.include(srv.watchRequests, `thread:${srv.orgId}/${projectId}/${created}/chat/${created}`)
     assert.include(document.body.textContent ?? "", "add keyboard shortcuts")
+    assert.include(document.body.textContent ?? "", "The new thread has a build container.")
   })
   assert.strictEqual(connectionState(), "connected")
 })
