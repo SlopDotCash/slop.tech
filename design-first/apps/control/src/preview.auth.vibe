@@ -38,33 +38,22 @@ function page(request: Request, url: URL, spec: typeof privatePreview | typeof n
 
 const away = (location: string) => HttpServerResponse.redirect(location, { status: 302, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } })
 
-export effect function projectNamed(name: string) {
+effect function projectNamed(name: string) {
   const platform: CellRef = { kind: "platform" }
   const names = try (try Cells).read(platform, "hosting__names", "" as InstanceKey, platformActing(platform, "hosting__names", "" as InstanceKey))
   const [org = "", project = ""] = (appOfName(names?.state, name) ?? "").split("/")
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
 }
 
-export effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
+effect function servingAt(cell: Extract<CellRef, { kind: "project" }>) {
   return servingOf((try (try Cells).read(cell, "hosting", "" as InstanceKey, platformActing(cell, "hosting", "" as InstanceKey, cell.org)))?.state)
 }
 
-export effect function domainApp(host: string) {
+effect function domainApp(host: string) {
   const platform: CellRef = { kind: "platform" }
   const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
   const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
-}
-
-effect function makerAddress(raw: string, domain: string | undefined) {
-  const parsed = parseDispatchHost(raw, domain)
-  if (parsed.kind === "invalid") return undefined
-  const part = parsed.kind === "app" ? parsed.part : "published"
-  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
-  if (cell === undefined) return undefined
-  const serving = try servingAt(cell)
-  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
-  return answers ? { cell, host: parsed.host, epoch: serving.epoch } : undefined
 }
 
 effect function previewInputs() {
@@ -72,10 +61,21 @@ effect function previewInputs() {
   return { domain: inputs?.secrets.PREVIEW_DOMAIN, secret: (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim() }
 }
 
+export effect function addressAt(raw: string) {
+  const parsed = parseDispatchHost(raw, (try previewInputs()).domain)
+  if (parsed.kind === "invalid") return undefined
+  const part = parsed.kind === "app" ? parsed.part : "published"
+  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
+  if (cell === undefined) return undefined
+  const serving = try servingAt(cell)
+  const answers = serving !== undefined && (part === "preview" ? serving.preview : serving.published)
+  return answers ? { cell, part, host: parsed.host, serving } : undefined
+}
+
 effect function makerTicket(request: Request, url: URL) {
   const nonce = url.searchParams.get("nonce") ?? ""
-  const { domain, secret } = try previewInputs()
-  const at = try makerAddress(url.searchParams.get("host") ?? "", domain)
+  const { secret } = try previewInputs()
+  const at = try addressAt(url.searchParams.get("host") ?? "")
   if (at === undefined || nonce === "") return page(request, url, notAnswering)
   if (secret === "") return page(request, url, unwired)
   const back = new URL(`https://${at.host}${makerTicketPath}`)
@@ -85,7 +85,7 @@ effect function makerTicket(request: Request, url: URL) {
   const who = try Effect.option(acting(evidence, at.cell, "read", "hosting"))
   if (Option.isSome(who) && who.value.role !== undefined && isMaker(who.value.role)) {
     const now = try (try Clock).now
-    back.searchParams.set("pass", try promise(() => mintPass(secret, { app: `${at.cell.org}/${at.cell.project}`, host: at.host, person: evidence.person, epoch: at.epoch, exp: now + passLifeMs, nonce }, "maker")))
+    back.searchParams.set("pass", try promise(() => mintPass(secret, { app: `${at.cell.org}/${at.cell.project}`, host: at.host, person: evidence.person, epoch: at.serving.epoch, exp: now + passLifeMs, nonce }, "maker")))
   }
   return away(back.toString())
 }

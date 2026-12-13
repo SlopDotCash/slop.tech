@@ -1410,7 +1410,8 @@ pure val commentValues = Set(
 ### The owner can connect source and inspect external CI from Export
 
 Export retains its design, checked app version and source ZIP actions. Its
-Source and CI section starts with an explicit connection read. It offers the
+Source and CI section shows only while Advanced mode is on, and starts with
+an explicit connection read. It offers the
 GitHub App OAuth connection for a repository the owner administers, a branch,
 and an optional existing Actions workflow filename. It shows the bound
 repository and synchronized SHA, sync, sync-and-return-to-internal, and revoke.
@@ -2104,7 +2105,7 @@ pure val eval_witness_sometimesTheGateOpen = ("knowAdvanced", true)
 
 Each story's rules show inside the story on Stories, and each build's
 technical detail and Download app code on App and in Export project, and
-only while the switch is on; while it is unread
+Export project's Source and CI section, and only while the switch is on; while it is unread
 they wait. No page, address or menu item of their own holds them, so neither
 a menu nor an address typed by hand reaches them.
 

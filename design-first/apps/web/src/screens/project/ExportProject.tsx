@@ -116,7 +116,7 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
             </div>
           </div>
         )}
-        {owner ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
+        {owner && advanced ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
         {copy === undefined ? null : <SavedCopy copy={copy} />}
       </DialogContent>
     </Dialog>

@@ -1,12 +1,12 @@
 // spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "Anyone who opens a shared part may report it to staff, saying what is wrong"
 import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, OrgId } from "@vc/kit"
-import { ProviderInputs, Reason, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
-import { parseDispatchHost, placeOf } from "@vc/dispatch"
+import { Reason, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
+import { placeOf } from "@vc/dispatch"
 import { Cells } from "./cells.vibe"
 import { Credentials, acting, edgeViewer } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
 import { digest } from "./edge.web.ts"
-import { domainApp, projectNamed, servingAt, visitorOf } from "./preview.auth.vibe"
+import { addressAt, visitorOf } from "./preview.auth.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
 
@@ -37,21 +37,16 @@ const json = (body: unknown, status = 200, cache = "private, no-store") => HttpS
 const notHere = () => json({ error: "not_found", detail: "No app answers at this address right now." }, 404)
 
 effect function pageAt(raw: string) {
-  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
-  const parsed = parseDispatchHost(raw, inputs?.secrets.PREVIEW_DOMAIN)
-  if (parsed.kind === "invalid") return undefined
-  const part = parsed.kind === "app" ? parsed.part : "published"
-  const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
-  if (cell === undefined) return undefined
-  const serving = try servingAt(cell)
-  if (serving === undefined || !(part === "preview" ? serving.preview : serving.published)) return undefined
+  const at = try addressAt(raw)
+  if (at === undefined) return undefined
+  const { cell, part, host, serving } = at
   const frame = try (try Cells).read(cell, "projects", cell.project as unknown as InstanceKey, edgeViewer)
   const project = Schema.decodeUnknownOption(NamedProject)(frame?.state)
   if (Option.isNone(project) || project.value.phase !== "Active") return undefined
   const version = part === "preview" ? [serving.previewVersion, serving.epoch] : [serving.publishedVersion]
-  const identity = [parsed.host, cell.org, cell.project, part, ...version]
+  const identity = [host, cell.org, cell.project, part, ...version]
   const receipt = try promise(() => digest("page", new TextEncoder().encode(JSON.stringify(identity))))
-  return { cell, part, host: parsed.host, anyone: part === "published" || serving.anyone, receipt, app: project.value.name } satisfies Page
+  return { cell, part, host, anyone: part === "published" || serving.anyone, receipt, app: project.value.name } satisfies Page
 }
 
 effect function makerOf(org: OrgId) {

@@ -1231,9 +1231,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await click("button", "Export project")
   await find('[role="dialog"] button', "Download project")
   const exported = document.querySelector('[role="dialog"]')
-  const github = exported?.querySelector('section[aria-label="GitHub source"]')?.textContent ?? ""
-  const plainly = (exported?.textContent ?? "").replace(github, "")
-  assert.deepStrictEqual([github !== "", /ZIP|JSON|source|environment|credential/i.test(plainly), [...document.querySelectorAll('[role="dialog"] button')].some((button) => button.textContent?.trim() === "Download app code")], [true, false, false])
+  assert.deepStrictEqual([exported?.querySelector('section[aria-label="GitHub source"]') ?? null, /ZIP|JSON|source|environment|credential|repository|branch|workflow|GitHub/i.test(exported?.textContent ?? ""), [...document.querySelectorAll('[role="dialog"] button')].some((button) => button.textContent?.trim() === "Download app code")], [null, false, false])
   await click('[role="dialog"] button', "Close")
   await advanced(true)
   act(() => navigate(at.replace(/design$/, "stories")))
@@ -1254,6 +1252,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   const saved = downloads(named)
   await click("button", "Download app code")
   await shows("Version 1 · Preview")
+  await find('[role="dialog"] section', "GitHub source")
   await click('[role="dialog"] button', "Download app code")
   await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
   const code = await unzipped(saved.shift() ?? new Blob())
