@@ -16,7 +16,7 @@ import { memoryD1 } from "./d1.ts"
 module node {
   import assert from "node:assert/strict"
   import { commands, runCli } from "@repo/cli"
-  import { GitHubNativeOperation } from "@vc/kit"
+  import { GitHubNativeOperation, NativeResponse } from "@vc/kit"
   import { Schema } from "effect"
   import { vi } from "vitest"
   import { execFile, execFileSync } from "node:child_process"
@@ -114,6 +114,20 @@ module node {
       assert.equal((await check("execute", prepare)).status, 403)
       assert.equal((await check("execute", execute)).status, 204)
       assert.equal((await check("execute", execute)).status, 403)
+      await seed("workflow-run", { id: runId, run_attempt: 1, status: "completed", conclusion: "success" })
+      const scope = { ...at, target: "android", runner: "github" }
+      const read = async (request: unknown) => {
+        const response = await post("", request, "session:" + owner)
+        const body = await response.text()
+        assert.equal(response.status, 200, body)
+        return Schema.decodeUnknownSync(Schema.fromJsonString(NativeResponse))(body)
+      }
+      const recent = await read({ ...scope, action: "history" })
+      assert.ok("jobs" in recent && recent.runner === "github")
+      assert.deepEqual(recent.jobs.map((entry) => [entry.id, entry.status, entry.artifacts]), [[job.id, "unconfirmed", []]])
+      const detail = await read({ ...scope, action: "refresh", appId: "tech.slop.release", version: 1, ref: sha, jobId: job.id })
+      assert.ok("job" in detail)
+      assert.deepEqual([detail.job.id, detail.job.status, detail.job.artifacts, detail.receipts], [job.id, "unavailable", [], []])
     } finally {
       redirect.mockRestore()
     }

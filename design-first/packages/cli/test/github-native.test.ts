@@ -71,7 +71,10 @@ async function github() {
     const run = /^\/actions\/runs\/(\d+)(.*)$/.exec(path);
     if (run) {
       const value = runs.get(Number(run[1]))!;
-      if (run[2].startsWith("/artifacts")) return send({ artifacts: [...artifacts.values()].filter((item) => item.workflow_run.id === value.id).map(({ zip: _zip, ...item }) => item) });
+      if (run[2].startsWith("/artifacts")) {
+        const files = [...artifacts.values()].filter((item) => item.workflow_run.id === value.id).map(({ zip: _zip, ...item }) => item);
+        return send({ total_count: files.length, artifacts: files.slice(0, 100) });
+      }
       if (run[2] === "/cancel") { value.status = "completed"; value.conclusion = "cancelled"; return send({}); }
       return send(value);
     }
@@ -110,6 +113,15 @@ async function github() {
     const attempts = await Promise.all([client.authorizeWorkflow(prepare, allowed), client.authorizeWorkflow(prepare, allowed)]);
     expect(attempts.sort()).toEqual([false, true]);
     expect(await client.authorizeWorkflow(execute, () => Promise.resolve(false))).toBe(false);
+    if (operation.release) {
+      const approved = artifacts.get(operation.release.artifactId)!;
+      approved.expired = true;
+      expect(await client.authorizeWorkflow(execute, allowed)).toBe(false);
+      approved.expired = false;
+      artifacts.set(approved.id, { ...approved, id: approved.id + 1000 });
+      expect(await client.authorizeWorkflow(execute, allowed)).toBe(false);
+      artifacts.set(approved.id, approved);
+    }
     expect(await client.authorizeWorkflow(execute, allowed)).toBe(true);
     expect(await client.authorizeWorkflow(execute, allowed)).toBe(false);
   };
@@ -129,6 +141,7 @@ async function github() {
     return { receipt, content };
   };
   return { client, input, source, authority, ledger, runs, operations, requests, artifacts, complete, approve, envelope,
+    environment: (environment: string) => { binding = { ...binding, environment } },
     changeWorkflow: () => { workflow += "unexpected-workflow"; },
     changeBinding: () => { binding = { ...binding, mirrorAuthority: { epoch: "two" } }; },
     refuseDispatch: () => { refuseDispatch = true; },
@@ -178,6 +191,19 @@ it('Build, approve, submit and reconcile without Slop charges (spec/builds/index
   await expect(g.client.acceptReceipt(pending.id, g.envelope(receipt))).rejects.toThrow("Stale");
   await expect(g.client.acceptReceipt(pending.id, g.envelope({ ...released, sequence: 3, status: "rejected" }))).rejects.toThrow("Stale");
   await expect(g.client.expire(built.id)).rejects.toThrow("submitted");
+  const store = [...g.artifacts.values()].find((a) => a.name.endsWith(".aab"))!;
+  store.expired = true;
+  const selected = await g.client.inspect(built.id);
+  expect(selected.job).toMatchObject({ status: "expired", artifacts: [] });
+  expect((await selected.receipts())[0].status).toBe("released");
+  await expect(g.client.artifact(built.id, built.artifacts[0])).rejects.toThrow("expired");
+  await expect(g.client.preview(built.id, request)).rejects.toThrow("expired");
+  await expect(g.client.release(built.id, approved, "expired", requester)).rejects.toThrow("expired");
+  store.workflow_run.repository_id += 1;
+  await expect(g.client.inspect(built.id)).rejects.toThrow("provenance");
+  g.artifacts.delete(store.id);
+  expect((await g.client.inspect(built.id)).job).toMatchObject({ status: "unavailable", artifacts: [] });
+  expect((await g.client.receipts(built.id))[0].status).toBe("released");
   expect(g.requests.filter((item) => item.path.endsWith("/dispatches"))).toHaveLength(3);
   expect(g.runs.size).toBe(2);
   expect(g.requests.every((item) => item.authorization === "Bearer installation-only")).toBe(true);
@@ -215,6 +241,38 @@ it('Reject missing protection, secrets, platform mismatch and unsigned success (
   await other.approve(100);
   Object.assign(other.runs.get(100)!, { status: "completed", conclusion: "success" });
   await expect(other.client.job(job.id)).rejects.toThrow("signed native receipt");
+  expect((await other.client.inspect(job.id)).job).toMatchObject({ status: "unavailable", artifacts: [] });
+});
+
+it('Read recent GitHub builds without reopening expired downloads (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', async () => {
+  const g = await github();
+  const recent: string[] = [];
+  for (let n = 0; n <= 10; n++) {
+    const job = await g.client.start(g.input, "build-" + n, g.source, requester);
+    recent.unshift(job.id);
+  }
+  await g.approve(109);
+  const { content } = g.complete(109);
+  const latest = await g.client.job(recent[1]);
+  await g.client.cancel(recent[0]);
+  await g.client.expire(recent[0]);
+  const history = () => g.client.history(g.input.org, g.input.project, g.input.target);
+  const jobs = await history();
+  expect(jobs.map((j) => j.id)).toEqual(recent.slice(1));
+  expect(jobs[0]).toMatchObject({ status: "succeeded", artifacts: [] });
+  expect(jobs[1]).toMatchObject({ status: "unconfirmed", artifacts: [] });
+  await expect(g.client.job(recent[0])).rejects.toThrow("expired");
+  expect(Buffer.from(await g.client.artifact(latest.id, latest.artifacts[0]))).toEqual(content);
+  expect(await g.client.history(g.input.org, g.input.project, "ios")).toEqual([]);
+  expect(await g.client.history(g.input.org, "prj_other", g.input.target)).toEqual([]);
+  g.environment("other");
+  const other = await g.client.start(g.input, "changed-publisher", g.source, requester);
+  expect((await history()).map((entry) => entry.id)).toEqual([other.id]);
+  g.environment("native-publisher");
+  expect((await history()).map((entry) => entry.id)).toEqual(recent.slice(1));
+  g.changeBinding();
+  expect(await history()).toEqual([]);
+  await expect(g.client.inspect(latest.id)).rejects.toThrow("binding changed");
 });
 
 it('Stream verified packages and reject corrupted bytes (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', async () => {
@@ -253,6 +311,30 @@ it('Persist one destination claim across concurrent approvals (spec/builds/index
   expect((await g.client.receipts(job.id))[0].status).toBe("in_review");
 });
 
+it.each(["missing", "expired"])('Recover a successful store handoff when the receipt is %s (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', async (loss) => {
+  const g = await github();
+  const job = await g.client.start(g.input, "build", g.source, requester);
+  await g.approve(100);
+  g.complete(100);
+  const built = await g.client.job(job.id);
+  const file = built.artifacts[0];
+  const approval = { name: file.name, sha256: file.sha256, track: "GooglePlay" as const, appId: g.input.appId, version: g.input.version, clientReference: g.input.clientReference };
+  const pending = await g.client.release(job.id, approval, "authorized", requester);
+  await g.approve(101);
+  const { receipt } = g.complete(101, "submitted");
+  const uploaded = [...g.artifacts.values()].find((item) => item.workflow_run.id === 101)!;
+  const status = { ...receipt, sequence: 2, status: "in_review" as const, issuedAt: Date.now() };
+  if (loss === "expired") uploaded.expired = true;
+  else g.artifacts.delete(uploaded.id);
+  expect((await g.client.receipts(job.id))[0]).toMatchObject({ id: pending.id, status: "unconfirmed" });
+  await expect(g.client.release(job.id, approval, "duplicate", requester)).rejects.toThrow("pending");
+  await expect(g.client.acceptReceipt(pending.id, g.envelope(receipt))).rejects.toThrow("unverified");
+  await g.client.acceptReceipt(pending.id, g.envelope(status));
+  await g.client.acceptReceipt(pending.id, g.envelope(status));
+  expect((await g.client.receipts(job.id))[0]).toMatchObject({ id: pending.id, status: "in_review" });
+  expect(g.runs.size).toBe(2);
+});
+
 it.each([
   ["ios", "macos"], ["android", "linux"], ["macos", "macos"], ["windows", "windows"], ["linux", "linux"],
 ] as const)('Keep %s native artifacts on %s with zero billed seconds (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', async (target, platform) => {
@@ -263,4 +345,23 @@ it.each([
   const finished = await g.client.job(job.id);
   expect(finished).toMatchObject({ status: "succeeded", target, platform, billedSeconds: 0, secretReleased: false });
   expect(finished.artifacts).toHaveLength(2);
+  if (target !== "linux") return;
+  const file = finished.artifacts[0];
+  const approval = { name: file.name, sha256: file.sha256, appId: g.input.appId, version: g.input.version, clientReference: g.input.clientReference };
+  const candidate = await g.client.release(job.id, { ...approval, track: "SnapCandidate" }, "beta", requester);
+  await g.approve(101);
+  const { receipt } = g.complete(101, "submitted");
+  await g.client.acceptReceipt(candidate.id, g.envelope({ ...receipt, issuedAt: Date.now(), sequence: 2, status: "released", revision: "74" }));
+  const promotion = await g.client.release(job.id, { ...approval, track: "SnapStore" }, "stable", requester);
+  await g.approve(102);
+  Object.assign(g.runs.get(102)!, { status: "completed", conclusion: "success" });
+  const update = { operation: g.operations.get(102)!, runId: 102, attempt: 1 as const, sequence: 2, issuedAt: Date.now(), status: "released" as const, artifacts: [] };
+  await expect(g.client.acceptReceipt(promotion.id, g.envelope(update))).rejects.toThrow("revision");
+  await expect(g.client.acceptReceipt(promotion.id, g.envelope({ ...update, revision: "75" }))).rejects.toThrow("revision");
+  const confirmed = g.envelope({ ...update, revision: "74" });
+  await Promise.all([g.client.acceptReceipt(promotion.id, confirmed), g.client.acceptReceipt(promotion.id, confirmed)]);
+  g.runs.get(101)!.run_attempt = 2;
+  expect((await g.client.receipts(job.id)).map((row) => [row.id, row.status, row.revision])).toEqual([
+    [promotion.id, "released", "74"], [candidate.id, "released", "74"],
+  ]);
 });

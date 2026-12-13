@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import {
   accept, bindTools, defineArea, emit, host, ids,
-  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type WireInstance, type UsageReading, type UsageSink,
+  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type SqlDriver, type WireInstance, type UsageReading, type UsageSink,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import { makeP8Key, playServiceAccount, startTwins } from "@vc/twins"
@@ -691,11 +691,18 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
   }
 })
 
-it.live(`Signed desktop builds pin verified packages through preview, store approval and direct download (spec/builds/index.md, "Each native platform offers its own store channels")`, () => effect {
+it.live(`Signed desktop builds pin verified packages through preview, store approval and direct download (spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Submitting for review waits for a person's approval")`, () => effect {
   buildsVault.reset()
   provide startTwins(["runners", "devices", "r2", "clock"]) {
     const { area, readings } = meteredBuilds()
-    const cells = try inCells([area], { secrets: twinWebhookSecrets })
+    const projects = new Map<ProjectId, SqlDriver>()
+    const cells = try inCells([area], {
+      secrets: twinWebhookSecrets,
+      bindHosts: (cell, db, hosts) => {
+        if (cell.kind === "project") projects.set(cell.project, db)
+        return hosts
+      },
+    })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -770,6 +777,25 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       try same(latest.publishedDownloadUrl?.includes("/" + installer.sha256 + "/"), true)
       if (platform === "Linux") {
         const promote = () => release("builds_submitForReview", { ...storeFile, track: "SnapStore" })
+        try promise(() => sendHttp("POST", root + "/__control/runners/handoff", { body: { status: "unconfirmed" } }))
+        try promote()
+        const pending = buildsVault.view(org, project, key)
+        try same(pending.receipts.map((row) => row.status), ["unconfirmed", "released"])
+        const [poll] = projects.get(project)?.rows<{ id: string }>(
+          "select id from outbox where json_extract(target, '$.job') = 'submitStore' and json_extract(target, '$.input.receipt') = ?",
+          pending.activeSubmissionId ?? "",
+        ) ?? []
+        if (!poll) return try Effect.die("Missing store receipt poll")
+        const failure = "Canceled before store handoff"
+        try (try cells.at(ref)).command({ kind: "jobDone", job: poll.id, events: [],
+          result: { absent: true, failure, id: pending.activeSubmissionId, jobId: job, sha256: storeFile.sha256, track: "SnapStore", idempotencyKey: poll.id } })
+        const afterCancel = try transport.tool("builds_readTarget", coord, ids.make("IdemKey"))
+        const restored = try Schema.decodeUnknownEffect(Schema.Struct({
+          state: Schema.Struct({ sending: Schema.Boolean, approvals: Schema.Int }),
+          metadata: Schema.Struct({ failure: Schema.String, activeSubmissionId: Schema.optional(Schema.String), receipts: Schema.Array(Schema.Unknown) }),
+        }))(afterCancel.kind === "done" ? afterCancel.value : undefined)
+        try same([restored.state.sending, restored.state.approvals, restored.metadata.failure, restored.metadata.activeSubmissionId, restored.metadata.receipts],
+          [false, 2, failure, undefined, history])
         const stable = try promote()
         try same(Result.isSuccess(stable), true)
         const promoted = try readCellState<StoreTarget>(cells, ref, "builds", key, acting)

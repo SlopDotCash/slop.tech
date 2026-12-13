@@ -2,7 +2,7 @@
 import { Schema } from "effect"
 import {
   nativeDigest as hash, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, type GitHubNativeOperation, getBundle, versionBundle, type bundleStoreOf, ids,
-  type NativeGitHubAuthority, type NativeJob,
+  type NativeGitHubAuthority,
 } from "@vc/kit"
 import { type GitHubSource, SourceRefused, type ProjectSource } from "./github.platform.ts"
 
@@ -110,11 +110,5 @@ export function nativeGitHub(github: GitHubSource, storage: ReturnType<typeof bu
     if (!consumed) return refused()
     return body
   }
-  const history = async (org: string, project: string, target: NativeJob["target"]) => {
-    const access = await authorize(org, project)
-    if (!access) return refused()
-    const jobs = await ledger.history(org, project, target, access.binding.mirrorAuthority.epoch)
-    return Promise.all(jobs.map((id) => runner.job(id)))
-  }
-  return { ...runner, checked, download, history, origin: setup.origin }
+  return { ...runner, checked, download, origin: setup.origin }
 }

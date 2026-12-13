@@ -1280,12 +1280,13 @@ blocks submission. Review the run and reauthorize before retrying.
 
 A store upload remains submitted until confirmed by the publisher. From
 the signed GitHub receipt artifact, decode the `payload` JSON and preserve
-the operation, run and attempt. If the run ended after authorization but
-lost its receipt, download `native-handoff.json` from its private
-`native-handoff-` artifact. This preserves the exact operation for
-reconciliation. Verify the outcome in the publisher account before signing
-any update. A handoff file alone cannot prove submission. Increase
-`sequence`, use the current Unix time in milliseconds for `issuedAt`, and
+the operation, run and attempt. Save `native-handoff.json` from the run’s
+private `native-handoff-` artifact before GitHub removes it. If the run
+ended after authorization and the receipt is missing or expired, use
+the saved handoff to prepare `status.json`, even if GitHub reports success.
+Verify the outcome in the publisher account before signing any update.
+A handoff file alone cannot prove submission. Increase `sequence` to at
+least 2, use the current Unix time in milliseconds for `issuedAt`, and
 set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
 revision for promotion. With the receipt key available on the matching
 publisher host, run `pnpm cli native --config host.json --reconcile status.json --json`
