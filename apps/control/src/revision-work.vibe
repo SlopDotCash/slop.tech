@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
-import { uploadRevision, type DispatchConfig } from "@vc/hosting"
+import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
@@ -26,7 +26,7 @@ const revoked = { retryable: false } as const
 export function makeLeasedRevisionWork(
   config: RevisionBuildConfig,
   git: GitEdgeConfig,
-  dispatch: DispatchConfig,
+  dispatch: RevisionTarget,
   managed?: { readonly builds: ActiveBuilds; readonly admit: ProjectAdmission },
   storage?: unknown,
   mirror?: ReturnType<typeof mirrorForChecks>,

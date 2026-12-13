@@ -1,10 +1,108 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork } from "@vc/hosting"
-import { ids } from "@vc/kit"
-import type { SourceRevision } from "@vc/kit"
+import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget } from "@vc/hosting"
+import { CellStore, ids } from "@vc/kit"
+import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
+
+// spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
+async function ensureScripts(db: D1DatabaseLike) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_script (
+    org_id TEXT NOT NULL, project_id TEXT NOT NULL, account_id TEXT NOT NULL, namespace TEXT NOT NULL,
+    script TEXT NOT NULL, sha TEXT NOT NULL, claim TEXT NOT NULL, policy_seq INTEGER NOT NULL, pending_until INTEGER NOT NULL,
+    etag TEXT, checked_at INTEGER NOT NULL DEFAULT 0, unverified INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, namespace, script)
+  )`).bind().run()
+  await db.prepare("CREATE INDEX IF NOT EXISTS dispatch_script_owner ON dispatch_script(org_id, project_id, unverified, checked_at)").bind().run()
+}
+
+const sameScript = "org_id = ? AND project_id = ? AND account_id = ? AND namespace = ? AND script = ? AND claim = ?"
+
+export function trackedDispatch(db: D1DatabaseLike, dispatch: DispatchConfig, clock: () => number = Date.now): RevisionTarget {
+  return {
+    ...dispatch,
+    reserve: async ({ org, project, sha }, name) => {
+      if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !verifiedArtifact(sha, name)) throw new Error("Invalid Worker reservation")
+      await ensureScripts(db)
+      const key = [org, project, dispatch.accountId, dispatch.dispatchNamespace, name]
+      const until = clock() + revisionUploadMs + 60_000
+      const row = await db.prepare(`INSERT INTO dispatch_script (org_id, project_id, account_id, namespace, script, sha, claim, pending_until, policy_seq)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, seq FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND seq > 0 AND active = 1
+        ON CONFLICT(account_id, namespace, script) DO UPDATE SET policy_seq = excluded.policy_seq,
+          pending_until = MAX(dispatch_script.pending_until, excluded.pending_until)
+        WHERE dispatch_script.org_id = excluded.org_id AND dispatch_script.project_id = excluded.project_id
+          AND dispatch_script.sha = excluded.sha AND dispatch_script.unverified = 0
+        RETURNING claim, policy_seq`).bind(...key, sha, ids.make("RunId"), until, org, project).first()
+      const { claim, policy_seq } = Schema.decodeUnknownSync(Schema.Struct({ claim: Schema.NonEmptyString, policy_seq: Schema.Int }))(row)
+      return {
+        claim,
+        confirm: async (etag) => {
+          if (clock() >= until) throw new Error("Worker reservation expired")
+          const recorded = await db.prepare(`UPDATE dispatch_script SET etag = ?
+            WHERE ${sameScript} AND policy_seq = ? AND EXISTS
+              (SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 1 AND seq = ?)
+            RETURNING script`).bind(etag, ...key, claim, policy_seq, org, project, policy_seq).first()
+          if (!recorded) throw new Error("Worker reservation changed")
+        },
+      }
+    },
+  }
+}
+
+const Script = Schema.Struct({
+  account_id: Schema.NonEmptyString, namespace: Schema.NonEmptyString, script: Schema.NonEmptyString, sha: Schema.String,
+  claim: Schema.NonEmptyString, etag: Schema.NullOr(Schema.NonEmptyString), pending_until: Schema.Int,
+})
+const purging = Schema.is(Schema.Struct({ type: Schema.Literal("purge") }))
+const scriptPage = 8
+
+export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig): Job<unknown, unknown> {
+  return {
+    name: "purge_tenant_scripts",
+    when: (_accepted, event) => purging(event),
+    keepsTrying: true,
+    prepare: () => effect {
+      const [previous] = (try CellStore).rows<{ readonly body: string }>("SELECT body FROM row WHERE area = '~kit' AND kind = 'counter' AND id = 'outbox'")
+      return { kind: "run" as const, input: 1 + Number(previous?.body ?? 0) }
+    },
+    perform: (key, _accepted, _idem, { cell, input, now }) => effect {
+      if (cell.kind !== "project" || String(key) !== cell.project || typeof input !== "number") throw { retryable: false }
+      const { org, project } = cell
+      const next = try Effect.tryPromise({
+        try: async () => {
+          const off = await db.prepare("SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 0 AND seq > ?").bind(org, project, input).first()
+          if (!off) throw new Error("Waiting for project deactivation")
+          await ensureScripts(db)
+          const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ? AND unverified = 0
+            ORDER BY checked_at, script LIMIT ?`).bind(org, project, scriptPage).all()
+          if (!page.success) throw new Error("Could not read Worker reservations")
+          const scripts = Schema.decodeUnknownSync(Schema.Array(Script))(page.results)
+          let pending = false
+          for (const item of scripts) {
+            const { account_id, namespace, script, sha, claim, etag } = item
+            const target = [org, project, account_id, namespace, script, claim]
+            const status = !dispatch || dispatch.accountId !== account_id || dispatch.dispatchNamespace !== namespace || item.pending_until > now
+              ? "pending" : !verifiedArtifact(sha, script) ? "unverified"
+              : await retireRevision(dispatch, { org, project, sha }, script, claim, etag).catch(() => "pending")
+            pending ||= status === "pending"
+            const written = status === "removed"
+              ? await db.prepare(`DELETE FROM dispatch_script WHERE ${sameScript}`).bind(...target).run()
+              : await db.prepare(`UPDATE dispatch_script SET checked_at = ?, unverified = ? WHERE ${sameScript}`)
+                .bind(now, Number(status === "unverified"), ...target).run()
+            if (!written.success) throw new Error("Could not retire Worker reservation")
+          }
+          return pending ? 60_000 : scripts.length === scriptPage ? 1 : 0
+        },
+        catch: () => ({ retryable: true }),
+      })
+      return { events: [], result: next }
+    },
+    complete: (_key, input, next) => effect {
+      if (typeof next === "number" && next > 0) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: next } }
+    },
+  }
+}
 
 schema DnsResponse {
   Status: number

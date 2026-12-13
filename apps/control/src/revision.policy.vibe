@@ -1,7 +1,7 @@
 // spec/billing/index.md, "Production stays up until the wallet is empty and for 72 hours after, then stops"; spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"
 import { graceHours } from "@vc/billing"
 import { decodeRouteRecord, ensureDomainAliases, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
-import type { DomainService } from "@vc/hosting"
+import type { DispatchConfig, DomainService } from "@vc/hosting"
 import { CellStore, cellName, ids } from "@vc/kit"
 import { parseProject, projectHistory } from "@vc/projects"
 import { purgeProjectFiles } from "./attachments.vibe"
@@ -9,6 +9,7 @@ import type { Cells } from "./cells.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
 import { registerThread, type ListsStore } from "./lists.vibe"
 import { ProjectHistory, removedSince } from "./policies.vibe"
+import { purgeTenantScripts } from "./revision.publish.vibe"
 import type { AreaModule, CellRef, CourierShape, InstanceKey, Instant, Job, LogPosition, OrgId, ProjectId, SqlDriver } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 
@@ -441,7 +442,7 @@ function currentCheck(rule: CheckReceiver): CheckReceiver {
 
 schema HostingState { paused: boolean; stopped: boolean }
 
-export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown, domains?: DomainService): ReadonlyArray<AreaModule<string>> {
+export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown, services?: { readonly domains?: DomainService; readonly dispatch?: DispatchConfig }): ReadonlyArray<AreaModule<string>> {
   return areas.map((area) => {
     if (area.name === "chat" && lists) return chatPolicy(area)
     if (area.name === "projects") return {
@@ -450,7 +451,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       hosts: area.hosts.map((host) => host.cell === "project"
         ? { ...host, jobs: [
           ...host.jobs,
-          ...(db ? [publishProjectPolicy(db, domains)] : []),
+          ...(db ? [publishProjectPolicy(db, services?.domains), purgeTenantScripts(db, services?.dispatch)] : []),
           ...(lists ? [publishToThreads(area, lists, courier)] : []),
           ...(storage ? [purgeProjectFiles(storage)] : []),
         ] } : host),

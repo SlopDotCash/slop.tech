@@ -2408,7 +2408,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "0bb040613fad"
+        "d65ad7b607c6"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
@@ -2678,7 +2678,7 @@
         "c112cd34f493"
       ],
       "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
-        "4e9ad0155380",
+        "81e7c10d340b",
         "590283d6954e",
         "a48ae99e414d"
       ],
@@ -3124,7 +3124,7 @@
         "fba356a73093"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, and a purged project is gone for ever": [
-        "6914a8d02d7e",
+        "19c1d267088e",
         "e062c61c4255",
         "4d6cab22b298"
       ],
