@@ -1,5 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { threadNumberOf } from "@vc/kit";
+import { fingerprint, SourceRevisionSchema, threadNumberOf, type OrgId, type ProjectId } from "@vc/kit";
+import { Schema } from "effect";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
 export interface ChecksProviderConfig {
@@ -14,11 +15,17 @@ export interface ChecksProviderConfig {
   readonly stageCommands?: Partial<Readonly<Record<Stage, string>>>;
 }
 
-export interface CacheProbe {
-  readonly hit: boolean;
-  readonly trusted: boolean;
-  readonly digest?: string;
+export interface StageInput {
+  readonly org: OrgId;
+  readonly project: ProjectId;
+  readonly sha?: string;
+  readonly stage: Stage;
+  readonly previewHtml?: string;
 }
+
+export type CacheProbe =
+  | { readonly hit: false; readonly trusted: false }
+  | { readonly hit: true; readonly trusted: boolean };
 
 export interface StageExecution {
   readonly passed: boolean;
@@ -54,16 +61,16 @@ export const stageDisplayNames: Readonly<Record<Stage, string>> = {
 };
 
 const stageCommands: Readonly<Record<Stage, string>> = {
-  Restore: "if [ -f package.json ]; then if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile --prefer-offline; else pnpm install --prefer-offline; fi; else printf 'restore:ready\\n'; fi",
-  Generate: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack gen; elif [ -f package.json ]; then printf 'generate:skipped (no spec/)\\n'; else printf 'generate:ready\\n'; fi",
-  Model: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'model:skipped (no spec/)\\n'; else printf 'model:ready\\n'; fi",
-  Simulate: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'simulate:skipped (no spec/)\\n'; else printf 'simulate:ready\\n'; fi",
-  Replay: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack conformance; elif [ -f package.json ]; then printf 'replay:skipped (no spec/)\\n'; else printf 'replay:ready\\n'; fi",
-  Types: "if [ -f package.json ]; then if grep -q '\"typecheck\"' package.json; then pnpm typecheck; elif [ -f tsconfig.json ]; then pnpm exec tsc --noEmit; else printf 'types:skipped (no spec/)\\n'; fi; else printf 'types:ready\\n'; fi",
-  Proofs: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack check --skip-tests; elif [ -f package.json ]; then printf 'proofs:skipped (no spec/)\\n'; else printf 'proofs:ready\\n'; fi",
-  Tests: "if [ -f package.json ]; then if grep -q '\"test\"' package.json; then pnpm test; else printf 'tests:skipped (no spec/)\\n'; fi; else printf 'tests:ready\\n'; fi",
-  Exploration: "if [ -f package.json ] && [ -d spec ]; then pnpm exec vibestack explore; elif [ -f package.json ]; then printf 'exploration:skipped (no spec/)\\n'; else printf 'exploration:ready\\n'; fi",
-  Preview: "if [ -f package.json ]; then if grep -q '\"build\"' package.json; then pnpm build; else printf 'preview:ready\\n'; fi; else printf 'preview:ready\\n'; fi",
+  Restore: "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile --prefer-offline",
+  Generate: "pnpm exec spec gen",
+  Model: "pnpm exec spec check --frozen --skip-tests",
+  Simulate: "pnpm exec spec check --frozen --skip-tests",
+  Replay: "pnpm exec spec conformance",
+  Types: "pnpm run typecheck",
+  Proofs: "pnpm exec spec check --frozen --skip-tests",
+  Tests: "pnpm run test",
+  Exploration: "pnpm exec spec check --frozen",
+  Preview: "pnpm run build",
 };
 
 /** @throws {never} */
@@ -72,9 +79,16 @@ export function commandForStage(stage: Stage, overrides?: Partial<Readonly<Recor
 }
 
 /** @throws {never} */
-export function cacheObjectKey(runKey: string, stage: Stage): string {
-  const safeKey = runKey.replace(/[^A-Za-z0-9._-]/g, "_") || "default";
-  return `checks/${safeKey}/${stage.toLowerCase()}.json`;
+export function cacheObjectKey(input: StageInput, overrides?: ChecksProviderConfig["stageCommands"], trusted = true): string | undefined {
+  const { org, project, sha, stage } = input;
+  if (!org || !project || !isCommit(sha)) return;
+  const steps = orderedStages.slice(0, orderedStages.indexOf(stage) + 1);
+  const digest = fingerprint([
+    org, project, sha, stage,
+    ...steps.map((step) => commandForStage(step, overrides)),
+    ...(stage === "Preview" && input.previewHtml !== undefined ? [input.previewHtml] : []),
+  ]);
+  return `checks/v3/${trusted ? "main" : "branch"}/${digest}`;
 }
 
 /** @throws {never} */
@@ -110,49 +124,62 @@ function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-export async function lookupStageCache(
-  config: ChecksProviderConfig,
-  runKey: string,
-  stage: Stage,
-): Promise<CacheProbe> {
-  if (config.r2Url === "" || config.r2Bucket === "") {
-    return { hit: false, trusted: false };
-  }
-  const objectKey = cacheObjectKey(runKey, stage);
-  const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
-  const response = await fetch(url, {
-    method: "HEAD",
-    headers: baseHeaders(config),
-  });
-  if (response.status !== 200) {
-    return { hit: false, trusted: false };
-  }
-  const trusted = response.headers.get("x-amz-meta-trusted") === "true";
-  const passed = response.headers.get("x-amz-meta-passed") !== "false";
-  const etag = response.headers.get("etag") ?? undefined;
-  return { hit: passed, trusted, ...(etag !== undefined ? { digest: etag } : {}) };
+const isCommit = Schema.is(SourceRevisionSchema.fields.sha);
+const miss: CacheProbe = { hit: false, trusted: false };
+const utf8 = new TextEncoder();
+const receiptBytes = 8 + 32;
+const day = 86_400_000;
+
+function stageReceipt(config: ChecksProviderConfig, input: StageInput, trusted: boolean) {
+  if (!config.r2Url || !config.r2Bucket || !config.r2Token.trim()) return;
+  const key = cacheObjectKey(input, config.stageCommands, trusted);
+  if (!key) return;
+  return {
+    url: `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${key}`,
+    headers: baseHeaders(config, { authorization: `Bearer ${config.r2Token}` }),
+    signingKey: () => crypto.subtle.importKey("raw", utf8.encode(config.r2Token), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]),
+    message: (at: number) => utf8.encode(JSON.stringify(["passed", key, at])),
+  };
 }
 
-export async function storeStageCache(
-  config: ChecksProviderConfig,
-  runKey: string,
-  stage: Stage,
-  trigger: Trigger,
-  output: string,
-): Promise<boolean> {
-  if (config.r2Url === "" || config.r2Bucket === "") return false;
-  const objectKey = cacheObjectKey(runKey, stage);
-  const url = `${trimSlash(config.r2Url)}/${encodeURIComponent(config.r2Bucket)}/${objectKey}`;
-  const body = JSON.stringify({ runKey, stage, trigger, passed: true, output });
-  const response = await fetch(url, {
+export async function lookupStageCache(config: ChecksProviderConfig, input: StageInput): Promise<CacheProbe> {
+  for (const trusted of [true, false]) {
+    const receipt = stageReceipt(config, input, trusted);
+    if (!receipt) return miss;
+    const response = await fetch(receipt.url, { headers: receipt.headers, redirect: "error" });
+    if (response.status !== 200 || response.headers.get("content-length") !== String(receiptBytes)) {
+      await response.body?.cancel();
+      if (response.status === 404) continue;
+      return miss;
+    }
+    const body = new Uint8Array(await response.arrayBuffer());
+    if (body.length !== receiptBytes) return miss;
+    const at = new DataView(body.buffer).getFloat64(0);
+    const age = Date.now() - at;
+    const days = input.stage === "Proofs" || input.stage === "Model" ? 30 : 14;
+    if (!Number.isSafeInteger(at) || age < 0 || age >= days * day) continue;
+    const valid = await crypto.subtle.verify("HMAC", await receipt.signingKey(), body.subarray(8), receipt.message(at));
+    return valid ? { hit: true, trusted } : miss;
+  }
+  return miss;
+}
+
+export async function storeStageCache(config: ChecksProviderConfig, input: StageInput, trigger: Trigger): Promise<boolean> {
+  if (trigger !== "Push" && trigger !== "Merge") return false;
+  const receipt = stageReceipt(config, input, trigger === "Merge");
+  if (!receipt) return false;
+  const at = Date.now();
+  const signature = await crypto.subtle.sign("HMAC", await receipt.signingKey(), receipt.message(at));
+  const body = new Uint8Array(receiptBytes);
+  new DataView(body.buffer).setFloat64(0, at);
+  body.set(new Uint8Array(signature), 8);
+  const response = await fetch(receipt.url, {
     method: "PUT",
-    headers: baseHeaders(config, {
-      "content-type": "application/json",
-      "x-amz-meta-trusted": trigger === "Merge" ? "true" : "false",
-      "x-amz-meta-passed": "true",
-    }),
+    headers: { ...receipt.headers, "content-type": "application/octet-stream" },
     body,
+    redirect: "error",
   });
+  await response.body?.cancel();
   return response.ok;
 }
 
@@ -171,7 +198,7 @@ export async function createBoatSandbox(
       "idempotency-key": idempotencyKey,
       "content-type": "application/json",
     }),
-    body: JSON.stringify({ name, type: "default", ttlSeconds: 600 }),
+    body: JSON.stringify({ name, type: "default", ttlSeconds: 600, noEnv: true }),
   });
   const payload = (await response.json()) as {
     readonly ok?: boolean;
@@ -189,13 +216,16 @@ export async function isBoatSandboxReady(config: ChecksProviderConfig, sandboxId
     method: "GET",
     headers: baseHeaders(config, { authorization: `Bearer ${config.boatApiKey}` }),
   });
-  if (!infoRes.ok) return false;
+  if (!infoRes.ok) {
+    await infoRes.body?.cancel();
+    return false;
+  }
   const info = (await infoRes.json()) as { readonly sandbox?: { readonly state?: string } };
   return info.sandbox?.state === "ready";
 }
 
 export async function stopBoatSandbox(config: ChecksProviderConfig, sandboxId: string): Promise<void> {
-  await fetch(`${trimSlash(config.boatUrl)}/sandboxes/${encodeURIComponent(sandboxId)}/stop`, {
+  const response = await fetch(`${trimSlash(config.boatUrl)}/sandboxes/${encodeURIComponent(sandboxId)}/stop`, {
     method: "POST",
     headers: baseHeaders(config, {
       authorization: `Bearer ${config.boatApiKey}`,
@@ -203,16 +233,36 @@ export async function stopBoatSandbox(config: ChecksProviderConfig, sandboxId: s
     }),
     body: "{}",
   }).catch(() => undefined);
+  await response?.body?.cancel();
 }
+
+const isCommandResult = Schema.is(Schema.Struct({
+  ok: Schema.Boolean,
+  success: Schema.Boolean,
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.optional(Schema.Boolean),
+  oomKilled: Schema.optional(Schema.Boolean),
+  signal: Schema.optional(Schema.NullOr(Schema.String)),
+  stdout: Schema.optional(Schema.String),
+  stderr: Schema.optional(Schema.String),
+}));
 
 export async function executeBoatCommand(
   config: ChecksProviderConfig,
   sandboxId: string,
-  stage: Stage,
-  commandOverride?: string,
+  input: StageInput,
 ): Promise<StageExecution> {
   const started = Date.now();
-  const command = commandOverride ?? commandForStage(stage, config.stageCommands);
+  if (!isCommit(input.sha)) {
+    return { passed: false, seconds: 1, output: "Missing revision for this check.", sandboxId };
+  }
+  const command = [
+    "set -eu",
+    "test -e .git && test -f package.json || { echo 'Missing checkout' >&2; exit 1; }",
+    "changes=$(git status --porcelain)",
+    `test "$(git rev-parse --verify HEAD)" = "${input.sha}" && test -z "$changes" || { echo "Mismatched checkout" >&2; exit 1; }`,
+    commandForStage(input.stage, config.stageCommands),
+  ].join("\n");
   const response = await fetch(`${trimSlash(config.boatUrl)}/sandboxes/${encodeURIComponent(sandboxId)}/commands`, {
     method: "POST",
     headers: baseHeaders(config, {
@@ -221,15 +271,13 @@ export async function executeBoatCommand(
     }),
     body: JSON.stringify({ command, timeoutSeconds: 60 }),
   });
-  const payload = (await response.json()) as {
-    readonly ok?: boolean;
-    readonly success?: boolean;
-    readonly exitCode?: number;
-    readonly stdout?: string;
-    readonly stderr?: string;
-  };
+  const payload: unknown = await response.json().catch(() => undefined);
   const elapsedSeconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
-  const passed = response.ok && payload.ok === true && payload.success === true && payload.exitCode === 0;
+  if (!isCommandResult(payload)) {
+    return { passed: false, seconds: elapsedSeconds, output: "The container did not return a command result.", sandboxId };
+  }
+  const passed = response.ok && payload.ok && payload.success && payload.exitCode === 0 &&
+    !payload.timedOut && !payload.oomKilled && !payload.signal;
   const output = [payload.stdout ?? "", payload.stderr ?? ""].filter((s) => s !== "").join("\n").trim();
   return { passed, seconds: elapsedSeconds, output, sandboxId };
 }

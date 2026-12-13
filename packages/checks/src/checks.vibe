@@ -19,10 +19,9 @@ import {
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
-  stageAt,
+  canReuseStage,
   stageCount,
   toolReadChecks,
-  trustSensitive,
   upNext,
 } from "../gen/checks.ts"
 import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
@@ -42,21 +41,20 @@ import {
   type CacheProbe,
   type ChecksProviderConfig,
   type StageExecution,
+  type StageInput,
 } from "./providers.ts"
 
 export error ChecksRunnerError { retryable: boolean; message: string }
 
 interface StageBox {
-  readonly org: string
-  readonly project: string
   readonly idempotencyKey: string
   readonly meter?: BoatMeter
+  readonly current: boolean!!
 }
 
 export service ChecksRunner {
-  checkCache(runKey: string, stage: Stage, trigger: Trigger): CacheProbe!ChecksRunnerError
-  executeStage(runKey: string, stage: Stage, trigger: Trigger, box: StageBox): StageExecution!ChecksRunnerError
-  storeCache(runKey: string, stage: Stage, trigger: Trigger, output: string): boolean!ChecksRunnerError
+  checkCache(input: StageInput): CacheProbe!ChecksRunnerError
+  executeStage(runKey: string, input: StageInput, trigger: Trigger, box: StageBox): (StageExecution | undefined)!ChecksRunnerError
 }
 
 export interface StageStatus {
@@ -227,12 +225,6 @@ const emitChecksReceiveThreadPush: WireInstance & { readonly side: "Emit" } = {
   does: "push",
   as: "Owner",
   onRefused: "Drop",
-}
-
-function projectOrgOf(from: CellRef): OrgId {
-  return from.kind === "project" || from.kind === "thread" || from.kind === "container" || from.kind === "org"
-    ? from.org
-    : ("org_default" as OrgId)
 }
 
 function normalizeThreadRef(raw: string): string {
@@ -536,19 +528,24 @@ function configFrom(secrets: Readonly<Record<string, string>>, endpoints: Endpoi
   }
 }
 
+effect function elapsedSeconds(started: bigint) {
+  return Math.max(1, Math.ceil(Number((try Clock.monotonicTimeNanos) - started) / 1e9))
+}
+
 export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): ChecksRunner.Shape {
   const config = configFrom(secrets, endpoints)
   const localBoat = isLocalBoatUrl(config.boatUrl)
   const maxAttempts = localBoat ? 60 : 45
   const pollDelay = localBoat ? "25 millis" : "1 second"
   return {
-    checkCache: (runKey, stage) =>
+    checkCache: (input) =>
       Effect.tryPromise({
-        try: () => lookupStageCache(config, runKey, stage),
+        try: () => lookupStageCache(config, input),
         catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
       }),
-    executeStage: (runKey, stage, _trigger, box) =>
+    executeStage: (runKey, input, trigger, box) =>
       effect {
+        const { org, project, stage } = input
         if (config.boatUrl.trim() === "") {
           throw new ChecksRunnerError({ retryable: false, message: "boat endpoint is not configured" })
         }
@@ -558,34 +555,34 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
           catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
         })
         const meter = box.meter
-        if (meter) meter.open({ org: box.org, project: box.project, sandbox: created.id, ttlSeconds: 600 }) catch effect (error) => {
+        if (meter) meter.open({ org, project, sandbox: created.id, ttlSeconds: 600 }) catch effect (error) => {
           Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
           throw new ChecksRunnerError({ retryable: error.retryable, message: "Unable to record this check's container." })
         }
-        return try ensuring(effect {
+        const outcome = try ensuring(effect {
           let ready = created.ready
           for (let attempt = 0; attempt < maxAttempts && !ready; attempt++) {
+            if (!(try box.current)) return undefined
             ready = try Effect.tryPromise({
               try: () => isBoatSandboxReady(config, created.id),
               catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
             })
             if (!ready) try sleep(pollDelay)
           }
+          if (!(try box.current)) return undefined
           if (!ready) throw new ChecksRunnerError({ retryable: true, message: "Timed out waiting for the check container." })
-          return try Effect.tryPromise({
-            try: () => executeBoatCommand(config, created.id, stage),
-            catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-          })
+          const started = try Clock.monotonicTimeNanos
+          const command = Effect.tryPromise(() => executeBoatCommand(config, created.id, input)) catch effect () => {
+            return { passed: false, seconds: try elapsedSeconds(started), output: "The connection to the check container was lost." }
+          }
+          return command
         }, effect {
           if (meter) try Effect.ignore(meter.close(created.id))
           else Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
         })
+        if (outcome?.passed && input.sha && (try box.current)) Effect.tryPromise(() => storeStageCache(config, input, trigger)) catch () => false
+        return outcome
       },
-    storeCache: (runKey, stage, trigger, output) =>
-      Effect.tryPromise({
-        try: () => storeStageCache(config, runKey, stage, trigger, output),
-        catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
-      }),
   }
 }
 
@@ -601,94 +598,74 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
     !accepted.external && accepted.trigger !== "NotArrived" &&
     accepted.result === "Running" &&
     (event.type === "arrive" || event.type === "runStage" || event.type === "reuseStage"),
-  prepare: ({ key, detail }) => effect {
-    const stored = try readStoredDetail(key)
-    const thread = stored?.thread || threadFromDetailOrKey(key, detail)
-    const sha = stored?.sha ?? detailField(detail, "sha")
-    const previewHtml = stored?.previewHtml ?? detailField(detail, "previewHtml")
-    return {
-      kind: "run" as const,
-      input: {
-        ...(thread !== "" ? { thread } : {}),
-        ...(sha !== undefined ? { sha } : {}),
-        ...(previewHtml !== undefined ? { previewHtml } : {}),
-      },
-    }
-  },
+  prepare: ({ key, detail }) => Effect.succeed({
+    kind: "run" as const,
+    input: {
+      thread: threadFromDetailOrKey(key, detail),
+      sha: detailField(detail, "sha"),
+      previewHtml: detailField(detail, "previewHtml"),
+    },
+  }),
   perform: (key: InstanceKey, accepted: Run, idem, context) =>
     effect {
       const meta = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobInput)(context.input))
       const runner = try ChecksRunner
       const stage = upNext(accepted)
-      const cached = runner.checkCache(key, stage, accepted.trigger) catch () => ({ hit: false, trusted: false })
-      const mayReuse = cached.hit && (accepted.trigger !== "Merge" || !trustSensitive(stage) || cached.trusted)
-      if (mayReuse) {
-        return {
-          events: [{ type: "reuseStage" as const, trustedResult: cached.trusted }],
-          result: {
-            stage,
-            cached: true,
-            secs: 0,
-            log: "Reused from cache",
-            ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
-            ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
-            ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
-          },
-        }
-      }
       const { cell, admitUsage, boatMeter } = context
       if (cell.kind !== "project") throw { retryable: false }
       const { org, project } = cell
-      if (admitUsage) try admitUsage(org, project)
-      const outcome = runner.executeStage(key, stage, accepted.trigger, { org, project, idempotencyKey: idem, meter: boatMeter }) catch effect (err) => {
-        throw { retryable: err.retryable }
+      const input = { org, project, stage, sha: meta?.sha, previewHtml: meta?.previewHtml }
+      const current = effect {
+        const state = decodeState(try context.currentState) catch () => undefined
+        return state?.result === "Running" && state.position === accepted.position && state.trigger === accepted.trigger
       }
-      if (outcome.passed) {
-        if (outcome.output.includes(":skipped (no spec/)")) {
+      if (!(try current)) return []
+      const cached = input.sha ? (runner.checkCache(input) catch () => undefined) : undefined
+      if (input.sha && !(try current)) return []
+      if (cached?.hit && canReuseStage(accepted, cached.trusted)) {
+        return {
+          events: [{ type: "reuseStage" as const, trustedResult: cached.trusted }],
+          result: { ...meta, stage, cached: true, secs: 0, log: "Reused from cache" },
+        }
+      }
+      if (admitUsage) {
+        const admitted = try Effect.result(admitUsage(org, project))
+        if (!(try current)) return []
+        if (Result.isFailure(admitted)) {
+          if (admitted.failure.retryable && !context.lastAttempt) throw admitted.failure
           return {
-            events: [{ type: "reuseStage" as const, trustedResult: true }],
-            result: {
-              stage,
-              cached: true,
-              secs: 0,
-              log: outcome.output,
-              ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
-              ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
-              ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
-            },
+            events: [{ type: "stopWithItsWork" as const, spent: 0 }],
+            result: { ...meta, stage, cached: false, secs: 0, log: "Could not confirm permission to run this check." },
           }
         }
-        runner.storeCache(key, stage, accepted.trigger, outcome.output) catch () => false
-        const seconds = Math.max(1, outcome.seconds)
-        return {
-          events: [{ type: "runStage" as const, seconds }],
-          result: {
-            stage,
-            cached: false,
-            secs: seconds,
-            ...(outcome.output !== "" ? { log: outcome.output } : {}),
-            ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
-            ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
-            ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
-          },
-        }
       }
-      const seconds = Math.max(1, outcome.seconds)
+      const started = try Clock.monotonicTimeNanos
+      const outcome = runner.executeStage(key, input, accepted.trigger, { idempotencyKey: idem, meter: boatMeter, current }) catch effect (err) => {
+        if (err.retryable && !context.lastAttempt) throw { retryable: true }
+        const seconds = accepted.position === 0 ? 0 : try elapsedSeconds(started)
+        return { passed: false, seconds, output: "The check container could not start." }
+      }
+      if (!outcome || !(try current)) return []
+      const { seconds } = outcome
+      const event: ChecksEvent = seconds === 0
+        ? { type: "reportRevisionChecks", seconds, restored: false }
+        : { type: outcome.passed ? "runStage" : "failStage", seconds }
       return {
-        events: [{ type: "failStage" as const, seconds }],
+        events: [event],
         result: {
+          ...meta,
           stage,
           cached: false,
           secs: seconds,
           ...(outcome.output !== "" ? { log: outcome.output } : {}),
-          ...(meta?.thread !== undefined ? { thread: meta.thread } : {}),
-          ...(meta?.sha !== undefined ? { sha: meta.sha } : {}),
-          ...(meta?.previewHtml !== undefined ? { previewHtml: meta.previewHtml } : {}),
         },
       }
     },
   complete: (key, _input, result) => effect {
     if ((try resolveLatestRunKey(key)) !== key) return { kind: "stale" as const }
+    const run = try baseChecksLens.load(key)
+    const reported = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobResult)(result))
+    if (run.result !== "Running" || reported?.stage !== upNext(run)) return { kind: "stale" as const }
     return { kind: "accepted" as const, detail: result }
   },
 }
@@ -831,6 +808,15 @@ const readTool = bindTools(
   },
 )
 
+const StoredArtifact = Schema.Struct({
+  objectKey: Schema.NonEmptyString,
+  kind: Schema.Literals(["BuildOutput", "PackageStore", "ProofResults"]),
+  recorded: Schema.Int,
+  digest: Schema.Int,
+  gb: positiveId,
+})
+schema ArtifactWrite { storedArtifact: StoredArtifact }
+
 const checksEmits = [
   emit<Run, unknown, {
     readonly thread: number
@@ -923,25 +909,17 @@ const checksEmits = [
         : undefined,
     (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly stage: Stage; readonly trusted: boolean; readonly seconds: number; readonly kind: "BuildOutput" | "PackageStore" | "ProofResults"; readonly recorded: boolean; readonly digest: "Good"; readonly gb: number }>(
+  emit<Run, unknown, typeof StoredArtifact.Type>(
     emitChecksStoreCache,
-    (after, before, _detail, key) => {
+    (after, before, detail) => {
       const prev = before as Run
-      if (after.external || after.position <= prev.position || after.reused !== prev.reused) return undefined
-      const stage = stageAt(after.position)
-      const kind = stage === "Proofs" ? ("ProofResults" as const) : stage === "Restore" ? ("PackageStore" as const) : ("BuildOutput" as const)
-      return {
-        runKey: key,
-        stage,
-        trusted: after.trigger === "Merge",
-        seconds: Math.max(1, after.billed - prev.billed),
-        kind,
-        recorded: true,
-        digest: "Good" as const,
-        gb: 1,
-      }
+      if (after.external || after.trigger !== "Merge" || after.position <= prev.position || after.reused !== prev.reused) return undefined
+      const receipt = Option.getOrUndefined(Schema.decodeUnknownOption(ArtifactWrite)(detail))?.storedArtifact
+      return receipt && receipt.recorded === receipt.digest ? receipt : undefined
     },
-    (_msg, from) => ({ cell: { kind: "cache", scope: projectOrgOf(from) }, key: "" as InstanceKey }),
+    (msg, from) => from.kind === "project"
+      ? { cell: { kind: "cache", scope: from.org }, key: `${from.project}/${msg.objectKey}` as InstanceKey }
+      : { cell: from, key: "" as InstanceKey },
   ),
 ]
 
