@@ -5,7 +5,7 @@ import { eraseApp, type AppStores } from "./api.ts"
 import type { KeepRoom } from "./platform.ts"
 import { routeKeys } from "./routes.ts"
 
-const Erasing = Schema.Struct({ app: Schema.String, at: Schema.Number })
+const Erasing = Schema.Struct({ app: Schema.NonEmptyString, at: Schema.Finite })
 
 export interface KvSweepable {
   readonly get: (key: string, type: "text") => Promise<string | null>
@@ -26,10 +26,10 @@ async function erasing(kv: KvSweepable, key: string): Promise<typeof Erasing.Typ
 
 async function swept(kv: KvSweepable, stores: AppStores, key: string, now: number, keepRoom: KeepRoom): Promise<string | undefined> {
   const tombstone = await erasing(kv, key)
-  if (tombstone !== undefined && now < tombstone.at + eraseAfterMs) return undefined
-  if (tombstone !== undefined) await eraseApp(stores, tombstone.app, keepRoom, now)
+  if (tombstone === undefined || key !== routeKeys.erase(tombstone.app) || tombstone.at < 0 || now < tombstone.at + eraseAfterMs) return undefined
+  await eraseApp(stores, tombstone.app, keepRoom, now)
   await kv.delete(key)
-  return tombstone?.app
+  return tombstone.app
 }
 
 export async function sweepErased(kv: KvSweepable, stores: AppStores, now: number, keepRoom: KeepRoom): Promise<ReadonlyArray<string>> {

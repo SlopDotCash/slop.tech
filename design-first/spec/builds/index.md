@@ -740,6 +740,10 @@ The workflow receives a short-lived link to the checked client. Slop
 verifies the signed run receipt and exact package digest before a download,
 preview or store approval. GitHub builds and uploads use no Slop credits.
 Opening a Slop-hosted device still needs an explicit paid preview budget.
+Apps that depend on their web address for sign-in or saved data stay on
+the web. Check the client for the reserved `/_slop` path before authorizing
+a native build, including a path assembled from this base and a suffix.
+Documentation and source maps are not part of the running client.
 
 ```quint
 pure def nativeEngine(linked: bool, suspended: bool, workflow: str): NativeEngine =

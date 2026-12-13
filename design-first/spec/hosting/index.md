@@ -495,7 +495,10 @@ either address keeps what was saved there. Renaming the app keeps them too,
 though its users sign in again at the new address. The app reaches what it
 keeps only through `/_slop/` on its own address, never a database, server,
 key or sign-in of its own. An address the purge erased keeps nothing again:
-it answers that there is nothing there. Who reads and changes each record, how a user
+it answers that there is nothing there. Keep the purge request until its
+project matches the stored address, both stores have confirmed removal and
+each emptied address is recorded as keeping nothing.
+Who reads and changes each record, how a user
 signs in and what limits hold are the rules below.
 
 ```quint
@@ -581,10 +584,13 @@ their records, newest first, and the people signed up there. They read any
 record, remove the ones they tick or a whole collection at once, remove a
 person with everything that person owns, and download everything the address
 keeps as one file. On the preview they may also copy its Site to the
-published app: the published app's Site becomes the preview's, and nothing
-else is copied. Anyone else who opens the page is offered to open it as a
-maker and sees none of it. The App tab links each address's page as "See
-what your app keeps".
+published app. Only the Site changes, all at once, after one complete
+preview version arrives and fits alongside the published app's other
+data. If either Site changes between pages, the transfer fails or the
+copy would exceed the limit, the copy leaves the published Site untouched.
+An unfinished copy stays private and expires. Anyone else who opens the
+page is offered to open it as a maker and sees none of it. The App tab
+links each address's page as "See what your app keeps".
 
 ```quint
 pure def maySeeTheData(v: AppVisitor): bool = v.appMaker
@@ -603,7 +609,9 @@ page from slop.tech that names the address and the email, with a Sign in
 button; only pressing it, on that page, uses the link and signs the browser
 in. So a mail scanner that opens the link first neither uses it up nor signs
 in, and a link to someone else's account signs no one in without their
-pressing. Signing out ends the
+pressing. Even simultaneous confirmations create only one session. The
+address removes expired sign-in links and sessions even when nobody comes
+back. Signing out ends the
 session at once, and a user can delete themselves, their sessions and
 everything they own at that address.
 

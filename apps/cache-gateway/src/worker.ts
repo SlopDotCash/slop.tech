@@ -110,7 +110,7 @@ function parseOptionalInt(value: string | null): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
 }
 
-function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { readonly ok: true; readonly namespace: string; readonly orgId: string } | EngineFailure {
+function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { readonly ok: true; readonly namespace: string; readonly orgId: string; readonly prefix: string } | EngineFailure {
   if (principal === null) return { ok: false, status: 401, code: "unauthorized", message: "Bearer token required for Turborepo remote cache." };
   if (principal.kind === "platform" || principal.kind === "sweeper") {
     return { ok: false, status: 403, code: "forbidden", message: "A project or organization token is required for Turborepo." };
@@ -119,7 +119,8 @@ function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { re
   if (requestedTeam !== null && requestedTeam !== "" && requestedTeam !== principal.orgId) {
     return { ok: false, status: 403, code: "cross_org_forbidden", message: "Token organization does not match requested teamId/slug." };
   }
-  return { ok: true, namespace: orgNamespace(principal.orgId), orgId: principal.orgId };
+  const prefix = principal.projectId === undefined ? "turbo" : `turbo-project/${base64UrlEncode(new TextEncoder().encode(principal.projectId))}`;
+  return { ok: true, namespace: orgNamespace(principal.orgId), orgId: principal.orgId, prefix };
 }
 
 async function handleTurbo(request: Request, url: URL, principal: CachePrincipal | null, runtime: Runtime): Promise<Response> {
@@ -160,7 +161,7 @@ async function handleTurbo(request: Request, url: URL, principal: CachePrincipal
   if (hash === null) return invalidUriResponse();
   const resolved = resolveTurboNamespace(url, principal);
   if (!resolved.ok) return errorResponse(resolved);
-  const key = `turbo/${hash}`;
+  const key = `${resolved.prefix}/${hash}`;
 
   if (request.method === "HEAD" || request.method === "GET") {
     const read = await runtime.engine.read({ principal, namespace: resolved.namespace, key, includeBody: request.method === "GET" });

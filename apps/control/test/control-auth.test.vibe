@@ -8,7 +8,7 @@ import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
-import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
+import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
@@ -2945,11 +2945,12 @@ it.live(`Step up for anything risky & Sign in and stay signed in: passkey step-u
   }
 })
 
-it.live(`Start a project from a prompt: cold-start brand-new user signs in, creates an org, creates a Todo App project, starts its thread, and reads it from D1 lists (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
+it.live(`Start a project from a prompt: cold-start brand-new user signs in, creates an org, creates a Todo App project, starts its thread, and reads it from D1 lists (spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/chat/index.md, "Story: Talk to one chat per project")`, () => effect {
   provide startTwins(["clock", "email"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
-    const mem = memoryD1()
+    let offline = true
+    const mem = memoryD1(() => offline)
     const lists = d1ListsStore(mem.db)
     const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
     const bundle = productionAuthBundle({
@@ -2976,6 +2977,17 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
       membershipCeiling: bundle.membershipCeiling,
     })
 
+    const guest = try promise(() => httpCall(handler, `${base}/auth/get-session`))
+    assert.strictEqual(guest.status, 200)
+    assert.isNull(guest.body)
+    assert.strictEqual(guest.headers["cache-control"], "private, no-store")
+    const pinned = () => promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { "x-slop-person": "previous" } }))
+    const unavailable = try pinned()
+    assert.strictEqual(unavailable.status, 503)
+    assert.strictEqual(unavailable.headers["cache-control"], "private, no-store")
+    offline = false
+    const changed = try pinned()
+    assert.strictEqual(changed.status, 403)
     const email = "coldstart@vibecloud.test"
     const sent = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
@@ -2992,6 +3004,11 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
     const legacyCookie = cookiePair(signedIn.setCookies)
     const readSession = (authenticate: typeof handler, cookie: string) => promise(() => httpCall(authenticate, `${base}/auth/get-session`, { headers: { cookie } }))
     const oldSession = try readSession(beforeUpgrade.handler, legacyCookie)
+    offline = true
+    const interrupted = try promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie: legacyCookie, "cf-connecting-ip": "192.0.2.14" } }))
+    assert.strictEqual(interrupted.status, 503)
+    assert.deepStrictEqual(interrupted.setCookies, [])
+    offline = false
     const upgraded = try readSession(handler, legacyCookie)
     const cookie = cookiePair(upgraded.setCookies.filter((value) => value.startsWith("__Host-better-auth.session_token=")))
     const sessionRes = try readSession(handler, cookie)
@@ -3113,6 +3130,8 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       membershipCeiling: (org, person) => Effect.promise(() => membershipCeiling(mem.db, org, person)),
     })
     const chat = chatWithAdmission(admit, undefined, builds)
+    const checkNamespace = `handoff-checks-${ids.make("RunId")}`
+    try scriptBoatCommands(checkNamespace, 30)
     const modules = areas.map((area) => area.name === "chat" ? chat : area)
     const command: Cells.Shape["command"] = (ref, event) => effect {
       return try (try cells.at(ref)).command(event)
@@ -3123,7 +3142,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       policy: policiesFor("20"),
       usage: usageSink(command, mem.db),
       dir: scratchDir(),
-      secrets,
+      secrets: { ...secrets, TWIN_NAMESPACE: checkNamespace },
     })
     read = readCells(cells)
     const bridge = try acquireRelease(promise(() => openHttpBridge((request) => handler(request))), (local) => promise(() => local.close()))

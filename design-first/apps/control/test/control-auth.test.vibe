@@ -1709,6 +1709,22 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       const to = new URL(answered.headers.location ?? "", previewAt)
       return [to.origin + to.pathname, to.searchParams.get("back"), to.searchParams.has("pass")]
     }
+    const suspensionStaff = `staff:${ids.make("PersonId")}`
+    for (const person of [ada, bea]) {
+      const authorization = `Bearer session:${person}`
+      const suspended = try env.toolAs(suspensionStaff, "identity_suspend", { person, reason: "it sends spam" })
+      const readable = try ticketAs(authorization, sentTo)
+      const renewal = try openPreview("/_slop/maker?next=/menu", kept)
+      const denied = try ticketAs(authorization, renewal.headers.location ?? "")
+      const cleared = try openPreview((denied.headers.location ?? "").slice(previewAt.length), `${kept}; ${jarOf(madeMaker)}; ${jarOf(renewal)}`)
+      const reinstated = try env.toolAs(suspensionStaff, "identity_reinstate", { person })
+      const retry = try openPreview("/_slop/maker?next=/menu", kept)
+      const allowed = try ticketAs(authorization, retry.headers.location ?? "")
+      try Effect.try(() => assert.deepStrictEqual(
+        [suspended.status, makerBack(readable), makerBack(denied), cleared.status, cleared.headers.location, cleared.setCookies.some((cookie) => cookie.startsWith("__Host-slop_maker=;")), reinstated.status, makerBack(allowed)],
+        [200, [`${previewAt}/__slop/ticket`, "/menu", true], [`${previewAt}/_slop/maker/ticket`, "/menu", false], 302, "/menu", true, 200, [`${previewAt}/_slop/maker/ticket`, "/menu", true]],
+      ))
+    }
     const replayed = try openPreview(backWith, kept)
     const fromOrigin = (origin: string) => promise(() => httpCall(env.handler, `${base}/api/v1/tools/design_readDocument`, {
       method: "POST",

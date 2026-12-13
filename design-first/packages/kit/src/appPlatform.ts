@@ -1,10 +1,15 @@
 // spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"
 import { Schema } from "effect"
+import type { AppFile } from "./bundles.ts"
 
 export const appDataRoot = "/_slop/"
 
-export const callsAppData = (files: ReadonlyArray<{ readonly base64: string }>): boolean =>
-  files.some((file) => atob(file.base64).includes(appDataRoot))
+export const callsAppData = (files: ReadonlyArray<AppFile>): boolean =>
+  files.some((file) => {
+    if (/\.(?:md|txt|map)$/i.test(file.path)) return false
+    const source = atob(file.base64)
+    return ["/", '"', "'", "`", "${"].some((suffix) => source.includes(appDataRoot.slice(0, -1) + suffix))
+  })
 
 export const shelfNames = ["mine", "shared", "site", "inbox"] as const
 export type ShelfName = (typeof shelfNames)[number]

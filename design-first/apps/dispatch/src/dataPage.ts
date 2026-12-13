@@ -152,23 +152,13 @@ export interface ShelfSeen {
 }
 
 /** @throws {never} */
-function shown(body: string): string {
-  try {
-    const pretty = JSON.stringify(JSON.parse(body), null, 2)
-    return pretty.length > 4000 ? `${pretty.slice(0, 4000)}…` : pretty
-  } catch {
-    return body.slice(0, 4000)
-  }
-}
-
-/** @throws {never} */
 export function shelfSeenPage(seen: ShelfSeen): Response {
   const where = { shelf: seen.shelf, collection: seen.collection }
   const [title] = shelfSaid[seen.shelf]
   const records = seen.records.map((record) => [
     "<article>",
     `<label><input type="checkbox" name="id" value="${escapeHtml(record.id)}"> <small>${when(record.created)}${record.by === "" ? "" : ` by ${escapeHtml(record.by)}`}${record.changed === record.created ? "" : `, changed ${when(record.changed)}`}</small></label>`,
-    `<pre>${escapeHtml(shown(record.body))}</pre>`,
+    `<pre>${escapeHtml(record.body)}</pre>`,
     "</article>",
   ].join(""))
   const list = seen.records.length === 0 ? "<p>Nothing here.</p>" : [

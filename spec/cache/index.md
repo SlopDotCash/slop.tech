@@ -42,6 +42,8 @@ pure val initial: Entry = {
 
 An entry is stored under the hash of what produced it; `recorded` is the hash
 of its content written with it, and `digest` the hash of the bytes stored.
+Saving requires nonempty bytes. A caller that supplies a content digest
+must receive those exact bytes, even when the cache has its own digest.
 
 ```quint
 pure def intact(recorded: int, digest: int): bool = recorded == digest
@@ -60,6 +62,9 @@ pure def stepCachedIsNotWrittenAgain(before: Entry, after: Entry): bool =
 ```
 
 ### Only a cached entry is restored, and a restore counts as a use
+
+Looking up an entry's size or existence does not use it. Only a verified
+read of its contents refreshes its lifetime and increments the counters.
 
 ```quint
 pure def stepOnlyCachedIsRestored(before: Entry, after: Entry): bool =
@@ -85,6 +90,12 @@ pure def sometimesRestoredNotRebuilt(e: Entry): bool = e.writes == 1 and e.hits 
 > As an owner, I want my project's cache read and written only by that
 > project's own runs, so that no other project's run sees its outputs or
 > plants results among them.
+
+Two projects that build the same inputs can each store and restore their
+own result. The project on the authenticated run determines the private
+entry for a Turbo or Box request. An ordinary proof and a trusted proof
+for the same inputs can coexist, so an earlier branch build cannot block
+main from saving its own proof.
 
 ### A project can measure only its own private cache
 

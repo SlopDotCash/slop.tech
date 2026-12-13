@@ -2,10 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { ids } from "@vc/kit";
 import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
-import { createBoxCache } from "@vc/cache";
+import { InvalidCachePayload, type BoxCacheResult, type BoxCacheSettings } from "@vc/cache";
 import { createBoxRunner } from "@vc/containers";
 import { authorizeRunRequest, mintRunToken, type ExpectedRunScope, type RunTokenClaims } from "./auth.ts";
 import { createEgressGuard, type EgressAuditEntry, type EgressGuard, type EgressPolicy } from "./egress.ts";
@@ -25,7 +25,7 @@ export interface HeartbeatPayload {
   readonly controlStatus?: number;
 }
 
-export interface BoxDaemonConfig {
+export interface BoxDaemonConfig extends BoxCacheSettings {
   readonly org: OrgId;
   readonly project: ProjectId;
   readonly container: ContainerId;
@@ -36,9 +36,6 @@ export interface BoxDaemonConfig {
   readonly egressPolicy?: EgressPolicy;
   readonly controlUrl?: string;
   readonly controlHeartbeatPath?: string;
-  readonly cacheUrl?: string;
-  readonly cacheToken?: string;
-  readonly cacheTrustedPublicKey?: string;
   readonly boatUrl?: string;
   readonly sandboxId?: string;
   readonly boatApiKey?: string;
@@ -160,6 +157,15 @@ function stringRecord(value: unknown): Readonly<Record<string, string>> | undefi
   return out;
 }
 
+const cacheRequest = Schema.decodeUnknownOption(Schema.Struct({
+  namespace: Schema.optionalKey(Schema.NonEmptyString),
+  kind: Schema.optionalKey(Schema.NonEmptyString),
+  hash: Schema.optionalKey(Schema.NonEmptyString),
+  expectedSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-fA-F]{64}$/))),
+  requireTrusted: Schema.optionalKey(Schema.Boolean),
+  payloadBase64: Schema.optionalKey(Schema.NonEmptyString),
+}));
+
 async function handleCacheEndpoint(
   rt: DaemonRuntime,
   mode: "restore" | "save",
@@ -173,59 +179,67 @@ async function handleCacheEndpoint(
     return;
   }
 
-  const requestedNamespace = strField(body, "namespace");
-  if (requestedNamespace !== "") {
-    const allowedNamespaces = mode === "save" ? [claims.org] : [claims.org, "public"];
-    if (!allowedNamespaces.includes(requestedNamespace)) {
-      writeJson(res, 403, { ok: false, error: "cache_namespace_forbidden" });
-      return;
-    }
-  }
-
-  const baseUrl = rt.config.cacheUrl ?? "";
-  const namespace = requestedNamespace !== "" ? requestedNamespace : claims.org;
-  const kind = strField(body, "kind", "BuildOutput");
-  const hash = strField(body, "hash");
-  if (baseUrl === "" || hash === "") {
-    await Effect.runPromise(programs.cache.forRun(mode, claims));
-    writeJson(res, 200, { ok: true, mode, delegated: "programs.cache", hit: false });
+  const request = Option.getOrUndefined(cacheRequest(body));
+  if (!request) {
+    writeJson(res, 400, { ok: false, error: "invalid_cache_request" });
     return;
   }
-  const payloadBase64 = strField(body, "payloadBase64");
-  const payloadBytes = payloadBase64 !== "" ? new Uint8Array(Buffer.from(payloadBase64, "base64")) : new Uint8Array();
-  let restoredBytes: Uint8Array | undefined;
-  const client = createBoxCache({
-    baseUrl,
-    token: rt.config.cacheToken || undefined,
-    trustedPublicKey: rt.config.cacheTrustedPublicKey,
+  const namespace = request.namespace ?? claims.org;
+  if (namespace !== claims.org && !(mode === "restore" && namespace === "public")) {
+    writeJson(res, 403, { ok: false, error: "cache_namespace_forbidden" });
+    return;
+  }
+  const { cacheUrl, cacheToken, cacheTrustedPublicKey, cacheDefault } = rt.config;
+  const configured = cacheDefault && cacheDefault.namespace === claims.org && cacheDefault.projectId === claims.project &&
+    namespace === claims.org && (request.kind === undefined || request.kind === cacheDefault.kind) &&
+    (request.hash === undefined || request.hash === cacheDefault.hash) ? cacheDefault : undefined;
+  const hash = request.hash ?? configured?.hash;
+  const delegated = request.hash === undefined ? { delegated: "programs.cache" } : {};
+  if (!cacheUrl || !hash) {
+    if (mode === "restore") writeJson(res, 200, { ok: true, mode, ...delegated, hit: false });
+    else writeJson(res, cacheUrl ? 400 : 503, { ok: false, error: cacheUrl ? "cache_key_required" : "cache_unavailable" });
+    return;
+  }
+  const expectedSha256 = request.expectedSha256?.toLowerCase() ?? configured?.expectedSha256?.toLowerCase();
+  if (configured?.expectedSha256 && expectedSha256 !== configured.expectedSha256.toLowerCase()) {
+    writeJson(res, 422, { ok: false, error: "cache_digest_mismatch" });
+    return;
+  }
+  const entry = {
+    baseUrl: cacheUrl,
+    token: cacheToken,
+    trustedPublicKey: cacheTrustedPublicKey,
     projectId: claims.project,
     trustedRun: claims.trusted,
     namespace,
-    kind,
+    kind: request.kind ?? configured?.kind ?? "BuildOutput",
     hash,
-    expectedSha256: strField(body, "expectedSha256") || undefined,
-    requireTrusted: body.requireTrusted === true,
-    payload: payloadBytes,
-    onRestored: (bytes) => {
-      restoredBytes = bytes;
-    },
-  });
-  const outcome = await Effect.runPromise(
-    (mode === "restore" ? client.restore : client.save).pipe(
-      Effect.map((result) => ({ ok: true as const, result })),
-      Effect.catch((error) => Effect.succeed({ ok: false as const, error: error.message })),
-    ),
-  );
-  if (!outcome.ok) {
-    writeJson(res, 502, { ok: false, error: outcome.error });
+    expectedSha256,
+    requireTrusted: request.requireTrusted || configured?.requireTrusted,
+  };
+  const bytes = mode === "save" ? Buffer.from(request.payloadBase64 ?? "", "base64") : undefined;
+  if (bytes && (!bytes.length || bytes.toString("base64") !== request.payloadBase64)) {
+    writeJson(res, 400, { ok: false, error: "invalid_cache_payload" });
     return;
   }
-  writeJson(res, 200, {
-    ok: true,
-    mode,
-    ...outcome.result,
-    ...(restoredBytes === undefined ? {} : { payloadBase64: Buffer.from(restoredBytes).toString("base64") }),
-  });
+  const operation: Effect.Effect<BoxCacheResult, Error> = bytes ? programs.cache.save(entry, bytes) : programs.cache.restore(entry);
+  if (res.destroyed) return;
+  const client = new AbortController();
+  const disconnect = () => client.abort();
+  res.once("close", disconnect);
+  const signal = AbortSignal.any([rt.shutdown, client.signal]);
+  const outcome = await Effect.runPromise(Effect.result(operation), { signal }).finally(() => res.off("close", disconnect));
+  if (outcome._tag === "Failure") {
+    writeJson(res, outcome.failure instanceof InvalidCachePayload ? 422 : 502, { ok: false, error: outcome.failure.message });
+    return;
+  }
+  const result = outcome.success;
+  if ("bytes" in result) {
+    const { bytes: restored, ...receipt } = result;
+    writeJson(res, 200, { ok: true, mode, ...delegated, ...receipt, payloadBase64: Buffer.from(restored).toString("base64") });
+  } else {
+    writeJson(res, 200, { ok: true, mode, ...delegated, ...result });
+  }
 }
 
 async function handleAuthorizedRoute(

@@ -243,7 +243,6 @@ interface EditorProps {
 function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) {
   const [problem, setProblem] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
-  const [sentFrom, setSentFrom] = useState<number>()
   const { doc } = shown.view
   const ahead = savesAhead(doc, draft)
   const gone = draft.story > 0 && keptStory(doc, draft) === 0
@@ -258,10 +257,9 @@ function Editor({ place, shown, talk, draft, cost, asking, send }: EditorProps) 
   }
   const saveAndUpdate = async () => {
     if (draft.title.trim() === "") return setProblem("Give the story a name first")
-    setSentFrom(talk?.next ?? 0)
     await sent(place, sendStory(place.org, place.project, cost.size, doc, draft))
   }
-  const answered = sentFrom === undefined || out ? undefined : talk?.done.findLast((turn) => turn.id >= sentFrom && turn.cause === "StoryEdit")
+  const answered = draft.replyTurn === 0 || asking || out ? undefined : talk?.done.find((turn) => turn.id === draft.replyTurn)
   const answer = answered === undefined ? undefined : answered.phase === "AskedBack" && answered.reply !== "" ? answered.reply : endedSaid(answered) ?? answered.reply
   const submit = (event: FormEvent) => {
     event.preventDefault()

@@ -25,11 +25,11 @@ import { to } from "./shell/where.ts"
 
 const modeOf = (route: Route): Mode => (route.query.get("mode") === "join" ? "join" : "in")
 
-function WorkspaceLoading() {
+function PageLoading({ children = "Loading workspace…" }: { readonly children?: string }) {
   return (
     <div role="status" className="flex items-center justify-center gap-2 p-8">
       <Spinner aria-hidden />
-      <h1 className="text-sm font-medium">Loading workspace…</h1>
+      <h1 className="text-sm font-medium">{children}</h1>
     </div>
   )
 }
@@ -38,13 +38,13 @@ function WorkspaceHome({ runtime, viewer }: { readonly runtime: AppRuntime; read
   const ids = viewer.orgs.map(({ id }) => id)
   const [revision, retry] = useReducer((prior: boolean) => !prior, false)
   const choice = useLive(runtime, `home/${viewer.id}/${ids.join("/")}/${revision}`, () => Stream.fromEffect(firstOpenWorkspace(viewer.id, ids)))
-  if (choice.kind === "waiting") return <WorkspaceLoading />
+  if (choice.kind === "waiting") return <PageLoading />
   if (choice.kind === "failed" || choice.value.kind === "unavailable") {
     return <Bare><h1>Could not check your organizations.</h1><Button onClick={retry}>Try again</Button><Link to="/account/closed">Organization recovery</Link></Bare>
   }
   const org = choice.value.kind === "open" ? choice.value.org : undefined
   const home = org ? to.org(org) : ids.length ? "/account/closed" : "/start"
-  return <><WorkspaceLoading /><Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} /></>
+  return <><PageLoading /><Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} /></>
 }
 
 function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
@@ -145,7 +145,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     )
   }
   if (route.shell !== "public" && viewer) return (
-    <Suspense fallback={<Bare><WorkspaceLoading /></Bare>}>
+    <Suspense fallback={<Bare><PageLoading /></Bare>}>
       <Workspace runtime={runtime} viewer={viewer} route={route} here={here} />
     </Suspense>
   )
@@ -164,7 +164,7 @@ export default function SessionPage({ runtime, here, viewer, retry }: {
   if (viewer.kind !== "value" && place !== "pricing" && place !== "review") {
     return (
       <Bare>
-        {viewer.kind === "waiting" ? <Spinner aria-label="Checking your session" /> : (
+        {viewer.kind === "waiting" ? <PageLoading>Checking your session…</PageLoading> : (
           <div className="flex flex-col items-center gap-4 p-8 text-center" role="alert">
             <h1 className="text-sm font-medium text-muted-foreground">{viewer.error?.reason ?? "Could not check your session."}</h1>
             <Button onClick={retry}>Try again</Button>

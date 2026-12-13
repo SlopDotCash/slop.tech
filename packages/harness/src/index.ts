@@ -20,5 +20,5 @@ export type {
 } from "./http.ts";
 export { openDatabase, scratchDir } from "./sqlite.ts";
 export type { Database } from "./sqlite.ts";
-export { fullTwinLayer, inStack } from "./stack.vibe";
+export { fullTwinLayer, inStack, scriptBoatCommands } from "./stack.vibe";
 export type { StackHttpClient, StackOptions, StackUrls } from "./stack.vibe";

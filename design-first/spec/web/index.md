@@ -232,7 +232,7 @@ type Mode = Use | Comment
 type Side = Chat | Canvas
 type Gate = Unread | Off | On
 type Asking = NotAsking | AskingMessage | AskingStory | AskingUpdate
-type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int }
+type Draft = { story: int, title: str, purpose: str, steps: List[D::Step], fresh: int, dirty: bool, linking: int, sending: int, replyTurn: int }
 type Web = {
   kept: str, making: str, switched: bool,
   project: str, seq: int, mode: Mode, screen: int, picked: int, waiting: bool,
@@ -240,7 +240,7 @@ type Web = {
   typed: str, modelSize: Sz::Size, asking: Asking, sent: List[int], visitor: str
 }
 
-pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0 }
+pure val noDraft: Draft = { story: 0, title: "", purpose: "", steps: List(), fresh: 0, dirty: false, linking: 0, sending: 0, replyTurn: 0 }
 
 pure val initial: Web = {
   kept: "", making: "", switched: false,
@@ -607,8 +607,10 @@ A draft with no changes may be set aside for another story. Save only first
 goes to the design and waits for its answer; only then is the draft done.
 Save and update design goes out as a send, and the draft is done only once
 that send lands; one that fails, is stopped, is cancelled or is answered with
-a question leaves the draft open as it was typed. While its send runs, or the
-server has not yet taken it, the draft is neither saved nor set aside.
+a question leaves the draft open as it was typed. On a phone the draft shows
+the answer to its own send, even after switching tabs or another story edit.
+While its send runs, or the server has not yet taken it, the draft is neither
+saved nor set aside.
 
 ```quint
 pure val leaving: Set[str] = Set("draftSaved", "sendEnded", "discardDraft", "showDesign")
@@ -1029,7 +1031,7 @@ pure def canSendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: s
 pure def sendEnded(w: Web, project: str, turn: int, finish: C::Phase, text: str): Web =
   if (w.sent.includes(turn)) { ...w, sent: w.sent.select(t => t != turn), typed: if (givesBack(finish) and w.typed == "") text else w.typed }
   else if (finish == C::Applied) { ...w, drafting: false, draft: noDraft }
-  else { ...w, draft: { ...w.draft, sending: 0 } }
+  else { ...w, draft: { ...w.draft, sending: 0, replyTurn: turn } }
 
 pure def lawAnEndedSendGivesBackItsWords(w: Web, turn: int, finish: C::Phase, text: str): bool =
   (canSendEnded(w, w.project, turn, finish, text) and w.sent.includes(turn) and givesBack(finish) and w.typed == "")

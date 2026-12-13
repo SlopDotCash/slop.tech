@@ -14,6 +14,7 @@ import {
   openKept,
   openPass,
   passCookie,
+  passLifeMs,
   pathBack,
   ticketPath,
   ticketRoute,
@@ -162,7 +163,8 @@ async function makerExchange(request: Request, url: URL, making: Making): Promis
   const got = await exchanged(request, url, making, "maker")
   const refused = redirect(back, [...got.cookies, hostCookie(makerCookie, "", 0)])
   if (got.kind === "refused") return { kind: "answer", response: refused }
-  const kept = await keepPass(making.secret, { app: got.pass.app, host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: making.now }, "maker")
+  const checked = Math.min(making.now, got.pass.exp - passLifeMs)
+  const kept = await keepPass(making.secret, { app: got.pass.app, host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked }, "maker")
   return { kind: "ticket", pass: got.pass, response: redirect(back, [...got.cookies, hostCookie(makerCookie, kept, keptLifeMs / 1000)]), refused }
 }
 

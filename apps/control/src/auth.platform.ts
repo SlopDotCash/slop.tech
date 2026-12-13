@@ -140,7 +140,7 @@ export function makeWebRequest(url: string, method: string, headers: Headers, bo
 export function makeJsonWebResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cache-control": "private, no-store", pragma: "no-cache" },
   });
 }
 
