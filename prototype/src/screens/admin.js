@@ -46,8 +46,9 @@
     const bill = VC.applyKey(key, { plan: planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * markup), included: planIncludedCents * t.builders });
     return { revenue: revenue(bill), cost: t.costCents, plan: bill.plan };
   };
+  const workspaceFor = (s, t) => [s, ...s.orgs].find((o) => o.org.slug === t.slug);
   const organization = (s, t) => {
-    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
+    const workspace = workspaceFor(s, t);
     return { t, workspace, builders: workspace ? VC.builders(workspace).length : t.builders, bill: month(s, t, workspace) };
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
@@ -56,8 +57,8 @@
   const margin = (m) => !m ? "Unavailable" : `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
   /* Open read-only is the support view: it changes nothing and adds one Staff entry to that organization's Activity. */
   const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { slug: t.slug } });
-  const activityFor = (s, t) => t.slug === s.org.slug ? s.audit : s.orgs.find((o) => o.org.slug === t.slug)?.audit ?? (t.audit ??= []);
-  const staffNote = (s, t, what, by = "Slop staff") => activityFor(s, t).unshift({ icon: "eye", what, by, channel: "staff", minutesAgo: 0 });
+  const activityFor = (s, t) => workspaceFor(s, t)?.audit ?? (t.audit ??= []);
+  const staffNote = (s, t, what, by = "Slop staff") => activityFor(s, t).unshift({ icon: "eye", what, by, channel: "staff", ...VC.activityStamp() });
   const status = (t) => t.suspended === undefined ? "Status unavailable" : t.suspended ? "Suspended" : "Not suspended";
   const action = (t) => t.suspended === undefined ? "" : t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { slug: t.slug } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.slug } });
 
@@ -163,7 +164,7 @@
       const slug = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
       const t = slug && slug !== s.ui.adminOrg && s.tenants.find((x) => x.slug === slug);
       if (t) {
-        s.ui.supportActivity = (t.slug === s.org.slug ? VC.record(s) : activityFor(s, t)).slice(0, 5).map((entry) => supportEntry(t, entry));
+        s.ui.supportActivity = VC.record(workspaceFor(s, t) ?? t).slice(0, 5).map((entry) => supportEntry(t, entry));
         staffNote(s, t, `Slop support opened ${t.name} read-only`, "Slop support");
       }
       s.ui.adminOrg = slug;

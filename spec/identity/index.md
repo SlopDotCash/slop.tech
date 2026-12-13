@@ -679,8 +679,15 @@ pure def stepRenamingOnlyAddsItsEntry(before: Org, via: str, after: Org): bool =
 ### Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record
 
 On screen the record is Team › Activity. Each entry says who, when and from
-which channel, and is kept 12 months. Its kinds, each written by the spec
-that does it:
+which channel. Keep the last 12 calendar months in UTC. Include both the
+cutoff and the server read time. Exclude older and future entries before
+paging or selecting the last five for support. On February 29 the cutoff
+stays at the start of March 1 of the previous year. Use the occurrence
+time supplied with the event even if it reaches the list later.
+
+This window applies to what people can read and export. Older entries
+remain recorded for audit, retry detection and routing questions to a
+thread’s original owner. The record covers the following actions.
 
 - Members: an invite, its acceptance or cancellation, a role change, a
   removal, a leaving and the account deletion of a member, written here. An
@@ -710,6 +717,8 @@ contains the staff member's login, a private reason or a project. Delivering
 the same change again creates no second entry.
 
 ```quint
+pure val activityMonths = 12
+
 pure def recordedEvent(via: str): bool =
   via == "admit" or via == "adminAdmit" or via == "invite" or via == "adminInvite" or via == "acceptInvite" or
   via == "cancelInvite" or via == "adminCancelInvite" or via == "changeRole" or via == "adminChangeRole" or

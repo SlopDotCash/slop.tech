@@ -13,7 +13,7 @@ import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 import { marginOf, orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
-import { parseState as parseOrganization } from "../gen/identity.effect.vibe"
+import { activityMonths, parseState as parseOrganization } from "../gen/identity.effect.vibe"
 
 export const listKinds = [
   "projects",
@@ -248,13 +248,21 @@ export interface ListsStore {
     readonly cell?: string
     readonly limit: number
     readonly offset: number
-    readonly now?: number
+    readonly now: number
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
   readonly subscribe?: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
 }
 
 export service ListsService {
   readonly store: ListsStore
+}
+
+// spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"
+function activityStart(now: number) {
+  const date = new Date(now)
+  const day = date.getUTCDate()
+  const cutoff = date.setUTCMonth(date.getUTCMonth() - activityMonths)
+  return date.getUTCDate() === day ? cutoff : date.setUTCHours(0, 0, 0, 0)
 }
 
 const activityOrder = "occurred_at DESC, json_extract(data_json, '$.identityOrder') DESC, event_id"
@@ -281,6 +289,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_sections (org_id TEXT NOT NULL, project_id TEXT NOT NULL, section_id TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, project_id, section_id))",
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   `CREATE INDEX IF NOT EXISTS lists_recent_activity ON lists_activity (org_id, ${activityOrder})`,
+  `CREATE INDEX IF NOT EXISTS lists_project_activity ON lists_activity (org_id, project_id, ${activityOrder})`,
   "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -666,12 +675,13 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
+  const bounds = kind === "activity" ? [activityStart(now), now] : []
   const scope = kind === "activity"
-    ? " AND NOT EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id AND p.status = 'Purged')"
+    ? " AND w.occurred_at BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id AND p.status = 'Purged')"
     : ` AND ${visibleProject}`
   const stmt = projectId !== undefined
-    ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, limit, offset)
-    : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+    ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, ...bounds, limit, offset)
+    : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, ...bounds, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
 }
 
@@ -715,7 +725,7 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       ).bind(updatedAt, orgId, projectId).run()
       notify?.({ kind: "projects", scope: orgId, updatedAt })
     },
-    query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now = Date.now() }) => {
+    query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now }) => {
       await ensureSchema()
       return queryListRows(db, kind, orgId, projectId, waiting, cell, limit, offset, now)
     },
@@ -1196,13 +1206,13 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
   return (try listAccess(evidence, kind, org, person)) !== false
 }
 
-effect function personalQuestions(store: ListsStore, evidence: Evidence, waiting: WaitingAudience, projectId: ProjectId | undefined, limit: number, offset: number) {
+effect function personalQuestions(store: ListsStore, evidence: Evidence, waiting: WaitingAudience, projectId: ProjectId | undefined, limit: number, offset: number, now: number) {
   const access = new Map<OrgId, boolean>()
   const items: Array<Record<string, unknown>> = []
   const batch = Math.max(50, limit)
   let skipped = 0
   for (let start = 0; ; start += batch) {
-    const rows = try promise(() => store.query({ kind: "waiting", waiting, projectId, limit: batch, offset: start }))
+    const rows = try promise(() => store.query({ kind: "waiting", waiting, projectId, limit: batch, offset: start, now }))
     for (const row of rows) {
       const org = ids.parse("OrgId", row.org_id)
       if (!org) continue
@@ -1278,10 +1288,10 @@ export effect function handleGetList(
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(200, Math.floor(rawLimit)) : 50
   const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
-  const now = rawKind === "deleted" || rawKind === "orgs" || rawKind === "waiting" ? try (try Clock).now : undefined
+  const now = try (try Clock).now
   const waiting = allowed === true ? undefined : allowed
   const items = waiting && org === undefined
-    ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset)
+    ? try personalQuestions(svc.value.store, evidence, waiting, project, limit, offset, now)
     : try promise(() => svc.value.store.query({ kind: rawKind, orgId: org, projectId: project, waiting, cell: rawCell, limit, offset, now }))
   return HttpServerResponse.jsonUnsafe({
     kind: rawKind,

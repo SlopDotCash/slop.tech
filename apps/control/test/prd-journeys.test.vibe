@@ -1397,7 +1397,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
           if (stage === "production") {
             try deliverCheckedWindows(cells, bucket, org, project, person, sha)
-            const rows = try promise(() => lists.query({ kind: "activity", orgId: org, projectId: project, limit: 50, offset: 0 }))
+            const now = try cells.clock.now
+            const rows = try promise(() => lists.query({ kind: "activity", orgId: org, projectId: project, limit: 50, offset: 0, now }))
             const history = try Schema.decodeUnknownEffect(ActivityRows)(rows)
             try same(history.filter((row) => row.event_kind.startsWith("builds_")).map((row) =>
               [row.event_kind, row.actor, row.project_id, row.data.platform, row.data.build, row.data.identityOrder, row.data.via, row.data.selfApproved]),

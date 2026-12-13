@@ -387,7 +387,7 @@ const VC = (() => {
   const PLACE = ["goal", "threads", "activity", "messages", "prd", "prdRemoved", "specs", "storyDrafts", "design", "runs", "runTraces", "devices", "envs", "resources", "traffic", "deploys", "secrets", "targets", "builds", "containers", "containersDeleted", "sweeps", "cache", "repo", "ship"];
   const ORG = ["org", "projects", "deleted", "here", "records", "inbox", "billing", "team", "notices", "audit", "accounts", "failover", ...PLACE];
   const take = (from, keys) => Object.fromEntries(keys.map((k) => [k, from[k]]));
-  const records = (id) => (id === state.here ? state : state.records[id]);
+  const records = (id, workspace = state) => (id === workspace.here ? workspace : workspace.records[id]);
   const focus = (id) => {
     if (!id || id === state.here || !state.records[id]) return;
     if (state.here) state.records[state.here] = take(state, PLACE);
@@ -784,6 +784,7 @@ const VC = (() => {
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
     const r = route();
     const screen = screens[r.name];
+    if (r.name !== "admin" && state.ui.adminOrg) Object.assign(state.ui, { adminOrg: null, supportActivity: [] });
     if (state.ui.failed !== r.name) state.ui.failed = null;
     if (state.ui.failNext && screen && screen.shell !== "public" && screen.shell !== "bare") Object.assign(state.ui, { failNext: false, failed: r.name });
     if (screen && screen.enter) screen.enter(state, r);
@@ -888,7 +889,7 @@ const VC = (() => {
     state.ui.dialog = null;
     state.ui.pending = null;
     if (!state.prefs.passkeys.length) state.prefs.passkeys.push({ name: "This browser", addedDays: 0 });
-    if (run !== "approve" && run !== "device-approve" && route().name !== "admin") state.audit.unshift({ icon: "shield", what: verdict("Approved with passkey", what), by: state.me.name, channel: data.channel || "web", minutesAgo: 0 });
+    if (run !== "approve" && run !== "device-approve" && route().name !== "admin") state.audit.unshift({ icon: "shield", what: verdict("Approved with passkey", what), by: state.me.name, channel: data.channel || "web", ...VC.activityStamp() });
     const confirmed = { ...data, confirmed: "1" };
     actions[run]({ dataset: confirmed }, null, confirmed);
   });

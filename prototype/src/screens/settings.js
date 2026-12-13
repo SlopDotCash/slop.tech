@@ -219,7 +219,7 @@
     const p = VC.project().name;
     if (VC.ask("secrets", "settings-secret-save", el.dataset, { title: `Set ${name} in ${p} ${where}` })) return;
     s.secrets = s.secrets.filter((x) => x.name !== name || (d.env !== "Both" && x.env !== d.env && x.env !== "Both")).concat({ name, env: d.env, setMin: 0 });
-    s.audit.unshift({ icon: "key", what: `Set ${name} in ${p} ${where}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "key", what: `Set ${name} in ${p} ${where}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     Object.assign(s.ui, { secret: { name: "", value: "", env: d.env }, secretAdd: false, dialog: null });
     VC.toast(`${name} set ${where}`);
   });
@@ -234,7 +234,7 @@
     const s = VC.state;
     const { name, env } = el.dataset;
     s.secrets = s.secrets.filter((x) => !(x.name === name && x.env === env));
-    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} ${env === "Both" ? "for both environments" : `for ${env}`}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} ${env === "Both" ? "for both environments" : `for ${env}`}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Removed ${name}`);
   });

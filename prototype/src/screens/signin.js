@@ -115,7 +115,7 @@
     if (!s.team.some((m) => m.email === who.email)) {
       s.team.push({ name: who.name, email: who.email, role: inv.role, seat: crypto.randomUUID(), lastMin: 0 });
       VC.rosterChanged(s);
-      s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", minutesAgo: 0 });
+      s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", ...VC.activityStamp() });
     }
     s.ui.inviteDoor = null;
     VC.toast(`Joined ${inv.org} as ${inv.role}`);
@@ -151,7 +151,7 @@
   const TRIAL = { cents: 500, days: 30 };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
-    const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", minutesAgo: 0 });
+    const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", ...VC.activityStamp() });
     return {
       org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet" }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
       team: [{ name: me.name, email: me.email, role: "Owner", seat: crypto.randomUUID(), lastMin: 0 }],

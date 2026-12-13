@@ -572,7 +572,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const me = VC.state.me.name;
     c.deploys.forEach((d) => { if (d.state === "live") d.state = "ok"; });
     const known = c.deploys.find((d) => d.v === v);
-    if (known) known.state = "live"; else c.deploys.unshift({ v, what, minutesAgo: 0, by: me, state: "live" });
+    if (known) known.state = "live"; else c.deploys.unshift({ v, what, minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
     if (!production(c)) {
       c.envs.unshift({ id: "production", name: "Production", url: p.url, state: "ok", version: v, deployedMin: 0, by: me });
       if (!c.ship.domains.length) c.ship.domains.push({ name: p.url, state: "ok" });
@@ -594,7 +594,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const was = production(s) && production(s).version;
     const back = s.deploys.findIndex((d) => d.v === el.dataset.v) > s.deploys.findIndex((d) => d.state === "live");
     goLive(s, VC.project(), null, el.dataset.v);
-    s.audit.unshift({ icon: "undo", what: `${back ? "Rolled back" : "Rolled forward"} ${VC.project().name} to ${el.dataset.v}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "undo", what: `${back ? "Rolled back" : "Rolled forward"} ${VC.project().name} to ${el.dataset.v}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     if (back) VC.toast(`Rolled back to ${el.dataset.v}. Data kept.`, { act: "ship-rollback", data: { v: was } });
     else VC.toast(`Rolled forward to ${el.dataset.v}`);
@@ -615,7 +615,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const live = production(s);
       s.ship.failNext = false;
       s.ship.failed = { v: e.version, env: e.id, on: live ? live.version : "" };
-      s.audit.unshift({ icon: "ship", what: `Deploy of ${VC.project().name} ${e.version} failed; production stayed on ${s.ship.failed.on}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+      s.audit.unshift({ icon: "ship", what: `Deploy of ${VC.project().name} ${e.version} failed; production stayed on ${s.ship.failed.on}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
       VC.toast(`${e.version} failed to deploy. Production stays on ${s.ship.failed.on}`);
       return;
     }
@@ -655,7 +655,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (VC.ask("spend", "ship-domain-add", el.dataset, { title: `Add ${name} to ${VC.project().name}`, detail: `${ui.usd(domainCents(s))} a month`, cents: domainCents(s), verb: "Add" })) return;
     s.ship.domains.push({ name, state: "wait" });
     s.billing.fixed.push({ what: `Custom domain, ${name}`, project: VC.project().id, cents: domainCents(s), line: "Custom domains" });
-    s.audit.unshift({ icon: "link", what: `Added the domain ${name} to ${VC.project().name}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "link", what: `Added the domain ${name} to ${VC.project().name}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.shipDomain = "";
     s.ui.dialog = null;
     VC.toast(`${name} added. Add the DNS record`);
@@ -678,7 +678,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const addr = addressOf(s);
     VC.project().url = addr;
     if (production(s)) production(s).url = addr;
-    s.audit.unshift({ icon: "link", what: `Removed the domain ${el.dataset.name} from ${VC.project().name}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "link", what: `Removed the domain ${el.dataset.name} from ${VC.project().name}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Removed ${el.dataset.name}`);
   });
@@ -766,7 +766,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     db.taken.unshift({ label: "Before the restore", minutesAgo: 0 });
     db.copy = null;
     db.at = SPAN;
-    s.audit.unshift({ icon: "db", what: `Restored the ${VC.project().name} database to ${at}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "db", what: `Restored the ${VC.project().name} database to ${at}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Production data replaced with the copy from ${at}`);
   });
@@ -832,13 +832,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (el.dataset.ok) {
       b.live = b.track;
       Object.assign(t, { state: "ok", status: `Build ${b.n} live on ${b.track}` });
-      s.audit.unshift({ icon: "ship", what: `${m.maker} approved ${p.name} build ${b.n} · live on ${b.track}`, by: m.store, channel: "store", minutesAgo: 0 });
+      s.audit.unshift({ icon: "ship", what: `${m.maker} approved ${p.name} build ${b.n} · live on ${b.track}`, by: m.store, channel: "store", ...VC.activityStamp() });
       VC.toast(`Build ${b.n} is live on ${b.track}`);
       return;
     }
     b.rejected = m.reason;
     Object.assign(t, { state: "fail", status: `Rejected · ${m.reason}` });
-    s.audit.unshift({ icon: "ship", what: `${m.maker} rejected ${p.name} build ${b.n}: ${m.reason}`, by: m.store, channel: "store", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `${m.maker} rejected ${p.name} build ${b.n}: ${m.reason}`, by: m.store, channel: "store", ...VC.activityStamp() });
     const at = s.messages[b.thread] ? b.thread : "root";
     s.messages[at].push({ from: "agent", text: `${m.maker} rejected build ${b.n}: ${m.reason}`, card: { kind: "rejected", target: b.target, n: b.n, ask: `store-${p.id}-${b.id}` } });
     s.inbox.unshift({ id: `store-${p.id}-${b.id}`, project: p.id, thread: at === "root" ? null : at, kind: "store", title: `Build ${b.n} rejected`, detail: "", done: false, minutesAgo: 0,
@@ -876,7 +876,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     delete b.rejected;
     Object.assign(b, { review: true, track, thread: b.thread || (from ? from.thread : "root") });
     Object.assign(ensure(s, b.target), { state: "run", status: `Build ${b.n} in review` });
-    s.audit.unshift({ icon: "ship", what: `Submitted ${VC.project().name} build ${b.n} to ${the(track)}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `Submitted ${VC.project().name} build ${b.n} to ${the(track)}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Build ${b.n} submitted to ${the(track)}`);
   });
@@ -887,7 +887,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (VC.ask("desktop", "ship-release", el.dataset, { title: `Release ${VC.project().name} ${t.name} build ${b.n} as the public download`, detail: download(s, b) })) return;
     s.builds.filter((x) => x.target === b.target).forEach((x) => { x.released = x === b; });
     Object.assign(t, { state: "ok", status: `Build ${b.n} released` });
-    s.audit.unshift({ icon: "ship", what: `Released ${VC.project().name} ${t.name} build ${b.n} as the public download`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `Released ${VC.project().name} ${t.name} build ${b.n} as the public download`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`${t.name} build ${b.n} is the public download`);
   });

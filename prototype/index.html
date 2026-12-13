@@ -990,7 +990,7 @@ const VC = (() => {
   const PLACE = ["goal", "threads", "activity", "messages", "prd", "prdRemoved", "specs", "storyDrafts", "design", "runs", "runTraces", "devices", "envs", "resources", "traffic", "deploys", "secrets", "targets", "builds", "containers", "containersDeleted", "sweeps", "cache", "repo", "ship"];
   const ORG = ["org", "projects", "deleted", "here", "records", "inbox", "billing", "team", "notices", "audit", "accounts", "failover", ...PLACE];
   const take = (from, keys) => Object.fromEntries(keys.map((k) => [k, from[k]]));
-  const records = (id) => (id === state.here ? state : state.records[id]);
+  const records = (id, workspace = state) => (id === workspace.here ? workspace : workspace.records[id]);
   const focus = (id) => {
     if (!id || id === state.here || !state.records[id]) return;
     if (state.here) state.records[state.here] = take(state, PLACE);
@@ -1387,6 +1387,7 @@ const VC = (() => {
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
     const r = route();
     const screen = screens[r.name];
+    if (r.name !== "admin" && state.ui.adminOrg) Object.assign(state.ui, { adminOrg: null, supportActivity: [] });
     if (state.ui.failed !== r.name) state.ui.failed = null;
     if (state.ui.failNext && screen && screen.shell !== "public" && screen.shell !== "bare") Object.assign(state.ui, { failNext: false, failed: r.name });
     if (screen && screen.enter) screen.enter(state, r);
@@ -1491,7 +1492,7 @@ const VC = (() => {
     state.ui.dialog = null;
     state.ui.pending = null;
     if (!state.prefs.passkeys.length) state.prefs.passkeys.push({ name: "This browser", addedDays: 0 });
-    if (run !== "approve" && run !== "device-approve" && route().name !== "admin") state.audit.unshift({ icon: "shield", what: verdict("Approved with passkey", what), by: state.me.name, channel: data.channel || "web", minutesAgo: 0 });
+    if (run !== "approve" && run !== "device-approve" && route().name !== "admin") state.audit.unshift({ icon: "shield", what: verdict("Approved with passkey", what), by: state.me.name, channel: data.channel || "web", ...VC.activityStamp() });
     const confirmed = { ...data, confirmed: "1" };
     actions[run]({ dataset: confirmed }, null, confirmed);
   });
@@ -2954,8 +2955,9 @@ const VC_DERIVE = (o) => {
     const bill = VC.applyKey(key, { plan: planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * markup), included: planIncludedCents * t.builders });
     return { revenue: revenue(bill), cost: t.costCents, plan: bill.plan };
   };
+  const workspaceFor = (s, t) => [s, ...s.orgs].find((o) => o.org.slug === t.slug);
   const organization = (s, t) => {
-    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
+    const workspace = workspaceFor(s, t);
     return { t, workspace, builders: workspace ? VC.builders(workspace).length : t.builders, bill: month(s, t, workspace) };
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
@@ -2964,8 +2966,8 @@ const VC_DERIVE = (o) => {
   const margin = (m) => !m ? "Unavailable" : `<span class="${m.revenue < m.cost ? "tone-fail" : ""}">${ui.money(m.revenue - m.cost)}</span>`;
   /* Open read-only is the support view: it changes nothing and adds one Staff entry to that organization's Activity. */
   const open = (t) => ui.btn("Open read-only", "admin-open", { kind: "ghost", size: "sm", label: `Open ${t.name} read-only`, data: { slug: t.slug } });
-  const activityFor = (s, t) => t.slug === s.org.slug ? s.audit : s.orgs.find((o) => o.org.slug === t.slug)?.audit ?? (t.audit ??= []);
-  const staffNote = (s, t, what, by = "Slop staff") => activityFor(s, t).unshift({ icon: "eye", what, by, channel: "staff", minutesAgo: 0 });
+  const activityFor = (s, t) => workspaceFor(s, t)?.audit ?? (t.audit ??= []);
+  const staffNote = (s, t, what, by = "Slop staff") => activityFor(s, t).unshift({ icon: "eye", what, by, channel: "staff", ...VC.activityStamp() });
   const status = (t) => t.suspended === undefined ? "Status unavailable" : t.suspended ? "Suspended" : "Not suspended";
   const action = (t) => t.suspended === undefined ? "" : t.suspended ? ui.btn("Reinstate", "restore-org", { kind: "ghost", size: "sm", data: { slug: t.slug } }) : ui.btn("Suspend", "open-dialog", { kind: "ghost", size: "sm", label: `Suspend ${t.name}`, data: { name: "suspend-org", arg: t.slug } });
 
@@ -3071,7 +3073,7 @@ const VC_DERIVE = (o) => {
       const slug = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
       const t = slug && slug !== s.ui.adminOrg && s.tenants.find((x) => x.slug === slug);
       if (t) {
-        s.ui.supportActivity = (t.slug === s.org.slug ? VC.record(s) : activityFor(s, t)).slice(0, 5).map((entry) => supportEntry(t, entry));
+        s.ui.supportActivity = VC.record(workspaceFor(s, t) ?? t).slice(0, 5).map((entry) => supportEntry(t, entry));
         staffNote(s, t, `Slop support opened ${t.name} read-only`, "Slop support");
       }
       s.ui.adminOrg = slug;
@@ -5185,7 +5187,7 @@ const VC_DERIVE = (o) => {
   const close = (s, item, verb = "Approved", channel = "web", title = item.title) => {
     const p = s.projects.find((x) => x.id === item.project);
     Object.assign(item, { done: true, settledBy: s.me.name, verdict: verb });
-    s.audit.unshift({ icon: "shield", what: VC.verdict(verb, title), by: s.me.name, channel, minutesAgo: 0 });
+    s.audit.unshift({ icon: "shield", what: VC.verdict(verb, title), by: s.me.name, channel, ...VC.activityStamp() });
     s.ui.dialog = null;
     if (!p) return null;
     p.waiting = Math.max(0, p.waiting - 1);
@@ -6884,7 +6886,7 @@ slop-studio[view="showcase"] { position: relative; }
       o.org.deleted = { daysLeft: 30 };
     });
     [s, ...(s.orgs || [])].filter((o) => (o.team || []).some((m) => m.email === s.me.email)).forEach((o) => {
-      (o.audit ||= []).unshift({ icon: "team", what: `Deleted the account ${s.me.email}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+      (o.audit ||= []).unshift({ icon: "team", what: `Deleted the account ${s.me.email}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
       o.team = o.team.filter((m) => m.email !== s.me.email);
     });
     s.ui.dialog = null;
@@ -7640,7 +7642,7 @@ slop-studio[view="showcase"] { position: relative; }
     const p = VC.project().name;
     if (VC.ask("secrets", "settings-secret-save", el.dataset, { title: `Set ${name} in ${p} ${where}` })) return;
     s.secrets = s.secrets.filter((x) => x.name !== name || (d.env !== "Both" && x.env !== d.env && x.env !== "Both")).concat({ name, env: d.env, setMin: 0 });
-    s.audit.unshift({ icon: "key", what: `Set ${name} in ${p} ${where}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "key", what: `Set ${name} in ${p} ${where}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     Object.assign(s.ui, { secret: { name: "", value: "", env: d.env }, secretAdd: false, dialog: null });
     VC.toast(`${name} set ${where}`);
   });
@@ -7655,7 +7657,7 @@ slop-studio[view="showcase"] { position: relative; }
     const s = VC.state;
     const { name, env } = el.dataset;
     s.secrets = s.secrets.filter((x) => !(x.name === name && x.env === env));
-    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} ${env === "Both" ? "for both environments" : `for ${env}`}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "trash", what: `Removed ${name} from ${VC.project().name} ${env === "Both" ? "for both environments" : `for ${env}`}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Removed ${name}`);
   });
@@ -8373,7 +8375,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const me = VC.state.me.name;
     c.deploys.forEach((d) => { if (d.state === "live") d.state = "ok"; });
     const known = c.deploys.find((d) => d.v === v);
-    if (known) known.state = "live"; else c.deploys.unshift({ v, what, minutesAgo: 0, by: me, state: "live" });
+    if (known) known.state = "live"; else c.deploys.unshift({ v, what, minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
     if (!production(c)) {
       c.envs.unshift({ id: "production", name: "Production", url: p.url, state: "ok", version: v, deployedMin: 0, by: me });
       if (!c.ship.domains.length) c.ship.domains.push({ name: p.url, state: "ok" });
@@ -8395,7 +8397,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const was = production(s) && production(s).version;
     const back = s.deploys.findIndex((d) => d.v === el.dataset.v) > s.deploys.findIndex((d) => d.state === "live");
     goLive(s, VC.project(), null, el.dataset.v);
-    s.audit.unshift({ icon: "undo", what: `${back ? "Rolled back" : "Rolled forward"} ${VC.project().name} to ${el.dataset.v}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "undo", what: `${back ? "Rolled back" : "Rolled forward"} ${VC.project().name} to ${el.dataset.v}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     if (back) VC.toast(`Rolled back to ${el.dataset.v}. Data kept.`, { act: "ship-rollback", data: { v: was } });
     else VC.toast(`Rolled forward to ${el.dataset.v}`);
@@ -8416,7 +8418,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       const live = production(s);
       s.ship.failNext = false;
       s.ship.failed = { v: e.version, env: e.id, on: live ? live.version : "" };
-      s.audit.unshift({ icon: "ship", what: `Deploy of ${VC.project().name} ${e.version} failed; production stayed on ${s.ship.failed.on}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+      s.audit.unshift({ icon: "ship", what: `Deploy of ${VC.project().name} ${e.version} failed; production stayed on ${s.ship.failed.on}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
       VC.toast(`${e.version} failed to deploy. Production stays on ${s.ship.failed.on}`);
       return;
     }
@@ -8456,7 +8458,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (VC.ask("spend", "ship-domain-add", el.dataset, { title: `Add ${name} to ${VC.project().name}`, detail: `${ui.usd(domainCents(s))} a month`, cents: domainCents(s), verb: "Add" })) return;
     s.ship.domains.push({ name, state: "wait" });
     s.billing.fixed.push({ what: `Custom domain, ${name}`, project: VC.project().id, cents: domainCents(s), line: "Custom domains" });
-    s.audit.unshift({ icon: "link", what: `Added the domain ${name} to ${VC.project().name}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "link", what: `Added the domain ${name} to ${VC.project().name}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.shipDomain = "";
     s.ui.dialog = null;
     VC.toast(`${name} added. Add the DNS record`);
@@ -8479,7 +8481,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const addr = addressOf(s);
     VC.project().url = addr;
     if (production(s)) production(s).url = addr;
-    s.audit.unshift({ icon: "link", what: `Removed the domain ${el.dataset.name} from ${VC.project().name}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "link", what: `Removed the domain ${el.dataset.name} from ${VC.project().name}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Removed ${el.dataset.name}`);
   });
@@ -8567,7 +8569,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     db.taken.unshift({ label: "Before the restore", minutesAgo: 0 });
     db.copy = null;
     db.at = SPAN;
-    s.audit.unshift({ icon: "db", what: `Restored the ${VC.project().name} database to ${at}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "db", what: `Restored the ${VC.project().name} database to ${at}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Production data replaced with the copy from ${at}`);
   });
@@ -8633,13 +8635,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (el.dataset.ok) {
       b.live = b.track;
       Object.assign(t, { state: "ok", status: `Build ${b.n} live on ${b.track}` });
-      s.audit.unshift({ icon: "ship", what: `${m.maker} approved ${p.name} build ${b.n} · live on ${b.track}`, by: m.store, channel: "store", minutesAgo: 0 });
+      s.audit.unshift({ icon: "ship", what: `${m.maker} approved ${p.name} build ${b.n} · live on ${b.track}`, by: m.store, channel: "store", ...VC.activityStamp() });
       VC.toast(`Build ${b.n} is live on ${b.track}`);
       return;
     }
     b.rejected = m.reason;
     Object.assign(t, { state: "fail", status: `Rejected · ${m.reason}` });
-    s.audit.unshift({ icon: "ship", what: `${m.maker} rejected ${p.name} build ${b.n}: ${m.reason}`, by: m.store, channel: "store", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `${m.maker} rejected ${p.name} build ${b.n}: ${m.reason}`, by: m.store, channel: "store", ...VC.activityStamp() });
     const at = s.messages[b.thread] ? b.thread : "root";
     s.messages[at].push({ from: "agent", text: `${m.maker} rejected build ${b.n}: ${m.reason}`, card: { kind: "rejected", target: b.target, n: b.n, ask: `store-${p.id}-${b.id}` } });
     s.inbox.unshift({ id: `store-${p.id}-${b.id}`, project: p.id, thread: at === "root" ? null : at, kind: "store", title: `Build ${b.n} rejected`, detail: "", done: false, minutesAgo: 0,
@@ -8677,7 +8679,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     delete b.rejected;
     Object.assign(b, { review: true, track, thread: b.thread || (from ? from.thread : "root") });
     Object.assign(ensure(s, b.target), { state: "run", status: `Build ${b.n} in review` });
-    s.audit.unshift({ icon: "ship", what: `Submitted ${VC.project().name} build ${b.n} to ${the(track)}`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `Submitted ${VC.project().name} build ${b.n} to ${the(track)}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`Build ${b.n} submitted to ${the(track)}`);
   });
@@ -8688,7 +8690,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (VC.ask("desktop", "ship-release", el.dataset, { title: `Release ${VC.project().name} ${t.name} build ${b.n} as the public download`, detail: download(s, b) })) return;
     s.builds.filter((x) => x.target === b.target).forEach((x) => { x.released = x === b; });
     Object.assign(t, { state: "ok", status: `Build ${b.n} released` });
-    s.audit.unshift({ icon: "ship", what: `Released ${VC.project().name} ${t.name} build ${b.n} as the public download`, by: s.me.name, channel: "web", minutesAgo: 0 });
+    s.audit.unshift({ icon: "ship", what: `Released ${VC.project().name} ${t.name} build ${b.n} as the public download`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.dialog = null;
     VC.toast(`${t.name} build ${b.n} is the public download`);
   });
@@ -8934,7 +8936,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (!s.team.some((m) => m.email === who.email)) {
       s.team.push({ name: who.name, email: who.email, role: inv.role, seat: crypto.randomUUID(), lastMin: 0 });
       VC.rosterChanged(s);
-      s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", minutesAgo: 0 });
+      s.audit.unshift({ icon: "team", what: `Accepted the invite as ${inv.role}`, by: who.name, channel: "web", ...VC.activityStamp() });
     }
     s.ui.inviteDoor = null;
     VC.toast(`Joined ${inv.org} as ${inv.role}`);
@@ -8970,7 +8972,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const TRIAL = { cents: 500, days: 30 };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
-    const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", minutesAgo: 0 });
+    const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", ...VC.activityStamp() });
     return {
       org: { name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), plan: trial ? "Trial" : "No plan yet" }, projects: [], deleted: [], here: null, records: {}, inbox: [], notices: [], ...VC.personal(s),
       team: [{ name: me.name, email: me.email, role: "Owner", seat: crypto.randomUUID(), lastMin: 0 }],
@@ -9224,12 +9226,12 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 .team-members { padding: 0; }
 `);
 
-  Object.assign(VC_SEED.ui, { invite: { email: "", role: "Developer" }, auditKind: "all", auditShown: 8, teamTab: "members", orgDraft: "" });
+  Object.assign(VC_SEED.ui, { invite: { email: "", role: "Developer" }, auditKind: "all", teamTab: "members", orgDraft: "" });
 
   const CHANNELS = { web: "Browser", phone: "Phone", telegram: "Telegram", agent: "Agent", staff: "Staff", store: "Store" };
   const MANAGERS = ["Owner", "Admin"];
   const KINDS = [["all", "All activity"], ["members", "Members"], ["organization", "Organization"], ["approvals", "Approvals"], ["shipping", "Shipping"], ["money", "Money"], ["staff", "Staff"]];
-  const PAGE = 8;
+  const ACTIVITY_LIMIT = 50;
   const INVITE_MIN = 7 * 1440;
   const MEMBERS = /^(Invited |Cancelled the invite |Changed .+'s role |Removed [A-Z][a-z]+ [A-Z]|Left |Deleted the account )/;
   const kindOf = (r) => (r.channel === "staff" ? "staff"
@@ -9238,10 +9240,24 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       : r.icon === "team" || MEMBERS.test(r.what) ? "members"
         : ["ship", "undo", "db", "link"].includes(r.icon) || /^(Set|Removed) [A-Z0-9_]+ (for|from|in) /.test(r.what) ? "shipping"
           : r.icon === "shield" ? "approvals" : "other");
-  const record = (s, kind = "all") => [...s.audit, ...s.projects.flatMap((p) => VC.records(p.id).deploys.map((d) => ({ icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: "web", minutesAgo: d.minutesAgo })))]
-    .filter((r) => r.minutesAgo <= 365 * 1440 && (kind === "all" || kindOf(r) === kind)).sort((a, b) => a.minutesAgo - b.minutesAgo);
+  VC.activityStamp = (minutesAgo = 0) => ({ eventId: crypto.randomUUID(), occurredAt: Date.now() - minutesAgo * 60_000 });
+  for (const workspace of [VC_SEED, ...VC_SEED.orgs]) {
+    const deployments = workspace.projects.flatMap((p) => VC.records(p.id, workspace).deploys);
+    for (const row of [...workspace.audit, ...deployments]) Object.assign(row, VC.activityStamp(row.minutesAgo));
+  }
+  const record = (s, now = Date.now()) => {
+    const since = new Date(now);
+    if (since.getUTCMonth() === 1 && since.getUTCDate() === 29) since.setUTCHours(0, 0, 0, 0);
+    since.setUTCFullYear(since.getUTCFullYear() - 1);
+    const deploys = (s.projects ?? []).flatMap((p) => VC.records(p.id, s).deploys.map((d) => ({
+      icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: "web", eventId: d.eventId, occurredAt: d.occurredAt, project: p.id,
+    })));
+    return [...(s.audit ?? []), ...deploys].filter((r) => r.occurredAt >= since.getTime() && r.occurredAt <= now)
+      .sort((a, b) => b.occurredAt - a.occurredAt).slice(0, ACTIVITY_LIMIT)
+      .map((r) => ({ ...r, minutesAgo: Math.floor((now - r.occurredAt) / 60_000) }));
+  };
   VC.record = record;
-  const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", minutesAgo: 0 });
+  const note = (s, icon, what) => s.audit.unshift({ icon, what, by: s.me.name, channel: "web", ...VC.activityStamp() });
 
   const BUILDERS = ["Owner", "Admin", "Developer"];
   const seatPrice = (s) => ui.dollars(s.plans.find((p) => p.id === "builder").price * 100);
@@ -9318,18 +9334,25 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
 
   const activity = (s) => {
-    const all = record(s, s.ui.auditKind);
-    const shown = all.slice(0, s.ui.auditShown);
-    return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label></div>
-      <section class="card flush" aria-label="Activity">${shown.map((r) => `<div class="team-entry"><span>${esc(r.what)}</span><span class="num small quiet">${ui.ago(r.minutesAgo)}</span><span class="small quiet">${r.channel === "staff" ? CHANNELS.staff : r.channel === "system" ? esc(r.by) : `${esc(r.by)} · ${CHANNELS[r.channel] || "Browser"}`}</span></div>`).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>
-      ${all.length > shown.length ? `<div class="row">${ui.btn("Show older", "team-older", { kind: "ghost" })}</div>` : ""}`;
+    const now = Date.now();
+    const shown = record(s, now).filter((r) => s.ui.auditKind === "all" || kindOf(r) === s.ui.auditKind);
+    const rows = shown.map((r) => ({
+      event_id: r.eventId, event_kind: kindOf(r), actor: r.channel === "staff" ? "Slop staff" : r.by, project_id: r.project ?? "",
+      summary: r.what, occurred_at: new Date(r.occurredAt).toISOString(),
+    }));
+    const download = rows.length
+      ? `<a class="btn sm" download="${esc(s.org.slug)}-activity.json" href="data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(rows, null, 2))}">Export activity</a>`
+      : ui.btn("Export activity", null, { size: "sm", disabled: true });
+    return `<div class="row between wrap"><label><span class="sr">Show</span><select class="select" id="team-kind" data-model="ui.auditKind" data-model-live style="width:auto">${KINDS.map(([k, label]) => `<option value="${k}"${k === s.ui.auditKind ? " selected" : ""}>${label}</option>`).join("")}</select></label>${download}</div>
+      <p class="small quiet">Filter the ${ACTIVITY_LIMIT} most recent events. Export saves the rows shown here.</p>
+      <section class="card flush" aria-label="Activity">${shown.map((r) => `<div class="team-entry"><span>${esc(r.what)}</span><span class="num small quiet">${ui.ago(r.minutesAgo)}</span><span class="small quiet">${r.channel === "staff" ? CHANNELS.staff : r.channel === "system" ? esc(r.by) : `${esc(r.by)} · ${CHANNELS[r.channel] || "Browser"}`}</span></div>`).join("") || `<div class="team-entry quiet">Nothing yet</div>`}</section>`;
   };
 
   VC.screen("team", {
     shell: "app", title: "Team",
     enter: (s, r) => { s.ui.teamTab = r.seg === "activity" ? "activity" : "members"; },
     render: (s) => {
-      const audit = MANAGERS.includes(mine(s));
+      const audit = s.me.signedIn && MANAGERS.includes(VC.role());
       const tab = audit && s.ui.teamTab === "activity" ? "activity" : "members";
       return `<div class="page narrow">
         ${audit ? `<div><div class="seg" role="group" aria-label="Team">${[["members", "Members"], ["activity", "Activity"]].map(([id, label]) => `<button type="button" data-go="team/${id}" aria-pressed="${tab === id}">${label}</button>`).join("")}</div></div>` : ""}
@@ -9412,7 +9435,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     dropLogins(s, m);
     s.inbox.filter((i) => !i.done && i.approve && i.by === m.email).forEach((i) => {
       Object.assign(i, { done: true, expired: true });
-      s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", minutesAgo: 0 });
+      s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", ...VC.activityStamp() });
     });
     note(s, "team", me ? `Left ${s.org.name}` : `Removed ${m.name}`);
     s.ui.dialog = null;
@@ -9500,8 +9523,6 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     note(s, "team", `Renamed the organization to ${name}`);
     VC.toast(`Renamed to ${name}`);
   });
-
-  VC.on("team-older", () => { VC.state.ui.auditShown += PAGE; });
 })();
 
 (() => {
@@ -9564,7 +9585,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     ["Custom domains", ["Custom domains"]],
     ["Your agent", ["Inference"]],
   ];
-  const record = (s, what, by = s.me.name, channel = by === "slop.tech" ? "system" : "web") => s.audit.unshift({ icon: "receipt", what, by, channel, minutesAgo: 0 });
+  const record = (s, what, by = s.me.name, channel = by === "slop.tech" ? "system" : "web") => s.audit.unshift({ icon: "receipt", what, by, channel, ...VC.activityStamp() });
   VC.recordMoney = record;
   const cents = (text) => Math.round(parseFloat(String(text).replace(/[$,\s]/g, "")) * 100) || 0;
   const total = (list) => list.reduce((n, x) => n + x, 0);
@@ -10496,7 +10517,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     Object.assign(i, { done: true, expired: true });
     const p = s.projects.find((x) => x.id === i.project);
     if (p) p.waiting = Math.max(0, p.waiting - 1);
-    s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", minutesAgo: 0 });
+    s.audit.unshift({ icon: "shield", what: `Expired: ${i.title}`, by: "slop.tech", channel: "system", ...VC.activityStamp() });
     VC.toast(`Expired: ${i.title}`);
   });
   VC.on("demo-store-approve", () => VC.act("ship-store-answer", { ok: "1" }));
