@@ -35,15 +35,29 @@ export function surplusCredits(buyerCostMicro: number) {
   return buyerCostMicro * 2.5 / 1_000_000
 }
 
+function readSurplus(request: ReturnType<typeof HttpClientRequest.get>, budget: "8 seconds" | "3 minutes") {
+  return effect {
+    let requestId: string | undefined
+    const exchange = effect {
+      const response = try HttpClient.execute(request)
+      requestId = response.headers["x-request-id"]
+      const body = response.json catch () => undefined
+      return { status: response.status, headers: response.headers, body }
+    }
+    const result = Effect.timeout(exchange, budget) catch () => undefined
+    return { requestId, result }
+  }
+}
+
 export function surplusQuote(tier: SurplusTier, base = "https://api.surplusintelligence.ai") {
   return Effect.provide(effect {
     const { model } = surplusModels[tier]
-    const market = HttpClient.get(`${base}/api/markets/${model}`)
+    const market = readSurplus(HttpClientRequest.get(`${base}/api/markets/${model}`), "8 seconds")
       |> Effect.provideService(%, HttpClient.TracerPropagationEnabled, false)
       |> Effect.provideService(%, FetchHttpClient.RequestInit, { credentials: "omit" })
-    const response = Effect.timeout(market, "8 seconds") catch effect () => { throw retryable }
-    if (response.status !== 200) throw retryable
-    const body = response.json catch effect () => { throw retryable }
+    const { result } = try market
+    if (result?.status !== 200 || result.body === undefined) throw retryable
+    const { body } = result
     if (!Schema.is(Book)(body) || body.model !== model) throw terminal
     const offers = body.offers.filter(Schema.is(Offer)).filter((offer) => offer.available && offer.healthy)
     const best = offers.sort((a, b) => a.rank - b.rank)[0]
@@ -84,9 +98,9 @@ function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKe
     let buyerCostMicro = entry.buyerCostMicro
     if (buyerCostMicro === undefined) {
       const lookup = HttpClientRequest.get(`${base}/v1/requests/${encodeURIComponent(requestId)}`)
-      const result = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`)), "8 seconds") catch effect () => { throw unresolvedCharge }
-      const detail = result.json catch effect () => { throw unresolvedCharge }
-      if (result.status !== 200 || !Schema.is(Charge)(detail)) throw unresolvedCharge
+      const { result } = try readSurplus(HttpClientRequest.setHeader(lookup, "authorization", `Bearer ${apiKey}`), "8 seconds")
+      if (result?.status !== 200 || !Schema.is(Charge)(result.body)) throw unresolvedCharge
+      const detail = result.body
       const ids = [detail.request_id, detail.request?.id, detail.request?.request_id]
       const keys = [detail.idempotency_key, detail.request?.idempotency_key]
       const prices = [detail.buyer_cost_micro, detail.request?.buyer_cost_micro, detail.usage?.buyer_cost_micro].filter((p) => p !== undefined)
@@ -144,13 +158,14 @@ export function generateSurplus(
       "x-min-discount": String(quote.minimumDiscount),
       "idempotency-key": key,
     }
-    const response = Effect.timeout(HttpClient.execute(HttpClientRequest.setHeaders(post, headers)), "3 minutes") catch effect () => { throw unresolvedCharge }
-    const raw = response.json catch () => undefined
-    const requestId = response.headers["x-request-id"] || (Schema.is(RequestId)(raw) ? raw.request_id : undefined)
-    if (!Schema.is(Receipt)(raw)) {
-      if (!raw || response.status === 200 || response.status === 408 || response.status >= 500) {
+    const { requestId: headerId, result: response } = try readSurplus(HttpClientRequest.setHeaders(post, headers), "3 minutes")
+    const raw = response?.body
+    const requestId = headerId || (Schema.is(RequestId)(raw) ? raw.request_id : undefined)
+    if (!response || !Schema.is(Receipt)(raw)) {
+      if (!response || !raw || response.status === 200 || response.status === 408 || response.status >= 500) {
         if (requestId && settle.surplus) {
-          settle.surplus.record({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }) catch effect () => { throw unresolvedCharge }
+          const pending = settle.surplus.record({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 })
+          Effect.retry(pending, { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
         }
         throw unresolvedCharge
       }

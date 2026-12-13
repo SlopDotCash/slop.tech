@@ -274,6 +274,53 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
+import { TestClock } from "effect/testing"
+
+module stalled {
+  export function stalledBody(path: string) {
+    const arrived = Promise.withResolvers<void>()
+    const headers = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<AbortSignal>()
+    const request: typeof globalThis.fetch = async (input, init) => {
+      const response = await fetch(input, init)
+      if (new URL(response.url).pathname !== path) return response
+      const signal = init?.signal
+      if (!signal || response.status !== 200) throw new Error("Expected an interruptible successful twin response")
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      arrived.resolve()
+      await headers.promise
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 1))
+          signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+        },
+        pull() { reading.resolve(signal) },
+      }, { highWaterMark: 0 })
+      return new Response(body, { status: response.status, headers: response.headers })
+    }
+    return { request, arrived: arrived.promise, release: headers.resolve, reading: reading.promise }
+  }
+}
+import { stalledBody } from stalled
+
+effect function stalledRead(path: string, budgetMs: number, operation: unknown!{ readonly retryable: boolean }) {
+  const body = try Effect.try(() => stalledBody(path))
+  provide TestClock.layer(), FetchHttpClient.Fetch = body.request {
+    const running = fork Effect.result(operation)
+    try promise(() => body.arrived)
+    try TestClock.adjust(1000)
+    try Effect.sync(() => body.release())
+    const signal = try promise(() => body.reading)
+    try TestClock.adjust(budgetMs - 1001)
+    assert.isFalse(signal.aborted)
+    try TestClock.adjust(1)
+    assert.isTrue(signal.aborted)
+    const result = try Fiber.join(running)
+    if (Result.isSuccess(result)) return try Effect.die("A partial response cannot complete the order")
+    return result.failure.retryable
+  }
+}
+
 it.live(`Meter Boat usage through a restart and lost settlement acknowledgement (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
   provide startTwins(["boat", "clock", "llm"]) {
     const { endpoints } = try Twins
@@ -375,6 +422,31 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
       assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
       assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(unknown))))
       assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
+
+      const next = { ...generation, operation: ids.make("IdemKey") }
+      const order = () => generateSurplus(next, request)
+      const messages = "/llm/anthropic/v1/messages"
+      const requestId = "request-3"
+      const receipt = `/llm/v1/requests/${requestId}`
+      try fault({ method: "POST", path: messages, status: 200, headers: { "x-request-id": requestId },
+        body: { id: "message-3", usage: { input_tokens: 12, output_tokens: 17 } } })
+      assert.isTrue(try stalledRead("/llm/api/markets/gpt-6.2-sol", 8_000, order()))
+      assert.isFalse(try stalledRead(messages, 180_000, order()))
+      const key = try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE requestId=? AND retryAt IS NOT NULL").bind(requestId).first<string>("key"))
+      if (!key) return try Effect.die("Missing request id after the provider body stalled")
+      assert.isTrue(Result.isFailure(try Effect.result(order())))
+      const orders = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
+      const history = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(orders.json)
+      assert.lengthOf(history.requests, 2)
+      const paid = () => fault({ method: "GET", path: receipt, status: 200, body: { request_id: requestId, buyer_cost_micro: 300_000 } })
+      try paid()
+      const unresolved = { ...attempt, key, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }
+      assert.isFalse(try stalledRead(receipt, 8_000, recoverSurplus(unresolved, reopenUsage(), request.base, request.apiKey)))
+      assert.deepStrictEqual(try charges(), [[200_000, 50], [100_000, 25]])
+      try paid()
+      for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      assert.deepStrictEqual(try charges(), [[300_000, 75], [200_000, 50], [100_000, 25]])
+      assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
 })

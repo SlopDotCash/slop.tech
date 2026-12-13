@@ -38,6 +38,10 @@ longer needed. Missing prices or an unavailable wallet stop work. A new
 attempt at the same job reuses its Surplus idempotency key. If a model
 reply or its price cannot be confirmed, Slop stops instead of automatically
 placing another order. A wallet retry resubmits only the same receipt.
+The market and price lookups each allow eight seconds for the full
+response. Generation allows three minutes, including the reply body.
+If the provider sends a request ID but the body never arrives, retain
+that ID for price recovery. A timeout never authorizes a new order.
 
 On screen the threads are grouped as Needs you (Waiting on you and Ready for
 review), Working, Waiting on others and Done. Waiting on others holds the open
