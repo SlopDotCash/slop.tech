@@ -736,6 +736,26 @@ outcome blocks another handoff until the publisher confirms its status.
 If a completed run lost its receipt after execution was authorized, the
 publisher may sign a fresh status with a sequence above one using that
 run’s original operation. A handoff artifact alone cannot confirm a release.
+This also applies when GitHub reports success but the original submission
+receipt has expired or is missing from a complete listing. Until a fresh
+signed update arrives, that submission stays unconfirmed and holds its
+destination. Incomplete or conflicting evidence never confirms a submission.
+
+Build history shows the last ten builds for the selected platform and
+current connection. It reads saved results without downloading packages
+or changing any approval. A build without a verified result is unconfirmed
+until refreshed. A locally expired build with no submissions leaves the
+list. Selecting a build checks the original run. Missing or expired packages
+cannot be downloaded, previewed or submitted. They do not prevent an owner
+from reading the recorded submissions or inspecting another build.
+At preparation and execution Slop checks that the upload still has the
+approved ID and belongs to the same successful build run and signed receipt.
+A Snap promotion and its later updates must keep the approved candidate
+revision. A saved final store decision remains readable even if the store
+workflow is later rerun. Changing the connection hides previous builds.
+When checking a build fails, clear its downloads and launch actions.
+Keep Stop preview available for the original job and device session.
+
 The workflow receives a short-lived link to the checked client. Slop
 verifies the signed run receipt and exact package digest before a download,
 preview or store approval. GitHub builds and uploads use no Slop credits.

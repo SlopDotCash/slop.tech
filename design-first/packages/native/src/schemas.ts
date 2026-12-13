@@ -80,6 +80,11 @@ export const NativeJob = Schema.Struct({
   artifacts: Schema.Array(NativeArtifact),
 });
 export type NativeJob = typeof NativeJob.Type;
+export const NativeJobView = Schema.Union([
+  NativeJob,
+  Schema.Struct({ ...NativeJob.fields, status: Schema.Literals(["unconfirmed", "expired", "unavailable"]), artifacts: Schema.Tuple([]) }),
+]);
+export type NativeJobView = typeof NativeJobView.Type;
 
 export const NativeReceipt = Schema.Struct({
   id: identifier,
@@ -163,7 +168,7 @@ const suffixes = {
 };
 
 /** @throws {never} */
-export function nativeArtifact(job: NativeJob, purpose: "preview" | "store") {
+export function nativeArtifact(job: NativeJobView, purpose: "preview" | "store") {
   const suffix = suffixes[job.target][purpose];
   const files = job.artifacts.filter((file) => file.name.endsWith(suffix));
   return job.status === "succeeded" && !job.secretReleased && files.length === 1 ? files[0] : undefined;
@@ -284,8 +289,8 @@ export const NativeRequest = Schema.Union([
 ]);
 export type NativeRequest = typeof NativeRequest.Type;
 export const NativeResponse = Schema.Union([
-  history,
-  Schema.Struct({ job: NativeJob, receipts: Schema.optional(Schema.Array(submission)) }),
+  Schema.Struct({ ...history.fields, jobs: Schema.Array(NativeJobView) }),
+  Schema.Struct({ job: NativeJobView, receipts: Schema.optional(Schema.Array(submission)) }),
 ]);
 export type NativeResponse = typeof NativeResponse.Type;
 

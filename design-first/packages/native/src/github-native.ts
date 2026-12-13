@@ -7,7 +7,7 @@ export async function sha256Hex(value: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
-import { type NativeArtifact, NativeJob, NativeReceipt, RunnerError, nativeArtifact, type NativeStart, type NativeRelease, type NativeStream, type NativePreview } from "./schemas.ts";
+import { type NativeArtifact, NativeJob, NativeJobView, NativeReceipt, RunnerError, nativeArtifact, type NativeStart, type NativeRelease, type NativeStream, type NativePreview } from "./schemas.ts";
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 const sha = NativeJob.fields.ref;
@@ -27,6 +27,7 @@ export interface GitHubNativeLedger {
   create(record: GitHubNativeRecord): Promise<boolean>;
   refused(record: GitHubNativeRecord): Promise<void>;
   replace(before: GitHubNativeRecord, after: GitHubNativeRecord): Promise<boolean>;
+  history(org: string, project: string, target: NativeJob["target"], binding: GitHubNativeBinding): Promise<readonly GitHubNativeRecord[]>;
   releases(jobId: string): Promise<readonly GitHubNativeRecord[]>;
 }
 export interface GitHubNativeAccess {
@@ -58,6 +59,7 @@ const Run = Schema.Struct({
 const Artifact = Schema.Struct({ id: positive, name: text, expired: Schema.Boolean,
   workflow_run: Schema.Struct({ id: positive, repository_id: positive, head_repository_id: positive, head_sha: sha }),
 });
+const ArtifactList = Schema.Struct({ total_count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), artifacts: Schema.Array(Artifact) });
 const decode = <A>(codec: Schema.Codec<A>, value: unknown): A => {
   const parsed = Schema.decodeUnknownOption(codec)(value);
   if (parsed._tag === "None") throw new RunnerError(409, "Invalid GitHub native evidence");
@@ -89,9 +91,9 @@ export async function verifyNativeGitHubReceipt(envelope: unknown, operation: Gi
         (previous.status === "in_review" && receipt.status === "submitted")) fail("Stale or conflicting native receipt");
   }
   const snap = operation.release?.track === "SnapCandidate" || operation.release?.track === "SnapStore";
-  if ((receipt.revision !== undefined && (!snap || !/^[1-9][0-9]*$/.test(receipt.revision) ||
-      (previous?.revision !== undefined && receipt.revision !== previous.revision))) ||
-      (previous?.revision !== undefined && receipt.revision === undefined) ||
+  if ((receipt.revision !== undefined && (!snap || !/^[1-9][0-9]*$/.test(receipt.revision))) ||
+      (operation.release?.revision !== undefined && operation.release.revision !== receipt.revision) ||
+      (previous?.revision !== undefined && previous.revision !== receipt.revision) ||
       (operation.release?.track === "SnapCandidate" && receipt.status === "released" && !receipt.revision)) fail("Invalid or changed store revision");
   if (receipt.url) {
     const url = URL.parse(receipt.url);
@@ -132,7 +134,9 @@ function nativeApi(authority: NativeGitHubAuthority, api: string) {
     return (await authority.ledger.read(id)) ?? fail("Unknown GitHub native operation");
   }
   async function save(before: GitHubNativeRecord, after: GitHubNativeRecord) {
-    if (!await authority.ledger.replace(before, after)) fail("Native operation changed; reconcile before retrying");
+    if (!await authority.ledger.replace(before, after) && !(after.receipt && same(await read(after.operation.id), after))) {
+      fail("Native operation changed; reconcile before retrying");
+    }
     return after;
   }
   async function requireProtection(op: GitHubNativeOperation, grant: GitHubNativeAccess) {
@@ -141,11 +145,6 @@ function nativeApi(authority: NativeGitHubAuthority, api: string) {
     }));
     if (!environment.protection_rules.some((rule) => rule.type === "required_reviewers")) fail("A protected environment is required");
   }
-  return { access, authorized, call, json, read, save, requireProtection };
-}
-
-export function githubNativeClient(authority: NativeGitHubAuthority, archive: NativeGitHubArchive, api = "https://api.github.com") {
-  const { access, authorized, call, json, read, save, requireProtection } = nativeApi(authority, api);
   async function dispatch(op: GitHubNativeOperation, grant: GitHubNativeAccess, requester: Requester) {
     if (!requester.person || requester.epoch !== op.binding.mirrorAuthority.epoch) fail("Native approval belongs to a different connection");
     const prior = await authority.ledger.read(op.id);
@@ -196,11 +195,16 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
     return { record: current, evidence };
   }
   async function artifacts(record: GitHubNativeRecord, grant: GitHubNativeAccess) {
-    const result = await json(grant, "/actions/runs/" + record.runId + "/artifacts?per_page=100", Schema.Struct({ artifacts: Schema.Array(Artifact) }));
+    const response = await call(grant, "/actions/runs/" + record.runId + "/artifacts?per_page=100");
+    if (response.status !== 200) fail("Incomplete GitHub artifact list");
+    const result = decode(ArtifactList, await response.json());
     const { binding, workflowSha } = record.operation;
-    if (result.artifacts.some((item) => item.expired || item.workflow_run.id !== record.runId || item.workflow_run.repository_id !== binding.repositoryId ||
+    if (result.artifacts.some((item) => item.workflow_run.id !== record.runId || item.workflow_run.repository_id !== binding.repositoryId ||
         item.workflow_run.head_repository_id !== binding.repositoryId || item.workflow_run.head_sha !== workflowSha)) fail("Artifact provenance differs");
-    return result.artifacts;
+    const byName = new Map(result.artifacts.map((item) => [item.name, item]));
+    if (result.total_count !== result.artifacts.length || byName.size !== result.total_count ||
+        new Set(result.artifacts.map((item) => item.id)).size !== result.total_count) fail("Incomplete or duplicate GitHub artifact list");
+    return byName;
   }
   async function download(grant: GitHubNativeAccess, id: number) {
     const response = await call(grant, "/actions/artifacts/" + id + "/zip");
@@ -212,32 +216,55 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
     if (!blob.ok) throw new RunnerError(blob.status, "Artifact download failed");
     return blob;
   }
+  return { access, authorized, call, json, read, save, requireProtection, dispatch, run, artifacts, download };
+}
+
+export function githubNativeClient(authority: NativeGitHubAuthority, archive: NativeGitHubArchive, api = "https://api.github.com") {
+  const { access, authorized, call, json, read, save, requireProtection, dispatch, run, artifacts, download } = nativeApi(authority, api);
+  async function withInitialReceipt(record: GitHubNativeRecord, evidence: typeof Run.Type, grant: GitHubNativeAccess) {
+    if (record.expired) return { record, missing: "expired" as const };
+    if (evidence.status !== "completed" || evidence.conclusion !== "success" || record.receipt) return { record };
+    if (record.authorized !== "execute") fail("Missing native workflow authorization");
+    const found = (await artifacts(record, grant)).get("native-receipt-" + record.operation.id);
+    if (!found || found.expired) return { record, missing: found ? "expired" as const : "unavailable" as const };
+    const receipt = await verifyNativeGitHubReceipt(await archive.json(await download(grant, found.id)), record.operation, evidence.id);
+    return { record: await save(record, { ...record, receipt }) };
+  }
+  async function reconcile(stored: GitHubNativeRecord, grant: GitHubNativeAccess) {
+    const { record, evidence } = await run(stored, grant);
+    return { ...await withInitialReceipt(record, evidence, grant), evidence, grant };
+  }
   async function refresh(id: string) {
     const stored = await read(id);
-    if (stored.expired) fail("GitHub native artifacts expired");
-    const grant = await authorized(stored);
-    const { record, evidence } = await run(stored, grant);
-    if (evidence.status !== "completed" || evidence.conclusion !== "success" || record.receipt) return { record, evidence, grant };
-    if (record.authorized !== "execute") fail("Missing native workflow authorization");
-    const list = await artifacts(record, grant);
-    const found = list.filter((item) => item.name === "native-receipt-" + id);
-    if (found.length !== 1) fail("Successful workflow has no unique signed native receipt");
-    const receipt = await verifyNativeGitHubReceipt(await archive.json(await download(grant, found[0].id)), record.operation, evidence.id, record.receipt);
-    const updated = record.receipt && same(record.receipt, receipt) ? record : await save(record, { ...record, receipt });
-    return { record: updated, evidence, grant };
+    return reconcile(stored, await authorized(stored));
   }
-  async function job(id: string): Promise<NativeJob> {
-    const { record, evidence, grant } = await refresh(id);
+  function summary(op: GitHubNativeOperation, status: "unconfirmed" | "expired" | "unavailable" | "succeeded") {
+    return decode(NativeJobView, { ...op.build, id: op.id, status, billedSeconds: 0, secretReleased: false, artifacts: [] });
+  }
+  async function history(org: string, project: string, target: NativeJob["target"]) {
+    const grant = await access(org, project) ?? fail("GitHub authority unavailable");
+    const rows = await authority.ledger.history(org, project, target, grant.binding);
+    return rows.map((record) => {
+      const { operation: op } = record;
+      if (op.release || op.build.org !== org || op.build.project !== project || op.build.target !== target ||
+          !same(op.binding, grant.binding)) fail("Unexpected GitHub build history");
+      return summary(op, record.expired ? "expired" : record.authorized === "execute" && record.receipt?.status === "succeeded" ? "succeeded" : "unconfirmed");
+    });
+  }
+  type Inspection = Awaited<ReturnType<typeof refresh>>;
+  async function viewOf({ record, evidence, grant, missing }: Inspection): Promise<NativeJobView> {
     const { operation: op, receipt } = record;
+    const id = op.id;
     if (op.release) fail("Expected a build operation");
+    if (missing) return summary(op, missing);
     const success = evidence.status === "completed" && evidence.conclusion === "success" && receipt?.status === "succeeded";
     const files: NativeArtifact[] = [];
     if (success) {
       const list = await artifacts(record, grant);
       for (const file of receipt.artifacts) {
-        const matching = list.filter((item) => item.name === "native-package-" + id + "-" + file.name);
-        if (matching.length !== 1) fail("Missing signed package artifact");
-        files.push({ ...file, url: api + "/repos/" + op.binding.githubRepo + "/actions/artifacts/" + matching[0].id + "/zip" });
+        const item = list.get("native-package-" + id + "-" + file.name);
+        if (!item || item.expired) return summary(op, item ? "expired" : "unavailable");
+        files.push({ ...file, url: api + "/repos/" + op.binding.githubRepo + "/actions/artifacts/" + item.id + "/zip" });
       }
     }
     const result = decode(NativeJob, { ...op.build, id, billedSeconds: 0, secretReleased: false, artifacts: files,
@@ -247,25 +274,47 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
         (!op.build.unsigned && ["macos", "windows", "linux"].includes(op.build.target) && !nativeArtifact(result, "preview")?.signature))) fail("Missing required signed native packages");
     return result;
   }
+  async function job(id: string): Promise<NativeJob> {
+    const view = await viewOf(await refresh(id));
+    if (Schema.is(NativeJob)(view)) return view;
+    fail(view.status === "expired" ? "GitHub native artifacts expired" : "Missing signed native receipt or package");
+  }
+  function packageArtifact(list: ReadonlyMap<string, typeof Artifact.Type>, id: string, file: NativeArtifact) {
+    const item = list.get("native-package-" + id + "-" + file.name);
+    if (!item || item.expired) fail("Missing or expired signed package artifact");
+    return item;
+  }
   async function stream(id: string, file: NativeArtifact) {
     const checked = await job(id);
     if (checked.status !== "succeeded" || !checked.artifacts.some((item) => same(item, file))) fail("Artifact differs from approved build");
     const record = await read(id);
     const grant = await authorized(record);
-    const list = await artifacts(record, grant);
-    const item = list.find((entry) => entry.name === "native-package-" + id + "-" + file.name) ?? fail("Artifact missing");
+    const item = packageArtifact(await artifacts(record, grant), id, file);
     return archive.stream(await download(grant, item.id), file);
   }
   async function receipts(id: string) {
-    await job(id);
+    return submissions(await refresh(id));
+  }
+  async function submissions({ record: build, evidence: runEvidence, grant }: Inspection) {
+    const id = build.operation.id;
+    if (build.operation.release) fail("Expected a build operation");
     const rows = await authority.ledger.releases(id);
+    if (rows.length && (build.authorized !== "execute" || build.receipt?.status !== "succeeded" ||
+        runEvidence.status !== "completed" || runEvidence.conclusion !== "success")) fail("Missing approved build receipt");
     return Promise.all(rows.map(async (row) => {
       const approved = row.operation.release ?? fail("Missing release approval");
+      if (approved.jobId !== id || approved.runId !== build.runId || !same(row.operation.binding, build.operation.binding) ||
+          !same(row.operation.build, build.operation.build)) fail("Submission differs from approved build");
       const identity = { id: row.operation.id, jobId: id, track: approved.track, sha256: approved.sha256, idempotencyKey: approved.idempotencyKey };
       const stopped = { ...identity, status: "rejected" as const, revision: undefined,
         reason: "GitHub stopped before store handoff. Review the run and approve a fresh submission." };
       if (row.aborted) return stopped;
-      const { record, evidence } = await refresh(row.operation.id);
+      if (row.receipt && (row.receipt.runId !== row.runId || !same(row.receipt.operation, row.operation) ||
+          row.authorized !== "execute" || row.receipt.status === "succeeded")) fail("Submission differs from saved receipt");
+      if (row.receipt?.status === "released" || row.receipt?.status === "rejected") {
+        return { ...identity, status: row.receipt.status, revision: row.receipt.revision, reason: row.receipt.reason, url: row.receipt.url };
+      }
+      const { record, evidence } = await reconcile(row, grant);
       if (record.owner && !record.receipt && record.authorized !== "execute" &&
           evidence.status === "completed" && evidence.conclusion && ["cancelled", "failure", "timed_out", "skipped", "action_required", "startup_failure"].includes(evidence.conclusion)) {
         await save(record, { ...record, aborted: true });
@@ -294,8 +343,10 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
             build.operation.release || build.receipt?.status !== "succeeded" || !same(build.operation.build, operation.build) ||
             !same(build.operation.binding, operation.binding) || !same(build.operation.client, operation.client) ||
             !build.receipt.artifacts.some((item) => item.name === approval.name && item.sha256 === approval.sha256 && item.size === approval.size)) return false;
-        const expected = (await artifacts(build, grant)).filter((item) => item.name === "native-package-" + approval.jobId + "-" + approval.name);
-        if (expected.length !== 1 || expected[0].id !== approval.artifactId) return false;
+        const original = await run(build, grant);
+        if (original.evidence.status !== "completed" || original.evidence.conclusion !== "success") return false;
+        const expected = (await artifacts(build, grant)).get("native-package-" + approval.jobId + "-" + approval.name);
+        if (!expected || expected.expired || expected.id !== approval.artifactId) return false;
       }
       if (!await current(record.owner)) return false;
       const age = Date.now() - operation.createdAt;
@@ -313,7 +364,11 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
       await dispatch(decode(GitHubNativeOperation, { id, binding: grant.binding, build, workflowSha: build.ref, client, createdAt: Date.now() }), grant, requester);
       return job(id);
     },
-    job, stream, receipts,
+    job, stream, receipts, history,
+    async inspect(id: string) {
+      const checked = await refresh(id);
+      return { job: await viewOf(checked), receipts: () => submissions(checked) };
+    },
     async preview(id: string, input: Omit<NativePreview, "budget">) {
       const checked = await job(id);
       const artifact = nativeArtifact(checked, "preview") ?? fail("Missing GitHub preview");
@@ -339,7 +394,9 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
       const grant = await authorized(record);
       const current = await run(record, grant);
       if (current.evidence.status !== "completed" || (await authority.ledger.releases(id)).some((row) => !row.aborted)) fail("Cannot expire active or submitted artifacts");
-      for (const file of await artifacts(current.record, grant)) await call(grant, "/actions/artifacts/" + file.id, "DELETE");
+      for (const file of (await artifacts(current.record, grant)).values()) {
+        if (!file.expired) await call(grant, "/actions/artifacts/" + file.id, "DELETE");
+      }
       await save(current.record, { ...current.record, expired: true });
       return { ...record.operation.build, id, status: "cancelled" as const, billedSeconds: 0, secretReleased: false, artifacts: [] };
     },
@@ -352,7 +409,7 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
       if (!file || nativeArtifact(built, "store")?.name !== input.name || built.status !== "succeeded" || op.build.unsigned || input.appId !== op.build.appId || input.version !== op.build.version ||
           input.clientReference !== op.build.clientReference || tracks[input.track] !== op.build.target) fail("Release differs from exact approved artifact and destination");
       const grant = await authorized(record);
-      const artifact = (await artifacts(record, grant)).find((item) => item.name === "native-package-" + id + "-" + file.name) ?? fail("Missing artifact");
+      const artifact = packageArtifact(await artifacts(record, grant), id, file);
       const previous = await receipts(id);
       const sameKey = previous.find((row) => row.idempotencyKey === key);
       if (sameKey) {
@@ -375,10 +432,11 @@ export function githubNativeClient(authority: NativeGitHubAuthority, archive: Na
       const record = await read(id);
       if (!record.operation.release || !record.runId) fail("Incomplete submission provenance");
       const receipt = await verifyNativeGitHubReceipt(envelope, record.operation, record.runId, record.receipt);
-      if (record.aborted || (!record.receipt && record.authorized !== "execute")) fail("Missing native workflow authorization");
-      const { evidence } = await run(record, await authorized(record));
+      if (record.aborted || record.expired || (!record.receipt && record.authorized !== "execute")) fail("Missing native workflow authorization");
+      const grant = await authorized(record);
+      const { evidence } = await run(record, grant);
       if (evidence.status !== "completed" || !evidence.conclusion) fail("Store status requires a completed submission run");
-      const current = !record.receipt && evidence.conclusion === "success" ? (await refresh(id)).record : record;
+      const { record: current } = await withInitialReceipt(record, evidence, grant);
       if (!same(current.receipt, receipt)) {
         if (receipt.sequence <= 1 || receipt.artifacts.length || !["in_review", "released", "rejected"].includes(receipt.status) ||
             Math.abs(Date.now() - receipt.issuedAt) > 300_000) fail("Stale or unverified store status receipt");

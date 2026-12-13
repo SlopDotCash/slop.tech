@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
 import { Alert, Badge, Button, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, Input, Label, Select, SelectOption } from "@repo/ui"
-import { ids, nativePrices, nativeArtifact, nativeDestinations, type IdemKey, type NativeJob, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
+import { ids, nativePrices, nativeArtifact, nativeDestinations, type IdemKey, type NativeJobView, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
 import { useState } from "react"
 import type { AppView } from "../../building.vibe"
 import { delivery } from "../../native.vibe"
@@ -9,7 +9,9 @@ import { SaveBlob } from "../../shell/SavedCopy.tsx"
 import type { Place } from "./acting.tsx"
 
 type Track = typeof NativeTrack.Type
-type Details = Extract<NativeResponse, { job: NativeJob }>
+type Details = Extract<NativeResponse, { job: NativeJobView }>
+type Target = NativeJobView["target"]
+type Stop = Extract<NativeRequest, { action: "stop" }>
 const titles: Record<Track, string> = {
   TestFlightExternal: "External TestFlight testers", AppStore: "App Store", PlayClosedTesting: "Google Play closed testing",
   GooglePlay: "Google Play production", MacAppStore: "Mac App Store", MicrosoftStore: "Microsoft Store",
@@ -24,17 +26,18 @@ type Runner = "slop" | "github"
 function Destination({ place, version, target, runner, select }: {
   place: Place
   version?: number
-  target: NativeJob["target"]
+  target: Target
   runner: Runner
   select: (runner: Runner) => void
 }) {
   const [appId, setAppId] = useState("")
   const [reply, setReply] = useState<Details>()
-  const [history, setHistory] = useState<readonly NativeJob[]>()
+  const [history, setHistory] = useState<readonly NativeJobView[]>()
   const [track, setTrack] = useState<Track>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [file, setFile] = useState<Blob>()
+  const [stops, setStops] = useState<Stop[]>([])
   const [pending, setPending] = useState<{ request: string; key: IdemKey }>()
   const platform = nativeDestinations[target]
   const scope = { org: place.org, project: place.project, target, runner }
@@ -43,11 +46,17 @@ function Destination({ place, version, target, runner, select }: {
   const installer = current && nativeArtifact(current, "preview")
   const store = current && nativeArtifact(current, "store")
   const latest = (destination: Track) => reply?.receipts?.find((receipt) => receipt.track === destination)
-  const selected = (item: NativeJob) => ({ ...scope, appId: item.appId, version: item.build, jobId: item.id, ref: item.ref })
+  const selected = (item: NativeJobView) => ({ ...scope, appId: item.appId, version: item.build, jobId: item.id, ref: item.ref })
   const send = async (request: NativeRequest) => {
     if (busy) return
     setBusy(true)
     setError(undefined)
+    if (request.action === "history" || request.action === "refresh") {
+      if (request.action === "history") setHistory(undefined)
+      else setAppId(request.appId)
+      setReply(undefined)
+      setFile(undefined)
+    }
     const serialized = JSON.stringify(request)
     const key = pending?.request === serialized ? pending.key : ids.make("IdemKey")
     setPending({ request: serialized, key })
@@ -66,13 +75,18 @@ function Destination({ place, version, target, runner, select }: {
     const value = outcome.value.value
     if ("jobs" in value) {
       if (value.runner && value.runner !== runner) {
+        setStops([])
         select(value.runner)
-        setReply(undefined)
-        setFile(undefined)
       }
       setHistory(value.jobs)
       return
     }
+    const session = value.job.preview
+    setStops((prior) => {
+      const other = prior.filter((stop) => stop.jobId !== value.job.id)
+      return session ? [...other, { ...selected(value.job), action: "stop", sessionId: session.id }] : other
+    })
+    if (request.action === "stop" && request.jobId !== job?.id) return
     setFile(undefined)
     setAppId(value.job.appId)
     setReply({ job: value.job, receipts: value.receipts ?? (value.job.id === job?.id ? reply?.receipts : undefined) })
@@ -99,24 +113,27 @@ function Destination({ place, version, target, runner, select }: {
     {history ? <div className="flex flex-col items-start gap-1">
       {history.length ? history.map((item) => <Button key={item.id} disabled={busy} variant="outline" size="sm" className="h-auto whitespace-normal break-all text-left"
         onClick={() => void send({ ...selected(item), action: "refresh" })}>
-        {item.appId} · Build {item.build} · {item.status}{item.preview ? " · Preview running" : ""}
+        {item.appId} · Build {item.build} · {runner === "github" && item.status === "succeeded" ? "Build succeeded · Check packages" : item.status}{item.preview ? " · Preview running" : ""}
       </Button>) : <p className="text-sm">No builds for this platform yet.</p>}
     </div> : null}
     {error ? <Alert variant="destructive">{error}</Alert> : null}
     {job ? <div className="flex flex-wrap items-center gap-2 text-sm">
       <Badge>{job.status}</Badge><span className="break-all">{job.appId} · Build {job.build} · {job.ref.slice(0, 12)}</span>
+      {job.status === "expired" || job.status === "unavailable" ?
+        <span role="status">Build a new checked version to download, preview or submit a package.</span> : null}
+      {job.status === "unconfirmed" ? <span role="status">Check this build again to confirm the result.</span> : null}
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ ...selected(job), action: "refresh" })}>Check build and submissions</Button>
       {current && (job.status === "failed" || job.status === "cancelled") ?
         <Button size="sm" disabled={busy} onClick={() => void send({ ...selected(job), action: "retry" })}>Retry build</Button> : null}
-      {job.preview ? <>
-        {current && validRunnerUrl(job.preview.streamUrl) ? <a className="underline" href={job.preview.streamUrl} target="_blank" rel="noreferrer">Open device preview</a> : null}
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => {
-          if (job.preview) void send({ ...selected(job), action: "stop", sessionId: job.preview.id })
-        }}>Stop preview</Button>
-      </> : installer ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ ...selected(job), action: "preview", checksum: installer.sha256 })}>Preview on {platform.name}</Button> : null}
+      {job.preview && installer && validRunnerUrl(job.preview.streamUrl) ? <a className="underline" href={job.preview.streamUrl} target="_blank" rel="noreferrer">Open device preview</a> : null}
+      {!job.preview && installer ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ ...selected(job), action: "preview", checksum: installer.sha256 })}>Preview on {platform.name}</Button> : null}
       {installer && platform.device === "desktop" ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void send({ ...selected(job), action: "download", checksum: installer.sha256 })}>Download installer</Button> : null}
       {file && installer ? <SaveBlob file={file} name={installer.name} /> : null}
     </div> : null}
+    {stops.map((stop) => <div key={stop.sessionId} className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="break-all">{stop.appId} · Build {stop.version}</span>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void send(stop)}>Stop preview</Button>
+    </div>)}
     {reply?.receipts?.map((receipt) => <div key={receipt.id} role="status" className="flex flex-col gap-1 text-sm">
       <span>{titles[receipt.track]} · {statuses[receipt.status]} {receipt.reason}</span>
       <span className="break-all text-xs text-muted-foreground">Receipt {receipt.id}</span>
@@ -147,7 +164,7 @@ function Destination({ place, version, target, runner, select }: {
 }
 
 export function NativeReleases({ place, view }: { place: Place; view: AppView }) {
-  const [target, setTarget] = useState<NativeJob["target"]>("ios")
+  const [target, setTarget] = useState<Target>("ios")
   const [runner, setRunner] = useState<Runner>()
   const [failure, setFailure] = useState<string>()
   const checkRunner = async () => {
@@ -167,7 +184,7 @@ export function NativeReleases({ place, view }: { place: Place; view: AppView })
         view.build.outOfDate ? "Update the app to include your design changes." : "New packages need a current, available preview."}</p>
       <Label htmlFor="store-target">Platform</Label>
       <Select id="store-target" value={target} onValueChange={(next) => {
-        if (Object.hasOwn(nativeDestinations, next)) setTarget(next as NativeJob["target"])
+        if (Object.hasOwn(nativeDestinations, next)) setTarget(next as Target)
       }}>
         {Object.entries(nativeDestinations).map(([key, item]) => <SelectOption key={key} value={key}>{item.name}</SelectOption>)}
       </Select>

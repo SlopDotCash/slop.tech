@@ -17,7 +17,7 @@ export { RepoRefused, dropRepo, headOf, makeRepo, openRepo, readRepoFile, repoSt
 export type { OpenedRepo, RepoAt, RepoStore, RepoStoreWiring } from "./artifacts.ts";
 export { AppBundle, BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, getSource, keepSource, putBundle, runBundle, sendS3, sourceOfBundle, storageKeys, storagePages, storageReady, versionBundle } from "./bundles.ts";
 export type { AppAt, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
-export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeReceipt, NativeSession, NativeTrack, validRunnerUrl } from "@repo/native";
+export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeJobView, NativeReceipt, NativeSession, NativeTrack, validRunnerUrl } from "@repo/native";
 export type { NativeStart, NativeRelease } from "@repo/native";
 export { nativeDestinations, nativePrices, nativeBudget, NativeBudget, NativePricing, NativeRequest, NativeResponse } from "@repo/native";
 

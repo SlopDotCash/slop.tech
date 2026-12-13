@@ -6,7 +6,7 @@ import { sourceBinding } from "./github.platform.ts"
 import { nativeGitHub } from "./native-github.platform.ts"
 import { Schemas as BillingSchemas } from "@vc/billing"
 import { nativeEngine, nativeQuoteMatches, type NativeEngine } from "@vc/builds"
-import { cellName, ownerOfSpace, GitHubNativeOperation, type CellRef, type Acting, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, callsAppData, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
+import { cellName, ownerOfSpace, GitHubNativeOperation, type CellRef, type Acting, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, callsAppData, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob, type NativeJobView } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
 import { parseState as identity } from "../gen/identity.effect.vibe"
@@ -194,11 +194,11 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if (!client) return unavailable()
   const pay = hostClient ? paidRunner(wallet, hostClient, engine) : undefined
   const reference = (appId: string, version: number, ref: string) => JSON.stringify([org, project, target, appId, version, ref])
-  const belongs = (job: NativeJob) => job.org === org && job.project === project && job.target === target && job.platform === host &&
+  const belongs = (job: NativeJobView) => job.org === org && job.project === project && job.target === target && job.platform === host &&
     !job.unsigned && !job.secretReleased && job.clientReference === reference(job.appId, job.build, job.ref)
-  const visible = (job: NativeJob) => job.preview && job.build !== current ? { ...job, preview: { ...job.preview, streamUrl: "" } } : job
+  const visible = (job: NativeJobView) => job.preview && (job.build !== current || !nativeArtifact(job, "preview")) ? { ...job, preview: { ...job.preview, streamUrl: "" } } : job
   if (input.action === "history") {
-    const jobs = Effect.tryPromise(() => client.history(org, project, target)) catch () => undefined
+    const jobs = Effect.tryPromise(async () => await client.history(org, project, target)) catch () => undefined
     if (!jobs || !(jobs.every(belongs))) return unavailable()
     return HttpServerResponse.jsonUnsafe({ runner, jobs: jobs.map(visible) }, { headers })
   }
@@ -227,13 +227,15 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     return belongs(paid.value) ? HttpServerResponse.jsonUnsafe({ job: paid.value }, { headers }) : unavailable()
   }
   if (input.action === "build") return try start()
-  const loaded = Effect.tryPromise(() => client.job(input.jobId)) catch () => undefined
+  const selection = Effect.tryPromise(async () => github && (input.action === "refresh" || input.action === "stop")
+    ? await github.inspect(input.jobId) : { job: await client.job(input.jobId), receipts: () => client.receipts(input.jobId) }) catch () => undefined
+  const loaded = selection?.job
   const session = github && hostClient ? Effect.tryPromise(() => hostClient.active(input.jobId)) catch () => undefined : undefined
   const job = session && loaded ? { ...loaded, preview: session } : loaded
   if (!job || !belongs(job) || job.appId !== appId || job.build !== version || job.ref !== input.ref) return stale()
   if (input.action === "retry") return job.status === "cancelled" || job.status === "failed" ? try start(job) : stale()
   if (input.action === "refresh") {
-    const receipts = Effect.tryPromise(async () => await client.receipts(job.id)) catch () => undefined
+    const receipts = Effect.tryPromise(async () => await selection?.receipts()) catch () => undefined
     if (!receipts || !receipts.every((r) => tracks.some((item) => item === r.track))) return unavailable()
     return HttpServerResponse.jsonUnsafe({ job: visible(job), receipts }, { headers })
   }

@@ -12,7 +12,7 @@ export interface NativeGitHubDatabase {
   run(sql: string, ...binds: (string | number)[]): unknown;
 }
 
-export function githubNativeLedger(db: NativeGitHubDatabase): GitHubNativeLedger & { history(org: string, project: string, target: string, epoch: string): Promise<string[]> } {
+export function githubNativeLedger(db: NativeGitHubDatabase): GitHubNativeLedger {
   async function initialize() {
     await db.run("CREATE TABLE IF NOT EXISTS native_github_operation (id TEXT PRIMARY KEY, job TEXT NOT NULL, track TEXT NOT NULL, request_key TEXT NOT NULL, active INTEGER NOT NULL, body TEXT NOT NULL)");
     await db.run("CREATE UNIQUE INDEX IF NOT EXISTS native_github_destination ON native_github_operation(job,track) WHERE active = 1 AND track != ''");
@@ -48,13 +48,23 @@ export function githubNativeLedger(db: NativeGitHubDatabase): GitHubNativeLedger
         encode(after), after.aborted || after.receipt?.status === "rejected" ? 0 : 1, before.operation.id, encode(before));
       return rows.length === 1;
     },
-    async history(org, project, target, epoch) {
+    async history(org, project, target, binding) {
       await ensure();
-      const rows = await db.rows<{ id: string }>(`SELECT id FROM native_github_operation WHERE track = ''
+      const rows = await db.rows<{ id: string; body: string }>(`SELECT id, body FROM native_github_operation AS builds WHERE track = ''
         AND json_extract(body,'$.operation.build.org') = ? AND json_extract(body,'$.operation.build.project') = ?
         AND json_extract(body,'$.operation.build.target') = ? AND json_extract(body,'$.operation.binding.mirrorAuthority.epoch') = ?
-        ORDER BY rowid DESC LIMIT 10`, org, project, target, epoch);
-      return rows.map(({ id }) => id);
+        AND json_extract(body,'$.operation.binding.githubRepo') = ? AND json_extract(body,'$.operation.binding.repositoryId') = ?
+        AND json_extract(body,'$.operation.binding.installationId') = ? AND json_extract(body,'$.operation.binding.nativeWorkflowId') = ?
+        AND json_extract(body,'$.operation.binding.environment') = ? AND json_extract(body,'$.operation.binding.publisherKey') = ?
+        AND (COALESCE(json_extract(body,'$.expired'),0) = 0 OR EXISTS
+          (SELECT 1 FROM native_github_operation AS submitted WHERE submitted.job = builds.id))
+        ORDER BY builds.rowid DESC LIMIT 10`, org, project, target, binding.mirrorAuthority.epoch, binding.githubRepo, binding.repositoryId,
+        binding.installationId, binding.nativeWorkflowId, binding.environment, binding.publisherKey);
+      return rows.map(({ id, body }) => {
+        const record = decode(body);
+        if (record.operation.id !== id) throw new Error("Unexpected GitHub native operation");
+        return record;
+      });
     },
     async releases(jobId) {
       await ensure();
