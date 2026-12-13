@@ -15,7 +15,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "!spec/**/*.proof.dfy",
-        "$TURBO_ROOT$/.cache/toolchain.json"
+        "$TURBO_ROOT$/.cache/toolchain-runtime.json"
       ],
       "outputs": [
         "gen/**",
@@ -179,7 +179,7 @@
         "package.json",
         "apps/*/package.json",
         "packages/*/package.json",
-        ".cache/toolchain.json",
+        ".cache/toolchain-runtime.json",
         {
           "mode": "dependencyOutputs",
           "from": ["//#gen"],
@@ -208,7 +208,7 @@
         "packages/*/spec/**",
         "!packages/*/spec/lock.json",
         "package.json",
-        ".cache/toolchain.json"
+        ".cache/toolchain-runtime.json"
       ],
       "outputs": [
         "gen/**",

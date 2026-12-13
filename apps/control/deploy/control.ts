@@ -26,6 +26,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
   const linked = paths.filter((file) => entry.includes(file));
   if (!linked.some((file) => file.endsWith(".js"))) throw new Error("The web build has no application entry.");
   const examples = ["cash", "feed", "operator"];
+  const browserDocuments = ["/signin", ...examples.map((project) => `/examples/${project}`)];
   const walkthrough = ["chat", "plan", "build", "design", "publish"];
   const packs = examples.flatMap((project) => ["workspace", "app", "prototype", "components"].map((kind) => `${project}/${kind}.pack`));
   packs.push("cash/states.pack");
@@ -56,7 +57,9 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     { path: "/api/v1/health", expectedCommitSha: revision, expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
     { path: "/", bodyIncludes: ['id="root"', ...linked] },
     { path: "/signin", expectedHeaders: { "content-type": "text/html" }, bodyIncludes: linked },
-    { path: "/signin", headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"] },
+    ...browserDocuments.map((path) => ({
+      path, headers: { accept: "text/html" }, expectedHeaders: { "content-type": "text/html" }, bodyIncludes: [shell, "</body>"],
+    })),
     { path: "/auth/get-session", expectedHeaders: { "cache-control": "no-store" }, expectJson: (session) => session === null },
     { path: "/auth/ok", expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true },
     ...assetsToCheck.map(({ path, mime }) => (mime ? { path, expectedHeaders: { "content-type": mime } } : { path })),
@@ -66,7 +69,7 @@ export async function verifyControl(url: string, assets: HashedAssetDirectory, r
     fetch: async (input, init) => {
       const response = await fetch(input, { ...init, redirect: "error" });
       const pathname = new URL(response.url).pathname;
-      const document = pathname === "/" || pathname === "/signin";
+      const document = pathname === "/" || browserDocuments.includes(pathname);
       if (!document && !resources.has(pathname)) return response;
       if (response.status === 404) {
         await response.body?.cancel();

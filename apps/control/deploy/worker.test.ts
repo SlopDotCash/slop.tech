@@ -1078,6 +1078,9 @@ test("Connect the agent I already use: in local workerd the control Worker answe
   expect(url).toMatch(/^http:\/\/(?:localhost|127\.0\.0\.1):/);
   const receipt = yield* Effect.promise(() => verifyControl(url, hashAssetDirectory(webDist), revision));
   expect(receipt.ok).toBe(true);
+  expect(receipt.probes.filter((probe) => probe.ok).map((probe) => new URL(probe.url).pathname)).toEqual(
+    expect.arrayContaining(["/examples/cash", "/examples/feed", "/examples/operator"]),
+  );
   const health = yield* Effect.promise(() => fetch(`${url}/api/v1/health`));
   expect(health.headers.get("x-commit-sha")).toBe(revision);
   expect({ status: health.status, body: yield* Effect.promise(() => health.json()) }).toEqual({ status: 200, body: { ok: true } });

@@ -161,6 +161,61 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
 }
 
 describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
+  it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
+    let fault: "links" | "home" | "prefix" | "health" | "revision" | "none" = "links";
+    const revision = "ab".repeat(20);
+    const shell = '<html><head><script type="module" src="/assets/studio.js"></script></head><body><div id="root"></div>';
+    const server = await startServer(({ path, headers }, _req, res) => {
+      if (path === "/api/v1/health") {
+        res.setHeader("x-commit-sha", fault === "revision" ? revision.slice(0, 7) : revision);
+        return sendJson(res, 200, fault === "health" ? { ok: false, details: { ok: true } } : { ok: true });
+      }
+      if (path === "/") {
+        const prefix = fault === "home" ? "</body>" : "";
+        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + "</body></html>");
+      }
+      if (headers.accept !== "text/html") return res.writeHead(406).end();
+      if (fault === "links" && path === "/examples/feed") return res.writeHead(302, { location: "/" }).end();
+      if (fault === "links" && path === "/examples/operator") return res.writeHead(410).end();
+      let page = shell;
+      if (path === "/examples/cash" && fault === "links") page = shell.replace("studio.js", "old.js");
+      if (path === "/examples/cash" && fault === "prefix") page = "<html><body>Wrong app</body></html>" + shell;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page + "<script></script></body></html>");
+    });
+    const verify = () => execCli(["deploy", "--verify", "--url", server.url, "--json"]);
+    const probe = Schema.Struct({ url: Schema.String, ok: Schema.Boolean, status: Schema.Number, error: Schema.optional(Schema.String) });
+    const receipt = Schema.Struct({ ok: Schema.Literal(false), probes: Schema.Array(probe) });
+    const failures = async () => {
+      const result = await verify();
+      expect(result.code).toBe(1);
+      const { data } = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(false), data: Schema.Struct({ receipt }) }))(result.json);
+      return data.receipt.probes.filter((probe) => !probe.ok);
+    };
+    vi.stubEnv("DEPLOY_SHA", revision);
+    try {
+      expect(await failures()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ url: server.url + "/examples/feed", status: 302 }),
+        expect.objectContaining({ url: server.url + "/examples/operator", status: 410 }),
+        expect.objectContaining({ url: server.url + "/examples/cash", status: 200 }),
+      ]));
+      fault = "home";
+      expect(await failures()).toContainEqual(expect.objectContaining({ url: server.url + "/" }));
+      fault = "prefix";
+      const [failure] = await failures();
+      expect(failure.url).toBe(server.url + "/examples/cash");
+      expect(failure.error).toContain("/examples/cash");
+      expect(failure.error).not.toContain(shell);
+      fault = "health";
+      expect(await failures()).toMatchObject([{ url: server.url + "/api/v1/health" }]);
+      fault = "revision";
+      expect(await failures()).toMatchObject([{ url: server.url + "/api/v1/health" }]);
+      fault = "none";
+      expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('stripe-webhook: verify, extend and recheck only the selected billing endpoint (spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit")', async () => {
     const key = "rk_live_fixture";
     const production = { id: "acct_1SRAVOJjh0QG9ZAX", object: "account" };

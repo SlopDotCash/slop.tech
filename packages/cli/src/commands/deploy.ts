@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import type { DeploymentReceipt, StageTarget } from "vibestack/alchemy";
+import { type DeploymentReceipt, resolveStage, type StageTarget, verifyDeploymentEndpoints } from "vibestack/alchemy";
+import guestBuilds from "../../fixtures/guest/pack.json" with { type: "json" };
 import type { CliContext, CommandResult } from "../runner.ts";
 import { findBin } from "../workspace.ts";
 
@@ -28,10 +29,43 @@ function extractDeployedUrl(output: string): string | undefined {
   return /^  url: '(https?:\/\/[^'\s]+)',?$/m.exec(stripVTControlCharacters(output))?.[1];
 }
 
-const controlProbes = [
-  { path: "/api/v1/health", expectedStatus: 200, bodyIncludes: ['"ok":true'] },
-  { path: "/", expectedStatus: 200, bodyIncludes: ['id="root"'] },
-];
+async function verifyRelease(url: string): Promise<DeploymentReceipt> {
+  const revision = process.env.DEPLOY_SHA;
+  if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
+  const html = /^text\/html(?:;|$)/i;
+  const document = { redirect: "manual", expectedHeaders: { "content-type": html } } as const;
+  const pages = new Map<string, string>();
+  const receipt = await verifyDeploymentEndpoints(url, [
+    { ...document, path: "/" },
+    {
+      path: "/api/v1/health",
+      redirect: "manual",
+      expectedHeaders: revision ? { "x-commit-sha": new RegExp(`^${revision}$`) } : undefined,
+      expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true,
+    },
+    ...Object.keys(guestBuilds).map((project) => ({
+      ...document, path: `/examples/${project}`, headers: { accept: "text/html" },
+    })),
+  ], {
+    throwOnFailure: false,
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
+      pages.set(response.url, await response.text());
+      return new Response(null, { status: response.status, headers: response.headers });
+    },
+  });
+  const home = pages.get(receipt.probes[0].url) ?? "";
+  const end = home.indexOf("</body>");
+  const shell = end > 0 ? home.slice(0, end) : "";
+  const valid = /<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell);
+  const probes = receipt.probes.map((probe) => {
+    const page = pages.get(probe.url);
+    if (!probe.ok || page === undefined || (valid && page.startsWith(shell) && page.includes("</body>"))) return probe;
+    return { ...probe, ok: false, error: `Invalid Studio shell at ${new URL(probe.url).pathname}` };
+  });
+  return { ...receipt, probes, ok: probes.every((probe) => probe.ok) };
+}
 
 async function runAlchemy(
   bin: string,
@@ -80,16 +114,11 @@ export async function runDeploy(
     return { ok: false, message: "Flag --url requires a non-empty URL.", exitCode: 2 };
   }
 
-  const { resolveStage, verifyDeploymentEndpoints } = await import("vibestack/alchemy");
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
 
   if (flags.verify && flags.url && !flags.destroy && !flags["dry-run"]) {
-    const receipt = await verifyDeploymentEndpoints(
-      flags.url,
-      controlProbes,
-      { throwOnFailure: false },
-    );
+    const receipt = await verifyRelease(flags.url);
     const data: DeploySummary = {
       action: "deploy",
       stage: target.stage,
@@ -154,11 +183,7 @@ export async function runDeploy(
         exitCode: 1,
       };
     }
-    receipt = await verifyDeploymentEndpoints(
-      detectedUrl,
-      controlProbes,
-      { throwOnFailure: false },
-    );
+    receipt = await verifyRelease(detectedUrl);
   }
 
   const data: DeploySummary = {
