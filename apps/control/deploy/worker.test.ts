@@ -39,10 +39,6 @@ const controlPort = await Effect.runPromise(findAvailablePort("localhost"));
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
 
-const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
-  Cloudflare.Worker("ControlStub", { main }, controlWorker(stubAreas, stubCredentials)),
-);
-
 const ControlStack = Alchemy.Stack(
   "ControlWorkerdTest",
   { providers: providers(), state: Alchemy.localState() },
@@ -67,7 +63,8 @@ const ControlStack = Alchemy.Stack(
         STRIPE_WEBHOOK_SECRET: Redacted.make("whsec_workerd_stage_test"),
       },
     });
-    const stubbed = yield* stub;
+    const main = yield* Effect.promise(() => prebuild("stub.ts"));
+    const stubbed = yield* Cloudflare.Worker("ControlStub", { main, env: { STORAGE: storage } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
   }),
 );
@@ -893,6 +890,30 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   const reopened = yield* projects();
   expect(reopened.status).toBe(200);
   expect(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String })) }))(yield* Effect.promise(() => reopened.json())).items).toEqual([{ project_id: todoProject }]);
+}));
+
+test('GitHub native installers stream through R2 to public downloads in workerd (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', Effect.gen(function* () {
+  const { control, stub } = yield* urls;
+  const installer = randomBytes(150_000);
+  const digest = createHash("sha256").update(installer).digest("hex");
+  const name = Buffer.from("studio.msi");
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50);
+  header.writeUInt32LE(installer.length, 18);
+  header.writeUInt32LE(installer.length, 22);
+  header.writeUInt16LE(name.length, 26);
+  const publish = (data: Buffer) => Effect.promise(() => fetch(`${stub}/native-archive`, {
+    method: "POST", headers: { "x-sha256": digest, "x-size": String(installer.length) }, body: Buffer.concat([header, name, data]),
+  }));
+  const download = `${control}/api/v1/downloads/${org}/${project}/windows/${digest}/studio.msi`;
+  for (const invalid of [installer.subarray(0, -1), randomBytes(installer.length)]) {
+    expect((yield* publish(invalid)).status).toBe(422);
+    expect((yield* Effect.promise(() => fetch(download))).status).toBe(404);
+  }
+  expect((yield* publish(installer)).status).toBe(204);
+  const response = yield* Effect.promise(() => fetch(download));
+  expect([response.status, response.headers.get("content-length")]).toEqual([200, String(installer.length)]);
+  expect(installer.equals(Buffer.from(yield* Effect.promise(() => response.arrayBuffer())))).toBe(true);
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

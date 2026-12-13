@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import type { Evidence, InstanceKey } from "@vc/kit"
 import { ids, ProviderInputs } from "@vc/kit"
+import { hasRepository, parseProject } from "@vc/projects"
 import { makeWebRequest, makeJsonWebResponse, WebHeaders } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -258,14 +259,15 @@ export effect function handleGitSmartHttp(
 
   const cells = try Cells
   const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
-  const projectState = Schema.decodeUnknownOption(Schema.Struct({ phase: Schema.Literals(["Active", "Provisioning", "Deleted"]), mirrored: Schema.Boolean, provisioned: Schema.Number.check(Schema.isGreaterThan(0)) }))(frame?.state)
-  if (Option.isNone(projectState) || (pushing && projectState.value.phase !== "Active")) return HttpServerResponse.jsonUnsafe({ error: "Project source is not available for this operation" }, { status: 409 })
+  const projectState = parseProject(frame?.state)
+  if (!projectState || !hasRepository(projectState)) return HttpServerResponse.jsonUnsafe({ error: "Repository not found" }, { status: 404 })
+  if (pushing && projectState.phase !== "Active") return HttpServerResponse.jsonUnsafe({ error: "Project source is not available for this operation" }, { status: 409 })
   const state = try Effect.option(gitAuthority(config, org, project))
   if (Option.isNone(state)) return HttpServerResponse.jsonUnsafe({ error: "Source authority is unavailable" }, { status: 503 })
   if ((grant && (grant.org !== org || grant.project !== project || grant.epoch !== state.value.epoch || grant.tenure !== (who.value.owner?.tenure ?? ""))) || (pushing && state.value.status === "selected")) {
     return HttpServerResponse.jsonUnsafe({ error: "Source authority changed. Request a new repository token." }, { status: 409 })
   }
-  const protectMain = projectState.value.mirrored || state.value.status === "active" || state.value.status === "revoked"
+  const protectMain = projectState.mirrored || state.value.status === "active" || state.value.status === "revoked"
   const headers = webHeaders(request.headers)
   const repo: RepoRef = { org, project }
   const deliver = (pushed: PushedEvent) =>

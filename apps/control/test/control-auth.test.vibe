@@ -1812,6 +1812,10 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "idempotency-key": idem },
       body: JSON.stringify({ org, project, ...payload }),
     }))
+    const gitStatus = (service: "git-upload-pack" | "git-receive-pack") => promise(async () => (await httpCall(handler,
+      `${base}/git/${org}/${project}.git/info/refs?service=${service}`, { headers: { authorization: `Bearer session:${owner}` } })).status)
+    const beforeCreation = try gitStatus("git-upload-pack")
+    try Effect.try(() => assert.strictEqual(beforeCreation, 404))
     const original = { origin: "Named", name: "Native repository" }
     const created = try editProject("create", original)
     try Effect.try(() => assert.strictEqual(created.status, 200, JSON.stringify(created.body)))
@@ -1917,6 +1921,9 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     try trash(0)
     const personal = try watchDeleted(owner)
     try removeProject(owner, "native-remove")
+    const retained = try gitStatus("git-upload-pack")
+    const writeToTrash = try gitStatus("git-receive-pack")
+    try Effect.try(() => assert.deepStrictEqual([retained, writeToTrash], [200, 409]))
     const now = try clock.now
     const invalidation = try promise(() => personal.next())
     try promise(() => personal.close())
@@ -2020,6 +2027,8 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     try trash(0)
     const lateRestore = try editProject("restore", {}, `session:${owner}`, "past-retention")
     try Effect.try(() => assert.strictEqual(lateRestore.status, 409))
+    const afterPurge = try gitStatus("git-upload-pack")
+    try Effect.try(() => assert.strictEqual(afterPurge, 404))
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {

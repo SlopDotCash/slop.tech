@@ -363,6 +363,10 @@ origin, pushes and credential requests require HTTPS. The credential works only 
 person is a member whose role may clone, and ends when they are removed,
 leave, lose that role or delete their account. A push from the CLI goes
 through the same credential, and only a builder's is taken.
+The Git gateway checks membership before revealing repository availability.
+An authorized caller receives 404 until the repository is set up and again
+after purge. During the retention period a deleted repository still accepts
+clones. A push to a retained repository returns 409.
 
 ```quint
 pure def mayClone(by: Actor): bool = by == Owner or by == Admin or by == Developer or by == Billing

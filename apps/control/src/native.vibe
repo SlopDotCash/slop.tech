@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
-import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority } from "@vc/builds"
+import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
 import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
@@ -14,11 +14,22 @@ import { githubConnectionApi, projectOf } from "./source.vibe"
 
 module platform {
   import { createCipheriv, createDecipheriv, createPrivateKey } from "node:crypto"
-  import type { ReadableStream as WorkerStream } from "@cloudflare/workers-types"
+  import type { ServiceWorkerGlobalScope, ReadableStream as WorkerStream } from "@cloudflare/workers-types"
 
   /** @throws {never} */
   export function signingVault(master: string) {
     return { master, createCipheriv, createDecipheriv, createPrivateKey }
+  }
+
+  function isWorkerRuntime(value: object): value is Pick<ServiceWorkerGlobalScope, "FixedLengthStream" | "AbortController"> {
+    return "FixedLengthStream" in value && typeof value.FixedLengthStream === "function" &&
+      "AbortController" in value && typeof value.AbortController === "function"
+  }
+
+  export function sizedStream(size: number) {
+    const runtime: object = globalThis
+    if (isWorkerRuntime(runtime)) return { pipe: new runtime.FixedLengthStream(size), abort: new runtime.AbortController() }
+    return undefined
   }
 
   /** @throws {never} */
@@ -26,7 +37,7 @@ module platform {
     return value instanceof ReadableStream
   }
 }
-import { isWorkerStream, signingVault } from platform
+import { isWorkerStream, signingVault, sizedStream } from platform
 export { signingVault }
 
 const KeyRequest = Schema.Struct({ target: Schema.Literals(["Ios", "MacOs", "Android", "Windows", "Linux"]) })
@@ -117,6 +128,28 @@ export function nativeAuthority(storage: unknown, inputs: ProviderInputsShape, c
   return { ...authority, download, receive }
 }
 
+export async function writeNativeDownload(storage: unknown, path: string, content: Parameters<NativeStorage["write"]>[1], mime: string) {
+  if (!isBucket(storage)) throw new Error("Storage unavailable")
+  const key = "downloads/" + path
+  const httpMetadata = { contentType: mime }
+  if (typeof content === "string") {
+    if (!await storage.put(key, content, { httpMetadata })) throw new Error("Unable to store release feed")
+    return
+  }
+  const body: unknown = content.body
+  if (!isWorkerStream(body)) throw new Error("Missing installer stream")
+  const sized = sizedStream(content.size)
+  try {
+    const [stored] = await Promise.all([
+      storage.put(key, sized?.pipe.readable ?? body, { httpMetadata, sha256: content.sha256 }),
+      sized && body.pipeTo(sized.pipe.writable, { signal: sized.abort.signal }),
+    ])
+    if (!stored || stored.size !== content.size) throw new Error("Unable to store release")
+  } finally {
+    sized?.abort.abort()
+  }
+}
+
 export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read">, github?: NativeGitHubAuthority) {
   const origin = inputs.secrets.VC_ORIGIN?.replace(/\/$/, "") ?? ""
   const available = inputs.endpoints.runners && inputs.secrets.RUNNERS_API_TOKEN && isBucket(storage)
@@ -159,15 +192,9 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
     storage: {
       origin: origin + "/api/v1/downloads",
       write: async (path, content, mime) => {
-        if (!isBucket(storage)) throw new Error("Storage unavailable")
         const org = ids.parse("OrgId", path.split("/")[0])
         if (!org || !await Effect.runPromise(active(org))) throw new Error("Workspace unavailable")
-        const httpMetadata = { contentType: mime }
-        const body: unknown = typeof content === "string" ? content : content.body
-        if (typeof body !== "string" && !isWorkerStream(body)) throw new Error("Missing installer stream")
-        const sha256 = typeof content === "string" ? undefined : content.sha256
-        const stored = await storage.put("downloads/" + path, body, { httpMetadata, sha256 })
-        if (!stored || (typeof content !== "string" && stored.size !== content.size)) throw new Error("Unable to store release")
+        await writeNativeDownload(storage, path, content, mime)
       },
     },
   })
