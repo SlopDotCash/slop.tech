@@ -1052,7 +1052,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   }))
   await page.shows("Could not confirm the recovery thread")
   clickByText("Restore as a new change")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const attempts = page.server.toolCalls.filter((call) => call.tool === "chat_startThread")
     assert.lengthOf(attempts, 2)
     assert.deepStrictEqual(attempts[1], attempts[0])
