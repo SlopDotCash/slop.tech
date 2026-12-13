@@ -1,12 +1,13 @@
 // spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Delete a team"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Share the design"
-import { Clock, type CellRef, type OrgId, type ProjectorShape } from "@vc/kit"
+import { Clock, ids, type CellRef, type ContainerId, type OrgId, type PersonId, type ProjectId, type ProjectorShape } from "@vc/kit"
 import { MarginRow } from "@vc/billing"
 import { CallIndexRow } from "@vc/models"
 import { BuildRow, MineRow, RecordRow, ReportRow, SharesRow, SpaceRow, cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { ListsService, carryOutHeldDeletions, eraseLogsOfPurged, type ListProjectionUpdate, type ListsStore } from "./lists.vibe"
 
-export type SweepKind = "thirty_day_purge"
+const Sweep = Schema.Literal("thirty_day_purge")
+export type SweepKind = typeof Sweep.Type
 
 export interface CronScheduleSpec {
   readonly cron: string
@@ -21,8 +22,10 @@ export const controlSchedules: ReadonlyArray<CronScheduleSpec> = [
 
 export const controlCrons: ReadonlyArray<string> = controlSchedules.map((spec) => spec.cron)
 
-export interface ScheduledTargets {
-  readonly orgs?: ReadonlyArray<OrgId>
+const Org = Schema.declare((value): value is OrgId => ids.parse("OrgId", value) !== undefined)
+const TargetOrgs = Schema.Array(Org)
+export schema ScheduledTargets {
+  readonly orgs?: TargetOrgs
 }
 
 export interface DispatchedSweep {
@@ -66,10 +69,12 @@ export effect function dispatchSweep(
 ): DispatchedSweep!!(Cells) {
   const spec = scheduleForSweep(sweep)
   const cells = try Cells
+  const lists = try Effect.serviceOption(ListsService)
   const bucket = Math.floor(now / spec.bucketMs)
   const recipients = targetsForSweep(targets.orgs ?? (try spacesToSweep(sweep, now)))
   const delivered: Array<{ readonly cell: string; readonly id: string }> = []
   for (const ref of recipients) {
+    if (targets.orgs !== undefined && ref.kind === "org" && Option.isSome(lists) && (try promise(() => lists.value.store.spaceGone(ref)))) continue
     const name = cellName(ref)
     const id = `cron:${spec.sweep}:${bucket}:${name}`
     try cells.command(ref, {
@@ -92,11 +97,6 @@ export effect function dispatchScheduled(
   if (spec === undefined) return undefined
   return try dispatchSweep(spec.sweep, now, targets)
 }
-
-export type ControlQueuePayload =
-  | { readonly kind: "cron"; readonly sweep: SweepKind; readonly now: number; readonly targets?: ScheduledTargets }
-  | { readonly kind: "list_projection"; readonly update: ListProjectionUpdate }
-  | { readonly kind: "cell_event"; readonly cell: CellRef; readonly type: string; readonly body: unknown; readonly id: string }
 
 export interface QueueBinding {
   readonly send: (body: unknown) => Promise<void>
@@ -137,15 +137,32 @@ export interface QueueDispatchSummary {
   readonly retried: number
 }
 
-function isControlPayload(value: unknown): value is ControlQueuePayload {
-  if (typeof value !== "object" || value === null || !("kind" in value)) return false
-  const kind = (value as { readonly kind?: unknown }).kind
-  return kind === "cron" || kind === "list_projection" || kind === "cell_event"
-}
+const Project = Schema.declare((value): value is ProjectId => ids.parse("ProjectId", value) !== undefined)
+const Container = Schema.declare((value): value is ContainerId => ids.parse("ContainerId", value) !== undefined)
+const Person = Schema.declare((value): value is PersonId => ids.parse("PersonId", value) !== undefined)
+const Cell = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("org"), org: Org }),
+  Schema.Struct({ kind: Schema.Literal("project"), org: Org, project: Project }),
+  Schema.Struct({ kind: Schema.Literal("container"), org: Org, project: Project, container: Container }),
+  Schema.Struct({ kind: Schema.Literal("person"), person: Person }),
+  Schema.Struct({ kind: Schema.Literal("cache"), scope: Schema.Union([Org, Schema.Literal("public")]) }),
+  Schema.Struct({ kind: Schema.Literal("platform") }),
+])
+const Nonblank = Schema.String.check(Schema.isPattern(/\S/))
+const Payload = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("cron"), sweep: Sweep, now: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), targets: Schema.optionalKey(ScheduledTargets) }),
+  Schema.Struct({ kind: Schema.Literal("list_projection"), update: ProjectedRow }),
+  Schema.Struct({ kind: Schema.Literal("cell_event"), cell: Cell, type: Nonblank, body: Schema.Unknown, id: Nonblank }),
+])
+export type ControlQueuePayload = typeof Payload.Type
+const decodePayload = Schema.decodeUnknownOption(Payload, { onExcessProperty: "error" })
 
 error QueueStepFailed { cause: unknown }
 
-effect function step(payload: ControlQueuePayload) {
+effect function step(body: unknown) {
+  const decoded = decodePayload(body)
+  if (Option.isNone(decoded)) throw new QueueStepFailed({ cause: "not a control message" })
+  const payload = decoded.value
   const cells = try Cells
   const lists = try Effect.serviceOption(ListsService)
   if (payload.kind === "cron") {
@@ -157,6 +174,7 @@ effect function step(payload: ControlQueuePayload) {
     try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
     return
   }
+  if (Option.isSome(lists) && (try Effect.tryPromise({ try: () => lists.value.store.spaceGone(payload.cell), catch: (cause) => new QueueStepFailed({ cause }) }))) return
   try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
 }
 
@@ -166,17 +184,12 @@ export effect function dispatchQueue(
   let acked = 0
   let retried = 0
   for (const message of messages) {
-    if (!isControlPayload(message.body)) {
-      message.ack()
-      acked += 1
-      continue
-    }
-    const outcome = try Effect.result(step(message.body))
-    if (Result.isSuccess(outcome)) {
+    const outcome = try Effect.exit(step(message.body))
+    if (Exit.isSuccess(outcome)) {
       message.ack()
       acked += 1
     } else {
-      try noteFailedTry(message.body, whyOf(outcome.failure))
+      try noteFailedTry(message.body, whyOf(outcome.cause))
       message.retry()
       retried += 1
     }
@@ -216,8 +229,9 @@ export interface Redriven {
   readonly forgotten: ReadonlyArray<string>
 }
 
-function whyOf(cause: unknown): string {
-  const inner = cause instanceof QueueStepFailed ? cause.cause : cause
+function whyOf(cause: Cause.Cause<QueueStepFailed>): string {
+  const failure = Cause.squash(cause)
+  const inner = failure instanceof QueueStepFailed ? failure.cause : failure
   return inner instanceof Error ? inner.message : String(inner)
 }
 
@@ -226,23 +240,21 @@ export effect function redriveDeadLetters(store: ListsStore, only: ReadonlyArray
   const redriven: Array<string> = []
   const failed: Array<{ readonly id: string; readonly why: string }> = []
   const forgotten: Array<string> = []
-  for (const listed of try promise(() => store.deadLetters())) {
-    if (only.length > 0 && !only.includes(listed.id)) continue
-    const letter = try promise(() => store.deadLetter(listed.id))
+  const ids = only.length > 0 ? new Set(only) : (try promise(() => store.deadLetters())).map((letter) => letter.id)
+  for (const id of ids) {
+    const letter = try promise(() => store.deadLetter(id))
     if (letter === undefined) continue
     if (letter.spaceGone) {
       try promise(() => store.forgetDeadLetter(letter.id))
       forgotten.push(letter.id)
       continue
     }
-    const outcome = isControlPayload(letter.body)
-      ? try Effect.result(step(letter.body))
-      : Result.fail(new QueueStepFailed({ cause: "not a control message" }))
-    if (Result.isSuccess(outcome)) {
+    const outcome = try Effect.exit(Effect.provideService(step(letter.body), ListsService, { store }))
+    if (Exit.isSuccess(outcome)) {
       try promise(() => store.forgetDeadLetter(letter.id))
       redriven.push(letter.id)
     } else {
-      const why = whyOf(outcome.failure)
+      const why = whyOf(outcome.cause)
       try promise(() => store.triedDeadLetter({ id: letter.id, at, why }))
       failed.push({ id: letter.id, why })
     }

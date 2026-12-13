@@ -15,6 +15,7 @@ import {
   d1Shares,
   d1StaffAudit,
   dispatchQueue,
+  redriveDeadLetters,
   dispatchScheduled,
   dispatchSweep,
   ensureAuthSchema,
@@ -810,6 +811,7 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
   const fakeCells: Cells.Shape = {
     command: (ref, cmd) => effect {
+      if (cmd.kind === "outside" && cmd.id === "offline") return try Effect.die("Cell offline")
       if (cmd.kind === "outside") sent.push({ cell: cellName(ref), type: cmd.type, id: cmd.id })
       return { kind: "done", value: undefined, before: undefined, after: undefined, seq: 1 }
     },
@@ -835,6 +837,17 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
       msg("m2", { kind: "list_projection", update: { kind: "mine", op: "project", orgId: spaceOf(owner), projectId: project, name: "Queued Proj", state: "Active", changedAt: now, seq: 1 } }),
       msg("m3", { kind: "cell_event", cell: { kind: "org", org } as CellRef, type: "billing.sync", body: { ok: true }, id: "ev-sync-1" }),
     ])
+    const prior = sent.length
+    const mixed = try dispatchQueue([
+      msg("unknown", { kind: "unknown" }),
+      msg("bad-sweep", { kind: "cron", sweep: "unheard", now }),
+      msg("bad-time", { kind: "cron", sweep: "thirty_day_purge", now: -1 }),
+      msg("bad-org", { kind: "cron", sweep: "thirty_day_purge", now, targets: { orgs: [""] } }),
+      msg("bad-cell", { kind: "cell_event", type: "billing.sync", id: "missing-cell", body: {} }),
+      msg("bad-row", { kind: "list_projection", update: { kind: "mine", op: "changed" } }),
+      msg("offline", { kind: "cell_event", cell: { kind: "org", org }, type: "billing.sync", body: {}, id: "offline" }),
+      msg("last", { kind: "cell_event", cell: { kind: "project", org, project }, type: "billing.sync", body: {}, id: "ev-sync-2" }),
+    ])
     const rows = try promise(() => lists.query({ kind: "mine", personId: owner, limit: 10, offset: 0 }))
     try Effect.try(() => mem.close())
     try Effect.try(() => {
@@ -845,8 +858,9 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
         assert.ok(types.has(expected), `missing dispatched event ${expected}`)
       }
       assert.deepStrictEqual(summary, { acked: 3, retried: 0 })
-      assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3"])
-      assert.deepStrictEqual(retriedIds, [])
+      assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3", "last"])
+      assert.deepStrictEqual(retriedIds, ["unknown", "bad-sweep", "bad-time", "bad-org", "bad-cell", "bad-row", "offline"])
+      assert.deepStrictEqual([mixed, sent.slice(prior).map((event) => event.id)], [{ acked: 1, retried: 7 }, ["ev-sync-2"]])
       assert.strictEqual(rows[0]?.name, "Queued Proj")
     })
   }
@@ -856,7 +870,7 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   const projection = { kind: "list_projection", update: { kind: "mine", op: "project", orgId: spaceOf(owner), projectId: project, name: "Redriven Proj", state: "Active", changedAt: now, seq: 2 } }
   const goneOwner = ids.make("PersonId")
   const gone = spaceOf(goneOwner)
-  const ofGone = { kind: "list_projection", update: { kind: "mine", op: "project", orgId: gone, projectId: project, name: "Brought back", state: "Active", changedAt: now, seq: 3 } }
+  const ofGone = { kind: "list_projection", update: { kind: "mine", op: "project", orgId: gone, projectId: project, name: "Brought back", state: "Active", changedAt: now, seq: 3 } } as const
   const settled: Array<string> = []
   const letter = (id: string, body: unknown): QueueMessageLike => ({ id, body, ack: () => settled.push(`ack ${id}`), retry: () => settled.push(`retry ${id}`) })
   let failing: QueueDispatchSummary | undefined = undefined
@@ -865,6 +879,8 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   }
   let kept: QueueDispatchSummary | undefined = undefined
   provide ListsService = { store: deadLists }, Clock = systemClock {
+    try promise(() => deadLists.project(ofGone.update))
+    try promise(() => deadLists.noteHelperLogs({ org: gone, project }))
     try promise(() => deadLists.project({ kind: "spaces", op: "upsert", personId: goneOwner, orgId: gone, space: "Own", name: "Gone", watched: "", phase: "Purged", suspended: false, accountDeleted: false, seq: 9 }))
     kept = try keepDeadLetters([letter("d1", projection), letter("d2", { kind: "unheard" }), letter("d3", ofGone), letter("d1", projection)])
   }
@@ -880,6 +896,11 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
     })
     const at = try systemClock.now
     const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp: at + 60_000 }, staffSecret))
+    const postQueue = (action: string, body: string) => httpCall(handler, `${base}/api/v1/queue/dead/${action}`, {
+      method: "POST", headers: { authorization: `Bearer ${staff}`, "content-type": "application/json" }, body,
+    })
+    const refused = try promise(() => Promise.all(["{", "null", "{}", '{"ids":[""]}'].map((body) => postQueue("redrive", body))))
+    const withheld = try promise(() => Promise.all(["d2", "d3"].map((id) => postQueue("open", JSON.stringify({ id, why: "Investigate a missing project" })))))
     const listed = try promise(() => cliAgainst(handler, ["queue", "dead", "--token", staff]))
     const anonymous = try promise(() => cliAgainst(handler, ["queue", "dead"]))
     const openedWithoutWhy = try promise(() => cliAgainst(handler, ["queue", "dead", "d1", "--why", " ", "--token", staff]))
@@ -890,7 +911,37 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
     const mine = try promise(() => deadLists.query({ kind: "mine", personId: owner, limit: 10, offset: 0 }))
     try promise(() => deadLists.keepDeadLetter({ id: "d4", body: ofGone, at }))
     try promise(() => deadLists.forgetExpired(at))
+    const deleted = ids.make("PersonId")
+    try promise(() => deadLists.project({ kind: "spaces", op: "upsert", personId: deleted, orgId: spaceOf(deleted), space: "Own", name: "Deleted", watched: "", phase: "Purged", suspended: false, accountDeleted: true, seq: 9 }))
+    try promise(() => deadLists.forgetExpired(at))
+    const membership = { kind: "spaces", op: "upsert", personId: deleted, orgId: org, space: "Team", name: "Team", watched: "Member", phase: "Active", suspended: false, accountDeleted: false, seq: 1 } as const
+    try promise(() => deadLists.project(membership))
+    const delivered: Array<string> = []
+    const delayed = (id: string, body: unknown): QueueMessageLike => ({ id, body, ack: () => delivered.push(id), retry: () => delivered.push("retry") })
+    provide Cells = fakeCells, ListsService = { store: deadLists }, Clock = systemClock {
+      try keepDeadLetters([delayed("late", ofGone), delayed("membership", { kind: "list_projection", update: membership })])
+      try dispatchQueue([delayed("card", ofGone), delayed("sync", { kind: "cell_event", cell: { kind: "org", org: gone }, type: "billing.sync", body: {}, id: "late-sync" })])
+    }
+    const lateCards = try promise(() => deadLists.query({ kind: "mine", personId: goneOwner, limit: 10, offset: 0 }))
+    const lateSpaces = try promise(() => deadLists.query({ kind: "spaces", personId: deleted, limit: 10, offset: 0 }))
     const afterPurge = try promise(() => deadLists.deadLetters())
+    const pendingLogs = try promise(() => deadLists.purgedWithLogs())
+    try promise(() => deadLists.logsErased({ org: gone, project }))
+    const erasedLogs = try promise(() => deadLists.purgedWithLogs())
+    try promise(() => deadLists.keepDeadLetter({ id: "d5", body: projection, at }))
+    const selected = try promise(() => postQueue("redrive", '{"ids":["d5","d5"]}'))
+    const staleSweep = { kind: "cron", sweep: "thirty_day_purge", now, targets: { orgs: [gone, org] } }
+    const malformed = { kind: "cell_event", cell: { kind: "project", org }, type: "billing.sync", body: {}, id: "incomplete" }
+    const beforeReplay = sent.length
+    provide Cells = fakeCells, Clock = systemClock {
+      try promise(() => deadLists.keepDeadLetter({ id: "malformed", body: malformed, at }))
+      try promise(() => deadLists.keepDeadLetter({ id: "sweep", body: staleSweep, at }))
+      const replayed = try redriveDeadLetters(deadLists, ["malformed", "sweep"])
+      try Effect.try(() => {
+        assert.deepStrictEqual(replayed, { redriven: ["sweep"], failed: [{ id: "malformed", why: "not a control message" }], forgotten: [] })
+        assert.deepStrictEqual(sent.slice(beforeReplay).map((event) => event.cell), ["platform", `org:${org}`])
+      })
+    }
     try promise(() => deadLists.forgetExpired(at + 366 * 24 * 60 * 60 * 1000))
     const aYearOn = try promise(() => deadLists.deadLetters())
     try cells.close()
@@ -900,6 +951,11 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
     const errorOf = (answer: { readonly code: number; readonly json: unknown }) => [answer.code, (answer.json as { readonly error: string }).error]
     try Effect.try(() => {
       assert.deepStrictEqual([failing, kept, settled], [{ acked: 0, retried: 1 }, { acked: 4, retried: 0 }, ["retry d1", "ack d1", "ack d2", "ack d3", "ack d1"]])
+      assert.deepStrictEqual(refused.map((response) => response.status), [400, 400, 400, 400])
+      assert.deepStrictEqual(withheld.map((response) => response.status), [404, 404])
+      assert.deepStrictEqual([delivered, lateCards, lateSpaces, sent.some((command) => command.id === "late-sync")], [["late", "membership", "card", "sync"], [], [], false])
+      assert.deepStrictEqual([pendingLogs, erasedLogs], [[{ org: gone, project }], []])
+      assert.deepStrictEqual([selected.status, selected.body], [200, { redriven: ["d5"], failed: [], forgotten: [] }])
       assert.deepStrictEqual([listed.code, lettersOf(listed)], [0, [["d1", "list_projection mine", spaceOf(owner), "D1 is down", false], ["d2", "unheard", "", "", false], ["d3", "list_projection mine", gone, "", false]]])
       assert.deepStrictEqual(errorOf(anonymous), [1, "List dead letters failed (HTTP 403): Staff access required"])
       assert.deepStrictEqual(errorOf(openedWithoutWhy), [1, "Open dead letter failed (HTTP 400): Name the dead letter to open as id, and why you open it, in at most 500 characters"])

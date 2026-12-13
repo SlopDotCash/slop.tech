@@ -124,6 +124,7 @@ export interface ListsStore {
   readonly takePuzzle: (taken: { readonly nonce: string; readonly until: number; readonly now: number }) => Promise<boolean>
   readonly failedTry: (tried: { readonly body: unknown; readonly at: number; readonly why: string }) => Promise<void>
   readonly keepDeadLetter: (letter: { readonly id: string; readonly body: unknown; readonly at: number }) => Promise<void>
+  readonly spaceGone: (cell: CellRef) => Promise<boolean>
   readonly deadLetters: () => Promise<ReadonlyArray<DeadLetter>>
   readonly deadLetter: (id: string) => Promise<OpenedDeadLetter | undefined>
   readonly triedDeadLetter: (tried: { readonly id: string; readonly at: number; readonly why: string }) => Promise<void>
@@ -176,7 +177,14 @@ function digestOfBody(body: unknown): Promise<string> {
 
 const failedTriesKeptMs = 2 * 24 * 60 * 60 * 1000
 
-const spaceGone = "EXISTS (SELECT 1 FROM lists_spaces s WHERE s.phase = 'Purged' AND (s.org_id = d.org_id OR (d.person_id <> '' AND s.person_id = d.person_id AND s.space = 'Own' AND s.account_deleted = 1)))"
+const purgedSpaces = "SELECT org_id AS id FROM lists_spaces WHERE phase = 'Purged' UNION ALL SELECT person_id AS id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1"
+
+const spaceGone = "EXISTS (SELECT 1 FROM lists_gone WHERE id IN (d.org_id, d.person_id))"
+
+const projectGone = "(org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT id FROM lists_gone)"
+
+const skipPurged = (table: string, columns: string, source = "lists_gone") =>
+  `CREATE TRIGGER IF NOT EXISTS ${table}_skip_purged BEFORE INSERT ON ${table} WHEN EXISTS (SELECT 1 FROM ${source} WHERE id IN (${columns})) BEGIN SELECT RAISE(IGNORE); END`
 
 const openDeadLetter = `SELECT d.id, d.kind, d.org_id, d.body, d.died_at, d.tried_at, d.why, ${spaceGone} AS gone FROM lists_dead_letters AS d WHERE d.id = ?`
 
@@ -271,6 +279,13 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_dead_letters (id TEXT PRIMARY KEY, kind TEXT NOT NULL, org_id TEXT NOT NULL, person_id TEXT NOT NULL, body TEXT NOT NULL, died_at INTEGER NOT NULL, tried_at INTEGER NOT NULL, why TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lists_dead_letters_died ON lists_dead_letters (died_at)",
   "CREATE TABLE IF NOT EXISTS lists_failed_tries (digest TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_purged (id TEXT PRIMARY KEY)",
+  `CREATE VIEW IF NOT EXISTS lists_gone AS SELECT id FROM lists_purged UNION ALL ${purgedSpaces}`,
+  ...["lists_shares", "lists_record", "lists_calls", "lists_reports", "lists_builds", "lists_card_app", "lists_mine_cards"].map((table) => skipPurged(table, "NEW.org_id")),
+  skipPurged("lists_share_grants", "NEW.org_id, NEW.grantee"),
+  skipPurged("lists_spaces", "NEW.org_id, NEW.person_id"),
+  skipPurged("lists_plans", "NEW.person_id"),
+  skipPurged("lists_dead_letters", "NEW.org_id, NEW.person_id", "lists_purged"),
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -356,7 +371,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     await db.batch([
       db.prepare("INSERT OR IGNORE INTO lists_builds (entry, org_id, project_id, trace, outcome, why, who, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(update.entry, update.orgId, update.projectId, update.trace, update.outcome, update.why, update.who, update.at),
-      db.prepare("INSERT OR IGNORE INTO lists_build_logs (entry, log_json, failing) VALUES (?, ?, ?)").bind(update.entry, JSON.stringify(update.log), update.failing),
+      db.prepare("INSERT OR IGNORE INTO lists_build_logs (entry, log_json, failing) SELECT entry, ?, ? FROM lists_builds WHERE entry = ?").bind(JSON.stringify(update.log), update.failing, update.entry),
     ])
     return
   }
@@ -585,8 +600,7 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
     },
     accountClosed: async (person) => {
       await ensureSchema()
-      const row = await db.prepare("SELECT account_deleted FROM lists_spaces WHERE person_id = ? AND org_id = ?").bind(person, spaceOf(person)).first()
-      return row !== null && (row.account_deleted === 1 || row.account_deleted === true)
+      return await db.prepare("SELECT 1 FROM lists_spaces WHERE person_id = ? AND org_id = ? AND account_deleted = 1 UNION ALL SELECT 1 FROM lists_purged WHERE id = ?").bind(person, spaceOf(person), person).first() !== null
     },
     spacesToSweep: async () => {
       await ensureSchema()
@@ -596,19 +610,19 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
     forgetExpired: async (now) => {
       await ensureSchema()
       await db.batch([
-        db.prepare("DELETE FROM lists_reports WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
-        db.prepare("DELETE FROM lists_build_logs WHERE entry IN (SELECT entry FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged'))"),
-        db.prepare("DELETE FROM lists_builds WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
-        db.prepare("DELETE FROM lists_card_app WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged')"),
-        db.prepare("DELETE FROM lists_shares WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')"),
-        db.prepare("DELETE FROM lists_share_grants WHERE (org_id, project_id) IN (SELECT org_id, project_id FROM lists_mine_cards WHERE state = 'Purged') OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') OR grantee IN (SELECT org_id FROM lists_spaces WHERE space = 'Team' AND phase = 'Purged') OR grantee IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
+        db.prepare(`DELETE FROM lists_reports WHERE ${projectGone}`),
+        db.prepare(`DELETE FROM lists_build_logs WHERE entry IN (SELECT entry FROM lists_builds WHERE ${projectGone})`),
+        db.prepare(`DELETE FROM lists_builds WHERE ${projectGone}`),
+        db.prepare(`DELETE FROM lists_card_app WHERE ${projectGone}`),
+        db.prepare(`DELETE FROM lists_shares WHERE ${projectGone}`),
+        db.prepare(`DELETE FROM lists_share_grants WHERE ${projectGone} OR grantee IN (SELECT id FROM lists_gone)`),
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM staff_openings WHERE opened_at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
-        db.prepare("DELETE FROM lists_mine_cards WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND (org_id, project_id) NOT IN (SELECT org_id, project_id FROM lists_helper_logs)"),
+        db.prepare("DELETE FROM lists_mine_cards WHERE org_id IN (SELECT id FROM lists_gone)"),
         db.prepare(forgetDeadLetters).bind(now - recordKeptMs),
         db.prepare("DELETE FROM lists_failed_tries WHERE at < ?").bind(now - failedTriesKeptMs),
-        db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
-        db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
+        db.prepare(`INSERT OR IGNORE INTO lists_purged (id) ${purgedSpaces}`),
+        db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT id FROM lists_purged) OR org_id IN (SELECT id FROM lists_purged)"),
       ])
     },
     holdDeletion: async ({ person, cell, type, body }) => {
@@ -634,7 +648,7 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
     },
     purgedWithLogs: async () => {
       await ensureSchema()
-      const rows = await db.prepare("SELECT h.org_id, h.project_id FROM lists_helper_logs h JOIN lists_mine_cards p ON p.project_id = h.project_id AND p.org_id = h.org_id WHERE p.state = 'Purged' ORDER BY h.org_id, h.project_id").all()
+      const rows = await db.prepare(`SELECT org_id, project_id FROM lists_helper_logs WHERE ${projectGone} ORDER BY org_id, project_id`).all()
       return rows.results.map((row) => ({ org: String(row.org_id), project: String(row.project_id) }))
     },
     takePuzzle: async ({ nonce, until, now }) => {
@@ -656,6 +670,11 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
           .bind(id, about.kind, about.org, about.person, JSON.stringify(body) ?? "null", at, digest),
         db.prepare("DELETE FROM lists_failed_tries WHERE digest = ?").bind(digest),
       ])
+    },
+    spaceGone: async (cell) => {
+      await ensureSchema()
+      const { org, person } = letterAbout({ kind: "cell_event", cell })
+      return await db.prepare("SELECT 1 FROM lists_gone WHERE id IN (?, ?)").bind(org, person).first() !== null
     },
     deadLetters: async () => {
       await ensureSchema()
