@@ -96,7 +96,10 @@ const walker = (page, errors) => {
     const picker = page.locator('slop-studio[view="model"]');
     return async (from, to) => {
       await picker.getByRole("button", { name: "Model quality, " + names[from], exact: true }).filter({ visible: true }).click({ timeout: 4000 });
-      await page.getByRole("button", { name: names[to], exact: true }).click({ timeout: 4000 });
+      const option = page.getByRole("button", { name: names[to], exact: true });
+      await option.waitFor({ state: "visible", timeout: 4000 });
+      await page.evaluate(() => VC.render());
+      await option.click({ timeout: 4000 });
       await settle();
     };
   };

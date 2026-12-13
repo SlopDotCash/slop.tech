@@ -351,7 +351,10 @@ const VC = (() => {
       return chips + notice;
     },
     modelName: Studio.modelName,
-    modelPicker: (path, side = "top") => `<slop-studio view="model" side="${side}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`,
+    modelPicker: (path, side = "top") => {
+      const scope = [current(), state.me.signedIn && state.me.email, state.org.slug, state.ui.dialog, state.ui.drawer];
+      return `<slop-studio view="model" side="${side}" data-scope="${esc(JSON.stringify(scope))}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`;
+    },
     composer: (o) => {
       const picker = o.tier ? ui.modelPicker(o.tier, o.line ? "bottom" : "top") : "";
       const value = esc(get(o.model) ?? "");

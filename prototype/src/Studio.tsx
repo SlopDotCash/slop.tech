@@ -114,7 +114,8 @@ class Studio extends HTMLElement {
 }
 customElements.define("slop-studio", Studio)
 
-const inspection = "slop-studio[data-inspection]"
+const panel = (root: ParentNode) => root.querySelector<Studio>("slop-studio[data-inspection]")
+  ?? (root.querySelector(".dialog") ?? root).querySelector<Studio>('slop-studio[view="model"]')
 
 function keepPanel(root: HTMLElement, current: Element, next: Element): boolean {
   const parent = current.parentElement
@@ -137,14 +138,15 @@ function keepPanel(root: HTMLElement, current: Element, next: Element): boolean 
 }
 
 export function paint(root: HTMLElement, markup: string) {
-  const previous = root.querySelector<Studio>(inspection)
+  const previous = panel(root)
   if (!previous) {
     root.innerHTML = markup
     return
   }
   const template = document.createElement("template")
   template.innerHTML = markup
-  const next = template.content.querySelector<Studio>(inspection)
-  if (next && previous.dataset.inspection === next.dataset.inspection && keepPanel(root, previous, next)) return
+  const next = panel(template.content)
+  if (next && previous.isEqualNode(next) && !!previous.closest("fieldset[disabled]") === !!next.closest("fieldset[disabled]") &&
+      keepPanel(root, previous, next)) return
   root.replaceChildren(template.content)
 }
