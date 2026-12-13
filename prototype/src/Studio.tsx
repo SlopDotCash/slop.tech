@@ -1,5 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
-import { Suspense, useState } from "react"
+import { Layer, ManagedRuntime } from "effect"
+import { type ComponentProps, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
@@ -44,16 +45,57 @@ function Inspector({ data }: { data: ReturnType<typeof inspect> }) {
   return <InspectionPanel {...data} tab={tab} onTabChange={change} />
 }
 
-const guest = new URLSearchParams(location.search).get("example")
+type GuestProps = ComponentProps<typeof Guest>
+let example: Pick<GuestProps, "project" | "runtime"> & { readonly root: Root } | undefined
+
+export const viewingExample = () => example !== undefined
+
+function visit(url: string) {
+  history.pushState(null, "", url)
+  openExample()
+}
+
+const navigation: NonNullable<GuestProps["navigation"]> = {
+  GalleryLink: (props) => <a {...props} href="?#made" onClick={(event) => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    visit("?#made")
+  }} />,
+  select: (id) => visit("?example=" + id),
+}
+
+function showSimulation(visible: boolean) {
+  for (const style of document.querySelectorAll<HTMLStyleElement>("#simulation, #screens")) style.disabled = !visible
+  for (const panel of document.querySelectorAll<HTMLElement>("#demo, #toasts")) panel.hidden = !visible
+}
 
 export function openExample() {
-  if (guest !== "feed" && guest !== "cash" && guest !== "operator") return false
+  const project = new URLSearchParams(location.search).get("example")
+  if (project !== "feed" && project !== "cash" && project !== "operator") {
+    if (example) {
+      example.root.unmount()
+      void example.runtime.dispose()
+      example = undefined
+      showSimulation(true)
+      VC.render()
+    }
+    return false
+  }
+  if (project === example?.project) return true
   const target = document.getElementById("app")
   if (!target) return false
-  document.querySelector("#simulation")?.remove()
-  createRoot(target).render(<Suspense><Guest project={guest} /></Suspense>)
+  if (!example) {
+    target.replaceChildren()
+    showSimulation(false)
+    example = { root: createRoot(target), runtime: ManagedRuntime.make(Layer.empty), project }
+  } else {
+    example = { ...example, project }
+  }
+  example.root.render(<Guest key={project} project={project} runtime={example.runtime} navigation={navigation} />)
   return true
 }
+
+window.addEventListener("popstate", openExample)
 
 const shared = new CSSStyleSheet()
 shared.replaceSync(document.querySelector("#components")?.textContent ?? "")
@@ -101,7 +143,10 @@ class Studio extends HTMLElement {
       case "assembly": return this.root.render(<Assembly />)
       case "showcase": return this.root.render(
         <div className="flex flex-col gap-16 md:gap-24" ref={(view) => {
-          if (view && location.hash === "#home?at=made") view.querySelector("#made")?.scrollIntoView()
+          if (location.hash !== "#home?at=made") return
+          const gallery = view?.querySelector<HTMLElement>("#made")
+          gallery?.focus({ preventScroll: true })
+          gallery?.scrollIntoView()
         }} onClickCapture={(event) => {
           if (!(event.target instanceof Element)) return
           const link = event.target.closest("a")
@@ -110,7 +155,8 @@ class Studio extends HTMLElement {
           const href = link.getAttribute("href")
           if (href === "/pricing") location.hash = "pricing"
           else if (href?.startsWith("/examples/")) {
-            location.href = location.protocol === "file:" ? "https://slop.tech" + href : "?example=" + href.slice(10)
+            if (location.protocol === "file:") window.open("https://slop.tech" + href, "_blank", "noopener")
+            else navigation.select(href.slice("/examples/".length))
           }
         }}>
           <Showcase />

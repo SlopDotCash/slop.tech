@@ -673,6 +673,7 @@ const VC = (() => {
   const failedBody = (screen) => `<div class="page"><div class="well row wrap" role="alert">${ui.dot("fail", "failed")}<span class="grow">Couldn't load ${esc(screen.title || "this page")}. The server didn't answer in time.</span>${ui.btn("Retry", "load-retry", { size: "sm" })}</div></div>`;
   const loadingBody = (screen) => `<div class="page"><div class="card flush list" aria-busy="true" aria-label="Loading ${esc(screen.title || "")}">${[64, 42, 56].map((w) => `<div><span class="placeholder" style="width:${w}%"></span></div>`).join("")}</div></div>`;
   const render = () => {
+    if (Studio.viewingExample()) return;
     if (ticking || rendering) { dirty = true; return; }
     rendering = true;
     try { paint(); } finally { rendering = false; }
@@ -1011,6 +1012,7 @@ const VC = (() => {
 
   /* One second: every ticker once, a project's once per project with its records at the top; what they asked to redraw is drawn after. */
   const pulse = () => {
+    if (Studio.viewingExample()) return;
     ticking = { home: state.here };
     tickers.forEach(({ fn, each }) => {
       if (!each) { fn(state); return; }
@@ -1026,6 +1028,7 @@ const VC = (() => {
   const boot = (seed) => {
     state = seed;
     const sheet = document.createElement("style");
+    sheet.id = "screens";
     sheet.textContent = sheets.join("\n");
     document.head.appendChild(sheet);
     document.body.insertAdjacentHTML("beforeend", '<div class="toasts" id="toasts" role="status"></div>');
@@ -1131,6 +1134,7 @@ const VC = (() => {
       }
     });
     window.addEventListener("hashchange", () => {
+      if (Studio.viewingExample()) return;
       if (!navigating) Object.assign(state.ui, { dialog: null, pending: null, drawer: null, rail: false });
       navigating = false;
       state.ui.menu = null;
@@ -1138,8 +1142,10 @@ const VC = (() => {
       render();
     });
     setInterval(pulse, 1000);
-    enter();
-    render();
+    if (!Studio.openExample()) {
+      enter();
+      render();
+    }
   };
 
 
