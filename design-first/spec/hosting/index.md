@@ -552,7 +552,9 @@ pure def lawAMakerMayDoAnything(s: AppShelf, someone: str, owner: str): bool =
 
 A maker opens the app's `/_slop/maker` once at an address, which asks
 slop.tech, as an invited preview does, and comes back seeing and tidying
-every record there. Their pass names the app, as a preview's does. Who stops
+every record there. Their pass names the app and works once, as a
+preview's does, so one copied from the address bar or sent again opens
+nothing. Who stops
 being able to build stops being a maker within ten minutes: the app's
 requests count someone as a maker only for ten minutes after slop.tech last
 said they may build, and opening a page of the app after that asks slop.tech
@@ -696,6 +698,50 @@ pure def lawNewcomersNeverKeepTheUsersOut(appNewcomers: int, accountNewcomers: i
 pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
   (toEmailThisHour <= 4 and fromPlaceThisHour <= 19 and fromNetworkThisHour <= 59 and fromAppToday <= 199 and fromAccountToday <= 999) implies
     mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour, fromAppToday, fromAccountToday)
+```
+
+### Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once
+
+No app shows a captcha. Before it asks for a sign-in mail, the app's page
+fetches a puzzle from its own address and its browser works it out, which
+takes a moment and asks nothing of the person; the ask carries the answer.
+A puzzle is made for one purpose at one address, holds for five minutes
+and is taken once. An ask with no answer, a wrong one, one made for another
+address or purpose, one more than five minutes old, or one sent again is
+refused before any limit counts it and before any mail goes, so every mail
+costs whoever asks for it a puzzle of its own. The same puzzle, made for
+the page reported, guards a report sent while nobody is signed in, as
+[Sharing](../review/index.md#a-report-sent-while-nobody-is-signed-in-carries-a-puzzle-the-reporters-browser-worked-out-for-that-page-taken-once)
+says.
+
+```quint
+type Puzzle = { puzzleFor: str, puzzleMadeMs: int, puzzleZeros: int, puzzleTaken: bool }
+
+pure val puzzleMs = 300000
+pure val zerosNeeded = 16
+
+pure def puzzleWorked(p: Puzzle, purpose: str, atMs: int): bool =
+  not(p.puzzleTaken) and p.puzzleFor == purpose and p.puzzleZeros >= zerosNeeded and
+  p.puzzleMadeMs <= atMs and atMs < p.puzzleMadeMs + puzzleMs
+
+pure def lawAPuzzleIsTakenOnce(p: Puzzle, purpose: str, atMs: int): bool =
+  not(puzzleWorked({ ...p, puzzleTaken: true }, purpose, atMs))
+pure def lawAPuzzleServesOnlyWhatItWasMadeFor(p: Puzzle, purpose: str, atMs: int): bool =
+  puzzleWorked(p, purpose, atMs) implies purpose == p.puzzleFor
+pure def lawAnUnworkedPuzzleIsRefused(p: Puzzle, purpose: str, atMs: int): bool =
+  p.puzzleZeros < zerosNeeded implies not(puzzleWorked(p, purpose, atMs))
+pure def lawAPuzzleLastsFiveMinutes(p: Puzzle, purpose: str): bool =
+  not(puzzleWorked(p, purpose, p.puzzleMadeMs + puzzleMs))
+
+pure val pValues = Set(
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 16, puzzleTaken: false },
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 16, puzzleTaken: true },
+  { puzzleFor: "sign-in a.slop.tech", puzzleMadeMs: 0, puzzleZeros: 15, puzzleTaken: false },
+  { puzzleFor: "report a.slop.tech", puzzleMadeMs: 5, puzzleZeros: 20, puzzleTaken: false },
+  { puzzleFor: "", puzzleMadeMs: 0, puzzleZeros: 0, puzzleTaken: false }
+)
+pure val purposeValues = Set("sign-in a.slop.tech", "sign-in b.slop.tech", "report a.slop.tech")
+pure val atMsValues = Set(-1, 0, 4, 299999, 300000, 300005)
 ```
 
 ### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room

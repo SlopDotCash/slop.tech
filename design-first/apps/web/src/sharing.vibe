@@ -1,5 +1,5 @@
-// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"
-import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, Transport } from "@vc/kit"
+// spec/web/index.md, "Story: Share a project and open what is shared"; spec/review/index.md, "Story: Share the design"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once"
+import { type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, PuzzleGiven, solvePuzzle, Transport } from "@vc/kit"
 import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vibe"
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
@@ -124,8 +124,15 @@ export const pageCardOf = (host: string) =>
 
 const reported = Schema.is(Schema.Struct({ reported: Schema.Literal(true) }))
 
-export effect function reportPage(card: PageCard, why: string, idem: IdemKey) {
-  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why }, idem)
+effect function workedPuzzleFor(card: PageCard) {
+  const given = try Stream.runHead(listed(`/api/v1/page/puzzle?host=${encodeURIComponent(card.address)}`, { areas: [] }))
+  const puzzle = try Effect.mapError(Schema.decodeUnknownEffect(PuzzleGiven)(Option.getOrUndefined(given)), () => ({ kind: "Unavailable" as const, status: 502 }))
+  return try Effect.promise(() => solvePuzzle(puzzle))
+}
+
+export effect function reportPage(card: PageCard, why: string, idem: IdemKey, signedIn: boolean) {
+  const proof = signedIn ? undefined : try workedPuzzleFor(card)
+  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, ...(proof === undefined ? {} : { proof }) }, idem)
   if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 

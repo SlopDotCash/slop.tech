@@ -5,7 +5,8 @@ import { strFromU8, unzipSync } from "fflate"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, vi } from "vitest"
-import { ids } from "@vc/kit"
+import { PuzzleGiven, ids, solvePuzzle } from "@vc/kit"
+import { Schema } from "effect"
 import { App } from "../src/App.tsx"
 import type { Helper, HelperChange, Script } from "../src/dev/chatTwin.ts"
 import { type ControlTwin, makeControlTwin } from "../src/dev/control.ts"
@@ -1166,7 +1167,7 @@ async function advanced(on: boolean) {
   await vi.waitFor(() => assert.strictEqual(flip.getAttribute("aria-checked"), String(on)), wait)
 }
 
-it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong")`, async () => {
+it(`Create the app, follow its build, publish it and go back (spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"; spec/web/index.md, "With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so"; spec/builds/index.md, "Story: Download the app's code"; spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once")`, async () => {
   const left: Array<string> = []
   const { twin, close, at } = await startShop("ines@example.com", ({ turn, design }) => changed(turn.text, design, { screens: design.screens.map((s) => (s.name === "Home" ? { ...s, html: s.html.replace(/Fresh plants every week|Hello, plant lover/, turn.text) } : s)) }), (url) => left.push(url))
   const project = at.split("/")[2] ?? ""
@@ -1556,14 +1557,19 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await previewReport()
   const card: unknown = await (await twin.fetch(`/api/v1/page?host=${preview}`)).json()
   const receipt = typeof card === "object" && card !== null && "receipt" in card ? card.receipt : assert.fail("no preview receipt")
+  const proofFor = async () => solvePuzzle(Schema.decodeUnknownSync(PuzzleGiven)(await (await twin.fetch(`/api/v1/page/puzzle?host=${preview}`)).json()))
+  const reportWith = (why: string, proof: string | undefined) => twin.fetch("/api/v1/page/report", {
+    method: "POST",
+    headers: { "idempotency-key": ids.make("IdemKey") },
+    body: JSON.stringify({ host: preview, receipt, why, ...(proof === undefined ? {} : { proof }) }),
+  })
+  assert.strictEqual((await reportWith("No puzzle worked out", undefined)).status, 400)
+  let proof = ""
   for (let n = 1; n <= 199; n++) {
-    const response = await twin.fetch("/api/v1/page/report", {
-      method: "POST",
-      headers: { "idempotency-key": ids.make("IdemKey") },
-      body: JSON.stringify({ host: preview, receipt, why: `Another preview report ${n}` }),
-    })
-    assert.isTrue(response.ok)
+    proof = await proofFor()
+    assert.isTrue((await reportWith(`Another preview report ${n}`, proof)).ok)
   }
+  assert.strictEqual((await reportWith("The same puzzle again", proof)).status, 400)
   await enter(twin, "sam@slop.tech")
   const allReports = open(twin, "/staff/reports")
   await vi.waitFor(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Reports"] tbody tr'), 201), wait)

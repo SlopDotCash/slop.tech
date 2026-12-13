@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
-import { ids } from "@vc/kit"
+import { ids, leadingZeros } from "@vc/kit"
 import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
 import type { PaidPlan } from "../../gen/billing__prices.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
@@ -151,10 +151,26 @@ interface PageTwin {
   readonly isStaff: ReturnType<typeof makeStaffTwin>["isStaff"]
   readonly now: () => number
   readonly save: () => void
+  readonly puzzles: Map<string, boolean>
 }
 
-function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Response | undefined {
+const twinZeros = 8
+
+async function puzzleWorked(puzzles: Map<string, boolean>, proof: unknown): Promise<boolean> {
+  const sent = text(proof)
+  const puzzle = sent.slice(0, Math.max(0, sent.lastIndexOf(".")))
+  if (puzzles.get(puzzle) !== false || leadingZeros(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sent)))) < twinZeros) return false
+  puzzles.set(puzzle, true)
+  return true
+}
+
+async function answerPage({ kept, pageAt, granted, isStaff, now, save, puzzles }: PageTwin, url: URL, method: string, body: unknown, who: Person | undefined, headers: Headers): Promise<Response | undefined> {
   const reading = url.pathname === "/api/v1/page" && method === "GET"
+  if (url.pathname === "/api/v1/page/puzzle" && method === "GET") {
+    const puzzle = crypto.randomUUID()
+    puzzles.set(puzzle, false)
+    return pageAt(url.searchParams.get("host") ?? "") === undefined ? json({ error: "not_found" }, 404) : json({ puzzle, zeros: twinZeros })
+  }
   if (!reading && (url.pathname !== "/api/v1/page/report" || method !== "POST")) return undefined
   const asked = isRecord(body) ? body : {}
   const host = reading ? url.searchParams.get("host") ?? "" : text(asked.host)
@@ -171,6 +187,7 @@ function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url
   if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
   if (owner || (who && isStaff(who))) return json({ error: "forbidden" }, 403)
   if (asked.receipt !== found.receipt) return json({ error: "changed" }, 409)
+  if (who === undefined && !(await puzzleWorked(puzzles, asked.proof))) return json({ error: "puzzle_needed" }, 400)
   const key = JSON.stringify(["page-report", found.receipt, headers.get("idempotency-key") ?? ids.make("IdemKey"), why])
   if (kept.replies[key] !== undefined) return json(kept.replies[key])
   kept.reports.push({ entry: ids.make("IdemKey"), org: found.at.org, project: found.at.project, part: found.part === "preview" ? "AppPreview" : "PublishedApp", why, who: `reviewer:${host}`, at: now() })
@@ -436,14 +453,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     return lists(url, who) ?? share.lists(url, who) ?? json({ error: "not found" }, 404)
   }
 
-  const fetch: typeof globalThis.fetch = (input, init) => {
+  const puzzles = new Map<string, boolean>()
+  const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://slop.localhost")
     const raw = typeof init?.body === "string" ? init.body : ""
     const body = raw ? parseJson(raw) : undefined
     const method = init?.method ?? "GET"
     const headers = new Headers(init?.headers)
-    const page = answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save }, url, method, body, person(), headers)
-    return Promise.resolve(page ?? handle(url, method, body, headers, init?.signal ?? undefined))
+    return (await answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save, puzzles }, url, method, body, person(), headers)) ?? handle(url, method, body, headers, init?.signal ?? undefined)
   }
 
   return {

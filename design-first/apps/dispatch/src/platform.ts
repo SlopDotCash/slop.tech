@@ -12,6 +12,7 @@ import type { AppStores, StoreEnv } from "./api.ts"
 import { durableAppStores, type DurableNamespaceLike } from "./appStore.ts"
 import type { KvSweepable } from "./sweep.ts"
 import { kvRouteStore, type KvNamespaceLike, type RouteEnv, type RouteStore } from "./routes.ts"
+import { passLifeMs } from "./pass.ts"
 
 export type WebRequest = globalThis.Request
 export type WebResponse = globalThis.Response
@@ -113,6 +114,25 @@ export function appStoresFromEnv(env: DispatchEnv): AppStores | undefined {
 export function meteringSinkFromEnv(env: DispatchEnv): MeteringSink | undefined {
   if (env.METERING_SINK !== undefined) return env.METERING_SINK
   return env.USAGE_ANALYTICS === undefined ? undefined : analyticsEngineSink(env.USAGE_ANALYTICS)
+}
+
+export type TakeOnce = (taken: { readonly host: string; readonly nonce: string; readonly until: number }) => Promise<boolean | undefined>
+
+/** @throws {never} */
+export function takeOnceFromEnv(env: DispatchEnv, now: number): TakeOnce {
+  const db = env.ROUTES_DB
+  return async ({ host, nonce, until }) => {
+    if (db === undefined) return undefined
+    try {
+      await db.exec("CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)")
+      await db.prepare("DELETE FROM preview_redemptions WHERE rowid IN (SELECT rowid FROM preview_redemptions WHERE expires <= ? ORDER BY expires LIMIT 64)").bind(now - passLifeMs).run()
+      const saved = await db.prepare("INSERT INTO preview_redemptions(host, nonce, expires) VALUES (?, ?, ?) ON CONFLICT(host, nonce) DO NOTHING RETURNING 1 AS accepted")
+        .bind(host, nonce, until).first("accepted")
+      return saved === 1
+    } catch {
+      return undefined
+    }
+  }
 }
 
 /** @throws {never} */

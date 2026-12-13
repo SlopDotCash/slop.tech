@@ -12,12 +12,15 @@ export type ShelfName = (typeof shelfNames)[number]
 export const collectionPattern = /^[a-z][a-z0-9_-]{0,39}$/
 export const recordIdPattern = /^[a-f0-9]{32}$/
 
-export const SignInAsked = Schema.Struct({ email: Schema.String, next: Schema.optional(Schema.String) })
+export const SignInAsked = Schema.Struct({ email: Schema.String, next: Schema.optional(Schema.String), proof: Schema.optional(Schema.String) })
+export const PuzzleGiven = Schema.Struct({ puzzle: Schema.String, zeros: Schema.Int })
+export type PuzzleGiven = typeof PuzzleGiven.Type
 export const RecordSent = Schema.Struct({ data: Schema.Unknown })
 
 export type AppDataRoute =
   | { readonly kind: "me"; readonly method: "GET"; readonly path: "/_slop/me"; readonly says: string }
   | { readonly kind: "signIn"; readonly method: "POST"; readonly path: "/_slop/sign-in"; readonly says: string }
+  | { readonly kind: "puzzle"; readonly method: "GET"; readonly path: "/_slop/sign-in/puzzle"; readonly says: string }
   | { readonly kind: "link"; readonly method: "GET"; readonly path: "/_slop/sign-in?token="; readonly says: string }
   | { readonly kind: "useLink"; readonly method: "POST"; readonly path: "/_slop/sign-in/link"; readonly says: string }
   | { readonly kind: "signOut"; readonly method: "POST"; readonly path: "/_slop/sign-out"; readonly says: string }
@@ -34,7 +37,8 @@ export type AppDataRoute =
 
 export const appDataRoutes = [
   { kind: "me", method: "GET", path: "/_slop/me", says: "who is signed in: {user: {id, email} | null, maker: boolean}" },
-  { kind: "signIn", method: "POST", path: "/_slop/sign-in", says: "body {email, next?}: emails a sign-in link from slop.tech; answers 202 {sent: true}, or 429 too_many. next is a path on this address, such as /orders" },
+  { kind: "signIn", method: "POST", path: "/_slop/sign-in", says: "body {email, next?, proof}: emails a sign-in link from slop.tech; answers 202 {sent: true}, 403 puzzle_needed, or 429 too_many. next is a path on this address, such as /orders; proof is solvePuzzle's answer to a puzzle fetched for this ask" },
+  { kind: "puzzle", method: "GET", path: "/_slop/sign-in/puzzle", says: "a fresh puzzle {puzzle, zeros} for one sign-in ask, good for five minutes and taken once" },
   { kind: "link", method: "GET", path: "/_slop/sign-in?token=", says: "the emailed link itself: a slop.tech page whose Sign in button signs the user in for 30 days and goes to the next path sign-in was asked with" },
   { kind: "useLink", method: "POST", path: "/_slop/sign-in/link", says: "what that page's Sign in button sends; the app never calls it" },
   { kind: "signOut", method: "POST", path: "/_slop/sign-out", says: "signs the user out" },
@@ -59,6 +63,7 @@ export const shelfWords: Readonly<Record<ShelfName, string>> = {
 
 export const appDataErrors = {
   bad_request: { status: 400, message: "That request could not be read." },
+  puzzle_needed: { status: 403, message: "This page could not show that a person is asking. Reload it and try again." },
   sign_in_needed: { status: 401, message: "Sign in to do that." },
   not_allowed: { status: 403, message: "You may not do that." },
   cross_origin: { status: 403, message: "Only this app's own pages may do that." },
@@ -73,6 +78,43 @@ export const appDataErrors = {
 
 export type AppDataError = keyof typeof appDataErrors
 
+export const leadingZeros = (hash: Uint8Array): number => {
+  let zeros = 0
+  for (const byte of hash) {
+    if (byte !== 0) return zeros + Math.clz32(byte) - 24
+    zeros += 8
+  }
+  return zeros
+}
+
+export async function solvePuzzle(given: PuzzleGiven): Promise<string> {
+  const text = new TextEncoder()
+  for (let tried = 0; ; tried += 256) {
+    const hashes = await Promise.all(Array.from({ length: 256 }, (_, at) => crypto.subtle.digest("SHA-256", text.encode(`${given.puzzle}.${tried + at}`))))
+    const found = hashes.findIndex((hash) => leadingZeros(new Uint8Array(hash)) >= given.zeros)
+    if (found >= 0) return `${given.puzzle}.${tried + found}`
+  }
+}
+
+export const puzzleSolver = [
+  "export async function solvePuzzle(given: { readonly puzzle: string; readonly zeros: number }): Promise<string> {",
+  "  const text = new TextEncoder()",
+  "  const zerosOf = (hash: ArrayBuffer): number => {",
+  "    let zeros = 0",
+  "    for (const byte of new Uint8Array(hash)) {",
+  "      if (byte !== 0) return zeros + Math.clz32(byte) - 24",
+  "      zeros += 8",
+  "    }",
+  "    return zeros",
+  "  }",
+  "  for (let tried = 0; ; tried += 256) {",
+  "    const hashes = await Promise.all(Array.from({ length: 256 }, (_, at) => crypto.subtle.digest(\"SHA-256\", text.encode(`${given.puzzle}.${tried + at}`))))",
+  "    const found = hashes.findIndex((hash) => zerosOf(hash) >= given.zeros)",
+  "    if (found >= 0) return `${given.puzzle}.${tried + found}`",
+  "  }",
+  "}",
+].join("\n")
+
 export const appGuide = [
   "How a built app is served, keeps data and signs people in on slop.tech:",
   "- The app is served as the files it builds, at its own address, with no server of its own. With a package.json, its build script writes them to dist, or to the folder package.json names in slop.dist, and a package.json with no build script serves nothing; without a package.json, the repository's own files are served.",
@@ -85,6 +127,10 @@ export const appGuide = [
   ...appDataRoutes.map((route) => `  - ${route.method} ${route.path}: ${route.says}.`),
   `- An error answers {error, message}, one of ${Object.keys(appDataErrors).join(", ")}. Show its message to the user as it is.`,
   "- The app works signed out: show what a signed-out visitor may see and a Sign in form that sends the email and says to check the inbox.",
+  "- Every sign-in ask carries a proof that a browser asked: src/slop.ts fetches GET /_slop/sign-in/puzzle, works it out with this function, copied into src/slop.ts as it is, and sends the answer as proof with the email. Fetch a new puzzle for every ask, and never show a captcha:",
+  "```ts",
+  puzzleSolver,
+  "```",
   "- Read records leniently: an older or newer version of the app may have written them. Add new fields with a default when they are missing, and never reshape or rename a collection.",
   "- Retry a failed read once; slop.tech may be restarting.",
   "- The app's makers read, download and remove what it keeps on slop.tech's own page, /_slop/data, so never build an admin view for that. Show makers a link to /_slop/maker?next=/_slop/data. Build maker screens only to put up Site records through the app's own forms; show them only when me.maker is true, and otherwise offer that link. me.maker turns false ten minutes after a maker last opened a page of the app; opening a page again asks slop.tech again.",

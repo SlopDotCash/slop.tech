@@ -18,29 +18,18 @@ import {
   requestHost,
   requestPath,
   routeStoreFromEnv,
+  takeOnceFromEnv,
   type DispatchEnv,
   type ExecutionContextLike,
   type WebRequest,
   type WebResponse,
 } from "./platform.ts"
-import { passLifeMs, type PreviewPass } from "./pass.ts"
 import { admit, privatePreview, seeMaker } from "./preview.ts"
 import { resolveRoute, type Resolved } from "./routes.ts"
 import { forwardResponse, framedOnlyHere, hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
 
 const notFound = { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." }
 const unreadable = { status: 503, code: "route_unavailable", title: "Try Again Soon", detail: "This address could not be looked up just now. Try again in a moment.", retryAfter: 30 }
-
-effect function redeem(db: DispatchEnv["ROUTES_DB"], pass: PreviewPass, now: number) {
-  if (!db) return undefined
-  return tryPromise(async () => {
-    await db.exec("CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)")
-    await db.prepare("DELETE FROM preview_redemptions WHERE rowid IN (SELECT rowid FROM preview_redemptions WHERE expires <= ? ORDER BY expires LIMIT 64)").bind(now - passLifeMs).run()
-    const saved = await db.prepare("INSERT INTO preview_redemptions(host, nonce, expires) VALUES (?, ?, ?) ON CONFLICT(host, nonce) DO NOTHING RETURNING 1 AS accepted")
-      .bind(pass.host, pass.nonce, pass.exp).first("accepted")
-    return saved === 1
-  }) catch () => undefined
-}
 
 effect function pageResponse(request: WebRequest, response: WebResponse, env: DispatchEnv, at: { readonly host: string; readonly app: string; readonly part: Part | undefined }) {
   const origin = controlFromEnv(env)
@@ -74,6 +63,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   if (parsed.kind === "invalid") {
     return refusalResponse(request, { status: 400, code: "invalid_host", title: "Bad Request", detail: "The requested hostname is not valid." })
   }
+  const takeOnce = takeOnceFromEnv(env, clockNow(env))
   const store = routeStoreFromEnv(env)
   if (store === undefined) return refusalResponse(request, notFound)
   const resolved = tryPromise(() => resolveRoute(store, parsed)) catch () => undefined
@@ -84,7 +74,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     const admitted = tryPromise(() => admit(request, { app: `${resolved.org}/${resolved.project}`, host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
     if (admitted === undefined) return refusalResponse(request, unreadable)
     if (admitted.kind === "ticket") {
-      const accepted = try redeem(env.ROUTES_DB, admitted.pass, clockNow(env))
+      const accepted = tryPromise(() => takeOnce({ host: admitted.pass.host, nonce: admitted.pass.nonce, until: admitted.pass.exp })) catch () => undefined
       if (accepted === undefined) return refusalResponse(request, unreadable)
       if (!accepted || admitted.pass.exp <= clockNow(env)) return refusalResponse(request, privatePreview)
     }
@@ -95,6 +85,11 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const maker = tryPromise(() => seeMaker(request, making)) catch () => undefined
   if (maker === undefined) return refusalResponse(request, unreadable)
   if (maker.kind === "answer") return maker.response
+  if (maker.kind === "ticket") {
+    const accepted = tryPromise(() => takeOnce({ host: maker.pass.host, nonce: maker.pass.nonce, until: maker.pass.exp })) catch () => undefined
+    if (accepted === undefined) return refusalResponse(request, unreadable)
+    return accepted && maker.pass.exp > clockNow(env) ? maker.response : maker.refused
+  }
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
   const answering = {
@@ -106,6 +101,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     now: making.now,
     report: reportUrl(making.control, parsed.host),
     secret: making.secret,
+    takeOnce,
   }
   const result = isAppData(requestPath(request)) ? try appData(request, answering) : try tenantServed(request, env, resolved, { host: parsed.host, app })
 

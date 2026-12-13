@@ -144,7 +144,10 @@ export async function admit(request: Request, admitting: Admitting): Promise<Adm
 
 export type Making = Binding
 
-export type MakerSeen = { readonly kind: "answer"; readonly response: Response } | { readonly kind: "maker"; readonly maker: boolean }
+export type MakerSeen =
+  | { readonly kind: "answer"; readonly response: Response }
+  | { readonly kind: "ticket"; readonly pass: PreviewPass; readonly response: Response; readonly refused: Response }
+  | { readonly kind: "maker"; readonly maker: boolean }
 
 const makersClosed: RefusalSpec = {
   status: 503,
@@ -154,20 +157,21 @@ const makersClosed: RefusalSpec = {
   retryAfter: 300,
 }
 
-async function makerExchange(request: Request, url: URL, making: Making): Promise<Response> {
+async function makerExchange(request: Request, url: URL, making: Making): Promise<MakerSeen> {
   const back = pathBack(url.searchParams.get("back"))
   const got = await exchanged(request, url, making, "maker")
-  if (got.kind === "refused") return redirect(back, [...got.cookies, hostCookie(makerCookie, "", 0)])
+  const refused = redirect(back, [...got.cookies, hostCookie(makerCookie, "", 0)])
+  if (got.kind === "refused") return { kind: "answer", response: refused }
   const kept = await keepPass(making.secret, { app: got.pass.app, host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: making.now }, "maker")
-  return redirect(back, [...got.cookies, hostCookie(makerCookie, kept, keptLifeMs / 1000)])
+  return { kind: "ticket", pass: got.pass, response: redirect(back, [...got.cookies, hostCookie(makerCookie, kept, keptLifeMs / 1000)]), refused }
 }
 
 export async function seeMaker(request: Request, making: Making): Promise<MakerSeen> {
   const url = new URL(request.url)
   if (url.pathname === makerPath || url.pathname === makerTicketPath) {
     if (making.secret === "") return { kind: "answer", response: refusalResponse(request, makersClosed) }
-    const response = url.pathname === makerPath ? await askControl(pathBack(url.searchParams.get("next")), making, "maker", false) : await makerExchange(request, url, making)
-    return { kind: "answer", response }
+    if (url.pathname === makerTicketPath) return makerExchange(request, url, making)
+    return { kind: "answer", response: await askControl(pathBack(url.searchParams.get("next")), making, "maker", false) }
   }
   const kept = await openKept(making.secret, cookieOf(request.headers.get("cookie"), makerCookie), "maker")
   if (kept === undefined || kept.host !== making.host || !passGoodAt(making, kept)) return { kind: "maker", maker: false }

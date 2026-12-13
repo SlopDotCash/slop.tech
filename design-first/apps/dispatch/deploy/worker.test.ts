@@ -7,6 +7,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { PuzzleGiven, solvePuzzle } from "@vc/kit";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
@@ -181,7 +183,7 @@ const ask = (url: string, host: string, method: string, path: string, cookie = "
 
 const readJson = (answered: Response) => Effect.promise(() => answered.json() as Promise<Record<string, unknown>>);
 
-test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out")`, Effect.gen(function* () {
+test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, takes a sign-in ask only with a puzzle its browser worked out, once, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   const host = "soup.apps.example.net";
   const app: AppRoute = {
@@ -199,7 +201,11 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
   yield* put(url, "app:org_acme/prj_soup", app);
 
   const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", app: "org_acme/prj_soup", host: "", maker: true, now: 0, from: "", email: "", report: "" }) };
-  const asked = yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls" }, spoof);
+  const puzzle = Schema.decodeUnknownSync(PuzzleGiven)(yield* readJson(yield* ask(url, host, "GET", "/_slop/sign-in/puzzle")));
+  const proof = yield* Effect.promise(() => solvePuzzle(puzzle));
+  const unworked = yield* readJson(yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls" }, spoof));
+  const asked = yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls", proof }, spoof);
+  const sentAgain = yield* readJson(yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls", proof }, spoof));
   const mails = yield* Effect.promise(() => fetch(`${mail}/__twin/messages?to=ada@soup.test`).then((r) => r.json() as Promise<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>));
   const link = new URL(mails.messages.at(-1)?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? "https://nowhere.invalid/");
   const opened = yield* ask(url, host, "GET", `${link.pathname}${link.search}`, "", undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
@@ -227,7 +233,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
   const afterSweep = yield* readJson(yield* ask(url, host, "GET", "/_slop/me", cookie));
 
   expect({
-    asked: asked.status,
+    asked: [unworked.error, asked.status, sentAgain.error],
     subject: mails.messages.at(-1)?.subject,
     used: [used.status, used.headers.get("location"), cookie.startsWith("__Host-slop_app=")],
     added: added.status,
@@ -238,7 +244,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     swept,
     afterSweep: afterSweep.error,
   }).toEqual({
-    asked: 202,
+    asked: ["puzzle_needed", 202, "puzzle_needed"],
     subject: "Sign in to soup.apps.example.net",
     used: [303, "/bowls", true],
     added: 201,

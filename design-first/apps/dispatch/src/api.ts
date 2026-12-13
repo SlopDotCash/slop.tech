@@ -16,7 +16,8 @@ import {
 import { Schema } from "effect"
 import * as Option from "effect/Option"
 import { doneAt, doneOf, notAMakerPage, overviewPage, peopleSeenPage, shelfOfName, shelfSeenPage } from "./dataPage.ts"
-import { cookieOf, hostCookie, pathBack } from "./pass.ts"
+import { cookieOf, hostCookie, makePuzzle, pathBack, workedPuzzle } from "./pass.ts"
+import type { TakeOnce } from "./platform.ts"
 import { escapeHtml } from "./security.ts"
 import {
   add,
@@ -429,6 +430,7 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
       forget(sql, visitor.appUser)
       return json({ deleted: true }, 200, [cleared])
     case "maker":
+    case "puzzle":
       return problem("not_found")
     case "data":
       return dataSeen(sql, url, asked, visitor)
@@ -474,7 +476,7 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
 type BodyKind = "json" | "form" | "none"
 
 const sentBy: Readonly<Record<AppDataRoute["kind"], BodyKind>> = {
-  me: "none", signIn: "json", link: "none", useLink: "form", signOut: "none", leave: "none", maker: "none",
+  me: "none", signIn: "json", puzzle: "none", link: "none", useLink: "form", signOut: "none", leave: "none", maker: "none",
   data: "none", tidy: "form", export: "none", list: "none", add: "json", read: "none", change: "json", remove: "none",
 }
 
@@ -537,6 +539,7 @@ export interface Answering {
   readonly now: number
   readonly report: string
   readonly secret: string
+  readonly takeOnce: TakeOnce
 }
 
 const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, report: "" }
@@ -549,9 +552,22 @@ function storeRequest(path: string, asked: StoreAsk, init: { readonly method: st
 }
 
 /** @throws {never} */
-function emailAsked(text: string): string | undefined {
+function signInOf(text: string): { readonly email: string; readonly proof: string | undefined } | undefined {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(SignInAsked))(text))
-  return asked === undefined ? undefined : emailOf(asked.email)
+  const email = asked === undefined ? undefined : emailOf(asked.email)
+  return email === undefined ? undefined : { email, proof: asked?.proof }
+}
+
+/** @throws {never} */
+function signInPurpose(host: string): string {
+  return `sign-in ${host}`
+}
+
+async function puzzleTaken(answering: Answering, proof: string | undefined): Promise<AppDataError | undefined> {
+  const worked = await workedPuzzle(answering.secret, proof, signInPurpose(answering.host), answering.now)
+  if (worked === undefined) return "puzzle_needed"
+  const taken = await answering.takeOnce({ host: answering.host, nonce: worked.nonce, until: worked.until })
+  return taken === undefined ? "unavailable" : taken ? undefined : "puzzle_needed"
 }
 
 async function decoded<A>(response: Response, schema: Schema.Codec<A>): Promise<A | undefined> {
@@ -575,8 +591,12 @@ async function copySite(stores: AppStores, app: string, asked: StoreAsk): Promis
 }
 
 async function signInAsked(stores: AppStores, answering: Answering, asked: StoreAsk, body: string, answered: () => Promise<Response>): Promise<Response> {
-  const email = emailAsked(body)
-  if (email === undefined) return problem("bad_request")
+  const signing = signInOf(body)
+  if (signing === undefined) return problem("bad_request")
+  if (answering.secret === "") return problem("unavailable")
+  const refused = await puzzleTaken(answering, signing.proof)
+  if (refused !== undefined) return problem(refused)
+  const email = signing.email
   const known = await decoded(await stores.at(answering.address).fetch(storeRequest("/_slop/known", { ...asked, kind: "known", email })), Known)
   const counter = stores.at(mailCounter(answering.app))
   const mailing: StoreAsk = { ...asked, email: await keyedOf(answering.secret, countedEmail(email)), toAUser: known?.known === true }
@@ -595,6 +615,7 @@ export async function answerApp(request: Request, answering: Answering): Promise
   if (method !== "GET" && method !== "HEAD" && !sameOrigin(request, answering.host, sent)) return problem("cross_origin")
   const stores = answering.stores
   if (stores === undefined) return problem("unavailable")
+  if (route?.kind === "puzzle") return answering.secret === "" ? problem("unavailable") : json(await makePuzzle(answering.secret, signInPurpose(answering.host), answering.now))
   const read = sent === "none" ? undefined : await cappedText(request)
   if (read?.kind === "tooLarge") return problem("too_large")
   const body = read?.text

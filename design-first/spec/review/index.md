@@ -300,6 +300,24 @@ pure def canReportApp(s: Sharing, why: str, by: Sender): bool =
 pure def reportApp(s: Sharing, why: str, by: Sender): Sharing = { ...s, appReports: s.appReports + 1 }
 ```
 
+### A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once
+
+The report page shows no captcha. When nobody is signed in, it fetches a
+puzzle made for the page reported and the browser works it out before the
+report is sent, as an app's page does before asking for sign-in mail in
+[Hosting](../hosting/index.md#asking-for-sign-in-mail-carries-a-puzzle-the-askers-browser-worked-out-made-for-that-address-within-five-minutes-and-taken-once).
+A report with no answer, a wrong or stale one, one made for another page,
+or one sent again is refused and counts nothing; the page fetches a new
+puzzle and sends again. Someone signed in is never asked for one.
+
+```quint
+pure def takesAReport(signedIn: bool, puzzleWorked: bool): bool = signedIn or puzzleWorked
+
+pure def lawNobodySignedOutReportsWithoutAWorkedPuzzle(puzzleWorked: bool): bool =
+  takesAReport(false, puzzleWorked) iff puzzleWorked
+pure def lawSomeoneSignedInNeedsNoPuzzle(puzzleWorked: bool): bool = takesAReport(true, puzzleWorked)
+```
+
 ### Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back
 
 This takes down the sharing of a part: the staff console sends it for a

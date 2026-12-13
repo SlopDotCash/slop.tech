@@ -1972,7 +1972,7 @@
         "9d47c2ba7178"
       ],
       "Story: Keep what my app's users save / A maker is someone whose slop.tech account may build the project: its owner and its editors": [
-        "3bb92f6c6321",
+        "8641e073386d",
         "8e338643763c",
         "8a9a042a80d7"
       ],
@@ -1988,6 +1988,10 @@
       "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers": [
         "535837069f2a",
         "fa3937b9baf2"
+      ],
+      "Story: Keep what my app's users save / Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once": [
+        "10606fd1699a",
+        "e3e8262851d3"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "15f4cc2e3c81",
@@ -2374,6 +2378,10 @@
         "f46d7d8f91b4",
         "d2d554cece0c",
         "83717f1f75b8"
+      ],
+      "Story: Take down what breaks the rules / A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once": [
+        "aa27acd4c50c",
+        "1f579e6ee7c2"
       ],
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
         "c84b889fd9a4",
