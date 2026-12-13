@@ -41,6 +41,7 @@ type CacheFault = "body" | "unsigned" | "signature" | "replay";
 export interface LoopbackCacheGateway {
   readonly url: string;
   readonly token: string;
+  readonly projectToken: (projectId: string, trusted?: boolean) => Promise<string>;
   readonly platformToken: string;
   readonly publicKey: string;
   /** @throws {never} */
@@ -172,7 +173,8 @@ export function startCacheGatewayEffect(orgId: string, projectId: string): Effec
     try: async () => {
       const { privateKeyJwk, publicKeyJwk } = await generateEd25519KeyPair();
       const env = { AUTH_SECRET: crypto.randomUUID(), TRUSTED_SIGNING_KEY: privateKeyJwk, TRUSTED_VERIFY_KEY: publicKeyJwk };
-      const token = await mintCacheToken(env.AUTH_SECRET, { kind: "run", orgId, projectId, trusted: true });
+      const projectToken = (id: string, trusted = true) => mintCacheToken(env.AUTH_SECRET, { kind: "run", orgId, projectId: id, trusted });
+      const token = await projectToken(projectId);
       const platformToken = await mintCacheToken(env.AUTH_SECRET, { kind: "platform" });
       let fault: CacheFault | undefined;
       let lastRead: Headers | undefined;
@@ -210,6 +212,7 @@ export function startCacheGatewayEffect(orgId: string, projectId: string): Effec
       return {
         url: srv.url,
         token,
+        projectToken,
         platformToken,
         publicKey: publicKeyJwk,
         corruptNextGet: (value: CacheFault) => {

@@ -68,12 +68,16 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
   const shape: CacheR2Shape = {
     put: (input) =>
       Effect.tryPromise({
-        try: async () => {
-          const actualSha256 = await sha256Hex(input.bytes);
-          if (input.expectedSha256 !== undefined && actualSha256 !== input.expectedSha256.toLowerCase()) {
+        try: async (signal) => {
+          const { namespace, kind, hash, writer = "Run", signedAt, manifestSignature, expectedSha256, bytes: payload } = input;
+          if (!(payload instanceof Uint8Array) || payload.byteLength === 0) {
+            throw Object.assign(new Error("missing cache bytes"), { retryable: false });
+          }
+          const bytes = uploadBytes(payload);
+          const actualSha256 = await sha256Hex(bytes);
+          if (expectedSha256 !== undefined && actualSha256 !== expectedSha256.toLowerCase()) {
             throw Object.assign(new Error("cache digest mismatch"), { retryable: false });
           }
-          const { namespace, kind, hash, writer = "Run", signedAt, manifestSignature } = input;
           const key = cacheObjectKey(namespace, kind, hash);
           const url = `${baseUrl}/${bucket}/${key}`;
           const headers: Record<string, string> = {
@@ -85,7 +89,7 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           };
           if ("trusted" in input || writer !== "Run" || signedAt !== undefined || manifestSignature !== undefined) {
             if (writer !== "TrustedRun" || signedAt === undefined || !manifestSignature ||
-              !(await verified({ namespace, kind, hash, sha256: actualSha256, sizeBytes: input.bytes.byteLength, writer, signedAt }, manifestSignature))) {
+              !(await verified({ namespace, kind, hash, sha256: actualSha256, sizeBytes: bytes.byteLength, writer, signedAt }, manifestSignature))) {
               throw Object.assign(new Error("invalid cache manifest"), { retryable: false });
             }
             headers["x-amz-meta-signed-at"] = String(signedAt);
@@ -93,14 +97,17 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
           }
           const response = await globalThis.fetch(url, {
             method: "PUT",
+            signal,
             headers,
-            body: uploadBytes(input.bytes),
+            body: bytes,
+            redirect: "error",
           });
+          await response.body?.cancel();
           if (!response.ok) {
             const retryable = response.status >= 500 || response.status === 429;
             throw Object.assign(new Error(`r2 put failed: ${response.status}`), { retryable });
           }
-          return { key, sha256: actualSha256, sizeBytes: input.bytes.byteLength };
+          return { key, sha256: actualSha256, sizeBytes: bytes.byteLength };
         },
         catch: (error) => {
           const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
@@ -110,22 +117,24 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
 
     get: (namespace, kind, hash, expectedSha256) =>
       Effect.tryPromise({
-        try: async () => {
+        try: async (signal) => {
           const key = cacheObjectKey(namespace, kind, hash);
           const url = `${baseUrl}/${bucket}/${key}`;
-          const response = await globalThis.fetch(url, { method: "GET", headers: authHeaders });
-          if (response.status === 404) return undefined;
-          if (!response.ok) {
+          const response = await globalThis.fetch(url, { method: "GET", signal, headers: authHeaders, redirect: "error" });
+          if (response.status !== 200) {
+            await response.body?.cancel();
+            if (response.status === 404) return undefined;
             throw Object.assign(new Error(`r2 get failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
           }
           const bytes = new Uint8Array(await response.arrayBuffer());
           const actualSha256 = await sha256Hex(bytes);
-          const recordedMeta = response.headers.get("x-amz-meta-sha256");
-          const expected = (expectedSha256 ?? recordedMeta)?.toLowerCase();
-          if (expected !== undefined && expected !== "" && actualSha256 !== expected) {
+          const writer = response.headers.get("x-amz-meta-writer");
+          if (bytes.byteLength === 0 || response.headers.get("x-amz-meta-kind") !== kind ||
+            (writer !== "Run" && writer !== "TrustedRun") ||
+            response.headers.get("x-amz-meta-sha256")?.toLowerCase() !== actualSha256 ||
+            (expectedSha256 !== undefined && expectedSha256.toLowerCase() !== actualSha256)) {
             throw Object.assign(new Error("corrupt cache entry"), { retryable: false });
           }
-          const writer = response.headers.get("x-amz-meta-writer") ?? "Run";
           const sig = response.headers.get("x-amz-meta-manifest-sig");
           const timestamp = response.headers.get("x-amz-meta-signed-at");
           const signedAt = Number(timestamp);
@@ -148,12 +157,15 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
 
     remove: (objectKey) =>
       Effect.tryPromise({
-        try: async () => {
+        try: async (signal) => {
           const clean = objectKey.replace(/^\/+/, "");
           const response = await globalThis.fetch(`${baseUrl}/${bucket}/${clean}`, {
             method: "DELETE",
             headers: authHeaders,
+            signal,
+            redirect: "error",
           });
+          await response.body?.cancel();
           if (!response.ok && response.status !== 404) {
             throw Object.assign(new Error(`r2 delete failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
           }
@@ -166,12 +178,15 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
 
     listKeys: (prefix) =>
       Effect.tryPromise({
-        try: async () => {
+        try: async (signal) => {
           const params = new URLSearchParams({ prefix });
           const response = await globalThis.fetch(`${baseUrl}/${bucket}?${params.toString()}`, {
             method: "GET",
             headers: authHeaders,
+            signal,
+            redirect: "error",
           });
+          if (!response.ok) await response.body?.cancel();
           if (response.status === 404) return [];
           if (!response.ok) {
             throw Object.assign(new Error(`r2 list failed: ${response.status}`), { retryable: response.status >= 500 || response.status === 429 });
