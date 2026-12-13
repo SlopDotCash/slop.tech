@@ -2648,6 +2648,10 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       const projItems = (ownerProjects.body as { readonly items: ReadonlyArray<{ readonly name: string }> }).items
       assert.strictEqual(projItems[0]?.name, "Alpha v2")
       assert.deepStrictEqual([devMargins.status, billingMargins.status, ownerMargins.status, staffMarginsAll.status, staffMarginsOrg.status], [403, 403, 403, 200, 200])
+      assert.deepStrictEqual(staffMarginsOrg.body, {
+        kind: "margins", org, limit: 50, offset: 0,
+        items: [{ org_id: org, period: "2026-12", revenue_cents: 10000, cost_cents: 3500, margin_cents: 6500, seq: 1, updated_at: now, data: {} }],
+      })
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
       assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 403, 403, 404])
       assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 200, 403, 200, 403, 200])

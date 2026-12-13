@@ -559,7 +559,7 @@ async function queryListRows(
   if (kind === "margins") {
     const stmt = orgId !== undefined
       ? db.prepare("SELECT * FROM lists_margins WHERE org_id = ? ORDER BY period DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_margins ORDER BY margin_cents ASC, period DESC LIMIT ? OFFSET ?").bind(limit, offset)
+      : db.prepare("SELECT * FROM lists_margins ORDER BY margin_cents ASC, period DESC, org_id ASC LIMIT ? OFFSET ?").bind(limit, offset)
     return (await stmt.all()).results.map(decodeRow)
   }
   if (kind === "cells") {
