@@ -4,7 +4,7 @@ import { type Effect, type ManagedRuntime, Stream } from "effect"
 import { createContext, memo, use, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from "react"
 import { clean } from "../../headings.ts"
 import { Icon } from "../../Icon.tsx"
-import { Link } from "../../Link.tsx"
+import { GalleryLink, OpeningExample } from "../public/Showcase.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { spine } from "../../routes.ts"
@@ -26,12 +26,12 @@ import { Text } from "./Text.tsx"
 import { styles } from "./appearance.ts"
 
 interface Navigation {
-  readonly GalleryLink: ComponentType<Omit<ComponentProps<"a">, "href">>
+  readonly GalleryLink: ComponentType<ComponentProps<typeof GalleryLink>>
   readonly select: (project: string) => void
 }
 
 const site: Navigation = {
-  GalleryLink: (props) => <Link {...props} to="/#made" />,
+  GalleryLink,
   select: (id) => navigate("/examples/" + id),
 }
 
@@ -58,14 +58,6 @@ function Missing({ retry, GalleryLink }: Pick<Packs, "retry" | "GalleryLink">) {
         Try again
       </button>
       <GalleryLink>All projects</GalleryLink>
-    </div>
-  )
-}
-
-function Loading() {
-  return (
-    <div role="status" className="m-auto flex h-full items-center justify-center text-muted-foreground">
-      Opening preview…
     </div>
   )
 }
@@ -126,7 +118,7 @@ function Frame({ pack, ...props }: FrameProps & { readonly pack: Preview }) {
   const { GalleryLink, runtime, preview, retry } = usePacks()
   const [attempt, setAttempt] = useState(0)
   const client = useLive(runtime, `guest/${item.id}/${item.sha}/${pack}/${attempt}`, () => Stream.fromEffect(preview(pack)))
-  if (client.kind === "waiting") return <Loading />
+  if (client.kind === "waiting") return <OpeningExample back={props.standalone ? GalleryLink : undefined} />
   if (client.kind === "failed") return <Missing GalleryLink={GalleryLink} retry={() => setAttempt(attempt + 1)} />
   if (client.value.revision !== item.sha) return <Missing GalleryLink={GalleryLink} retry={retry} />
   return <Content key={props.route} {...props} data={client.value} />
@@ -1177,7 +1169,7 @@ interface GuestProps {
 export default function Guest({ project, runtime, navigation = site }: GuestProps) {
   const [attempt, setAttempt] = useState(0)
   const workspace = useLive(runtime, `guest/${project}/${attempt}`, () => Stream.fromEffect(loadWorkspace(project)))
-  if (workspace.kind === "waiting") return <Loading />
+  if (workspace.kind === "waiting") return <OpeningExample back={navigation.GalleryLink} />
   const retry = () => setAttempt(attempt + 1)
   if (workspace.kind === "failed") return <Missing GalleryLink={navigation.GalleryLink} retry={retry} />
   return (

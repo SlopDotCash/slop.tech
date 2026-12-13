@@ -7,7 +7,7 @@ import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { type Live, useLive } from "./live.ts"
 import { type Here, navigate } from "./location.ts"
-import { approvalTarget, isConsentRoute, projectReturn, type Route, startHref, startReturn } from "./routes.ts"
+import { approvalTarget, isConsentRoute, projectReturn, requestedAgent, type Route, startHref, startReturn } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
@@ -105,7 +105,7 @@ const Workspace = lazy(() => import("./Workspace.tsx").catch(() => ({ default: W
 
 function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly signIn: ReactNode }) {
   if (route.place === "closed") {
-    return <Bare>{viewer ? <Closed runtime={runtime} viewer={viewer} closedOrg={route.query.get("org") ?? undefined} /> : signIn}</Bare>
+    return <Bare>{viewer ? <Closed runtime={runtime} viewer={viewer} closedOrg={route.query.get("org") ?? undefined} agent={requestedAgent(route.query)} /> : signIn}</Bare>
   }
   if (route.place === "review") {
     return <Bare><ReviewScreen runtime={runtime} link={route.params.link ?? ""} /></Bare>
@@ -134,7 +134,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     return (
       <PublicLayout place="start" signinMode={null} viewer={viewer}>
         {viewer
-          ? <Start key={viewer.id} runtime={runtime} viewer={viewer} agent={target.agent ?? null} step={target.step} org={target.org ?? null} />
+          ? <Start key={viewer.id} runtime={runtime} viewer={viewer} destination={target} />
           : <SignIn key={startHref(target)} runtime={runtime} mode="join" returnTo={target} onEntered={() => undefined} />}
       </PublicLayout>
     )

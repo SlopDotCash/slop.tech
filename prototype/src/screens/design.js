@@ -263,7 +263,6 @@
   };
   VC.review = { commentsOn, pins, comment, groups, spine, seen, MINE };
 
-  const vendor = (s, t) => s.vendors[VC.account(t.account).vendor];
   const gist = (text) => text.split(/(?<=[.?!])\s/)[0].replace(/\.$/, "");
 
   const actions = (s, c) => {
@@ -396,7 +395,7 @@
     const prev = d.versions[0];
     const n = prev.n + 1;
     prev.outcome = stateOf(s, prev.n);
-    d.versions.unshift({ n, minutesAgo: 0, by: vendor(s, t).harness, note: gist(fixed[0].text), fixes: fixed.map((c) => c.n) });
+    d.versions.unshift({ n, minutesAgo: 0, by: VC.harness(VC.account(t.account)), note: gist(fixed[0].text), fixes: fixed.map((c) => c.n) });
     d.comments.forEach((c) => { if (c.v === prev.n && c.state !== "resolved") c.v = n; });
     fixed.forEach((c) => { c.state = "resolved"; c.fixedIn = n; });
     d.reviewers.forEach((r) => {
@@ -415,7 +414,7 @@
     s.threads.forEach((t) => {
       if (!merged(t)) return;
       if (t.screen && !s.design.versions.length) {
-        s.design.versions.unshift({ n: 1, minutesAgo: 0, by: vendor(s, t).harness, note: "First screen", fixes: [] });
+        s.design.versions.unshift({ n: 1, minutesAgo: 0, by: VC.harness(VC.account(t.account)), note: "First screen", fixes: [] });
         s.ui.designVersion = 1;
         VC.toast("Version 1 of the prototype is ready");
         changed = true;

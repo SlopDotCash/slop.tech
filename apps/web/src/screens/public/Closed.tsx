@@ -5,6 +5,7 @@ import { type OrgFrame, recoveryFrames } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
+import { href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { type OrgLink, signOut, type Viewer } from "../../session.vibe"
 import { type AppRuntime, type Frame, restored, valueOf } from "../../shell/watches.ts"
@@ -15,6 +16,7 @@ interface ClosedProps {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
   readonly closedOrg?: string
+  readonly agent?: StartReturn["agent"]
 }
 
 function OrganizationRecovery({ member, org, pending, restore }: {
@@ -45,14 +47,15 @@ function OrganizationRecovery({ member, org, pending, restore }: {
   )
 }
 
-export function Closed({ runtime, viewer, closedOrg }: ClosedProps) {
+export function Closed(props: ClosedProps) {
+  const { runtime, viewer, closedOrg } = props
   const targets = closedOrg === undefined ? viewer.orgs : viewer.orgs.filter((item) => item.id === closedOrg)
   const ids = targets.map(({ id }) => id)
   const frames = useLive(runtime, `recovery/${viewer.id}/${ids.join("/")}`, () => recoveryFrames(viewer.id, ids))
-  return <Recovery runtime={runtime} viewer={viewer} closedOrg={closedOrg} targets={targets} members={frames.kind === "value" ? frames.value : []} />
+  return <Recovery {...props} targets={targets} members={frames.kind === "value" ? frames.value : []} />
 }
 
-export function Recovery({ runtime, viewer, closedOrg, targets, members }: ClosedProps & {
+export function Recovery({ runtime, viewer, closedOrg, agent, targets, members }: ClosedProps & {
   readonly targets: ReadonlyArray<OrgLink>
   readonly members: ReadonlyArray<Frame<OrgFrame>>
 }) {
@@ -100,9 +103,9 @@ export function Recovery({ runtime, viewer, closedOrg, targets, members }: Close
           Data, domains, and secrets are retained for 30 days after closing. You can restore an organization or start a new one.
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-2">
-          {closedOrg && viewer.orgs.some((item) => item.id !== closedOrg) ? <Link to="/account/closed">Your organizations</Link> : null}
+          {closedOrg && viewer.orgs.some((item) => item.id !== closedOrg) ? <Link to={href("/account/closed", {}, { agent })}>Your organizations</Link> : null}
           <Button asChild variant="outline" disabled={pending !== undefined}>
-            <Link to="/start?step=organization">Start a new organization</Link>
+            <Link to={startHref({ place: "start", step: "organization", agent })}>Start a new organization</Link>
           </Button>
           <Button variant="ghost" disabled={pending !== undefined} loading={pending === "leave"} onClick={() => void leave()}>
             Sign out

@@ -8,6 +8,7 @@ import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, mostSubscriptions, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
+import { DetachedWindowAPI } from "happy-dom"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
@@ -42,6 +43,7 @@ interface LoopbackOptions {
   readonly agentProject?: string
   readonly projectListReady?: Promise<void>
   readonly organizationReady?: Promise<void>
+  readonly deviceDenialReady?: Promise<void>
   readonly firstOrg?: string
   readonly needsPasskey?: boolean
   readonly publishRelease?: boolean
@@ -614,6 +616,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || typeof body.userCode !== "string" || !claimed.has(body.userCode) || !pending.delete(body.userCode)) {
           return writeJson(req, res, 400, { error: "invalid_request" })
         }
+        if (path === "/auth/device/deny" && options.deviceDenialReady) await options.deviceDenialReady
         return writeJson(req, res, 200, { success: true })
       }
       if (signedIn && path === "/auth/organization/get-invitation" && url.searchParams.get("id") === received.id) {
@@ -1528,16 +1531,21 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
 it(`Journey 1 — First app from my agent: connect Claude, confirm device code over loopback HTTP, and open agent project (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, async () => {
   const org = ids.make("OrgId")
   const project = ids.make("ProjectId")
-  const page = await mountLoopback("/connect", { signedIn: false, checkoutOrg: org, agentProject: project })
+  const denial = Promise.withResolvers<void>()
+  const page = await mountLoopback("/connect", { signedIn: false, checkoutOrg: org, agentProject: project, deviceDenialReady: denial.promise })
+  cleanups.push(() => denial.resolve())
   await page.shows("Use your agent")
   await page.shows(`${window.location.origin}/mcp`)
   await page.shows(`slop login --url ${window.location.origin}`)
 
   clickLink("Enter the code")
   await page.lands("/signin?device=1&back=%2Fconnect")
-  const codeField = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#device-code") ?? assert.fail("no device code field"))
-  setInput(codeField, "hbrk-4472")
-  await clickButton("Continue")
+  const enterCode = async (code: string) => {
+    const codeField = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#device-code") ?? assert.fail("no device code field"))
+    setInput(codeField, code)
+    await clickButton("Continue")
+  }
+  await enterCode("hbrk-4472")
   await page.lands("/signin?user_code=HBRK4472&back=%2Fconnect")
 
   await clickButton("Sign in with passkey")
@@ -1553,6 +1561,17 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   act(() => codex.click())
   clickLink("Enter the code")
   await page.lands(`/signin?device=1&back=${encodeURIComponent("/connect?agent=codex")}`)
+  await enterCode("KQ7M2298")
+  await clickButton("Deny")
+  await vi.waitFor(() => assert.lengthOf(page.srv.decisions, 2))
+  act(() => navigate("/examples"))
+  const browser = "happyDOM" in window && window.happyDOM instanceof DetachedWindowAPI ? window.happyDOM : assert.fail("No test browser")
+  await act(async () => {
+    denial.resolve()
+    await browser.waitUntilComplete()
+  })
+  assert.strictEqual(page.here(), "/examples")
+  assert.deepStrictEqual(page.srv.decisions.slice(1), [{ path: "/auth/device/deny", body: { userCode: "KQ7M2298" } }])
 
   const reviewed = publishCheckedReview(page.srv, org, project, "Deposit refund flow")
   act(() => navigate(`/${org}/${project}/chat/${reviewed.threadId}`))
@@ -1830,7 +1849,44 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
     return project
   }
 
+  const agentOrg = ids.make("OrgId")
+  const agentPrompt = "Plan a community book swap"
+  saveHomeDraft({ prompt: agentPrompt, tier: "High", attachments: [] })
+  const agentSetup = await mountLoopback("/start?agent=codex", { firstOrg: agentOrg, staff: false })
+  await agentSetup.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("no org name input"), "Book Club")
+  await clickButton("Continue")
+  await agentSetup.lands(`/start?org=${agentOrg}&agent=codex`)
+  await agentSetup.shows("Connect your agent")
+  await agentSetup.shows(agentPrompt)
+  assert.isEmpty(agentSetup.srv.toolCalls)
+  await clickButton("Edit brief")
+  await agentSetup.lands(`/start?org=${agentOrg}&agent=codex&step=project`)
+  await agentSetup.shows("Start your first project")
+  assert.strictEqual(document.querySelector("textarea")?.value, agentPrompt)
+  await clickButton("Connect your coding agent instead")
+  await agentSetup.shows("slop connect codex")
+  await clickButton("Edit brief")
+  await agentSetup.shows("Start your first project")
+  assert.isEmpty(agentSetup.srv.toolCalls)
+  await clickButton("Start project")
+  await verifyLaunch(agentSetup, agentOrg, agentPrompt)
+  await agentSetup.close()
+
   const active = { phase: "Active", suspended: false, daysDeleted: 0 }
+  saveHomeDraft({ prompt: agentPrompt, attachments: [] })
+  const moved = await mountLoopback(`/start?org=${agentOrg}&agent=codex`, { checkoutOrg: agentOrg })
+  moved.srv.publish(`org:${agentOrg}/identity/mara`, { ...active, suspended: true, name: "Book Club", role: "Owner" })
+  await moved.shows("Organization recovery")
+  clickLink("Start a new organization")
+  await moved.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("no org name input"), "Book Club Two")
+  await clickButton("Continue")
+  await moved.shows("slop connect codex")
+  await moved.shows(agentPrompt)
+  assert.isEmpty(moved.srv.toolCalls)
+  await moved.close()
+
   const newOrg = ids.make("OrgId")
   const newPrompt = "Build a boat repair log"
   saveHomeDraft({ prompt: newPrompt, attachments: [] })

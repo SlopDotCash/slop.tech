@@ -278,13 +278,17 @@ export type StartReturn = { readonly place: "start"; readonly agent?: Vendor } &
   | { readonly step?: "project"; readonly org?: OrgId }
 )
 
+export function requestedAgent(query: URLSearchParams) {
+  const agents = query.getAll("agent")
+  return agents.length === 1 && isVendor(agents[0]) ? agents[0] : undefined
+}
+
 export function startReturn(route: Route): StartReturn | undefined {
   if (route.place !== "start") return { place: "start" }
   const orgs = route.query.getAll("org")
   const org = ids.parse("OrgId", orgs[0])
   if (orgs.length > 1 || (orgs.length > 0 && !org)) return undefined
-  const agents = route.query.getAll("agent")
-  const agent = agents.length === 1 && isVendor(agents[0]) ? agents[0] : undefined
+  const agent = requestedAgent(route.query)
   const steps = route.query.getAll("step")
   const step = steps.length === 1 ? steps[0] : undefined
   if (step === "organization") return org ? undefined : { place: "start", step, agent }

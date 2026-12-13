@@ -195,11 +195,7 @@
     delete s.ui.connect.add;
     s.ui.dialog = null;
     VC.toast(`Added ${made.label}`);
-    const next = s.ui.afterAdd;
-    s.ui.afterAdd = null;
-    if (next) VC.act(next);
   });
-  VC.afterRender((s) => { if (s.ui.dialog !== "add-account") s.ui.afterAdd = null; });
 
   VC.dialog("agents-remove", {
     get title() { const a = account(VC.state, VC.state.ui.dialogArg); return a ? `Remove ${a.label}` : "Remove"; },

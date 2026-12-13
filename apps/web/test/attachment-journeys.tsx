@@ -523,6 +523,13 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     clickButton("Connect your coding agent instead")
     await setup.shows("Start a reading journal")
     assert.notInclude(setup.text(), earlier)
+    clickButton("Edit brief")
+    await setup.lands(`/start?org=${orgId}&agent=claude&step=project`)
+    await setup.shows("Start your first project")
+    assert.strictEqual(document.querySelector("textarea")?.value, "Start a reading journal")
+    act(() => window.history.back())
+    await setup.shows("Connect your agent")
+    assert.isEmpty(setup.server.toolCalls)
     clickButton("Start in browser")
     await vi.waitFor(() => assert.isTrue(setup.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const switched = setup.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
@@ -534,16 +541,43 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isEmpty(loadHomeDraft().attachments)
     await setup.close()
 
+    const empty = mountApp("/start?step=project", { signedIn: true })
+    await empty.shows("Start your first project")
+    clickButton("Connect your coding agent instead")
+    await empty.shows("Connect your agent")
+    clickButton("Start a project here")
+    await empty.shows("Start your first project")
+    assert.strictEqual(document.querySelector("textarea")?.value, "")
+    assert.isEmpty(empty.server.toolCalls)
+    await empty.close()
+
     saveHomeDraft({ prompt: "Build a storefront", attachments: [{ id: "missing", name: "missing.txt", mimeType: "text/plain", bytes: 30, kind: "Text" }] })
-    const missing = mountApp("/start?step=project", { signedIn: true })
+    const missing = mountApp(`/start?org=${orgId}`, { signedIn: true })
     await missing.shows("missing.txt")
+    selectHigh()
+    for (const agent of [false, true]) {
+      if (agent) {
+        clickButton("Connect your coding agent instead")
+        await missing.shows("Connect your agent")
+      }
+      clickButton("Start in browser")
+      await missing.shows("Remove and reattach missing.txt")
+      assert.isEmpty(missing.server.toolCalls)
+      clickButton("Edit brief")
+      await missing.shows("Start your first project")
+    }
     clickButton("Start project")
     await missing.shows("Remove and reattach missing.txt")
     assert.isEmpty(missing.server.toolCalls)
     const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove missing.txt"]') ?? assert.fail("No remove action")
     act(() => remove.click())
+    selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
+    await missing.shows("notes.txt")
     clickButton("Start project")
     await vi.waitFor(() => assert.isTrue(missing.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    const sends = missing.server.toolCalls.filter(({ tool }) => tool === "chat_startThread")
+    assert.deepStrictEqual(sends.map(({ input }) => [input.org, input.prompt, input.tier]), [[orgId, "Build a storefront", "High"]])
+    assert.deepStrictEqual((sends[0]?.input.attachments as ReadonlyArray<Record<string, unknown>>).map((file) => file.name), ["notes.txt"])
   }, timeout)
 
   it(`Delayed file reads and unconfirmed sends stay with their original thread (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Talk to one chat per project")`, async () => {
@@ -738,6 +772,23 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.notInclude(switched.text(), "notes.txt")
     assert.notInclude(switched.text(), "Personal journal")
     await switched.close()
+
+    const pendingStart = Promise.withResolvers<Response>()
+    saveHomeDraft({ prompt: "Build a booking form", attachments: [] })
+    const connecting = mountApp(`/start?org=${orgId}&agent=codex`, { pendingLaunch: { tool: "chat_startThread", reply: pendingStart.promise } })
+    await connecting.shows("Connect your agent")
+    clickButton("Start in browser")
+    const started = await vi.waitFor(() => connecting.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
+    for (const label of ["Claude", "Codex"]) {
+      const option = document.querySelector<HTMLButtonElement>(`button[role="radio"][aria-label="${label}"]`) ?? assert.fail("No agent picker")
+      act(() => option.click())
+    }
+    await act(async () => {
+      pendingStart.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 2 }))
+      await pendingStart.promise
+    })
+    await connecting.lands(`/${orgId}/${String(started.input.project)}/chat`)
+    await connecting.close()
 
     const marina = "A calendar for the marina"
     for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"], ["/", makeSampleFiles().text]] as const) {

@@ -193,7 +193,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Visitors can follow links and change scenarios inside a captured app.
   Links to a section of another screen open that section. A preview
   opened in its own tab stays there as visitors navigate between screens.
-  No visitor can mutate the original project.
+  Visitors can return to the gallery even while an example loads.
+  No visitor can mutate the original project. Builders can switch between
+  agent setup and editing the brief in Slop without sending it or changing
+  organizations. They can replace missing attachments before starting.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
   A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
   preview, merge.

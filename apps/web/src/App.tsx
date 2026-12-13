@@ -3,12 +3,11 @@ import { Button, Spinner } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, Suspense, useReducer } from "react"
 import { useLive } from "./live.ts"
-import { Link } from "./Link.tsx"
 import { useHere } from "./location.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { Home } from "./screens/public/Home.tsx"
 import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
-import { Gallery } from "./screens/public/Showcase.tsx"
+import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.tsx"
 import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
 
@@ -17,7 +16,7 @@ function PageUnavailable() {
   return (
     <div className="flex flex-wrap items-center justify-center gap-4 p-8">
       <Button onClick={() => window.location.reload()}>Reload page</Button>
-      {route?.place === "example" ? <Link to="/#made">All projects</Link> : null}
+      {route?.place === "example" ? <GalleryLink>All projects</GalleryLink> : null}
     </div>
   )
 }
@@ -39,7 +38,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
           </PublicLayout>
         )
           : project === "feed" || project === "cash" || project === "operator"
-          ? <Suspense fallback={<Spinner />}><Guest key={project} project={project} runtime={runtime} /></Suspense>
+          ? <Suspense fallback={<OpeningExample back={GalleryLink} />}><Guest key={project} project={project} runtime={runtime} /></Suspense>
           : <NotFound viewer={undefined} />}
       </>
     )

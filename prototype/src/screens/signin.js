@@ -181,6 +181,7 @@
       accounts: [], failover: { order: [], lastSwitch: null },
     });
     s.prefs.channels.forEach((c) => { c.on = c.id === "email"; });
+    s.ui.disconnectedAgent = true;
     s.ui.project = null;
     return true;
   };
@@ -244,7 +245,6 @@
     VC.go(el.dataset.back || "projects");
   });
 
-  /* #start: a new person connects their agent once. With a kept prompt the project is made from it at once; without one, the composer follows. */
   const SLOT = { vendor: "claude", way: "local", step: 1, box: 0, apiKey: "", limit: 25, bridge: null };
   const vendorIn = (s, text) => Object.keys(s.vendors).find((id) => new RegExp(`\\b(${s.vendors[id].name}|${s.vendors[id].harness})\\b`, "i").test(text));
   const pickVendor = (s, key, vendor) => {
@@ -258,6 +258,7 @@
     const v = s.vendors[d.vendor];
     let device = DEVICE[d.way];
     if (d.way === "local") {
+      s.ui.disconnectedAgent = false;
       const own = s.bridges.filter((b) => b.owner === s.me.email);
       const bridge = own.find((b) => b.id === d.bridge || (d.device && b.name === d.device)) || (!d.device && own.find((b) => b.online)) || s.bridges[s.bridges.push({ id: `b${s.bridges.length + 1}`, name: d.device || "MacBook Air", os: "macOS", owner: s.me.email, online: true, lastSeenMin: 0 }) - 1];
       device = bridge.name;
@@ -276,18 +277,12 @@
     const a = addAccount(s, d || el.dataset);
     VC.toast(`${s.vendors[a.vendor].harness} connected`);
     s.ui.connect.start = { ...s.ui.connect.start, step: 1, box: 0, apiKey: "" };
-    if (s.ui.newProject.prompt.trim() || (s.ui.newProject.attachments || []).length) {
-      Object.assign(s.ui, { startDone: null, buildMode: "build" });
-      Object.assign(s.ui.newProject, { start: "browser", from: "prompt", repo: null });
-      VC.act("create-project");
-      return;
-    }
     s.ui.startDone = { vendor: a.vendor, where: a.device };
   });
   VC.on("start-create", () => {
     const s = VC.state;
     const before = s.projects.length;
-    s.ui.newProject.start = "browser";
+    Object.assign(s.ui.newProject, { start: "browser", from: "prompt", repo: null });
     s.ui.buildMode = "build";
     VC.act("create-project");
     if (s.projects.length > before) s.ui.startDone = null;
@@ -306,6 +301,12 @@
       const done = s.ui.startDone;
       const prompt = s.ui.newProject.prompt.trim();
       const atts = s.ui.newProject.attachments || [];
+      if (route().params.step === "project") {
+        return `<div class="page start"><h1>What do you want to build?</h1>
+          ${composer()}
+          <button type="button" class="plain link" data-go="start">Connect your coding agent instead</button>
+        </div>`;
+      }
       if (done) {
         return `<div class="page start"><h1>What do you want to build?</h1>
           <div class="start-done small">${ui.dot("ok", "connected")}<span>${esc(s.vendors[done.vendor].harness)}${done.where ? ` · ${esc(done.where)}` : ""}</span></div>
@@ -315,6 +316,7 @@
       return `<div class="page start"><h1>Connect your agent</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>${ui.modelPicker("ui.newProject.tier")}` : ""}
         ${ui.connectAgent(s, "start")}
+        <button type="button" class="btn" data-go="start?step=project">${prompt || atts.length ? "Edit brief" : "Start a project here"}</button>
       </div>`;
     },
   });
