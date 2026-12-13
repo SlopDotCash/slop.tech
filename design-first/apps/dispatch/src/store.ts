@@ -1,6 +1,6 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
 import {
-  addressBytes,
+  addressBytesOf,
   inboxFits,
   linkMs,
   linkWorks,
@@ -14,13 +14,15 @@ import {
   mayUserAdd,
   recordBytes,
   recordFits,
-  roomWorthRecording,
+  roomFull,
+  roomRecordDue,
   sessionMs,
   sessionWorks,
   userFits,
   usersFit,
   type AppShelf,
   type AppVisitor,
+  type Plan,
 } from "@vc/hosting"
 import { Schema } from "effect"
 
@@ -326,13 +328,21 @@ function siteStaged(sql: Sql): boolean {
 }
 
 /** @throws {never} */
-export function roomToRecord(sql: Sql, now: number, emptied: boolean): number | undefined {
+export interface RoomTaken {
+  readonly bytes: number
+  readonly kept: number
+}
+
+/** @throws {never} */
+export function roomToRecord(sql: Sql, now: number, emptied: boolean, plan: Plan): RoomTaken | undefined {
   const bytes = roomTaken(sql)
-  if (!emptied && (siteStaged(sql) || !roomWorthRecording(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt")))) return undefined
-  for (const [key, value] of [["roomRecorded", bytes], ["roomRecordedAt", now]] as const) {
+  const kept = ready(sql) ? bytesKept(sql) : 0
+  const full = roomFull(kept, plan)
+  if (!emptied && (siteStaged(sql) || !roomRecordDue(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt"), full, metaNumber(sql, "roomRecordedFull") === 1))) return undefined
+  for (const [key, value] of [["roomRecorded", bytes], ["roomRecordedAt", now], ["roomRecordedFull", full ? 1 : 0]] as const) {
     sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(value))
   }
-  return bytes
+  return { bytes, kept }
 }
 
 /** @throws {never} */
@@ -440,19 +450,19 @@ export function read(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: string
 }
 
 /** @throws {never} */
-export function add(sql: Sql, shelved: Shelved, visitor: AppVisitor, body: string, at: { readonly now: number; readonly from: string }): Done<WireRecord> {
+export function add(sql: Sql, shelved: Shelved, visitor: AppVisitor, body: string, at: { readonly now: number; readonly from: string; readonly plan: Plan }): Done<WireRecord> {
   if (!mayAddRecord(shelved.shelf, visitor)) return { ok: false, refused: refusedFor(visitor) }
   const size = encoder.encode(body).length
-  if (!recordFits(size, bytesKept(sql))) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
+  if (!recordFits(size, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf)) {
     if (!userFits(size, userKept(sql, visitor.appUser))) return { ok: false, refused: "user_full" }
-    if (!usersFit(size, usersKept(sql))) return { ok: false, refused: "full" }
+    if (!usersFit(size, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
     const minute = startOf(at.now, minuteMs)
     if (!mayUserAdd(counted(sql, "user-adds", visitor.appUser, minute))) return { ok: false, refused: "too_many" }
     bump(sql, "user-adds", visitor.appUser, minute, at.now, inboxCountsMs)
   }
   if (shelved.shelf === "InboxShelf") {
-    if (!inboxFits(size, inboxKept(sql), bytesKept(sql))) return { ok: false, refused: "inbox_full" }
+    if (!inboxFits(size, inboxKept(sql), bytesKept(sql), at.plan)) return { ok: false, refused: "inbox_full" }
     const minute = startOf(at.now, minuteMs)
     const day = startOf(at.now, dayMs)
     if (!visitor.appMaker) {
@@ -478,17 +488,17 @@ function changeable(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: string)
 }
 
 /** @throws {never} */
-export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: string, body: string, now: number): Done<WireRecord> {
+export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: string, body: string, at: { readonly now: number; readonly plan: Plan }): Done<WireRecord> {
   const found = changeable(sql, shelved, visitor, id)
   if (!found.ok) return found
   const size = encoder.encode(body).length
   const was = encoder.encode(textOf(found.value, "body")).length
   const owner = textOf(found.value, "owner")
-  if (!recordFits(size, bytesKept(sql) - was)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
+  if (!recordFits(size, bytesKept(sql) - was, at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !userFits(size, userKept(sql, owner) - was)) return { ok: false, refused: "user_full" }
-  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !usersFit(size, usersKept(sql) - was)) return { ok: false, refused: "full" }
-  if (shelved.shelf === "InboxShelf" && !inboxFits(size, inboxKept(sql) - was, bytesKept(sql) - was)) return { ok: false, refused: "inbox_full" }
-  sql.exec("UPDATE records SET body = ?, changed = ? WHERE shelf = ? AND collection = ? AND id = ?", body, now, shelved.shelf, shelved.collection, id)
+  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !usersFit(size, usersKept(sql) - was, at.plan)) return { ok: false, refused: "full" }
+  if (shelved.shelf === "InboxShelf" && !inboxFits(size, inboxKept(sql) - was, bytesKept(sql) - was, at.plan)) return { ok: false, refused: "inbox_full" }
+  sql.exec("UPDATE records SET body = ?, changed = ? WHERE shelf = ? AND collection = ? AND id = ?", body, at.now, shelved.shelf, shelved.collection, id)
   keepBytes(sql, shelved.shelf, owner, size - was)
   const row = rowOf(sql, shelved, id)
   return row === undefined ? { ok: false, refused: "not_found" } : { ok: true, value: wire(row, visitor) }
@@ -642,7 +652,7 @@ function transaction<A>(sql: Sql, body: () => A): A {
   }
 }
 
-export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number): "copied" | "full" | "stale" {
+export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number, plan: Plan): "copied" | "full" | "stale" {
   return transaction(sql, () => {
     const active = sql.exec("SELECT revision FROM site_copy WHERE id = ? AND cursor = ? AND expires > ?", page.copy, page.after, now)[0]
     if (active === undefined || numberOf(active, "revision") !== metaNumber(sql, "siteRevision")) return "stale"
@@ -656,7 +666,7 @@ export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number): "cop
     const prior = numberOf(sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes FROM records WHERE shelf = 'SiteShelf'")[0], "bytes")
     const staged = sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes, MAX(LENGTH(CAST(body AS BLOB))) AS largest FROM site_staging")[0]
     const delta = numberOf(staged, "bytes") - prior
-    if (numberOf(staged, "largest") > recordBytes || bytesKept(sql) + delta > addressBytes) {
+    if (numberOf(staged, "largest") > recordBytes || bytesKept(sql) + delta > addressBytesOf(plan)) {
       discardSiteCopy(sql)
       return "full"
     }

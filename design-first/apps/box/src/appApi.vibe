@@ -105,6 +105,7 @@ module node {
         return true
       },
       keepRoom: async () => undefined,
+      plan: "Builder",
     }
     return answerApp(request, answering)
   }

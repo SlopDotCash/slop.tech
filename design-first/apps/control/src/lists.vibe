@@ -25,6 +25,7 @@ export const listKinds = [
   "find",
   "plans",
   "rooms",
+  "kept",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
@@ -537,6 +538,13 @@ async function queryListRows(
   return []
 }
 
+async function keptAt(rooms: D1DatabaseLike | undefined, org: OrgId | undefined, project: ProjectId | undefined): Promise<ReadonlyArray<Record<string, unknown>>> {
+  if (rooms === undefined || org === undefined || project === undefined) return []
+  await rooms.prepare(appRoomsTable).run()
+  const kept = await rooms.prepare("SELECT part, kept, at FROM app_rooms WHERE app = ? ORDER BY part").bind(`${org}/${project}`).all()
+  return kept.results.map((row) => ({ part: String(row.part), kept: Number(row.kept), at: Number(row.at) }))
+}
+
 async function roomsOf(db: D1DatabaseLike, rooms: D1DatabaseLike, limit: number, offset: number): Promise<ReadonlyArray<Record<string, unknown>>> {
   await rooms.prepare(appRoomsTable).run()
   const kept = (await rooms.prepare("SELECT app, part, bytes, at, SUM(bytes) OVER () AS all_bytes FROM app_rooms WHERE bytes > 0 ORDER BY bytes DESC, app, part LIMIT ? OFFSET ?").bind(limit, offset).all()).results
@@ -581,6 +589,7 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
     },
     query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset }) => {
       await ensureSchema()
+      if (kind === "kept") return keptAt(rooms, orgId, projectId)
       return kind === "rooms" && rooms !== undefined ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
     },
     accountClosed: async (person) => {
@@ -983,7 +992,7 @@ export effect function authorizeListRead(evidence: Evidence, kind: ListKind, org
     if (evidence.kind !== "access" || kind !== "mine" || person === undefined) return person !== undefined && personOfEvidence(evidence) === person
     return Option.isSome(try Effect.option(acting(evidence, { kind: "org", org: spaceOf(person) }, "read", "lists:mine")))
   }
-  if (org === undefined || kind === "grantees") return false
+  if (org === undefined || kind === "grantees" || kind === "kept") return false
   const who = try Effect.option(acting(evidence, { kind: "org", org }, "read", `lists:${kind}`))
   if (Option.isNone(who)) return false
   if (kind === "members") return who.value.role !== undefined && belongs(who.value.role)
@@ -1019,6 +1028,14 @@ effect function grantees(store: ListsStore, evidence: Evidence, org: OrgId | und
   return HttpServerResponse.jsonUnsafe({ kind: "grantees", org, project, items: try granteesOf(store, org, project) })
 }
 
+effect function keptOf(store: ListsStore, evidence: Evidence, org: OrgId | undefined, project: ProjectId | undefined) {
+  if (org === undefined || project === undefined) return HttpServerResponse.jsonUnsafe({ error: "org and project query parameters are required" }, { status: 400 })
+  const who = try Effect.option(acting(evidence, { kind: "project", org, project }, "read", "hosting"))
+  if (Option.isNone(who) || !permits(who.value, "Build", "read")) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  const items = try promise(() => store.query({ kind: "kept", orgId: org, projectId: project, limit: 2, offset: 0 }))
+  return HttpServerResponse.jsonUnsafe({ kind: "kept", org, project, items })
+}
+
 export effect function handleGetList(
   url: URL,
   evidence: Evidence,
@@ -1048,6 +1065,7 @@ export effect function handleGetList(
     return HttpServerResponse.jsonUnsafe({ error: "invalid person query parameter" }, { status: 400 })
   }
   if (rawKind === "grantees") return try grantees(svc.value.store, evidence, org, project)
+  if (rawKind === "kept") return try keptOf(svc.value.store, evidence, org, project)
   const rawArea = url.searchParams.get("area") ?? undefined
   const area = recordAreas.find((each) => each === rawArea)
   if (rawArea !== undefined && (rawKind !== "record" || area === undefined)) {

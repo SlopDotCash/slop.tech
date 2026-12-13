@@ -150,3 +150,5 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined
 export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Person>): string => (who === viewer ? "You" : nameIn(people, who) ?? "Another editor")
 
 export const namerOf = (viewer: string, people: ReadonlyArray<Person>): Namer => (who) => senderSaid(who, viewer, people)
+
+export const roomSaid = (bytes: number): string => (bytes >= 1_073_741_824 ? `${(bytes / 1_073_741_824).toLocaleString("en-US")} GB` : `${(bytes / 1_048_576).toLocaleString("en-US")} MB`)

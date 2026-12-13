@@ -1,7 +1,11 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { Schema } from "effect";
+import type { Plan } from "../gen/billing__prices.ts";
 
-export const appRoomsTable = "CREATE TABLE IF NOT EXISTS app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (app, part))";
+const planNamed = { Free: "Free", P20: "P20", Builder: "Builder", P100: "P100", P200: "P200" } as const satisfies { readonly [P in Plan]: P };
+export const PlanSchema = Schema.Literals(Object.values(planNamed));
+
+export const appRoomsTable = "CREATE TABLE IF NOT EXISTS app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (app, part))";
 
 export interface CloudflareConfig {
   readonly apiUrl: string;

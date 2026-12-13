@@ -186,6 +186,7 @@ export function makeShareTwin(kept: Kept, { now, next, save, tell }: Clock, some
 
   const lists = (url: URL, who: Person): Response | undefined => {
     if (url.pathname === "/api/v1/lists/shared") return json({ kind: "shared", person: who.id, items: sharedRows(who).toSorted((a, b) => b.changedAt - a.changedAt), limit: 200, offset: 0 })
+    if (url.pathname === "/api/v1/lists/kept") return json({ kind: "kept", items: [] })
     if (url.pathname !== "/api/v1/lists/grantees") return undefined
     const p = kept.projects.find((each) => each.org === url.searchParams.get("org") && each.project === url.searchParams.get("project"))
     const role = p === undefined ? undefined : roleOf(who, p)

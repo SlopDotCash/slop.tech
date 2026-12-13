@@ -10,6 +10,7 @@ import {
   bindTools,
   defineArea,
   emit,
+  everyProject,
   host,
   ids,
   recordRow,
@@ -36,6 +37,7 @@ import {
   acceptChatCommitBilling,
   acceptChatReleaseBilling,
   acceptChatReserveBilling,
+  acceptHostingAskBilling,
   acceptHostingOrderBilling,
   acceptHostingRefundBilling,
   acceptHostingRemindBilling,
@@ -51,6 +53,7 @@ import {
   emitBillingPaidHosting,
   emitBillingUnpaidHosting,
   emitBillingPauseHosting,
+  emitBillingPlanHosting,
   emitBillingResumeHosting,
   freeMonthEnd,
   grace,
@@ -572,6 +575,19 @@ function settled(after: Account, before: unknown, stage: Order["stage"]): Order 
   return after.orders.find((order) => order.stage === stage && order.about !== "credits" && !was.some((each) => each.id === order.id && each.stage === stage))
 }
 
+schema PlanAsked { asked: string }
+
+function planTold(after: Account, before: unknown, detail: unknown): { readonly plan: Account["plan"]; readonly app?: string } | undefined {
+  const asked = Schema.decodeUnknownOption(PlanAsked)(detail)
+  if (Option.isSome(asked)) return { plan: after.plan, app: asked.value.asked }
+  return after.plan === (before as Account).plan ? undefined : { plan: after.plan }
+}
+
+function ownAppsOf(from: CellRef): { readonly cell: CellRef; readonly key: InstanceKey } {
+  const org = from.kind === "person" ? spaceOf(from.person) : "" as OrgId
+  return { cell: { kind: "project", org, project: everyProject }, key: "" as InstanceKey }
+}
+
 const billingEmits = [
   emit<Account, unknown, NonNullable<ReturnType<typeof decided>>>(
     emitBillingDecideChat.instance,
@@ -607,6 +623,11 @@ const billingEmits = [
       return ended === undefined ? undefined : { order: ended.id, about: ended.about, opened: (before as Account).orders.some((order) => order.id === ended.id) }
     },
     (msg) => domainAt(msg.about),
+  ),
+  emit<Account, unknown, NonNullable<ReturnType<typeof planTold>>>(
+    emitBillingPlanHosting.instance,
+    planTold,
+    (msg, from) => (msg.app === undefined ? ownAppsOf(from) : appCell(msg.app)),
   ),
   emit<Account, void, { readonly app: string }>(
     emitBillingResumeHosting.instance,
@@ -949,6 +970,12 @@ export const billing = defineArea({
       acceptHostingRemindBilling.instance,
       Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number, failed: Schema.optional(Schema.Boolean), page: Schema.optional(Schema.String) }),
       (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends, failed: m.failed ?? false, page: m.page ?? "" } satisfies Event, detail: undefined }),
+      fromHosting,
+    ),
+    accept(
+      acceptHostingAskBilling.instance,
+      Schema.Struct({ app: Schema.String }),
+      (m) => ({ event: { type: "askPlan" as const, app: m.app } satisfies Event, detail: { asked: m.app } }),
       fromHosting,
     ),
     accept(

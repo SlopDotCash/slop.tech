@@ -654,7 +654,11 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    the ones they tick, a whole collection or a person with what they saved,
    download everything as one file, and copy what they put up on the
    preview's Site to the published app. Going back or downloading the
-   project leaves what the app's users saved where it is.
+   project leaves what the app's users saved where it is. How much each
+   address keeps follows the owner's plan (see [Plans](#plans)), and a new
+   plan changes it at once. When an address is full, the App tab says so
+   beside it, with how much the plan keeps, and what to do: remove what it
+   no longer needs in See what your app keeps, or move to a larger plan.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -789,14 +793,14 @@ is outside the customer product and no customer menu leads to it.
 
 Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
 
-| Plan | Monthly price | Included credits | Generation choices |
-|---|---|---|---|
-| Free | $0 | 10 trial equivalent | Normal |
-| Builder | $25 | 37.5 | Normal, High |
-| Pro | $100 | 150 | Normal, High |
-| Max | $200 | 300 | Normal, High |
+| Plan | Monthly price | Included credits | Generation choices | A built app keeps, at each address |
+|---|---|---|---|---|
+| Free | $0 | 10 trial equivalent | Normal | 100 MiB |
+| Builder | $25 | 37.5 | Normal, High | 1 GiB |
+| Pro | $100 | 150 | Normal, High | 5 GiB |
+| Max | $200 | 300 | Normal, High | 10 GiB |
 
-Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
+Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid, and their apps keep 1 GiB at each address. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
 
 | Choice | Model | Gateway id |
 |---|---|---|
@@ -1006,6 +1010,7 @@ change.
 | What does generation cost? | 2.5 times actual Surplus buyer microdollars; no fixed per-tier debit. |
 | What do builds use? | Each generation receipt at 2.5x and compute receipt at 1.80x; buttons show estimates. |
 | What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
+| How much does a built app keep for its users? | Each address, the preview and the published app, keeps up to 100 MiB on Free, 1 GiB on $25 (and legacy $20), 5 GiB on $100 and 10 GiB on $200, by its owner's plan. |
 
 ### Defaults this document chose
 
