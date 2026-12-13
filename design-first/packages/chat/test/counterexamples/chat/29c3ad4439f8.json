@@ -8,7 +8,7 @@
         "type": "send",
         "who": "person_1",
         "text": "Add a booking screen",
-        "modelSize": "Large",
+        "modelSize": "High",
         "cause": "StoryUpdate",
         "story": 2,
         "comments": [
@@ -37,7 +37,7 @@
         "type": "send",
         "who": "person_1",
         "text": "",
-        "modelSize": "Large",
+        "modelSize": "High",
         "cause": "StoryUpdate",
         "story": 2,
         "comments": [],
