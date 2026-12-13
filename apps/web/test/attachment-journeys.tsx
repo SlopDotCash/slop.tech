@@ -6,6 +6,7 @@ import { FetchHttpClient } from "effect/http"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { waitForUi } from "./wait-for-ui.ts"
 import type { webRequest as validateRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import {
@@ -274,8 +275,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     }
     mounted.push(close)
     const text = () => document.body.textContent ?? ""
-    const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 3000 })
-    const lands = (address: string) => vi.waitFor(() => assert.strictEqual(`${window.location.pathname}${window.location.search}`, address), { timeout: 3000 })
+    const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 3000 })
+    const lands = (address: string) => waitForUi(() => assert.strictEqual(`${window.location.pathname}${window.location.search}`, address), { timeout: 3000 })
     return { server, redirects, text, shows, lands, close }
   }
 
@@ -414,19 +415,19 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     const badZip = new File(["PK"], "archive.zip", { type: "application/zip" })
     selectFiles(fileInput, [badZip])
-    await vi.waitFor(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "archive.zip is not a supported file type"))
+    await waitForUi(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "archive.zip is not a supported file type"))
     assert.strictEqual(promptArea.value, "Yoga studio booking with passes")
     assert.include(page.text(), "hero.png")
     assert.include(page.text(), "notes.txt")
 
     const huge = makeOversizedFile("banner.png", "image/png", MAX_ATTACHMENT_BYTES + 1024)
     selectFiles(fileInput, [huge])
-    await vi.waitFor(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "banner.png is larger than"))
+    await waitForUi(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "banner.png is larger than"))
     assert.strictEqual(promptArea.value, "Yoga studio booking with passes")
 
     const removeNotes = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("no remove notes button")
     act(() => removeNotes.click())
-    await vi.waitFor(() => assert.notInclude(page.text(), "notes.txt"))
+    await waitForUi(() => assert.notInclude(page.text(), "notes.txt"))
     assert.include(page.text(), "hero.png")
 
     clickButton("Start")
@@ -449,7 +450,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     act(() => navigate("/examples"))
     await page.lands("/examples")
     finishLarge()
-    await vi.waitFor(() => assert.lengthOf(loadHomeDraft().attachments, 1))
+    await waitForUi(() => assert.lengthOf(loadHomeDraft().attachments, 1))
     act(() => navigate("/"))
     await page.shows("large.txt")
     clickButton("Start")
@@ -488,7 +489,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await start.shows("Turn my draft into a site")
     await start.shows("large.txt")
     clickButton("Start in browser")
-    await vi.waitFor(() => assert.isTrue(start.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(start.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const submission = start.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
     assert.isDefined(submission)
     assert.strictEqual(submission.input.tier, "High")
@@ -507,7 +508,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const earlier = "Start a recipe blog"
     setTextarea(field(), earlier)
     finishDiscarded()
-    await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('main form button[type="submit"]')?.disabled))
+    await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('main form button[type="submit"]')?.disabled))
     assert.notInclude(setup.text(), "notes.txt")
     act(() => navigate("/start?step=project", { kept: { prompt: earlier, tier: "Normal" } }))
     await setup.shows("Start your first project")
@@ -531,7 +532,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await setup.shows("Connect your agent")
     assert.isEmpty(setup.server.toolCalls)
     clickButton("Start in browser")
-    await vi.waitFor(() => assert.isTrue(setup.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(setup.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const switched = setup.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
     assert.isDefined(switched)
     assert.strictEqual(switched.input.tier, "High")
@@ -574,7 +575,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
     await missing.shows("notes.txt")
     clickButton("Start project")
-    await vi.waitFor(() => assert.isTrue(missing.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(missing.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const sends = missing.server.toolCalls.filter(({ tool }) => tool === "chat_startThread")
     assert.deepStrictEqual(sends.map(({ input }) => [input.org, input.prompt, input.tier]), [[orgId, "Build a storefront", "High"]])
     assert.deepStrictEqual((sends[0]?.input.attachments as ReadonlyArray<Record<string, unknown>>).map((file) => file.name), ["notes.txt"])
@@ -595,10 +596,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(composer().value, "")
     setTextarea(composer(), "Refund window only")
     read.resolve(new TextEncoder().encode("Only for checkout").buffer)
-    await vi.waitFor(() => assert.strictEqual(page.server.toolCalls.find(({ tool }) => tool === "chat_attachFile")?.input.thread, "t1"))
+    await waitForUi(() => assert.strictEqual(page.server.toolCalls.find(({ tool }) => tool === "chat_attachFile")?.input.thread, "t1"))
     assert.notInclude(page.text(), "private.txt")
     clickButton("Send answer")
-    await vi.waitFor(() => assert.strictEqual(composer().value, ""))
+    await waitForUi(() => assert.strictEqual(composer().value, ""))
     const refund = page.server.toolCalls.find(({ tool }) => tool === "chat_answer")
     assert.strictEqual(refund?.input.thread, "t4")
     assert.strictEqual(refund?.input.message, "Refund window only")
@@ -619,7 +620,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(composer().value, "Use my private notes")
     assert.include(page.text(), "private.txt")
     clickButton("Send")
-    await vi.waitFor(() => assert.strictEqual(composer().value, ""))
+    await waitForUi(() => assert.strictEqual(composer().value, ""))
     const sends = page.server.toolCalls.filter(({ tool }) => tool === "chat_steer")
     assert.strictEqual(sends.length, 2)
     assert.deepStrictEqual(sends[0]?.input, sends[1]?.input)
@@ -678,9 +679,9 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       if (recover) {
         const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("No attachment")
         act(() => remove.click())
-        await vi.waitFor(() => assert.notInclude(returning.text(), "notes.txt"))
+        await waitForUi(() => assert.notInclude(returning.text(), "notes.txt"))
         clickButton("Send")
-        await vi.waitFor(() => assert.strictEqual(returning.server.toolCalls.find(({ tool }) => tool === "chat_steer")?.input.tier, "Normal"))
+        await waitForUi(() => assert.strictEqual(returning.server.toolCalls.find(({ tool }) => tool === "chat_steer")?.input.tier, "Normal"))
       }
       await returning.close()
     }
@@ -742,7 +743,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(field().value, "A shopping list")
     assert.notInclude(second.text(), "Restore saved draft")
     clickButton("Start")
-    await vi.waitFor(() => assert.isTrue(second.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(second.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const next = second.server.toolCalls.find(({ tool }) => tool === "projects_create")
     assert.isDefined(next)
     assert.notStrictEqual(next.input.project, previous.input.project)
@@ -758,13 +759,13 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
     await switched.shows("notes.txt")
     clickButton("Start project")
-    await vi.waitFor(() => assert.isTrue(switched.server.toolCalls.some(({ tool }) => tool === "projects_create")))
+    await waitForUi(() => assert.isTrue(switched.server.toolCalls.some(({ tool }) => tool === "projects_create")))
     switched.server.switchPerson("teammate")
     await act(async () => {
       created.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 1 }))
       await created.promise
     })
-    await vi.waitFor(() => assert.strictEqual(loadHomeDraft().person, "teammate"))
+    await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "teammate"))
     assert.isFalse(switched.server.toolCalls.some(({ tool }) => tool === "chat_startThread"))
     assert.strictEqual(window.location.pathname, "/start")
     assert.strictEqual(loadHomeDraft().prompt, "")
@@ -778,7 +779,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const connecting = mountApp(`/start?org=${orgId}&agent=codex`, { pendingLaunch: { tool: "chat_startThread", reply: pendingStart.promise } })
     await connecting.shows("Connect your agent")
     clickButton("Start in browser")
-    const started = await vi.waitFor(() => connecting.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
+    const started = await waitForUi(() => connecting.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
     for (const label of ["Claude", "Codex"]) {
       const option = document.querySelector<HTMLButtonElement>(`button[role="radio"][aria-label="${label}"]`) ?? assert.fail("No agent picker")
       act(() => option.click())
@@ -797,7 +798,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       await exploring.shows("Start your first project")
       setTextarea(field(), marina)
       clickButton("Start project")
-      const thread = await vi.waitFor(() => exploring.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
+      const thread = await waitForUi(() => exploring.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
       act(() => navigate(path))
       assert.strictEqual(loadHomeDraft().prompt, marina)
       if (path === "/") {
@@ -812,13 +813,13 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         sent.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 2 }))
         await sent.promise
       })
-      await vi.waitFor(() => assert.isNull(window.sessionStorage.getItem(retry)))
+      await waitForUi(() => assert.isNull(window.sessionStorage.getItem(retry)))
       if (finish) {
         finish()
         await exploring.shows("notes.txt")
       }
       const expected = typeof edited === "string" ? edited : marina
-      await vi.waitFor(() => assert.strictEqual(loadHomeDraft().prompt, expected))
+      await waitForUi(() => assert.strictEqual(loadHomeDraft().prompt, expected))
       assert.strictEqual(window.location.pathname, path)
       if (path === "/") assert.strictEqual(field().value, expected)
       await exploring.close()
@@ -833,7 +834,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
       await page.shows("notes.txt")
       clickButton("Start project")
-      await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((call) => call.tool === tool)))
+      await waitForUi(() => assert.isTrue(page.server.toolCalls.some((call) => call.tool === tool)))
       act(() => navigate("/account/closed"))
       await page.shows("Sign out")
       clickButton("Sign out")
@@ -859,10 +860,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.shows("remove.txt")
     const drop = document.querySelector<HTMLButtonElement>('button[aria-label="Remove remove.txt"]') ?? assert.fail("No remove action")
     act(() => drop.click())
-    await vi.waitFor(() => assert.notInclude(page.text(), "remove.txt"))
+    await waitForUi(() => assert.notInclude(page.text(), "remove.txt"))
     assert.deepStrictEqual(page.server.toolCalls[0]?.input, { org: orgId, project: "harbor", thread: "t4", expectedIds: ["a", "b"], keepIds: ["a"] })
     clickButton("Send answer")
-    await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some(({ tool }) => tool === "chat_answer")))
+    await waitForUi(() => assert.isTrue(page.server.toolCalls.some(({ tool }) => tool === "chat_answer")))
     const answer = page.server.toolCalls.find(({ tool }) => tool === "chat_answer")
     const [file] = answer?.input.attachments as ReadonlyArray<Record<string, unknown>>
     assert.strictEqual(file?.sha256, kept.sha256)
@@ -887,8 +888,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.shows("spec.md")
 
     clickButton("Start")
-    await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_create")))
-    await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "projects_create")))
+    await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_startThread")))
 
     const createCall = page.server.toolCalls.find((c) => c.tool === "projects_create")
     assert.isDefined(createCall)
@@ -935,31 +936,31 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.shows("waiver.pdf")
     await page.shows("spec.md")
     await page.shows("notes.txt")
-    await vi.waitFor(() => assert.strictEqual(page.server.toolCalls.filter((c) => c.tool === "chat_attachFile").length, 5))
+    await waitForUi(() => assert.strictEqual(page.server.toolCalls.filter((c) => c.tool === "chat_attachFile").length, 5))
 
     const badExe = new File(["MZ"], "installer.exe", { type: "application/x-msdownload" })
     selectFiles(fileInput, [badExe])
-    await vi.waitFor(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "installer.exe is not a supported file type"))
+    await waitForUi(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "installer.exe is not a supported file type"))
     assert.strictEqual(composer.value, "Apply these 5 reference files")
     assert.strictEqual(page.server.toolCalls.filter((c) => c.tool === "chat_attachFile").length, 5)
 
     const hugePdf = makeOversizedFile("giant.pdf", "application/pdf", MAX_ATTACHMENT_BYTES + 1)
     selectFiles(fileInput, [hugePdf])
-    await vi.waitFor(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "giant.pdf is larger than"))
+    await waitForUi(() => assert.include(document.querySelector('[role="alert"]')?.textContent ?? "", "giant.pdf is larger than"))
     assert.strictEqual(composer.value, "Apply these 5 reference files")
 
     const removeNotes = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("no remove notes")
     act(() => removeNotes.click())
-    await vi.waitFor(() => assert.notInclude(page.text(), "notes.txt"))
-    await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_clearAttachments")))
+    await waitForUi(() => assert.notInclude(page.text(), "notes.txt"))
+    await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_clearAttachments")))
 
     clickButton("Send")
-    await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
+    await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
     const steerCall = page.server.toolCalls.find((c) => c.tool === "chat_steer")
     assert.isDefined(steerCall)
     const steerAttachments = steerCall.input.attachments as ReadonlyArray<Record<string, unknown>>
     assert.deepStrictEqual(steerAttachments.map((a) => a.name), ["hero.png", "landing.html", "waiver.pdf", "spec.md"])
-    await vi.waitFor(() => assert.strictEqual(composer.value, ""))
+    await waitForUi(() => assert.strictEqual(composer.value, ""))
     await page.shows("Apply these 5 reference files")
     await page.shows("landing.html")
     await page.close()
@@ -972,7 +973,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     selectFiles(answerInput, [markdown])
     await waiting.shows("spec.md")
     clickButton("Send answer")
-    await vi.waitFor(() => assert.isTrue(waiting.server.toolCalls.some((c) => c.tool === "chat_answer")))
+    await waitForUi(() => assert.isTrue(waiting.server.toolCalls.some((c) => c.tool === "chat_answer")))
     const answerCall = waiting.server.toolCalls.find((c) => c.tool === "chat_answer")
     assert.isDefined(answerCall)
     assert.deepStrictEqual((answerCall.input.attachments as ReadonlyArray<Record<string, unknown>>).map((a) => a.name), ["spec.md"])
@@ -986,7 +987,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     selectFiles(goalInput, [pdf])
     await goal.shows("waiver.pdf")
     clickButton("Add to goal")
-    await vi.waitFor(() => assert.isTrue(goal.server.toolCalls.some((c) => c.tool === "chat_addToGoal")))
+    await waitForUi(() => assert.isTrue(goal.server.toolCalls.some((c) => c.tool === "chat_addToGoal")))
     const goalCall = goal.server.toolCalls.find((c) => c.tool === "chat_addToGoal")
     assert.isDefined(goalCall)
     assert.deepStrictEqual((goalCall.input.attachments as ReadonlyArray<Record<string, unknown>>).map((a) => a.name), ["waiver.pdf"])
@@ -1031,7 +1032,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     }
     const blocked = async (provider: "GitHub" | "Google") => {
       clickButton(provider)
-      await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+      await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
       await editDraft()
       assert.isEmpty(page.server.social)
     }
@@ -1065,16 +1066,16 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await reattach()
 
     clickButton("Google")
-    await vi.waitFor(() => assert.lengthOf(page.server.social, 1))
+    await waitForUi(() => assert.lengthOf(page.server.social, 1))
     await signIn()
     await act(async () => {
       stale.resolve(jsonResponse({ url: "https://provider.example/stale" }))
       await stale.promise
     })
-    await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+    await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
     assert.isEmpty(page.redirects)
     clickButton("GitHub")
-    await vi.waitFor(() => assert.lengthOf(page.server.social, 2))
+    await waitForUi(() => assert.lengthOf(page.server.social, 2))
     await draftFile(hero().id, "remove")
     removed.resolve(jsonResponse({ url: "https://provider.example/missing" }))
     await page.shows("Remove and reattach hero.png")
@@ -1129,8 +1130,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await startPage.shows("Yoga passes from start")
     await startPage.shows("spec.md")
     clickButton("Start in browser")
-    await vi.waitFor(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "projects_create")))
-    await vi.waitFor(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "projects_create")))
+    await waitForUi(() => assert.isTrue(startPage.server.toolCalls.some((c) => c.tool === "chat_startThread")))
     const createCall = startPage.server.toolCalls.find((c) => c.tool === "projects_create")
     assert.isDefined(createCall)
     const createdId = String(createCall.input.project)

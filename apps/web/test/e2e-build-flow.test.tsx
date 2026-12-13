@@ -9,6 +9,7 @@ import { TestClock } from "effect/testing"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { waitForUi } from "./wait-for-ui.ts"
 import { webRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import { clearHomeDraft } from "../src/attachments.ts"
@@ -127,6 +128,11 @@ async function startRealShapeServer() {
     if (path === "/auth/organization/list") {
       return writeJson(req, res, 200, [{ id: orgId, slug: "todo-studio", name: "Todo Studio" }])
     }
+    if (req.method === "GET" && path === "/api/v1/staff/access") {
+      if (req.headers["x-slop-person"] !== personId) return writeJson(req, res, 403, {})
+      res.setHeader("cache-control", "private, no-store")
+      return writeJson(req, res, 200, { staff: false })
+    }
     if (path === "/api/v1/generation" && req.headers["x-slop-person"] === personId && url.searchParams.get("org") === orgId) {
       return writeJson(req, res, 200, generation)
     }
@@ -225,7 +231,7 @@ async function startRealShapeServer() {
           title: "Simple todo app",
           turns: [
             { id: "t-user-1", clientId: input.clientId, role: "user", kind: "message", mode: "Build", text: promptText, createdAt: Date.now() },
-            { id: "t-ack-1", role: "assistant", kind: "ack", text: "Got it — spinning up a container and building your simple todo app.", createdAt: Date.now() },
+            { id: "t-ack-1", role: "assistant", kind: "ack", text: threads.length === 1 ? "Got it — spinning up a container and building your simple todo app." : "The new thread has a build container.", createdAt: Date.now() },
           ],
           draftAttachments: [],
           buildState: {
@@ -317,7 +323,7 @@ function visit(stage: string) {
 }
 
 async function clickButton(label: string) {
-  const btn = await vi.waitFor(() => {
+  const btn = await waitForUi(() => {
     const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === label)
     if (!found) assert.fail(`no button "${label}"`)
     assert.isFalse(found.disabled, `button "${label}" is disabled`)
@@ -346,8 +352,8 @@ function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
     await runtime.dispose()
   }
   cleanups.push(close)
-  const shows = (text: string) => vi.waitFor(() => assert.include(document.body.textContent ?? "", text), { timeout: 4000 })
-  return { shows, close, advance: (ms: number) => runtime.runPromise(TestClock.adjust(ms)) }
+  const shows = (text: string) => waitForUi(() => assert.include(document.body.textContent ?? "", text), { timeout: 4000 })
+  return { shows, close, advance: (ms: number) => act(() => runtime.runPromise(TestClock.adjust(ms))) }
 }
 
 it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress -> 10-stage checks -> multi-file diff -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
@@ -356,11 +362,11 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
 
   const page = mountRealApp("/", srv.baseUrl)
   await page.shows("What do you want to build?")
-  const promptBox = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt"), { timeout: 4000 })
+  const promptBox = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt"), { timeout: 4000 })
   setInput(promptBox, "a simple todo app")
   await clickButton("Start")
 
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     assert.isTrue(srv.toolCalls.some((c) => c.tool === "projects_create"))
     assert.isTrue(srv.toolCalls.some((c) => c.tool === "chat_startThread"))
   })
@@ -371,7 +377,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.isDefined(ids.parse("ProjectId", projectId))
   assert.isDefined(ids.parse("ThreadId", threadId))
 
-  await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat`))
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat`))
   assert.notInclude(document.body.textContent ?? "", "Not found")
 
   await page.shows("a simple todo app")
@@ -478,7 +484,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.include(changes.textContent ?? "", "src/TodoList.tsx")
   await clickButton("Preview")
   await page.shows("Waiting for a published preview.")
-  await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(sha)))
+  await waitForUi(() => assert.include(srv.watchRequests, checksSub(sha)))
   const noCurrentPreview = () => {
     assert.isNull(document.querySelector('iframe[title="Live preview"]'))
     assert.isNull(document.querySelector('a[href*="/ship"][href*="revision="]'))
@@ -515,7 +521,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   const rebuilding = { thread, threadId, sha, state: "Building", lastGood }
   const publishPrevious = (previews: readonly unknown[], paused = false) =>
     srv.publish(hostingSub, { pushed: 2, production: 0, paused, stopped: false }, [{ kind: "hosting_detail", previews }])
-  const previousOnly = () => vi.waitFor(() => {
+  const previousOnly = () => waitForUi(() => {
     noCurrentPreview()
     const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/_slop/preview/"]')
     assert.lengthOf(links, 1)
@@ -541,12 +547,12 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     [{ ...rebuilding, state: "Lapsed" }],
   ]) {
     act(() => publishPrevious(invalid))
-    await vi.waitFor(noPreview)
+    await waitForUi(noPreview)
     act(() => publishPrevious([rebuilding]))
     await previousOnly()
   }
   act(() => publishPrevious([rebuilding], true))
-  await vi.waitFor(noPreview)
+  await waitForUi(noPreview)
   act(() => checked(sha))
   act(() => hosting("Live"))
   await page.shows("Preview ready")
@@ -565,7 +571,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("All 10 stages passed in 19s")
 
   await clickButton("View preview")
-  const iframe = await vi.waitFor(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
+  const iframe = await waitForUi(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
   assert.strictEqual(iframe.getAttribute("src"), previewUrl)
   assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
   assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
@@ -588,9 +594,9 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.strictEqual(new URLSearchParams(edit.search).get("revision"), sha)
   assert.strictEqual(new URLSearchParams(edit.search).get("view"), "edit")
   act(() => edit.click())
-  await vi.waitFor(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewUrl))
+  await waitForUi(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewUrl))
 
-  const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
+  const composer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"), { timeout: 4000 })
   setInput(composer, "add due dates and dark mode")
   const mark = async () => {
     await clickButton("Mark a spot")
@@ -612,11 +618,11 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await mark()
   const marked = "Tablet preview (768 × 460) · 50% from the left, 50% from the top\nadd due dates and dark mode"
   await clickButton("Send")
-  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>
     [input.project, input.thread, input.expectedSha, input.note]), [[projectId, threadId, sha, marked]]))
   await page.shows("Updating the todo app with due dates and dark mode.")
-  await vi.waitFor(() => assert.isFalse(new URLSearchParams(window.location.search).has("revision")))
-  await vi.waitFor(() => {
+  await waitForUi(() => assert.isFalse(new URLSearchParams(window.location.search).has("revision")))
+  await waitForUi(() => {
     assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, "")
     assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Remove mark"))
   })
@@ -649,7 +655,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     }])
   })
 
-  await vi.waitFor(() => assert.include(srv.watchRequests, checksSub(next)))
+  await waitForUi(() => assert.include(srv.watchRequests, checksSub(next)))
   await page.shows("Waiting for checks on this commit")
   noPreview()
   act(() => checked(next))
@@ -669,7 +675,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("View in Design")
   const design = document.querySelector<HTMLAnchorElement>(`a[href*="/design?"][href*="revision=${next}"]`) ?? assert.fail("Missing checked design")
   act(() => design.click())
-  await vi.waitFor(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewFor(next)))
+  await waitForUi(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewFor(next)))
   assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "complete-a-task")
   visit("Build")
   await page.shows("Build complete")
@@ -678,7 +684,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await clickButton("Preview")
   await clickButton("Tablet")
   await mark()
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     assert.isTrue(window.location.pathname.endsWith("/design"))
     assert.strictEqual(new URLSearchParams(window.location.search).get("revision"), next)
     assert.isNotNull(document.querySelector('[aria-label="Marked spot"]'))
@@ -704,7 +710,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   const mirror = (mirrored: boolean) => srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`,
     { phase: "Active", provisioned: 4, running: 0, waiting: 0, mirrored }, [{ kind: "project_meta", name: "Simple todo app", githubRepo: "acme/todo" }])
   act(() => mirror(true))
-  await vi.waitFor(() => assert.isNotNull(document.querySelector('a[href="https://github.com/acme/todo/pulls"]')))
+  await waitForUi(() => assert.isNotNull(document.querySelector('a[href="https://github.com/acme/todo/pulls"]')))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Merge for release"))
   act(() => mirror(false))
   await page.shows("Merge for release")
@@ -715,7 +721,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.notInclude(document.body.textContent ?? "", "Show due dates in the local timezone.")
   visit("Chat")
   await clickButton("Merge")
-  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
     [{ org: srv.orgId, project: projectId, thread: threadId }]))
   await page.shows("Merging to main")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Merge"))
@@ -727,7 +733,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   }]))
   await page.shows("Could not confirm a merge to main.")
   await clickButton("Retry merge")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").length, 2))
+  await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").length, 2))
   await page.shows("Merging to main")
   act(() => srv.publish(chatSub, { stage: "Done", checksPassed: true, merging: false, merged: true }, [{
     kind: "chat_meta",
@@ -749,17 +755,26 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await reviewUndo("main")
   const bell = document.querySelector<HTMLButtonElement>('header button[aria-label*="waiting on you" i]') ?? assert.fail("No project notifications")
   act(() => bell.click())
-  const notice = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>(`a[href$="/build/${threadId}?revision=${next}"]`) ?? assert.fail("Missing release review notice"))
+  const notice = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href$="/build/${threadId}?revision=${next}"]`) ?? assert.fail("Missing release review notice"))
   act(() => notice.click())
-  await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/build/${threadId}`))
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/build/${threadId}`))
   await page.shows("Ready for release review")
   visit("Chat")
   await page.shows("This thread is done.")
 
-  const nextComposer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
+  const nextComposer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
   setInput(nextComposer, "add keyboard shortcuts")
   await clickButton("Start new thread")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, 2))
+  await waitForUi(() => {
+    const starts = srv.toolCalls.filter((call) => call.tool === "chat_startThread")
+    assert.lengthOf(starts, 2)
+    const created = ids.parse("ThreadId", starts[1]?.input.thread) ?? assert.fail("Missing new thread")
+    assert.notStrictEqual(created, threadId)
+    assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${created}`)
+    assert.include(srv.watchRequests, `thread:${srv.orgId}/${projectId}/${created}/chat/${created}`)
+    assert.include(document.body.textContent ?? "", "add keyboard shortcuts")
+    assert.include(document.body.textContent ?? "", "The new thread has a build container.")
+  })
   assert.strictEqual(connectionState(), "connected")
 })
 
@@ -789,14 +804,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await projectsPage.shows("Todo Pro")
   await clickButton("Deleted (1)")
   await projectsPage.shows("Calendar")
-  await vi.waitFor(() => assert.include(srv.watchRequests, `list:${srv.orgId}:deleted`))
+  await waitForUi(() => assert.include(srv.watchRequests, `list:${srv.orgId}:deleted`))
   assert.isFalse(srv.watchRequests.some((sub) => sub.includes("/deleted/")))
   assert.strictEqual(connectionState(), "connected")
   srv.deleted.length = 0
   srv.projects.push({ project_id: archived, name: "Calendar restored", status: "Active" })
   await projectsPage.advance(61_000)
   await projectsPage.shows("Calendar restored")
-  await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
 
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
   const network = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
@@ -806,20 +821,22 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     await projectsPage.advance(61_000)
     await projectsPage.shows("Calendar restored")
     visibility.mockReturnValue("visible")
-    document.dispatchEvent(new Event("visibilitychange"))
+    act(() => { document.dispatchEvent(new Event("visibilitychange")) })
     await projectsPage.advance(1_000)
     assert.notInclude(document.body.textContent ?? "", "Deleted (1)")
     network.mockReturnValue(true)
-    window.dispatchEvent(new Event("online"))
-    window.dispatchEvent(new Event("focus"))
+    act(() => {
+      window.dispatchEvent(new Event("online"))
+      window.dispatchEvent(new Event("focus"))
+    })
     await projectsPage.advance(1_000)
     await clickButton("Deleted (1)")
     await projectsPage.shows("30d left")
-    await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Calendar restored"))
+    await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "Calendar restored"))
     srv.revokeTrash()
-    window.dispatchEvent(new Event("pageshow"))
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
     await projectsPage.advance(1_000)
-    await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
+    await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "Deleted (1)"))
     assert.notInclude(document.body.textContent ?? "", "Calendar")
   } finally {
     visibility.mockRestore()
@@ -832,11 +849,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows("Checks running…")
   assert.isUndefined([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Merge"))
 
-  const switchEl = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
+  const switchEl = await waitForUi(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
   act(() => switchEl.click())
   const modes = document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')
   assert.deepStrictEqual([...modes].map((tab) => tab.disabled), [true, true])
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const call = srv.toolCalls.find((c) => c.tool === "chat_setAutoMerge")
     assert.isDefined(call)
     assert.strictEqual(call?.input.thread, threadId)
@@ -845,7 +862,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   })
 
   await clickButton("Plan")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const call = srv.toolCalls.find((c) => c.tool === "chat_setMode")
     assert.isDefined(call)
     assert.strictEqual(call?.input.thread, threadId)
@@ -867,7 +884,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     buildState: { phase: "waiting", requirements: "Should todos sync to cloud?", currentStep: "Waiting for plan confirmation", steps: [] } }]))
   await page.shows("Approve plan & build")
   await clickButton("Approve plan & build")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const approved = srv.toolCalls.find((c) => c.tool === "chat_answer")
     assert.strictEqual(approved?.input.approvePlan, true)
     assert.strictEqual(approved?.input.expectedPlan, "Should todos sync to cloud?")
@@ -882,7 +899,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   })
   await page.shows("The previous build attempt stopped and needs a retry.")
   await clickButton("Retry build")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2))
+  await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2))
   act(() => srv.publish(chatSub, {
     ...waitingPlan, mode: "Build", need: "Retry", checksFailed: true,
   }, [{ kind: "chat_meta", title: "Todo Pro", requiresFreshInstruction: true, turns: [], draftAttachments: [],
@@ -898,7 +915,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     turns: [{ id: turnId, role: "assistant", kind: "summary", mode: "Build", text: summary, createdAt: 7 }],
     buildState: { phase: "waiting", requirements, steps: [] },
   }
-  const savedLink = () => vi.waitFor(() => assert.strictEqual(document.querySelector('article [role="status"] a')?.getAttribute("href"),
+  const savedLink = () => waitForUi(() => assert.strictEqual(document.querySelector('article [role="status"] a')?.getAttribute("href"),
     `/${srv.orgId}/${projectId}/chat/${threadId}`))
   const prdSub = `project:${srv.orgId}/${projectId}/prd/`
   srv.publish(prdSub, {}, [])
@@ -939,16 +956,16 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const linked = document.querySelector<HTMLTextAreaElement>("#prd-edit-access") ?? assert.fail("No linked section editor")
   setInput(linked, "Admins can invite members.")
   await clickButton("Save")
-  await vi.waitFor(() => assert.isFalse(linked.isConnected))
+  await waitForUi(() => assert.isFalse(linked.isConnected))
   assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "prd_editPrd")?.input, {
     org: srv.orgId, project: projectId, section: "access", body: "Admins can invite members.", expectedVersion: 2,
   })
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2)
   publishRevised()
   await clickButton("Approve plan & build")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
+  await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
-  await vi.waitFor(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
   assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
   assert.strictEqual(new URLSearchParams(window.location.search).get("view"), "edit")
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
@@ -982,13 +999,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(draft.value, "Follow up after the build")
   const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove follow-up.txt"]') ?? assert.fail("No draft file")
   act(() => remove.click())
-  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "chat_clearAttachments")?.input.expectedIds, [file.id]))
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "chat_clearAttachments")?.input.expectedIds, [file.id]))
   act(() => srv.publish(chatSub, waitingPlan, [{ ...meta, draftAttachments: [] }]))
-  await vi.waitFor(() => assert.notInclude(document.body.textContent ?? "", file.name))
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", file.name))
   const switchBack = await clickButton("Switch to Build")
   assert.isTrue(switchBack.disabled)
   unavailable()
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_setMode").at(-1)?.input, {
       org: srv.orgId, project: projectId, thread: threadId, mode: "Build",
     })
@@ -997,26 +1014,26 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   unavailable()
   act(() => srv.publish(chatSub, saved, [{ ...meta, draftAttachments: [] }]))
   await clickButton("Resume saved build")
-  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(3), [
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(3), [
     { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: turnId } },
   ]))
   act(() => srv.publish(chatSub, running, writing))
-  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Build progress"]')))
+  await waitForUi(() => assert.isNotNull(document.querySelector('[aria-label="Build progress"]')))
   assert.isTrue(draft.isConnected)
   assert.strictEqual(draft.value, "Follow up after the build")
   await clickButton("Stop")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_stopAgent")?.input.thread, threadId))
+  await waitForUi(() => assert.strictEqual(srv.toolCalls.find((c) => c.tool === "chat_stopAgent")?.input.thread, threadId))
   act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, writing))
   const stopped = () => {
     assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Stop"))
     assert.isNull(document.querySelector('[aria-label="Build progress"]'))
   }
-  await vi.waitFor(stopped)
+  await waitForUi(stopped)
   visit("Build")
   await page.shows("Build stopped")
   stopped()
   visit("Chat")
-  const composer = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
+  const composer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
   srv.generation.kind = "subscriptionRequired"
   act(() => { window.dispatchEvent(new Event("pageshow")) })
   await page.shows("A Builder subscription is required")
@@ -1033,13 +1050,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   unavailable()
   act(() => srv.publish(chatSub, saved, [{ ...held, savedBuild: { turnId: "turn_10", checkpoint: true } }]))
   await clickButton("Resume saved build")
-  await vi.waitFor(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(4), [
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(4), [
     { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: "turn_10" } },
   ]))
   const applying = { ...writing[0], turns: edits, applyingCheckpoint: true }
   act(() => srv.publish(chatSub, running, [applying]))
   await page.shows("Stop leaves the original files on the computer")
-  await vi.waitFor(() => assert.isFalse(composer.disabled))
+  await waitForUi(() => assert.isFalse(composer.disabled))
   setInput(composer, "Keep the assignment filter")
   assert.isTrue(composer.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   assert.deepStrictEqual([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')].map((tab) => tab.disabled), [true, true])
@@ -1048,23 +1065,23 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     composer.form?.requestSubmit()
   })
   await clickButton("Stop")
-  await vi.waitFor(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_stopAgent").length, 2))
+  await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_stopAgent").length, 2))
   act(() => srv.publish(chatSub, { ...running, stopped: true, agents: 0 }, [{ ...writing[0], turns: edits }]))
-  await vi.waitFor(stopped)
+  await waitForUi(stopped)
   assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))
   assert.strictEqual(composer.value, "Keep the assignment filter")
   srv.generation.kind = "trial"
   await clickButton("Check again")
   await page.shows("Surplus generation uses your trial credits")
   await clickButton("Send")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     assert.deepInclude(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input ?? {}, { thread: threadId, tier: "High" })
     assert.isNotNull(document.querySelector('[aria-label="Build progress"]'))
   })
   const later = { ...meta.turns[0], id: "turn_12", createdAt: 12, text: "Changed the assignment filter." }
   act(() => srv.publish(chatSub, saved, [{ ...meta, savedBuild: {}, turns: [...meta.turns, later] }]))
   await page.shows(later.text)
-  await vi.waitFor(() => assert.isFalse(composer.disabled))
+  await waitForUi(() => assert.isFalse(composer.disabled))
   unavailable()
   const replacement = "Replace the filter with a team selector"
   setInput(composer, replacement)
@@ -1076,7 +1093,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const attachment = srv.toolCalls.find((c) => c.tool === "chat_attachFile")?.input ?? assert.fail("Missing draft attachment")
   assert.deepInclude(attachment, { org: srv.orgId, project: projectId, thread: threadId, name: notes.name })
   await clickButton("Send answer")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const answer = srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input ?? assert.fail("Missing replacement")
     assert.deepInclude(answer, { org: srv.orgId, project: projectId, thread: threadId, answer: replacement, replaceBuild: later.id })
     assert.deepStrictEqual(answer.attachments, [{ id: attachment.id, name: notes.name, bytes: notes.size, mimeType: notes.type, content: "Team owners first", encoding: "utf8" }])

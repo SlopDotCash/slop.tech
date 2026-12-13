@@ -5,7 +5,8 @@ import { type Checkpoint, checkpointId, type IdemKey, type InstanceKey, type Org
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { afterEach, vi } from "vitest"
+import { afterEach } from "vitest"
+import { waitForUi } from "./wait-for-ui.ts"
 import { webRequest } from "./web-contract.ts"
 import { App } from "../src/App.tsx"
 import { Lists } from "../src/frames.vibe"
@@ -401,7 +402,7 @@ const mountApp = (to: string, options: FakeServerOptions = {}) => {
   }
   mounted.push(close)
   const text = () => document.body.textContent ?? ""
-  const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 3000 })
+  const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 3000 })
   return { server, stepUps, runtime, text, shows, close }
 }
 
@@ -570,7 +571,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no prompt input")
   setInputValue(promptInput, "Dockside Weather")
   clickByText("Start")
-  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
+  await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()
 
   const session = Promise.withResolvers<void>()
@@ -584,7 +585,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
       return path === "/auth/get-session" ? session.promise.then(() => jsonResponse({ user: mara })) : undefined
     },
   })
-  await vi.waitFor(() => assert.include(authReads, "/auth/get-session"))
+  await waitForUi(() => assert.include(authReads, "/auth/get-session"))
   await signedInHome.shows("Open in your agent")
   const draft = document.querySelector<HTMLTextAreaElement>("main form textarea") ?? assert.fail("no home prompt")
   assert.strictEqual(document.querySelector("header nav a")?.textContent?.trim(), "Sign in")
@@ -623,7 +624,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.isTrue(signedInHome.server.watchCounts.has("org:tidewater/identity/mara"))
   const harborLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/chat"]') ?? assert.fail("no workspace link to harbor")
   act(() => harborLink.click())
-  await vi.waitFor(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))
+  await waitForUi(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))
   await signedInHome.close()
 
   const recovering = Promise.withResolvers<void>()
@@ -718,7 +719,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   const pairingCode = () => document.querySelector<HTMLInputElement>('input[autocomplete="off"]#thread-pairing-code')
   const pairAction = (label: string) => act(() => Promise.resolve(clickByText(label)))
   const computers = async () => {
-    const menu = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('button[aria-label="Thread options"]') ?? assert.fail("No thread options"))
+    const menu = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="Thread options"]') ?? assert.fail("No thread options"))
     act(() => menu.click())
     await pairAction("Connect computer")
   }
@@ -746,7 +747,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   assert.isNull(pairingCode())
   pairing = { status: "pending" }
   await pairAction("Refresh")
-  const code = await vi.waitFor(() => pairingCode() ?? assert.fail("No pairing input"))
+  const code = await waitForUi(() => pairingCode() ?? assert.fail("No pairing input"))
   setInputValue(code, "12345-ghijk")
   assert.isTrue(code.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   setInputValue(code, " a3ce1-234bd ")
@@ -758,7 +759,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   assert.isNull(pairingCode())
   assert.isFalse(page.server.toolCalls.some((call) => call.tool === "handoff_handOff"))
   act(() => navigate(`/${chatOrg}/${chatProject}/chat/${ids.make("ThreadId")}`))
-  await vi.waitFor(() => assert.isNull(document.querySelector('[role="dialog"]')))
+  await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
   pairing = { status: "paired", disconnected: true }
   act(() => navigate(route))
   await computers()
@@ -785,16 +786,16 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   assert.notInclude(page.text(), "Continuing in the cloud")
   handoffAfter = { driver: "Cloud", pending: "Nobody" }
   clickByText("Continue in the cloud")
-  await vi.waitFor(() => assert.lengthOf(page.server.toolCalls.filter((c) => c.tool === "handoff_handOff"), 2))
+  await waitForUi(() => assert.lengthOf(page.server.toolCalls.filter((c) => c.tool === "handoff_handOff"), 2))
   await page.shows("Continuing in the cloud")
   assert.notInclude(page.text(), "MacBook Air went to sleep")
 
   clickByText("Rebase")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_rebase")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_rebase")))
   await page.shows("Rebase started")
 
   clickByText("Stop goal")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "swarm_stopGoal")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "swarm_stopGoal")))
   await page.shows("Swarm goal stopped")
 
   clickByText("Checks")
@@ -806,19 +807,19 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
 
   clickByText("Plan")
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     assert.deepEqual(page.server.toolCalls.find((c) => c.tool === "chat_setMode")?.input, { ...target, mode: "Plan" })
     assert.isFalse(composer.disabled)
   })
   setInputValue(composer, "Draft the refund state machine")
   clickByText("Send plan")
-  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_steer")?.input, {
+  await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_steer")?.input, {
     ...target, mode: "plan", note: "Draft the refund state machine",
   }))
   act(() => navigate(`/${chatOrg}`))
   await page.shows("Approve deposit policy")
   clickByText("Approve deposit policy", "a")
-  await vi.waitFor(() => assert.strictEqual(window.location.pathname, route))
+  await waitForUi(() => assert.strictEqual(window.location.pathname, route))
   await page.shows("Deposit refund flow")
   await page.close()
 
@@ -899,7 +900,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await archived.close()
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
-  await vi.waitFor(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits"))
+  await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits"))
   assert.isNull(document.querySelector('button[aria-label="Thread options"]'))
   assert.notInclude(billing.text(), "Deposit refund flow")
   assert.isFalse(billing.server.watchCounts.has(`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`))
@@ -924,12 +925,12 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   assert.isNull(document.querySelector("#secret-value"))
   setInputValue(nameInput, "POSTMARK_TOKEN")
   clickByText("Declare secret name")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "hosting_setProductionSecret")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "hosting_setProductionSecret")))
   await page.shows("Save with passkey")
   const rows = () => [...document.querySelectorAll('table[aria-label="Environment secrets"] tbody tr')].filter((r) => r.textContent?.includes("POSTMARK_TOKEN"))
   assert.isEmpty(rows())
   clickByText("Save with passkey")
-  await vi.waitFor(() => assert.lengthOf(rows(), 1))
+  await waitForUi(() => assert.lengthOf(rows(), 1))
   await page.shows("POSTMARK_TOKEN")
   const scope = { org: "tidewater", project: "harbor", name: "POSTMARK_TOKEN" }
   const confirmed = (tool: string, input: object) => {
@@ -950,14 +951,14 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   savePreview("POSTMARK_TOKEN")
   await page.shows("Save with passkey")
   clickByText("Save with passkey")
-  await vi.waitFor(() => assert.lengthOf(rows(), 2))
+  await waitForUi(() => assert.lengthOf(rows(), 2))
   confirmed("hosting_setPreviewSecret", { ...scope, value: "" })
   const remove = rows().find((row) => row.textContent?.includes("Preview"))?.querySelector("button") ?? assert.fail("preview not listed")
   act(() => remove.click())
   clickByText("Continue to passkey")
   await page.shows("Remove with passkey")
   clickByText("Remove with passkey")
-  await vi.waitFor(() => assert.lengthOf(rows(), 1))
+  await waitForUi(() => assert.lengthOf(rows(), 1))
   assert.include(rows()[0].textContent ?? "", "Production")
   confirmed("hosting_removeSecret", { ...scope, place: "InPreview" })
 
@@ -969,13 +970,13 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   assert.isEmpty(page.stepUps)
   assert.notInclude(page.text(), "OTHER_ENV")
   clickByText("General")
-  await vi.waitFor(() => assert.exists(document.querySelector('[role="tabpanel"] a[href="/tidewater/harbor/chat"]')))
+  await waitForUi(() => assert.exists(document.querySelector('[role="tabpanel"] a[href="/tidewater/harbor/chat"]')))
 
   clickByText("Machines")
   await page.shows("harbor-1")
   await page.shows("1 warm spare ready")
   clickByText("Sleep now")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "containers_hibernate")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "containers_hibernate")))
   await page.shows("harbor-1 put to sleep")
   clickByText("Asleep, free (2)")
   clickByText("Wake")
@@ -991,7 +992,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
     const count = exportsSent().length
     page.server.exportResponses.push(response)
     await act(() => Promise.resolve(clickByText(button)))
-    await vi.waitFor(() => {
+    await waitForUi(() => {
       assert.lengthOf(exportsSent(), count + 1)
       assert.isTrue([...document.querySelectorAll("button")].some((el) => el.textContent === button && !el.disabled))
       assert.isNull(document.querySelector("a[download]"))
@@ -1046,12 +1047,12 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   assert.isFalse(page.server.toolCalls.some((c) => c.tool === "chat_startThread"))
   page.server.recoveryResponses.push(() => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Activity unavailable", retryable: true } }, 503))
   clickByText("Restore as a new change")
-  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_startThread")?.input, {
+  await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_startThread")?.input, {
     recovery: { branch: "main", action: "restore", head: "a".repeat(40), selected: "b".repeat(40), tree: "c".repeat(40) },
   }))
   await page.shows("Could not confirm the recovery thread")
   clickByText("Restore as a new change")
-  await vi.waitFor(() => {
+  await waitForUi(() => {
     const attempts = page.server.toolCalls.filter((call) => call.tool === "chat_startThread")
     assert.lengthOf(attempts, 2)
     assert.deepStrictEqual(attempts[1], attempts[0])
@@ -1087,7 +1088,7 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   assert.strictEqual(document.querySelector('[aria-label="Total credits remaining"]')?.textContent, "53.25 credits")
   assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits")
   clickByText("Top up")
-  const topUp = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up input"))
+  const topUp = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up input"))
   setInputValue(topUp, "25")
   await page.shows("37.50 credits added after Stripe confirms payment")
   setInputValue(topUp, "12.34")
@@ -1104,7 +1105,7 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
 
 
   clickByText("Cap 200.00 credits")
-  const cap = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
+  const cap = await waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
   setInputValue(cap, "99.999")
   clickByText("Save cap")
   await page.shows("Enter a positive amount")
@@ -1156,7 +1157,7 @@ it(`Team screen renders 4 seated roles, invites, activity log export, #closed la
   clickByText("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
   clickByText("Export activity")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "identity_exportRecord")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "identity_exportRecord")))
   await page.shows("Could not prepare this export.")
   assert.isNull(document.querySelector("a[download]"))
   await page.close()

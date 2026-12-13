@@ -24,7 +24,7 @@
     },
     "@repo/ui#gen": {
       "dependsOn": [
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "inputs": [
@@ -37,7 +37,7 @@
     "build": {
       "dependsOn": [
         "gen",
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "outputs": [
@@ -49,7 +49,7 @@
     "typecheck": {
       "dependsOn": [
         "gen",
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "outputs": [
@@ -60,7 +60,7 @@
     "test": {
       "dependsOn": [
         "gen",
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "inputs": [
@@ -72,7 +72,7 @@
       ]
     },
     "@vc/web#test": {
-      "dependsOn": ["gen", "//#gen", "^build"],
+      "dependsOn": ["gen", "//#runtime", "^build"],
       "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -85,7 +85,7 @@
     "test:browser": {
       "dependsOn": [
         "gen",
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "inputs": [
@@ -172,6 +172,25 @@
       ],
       "cache": false
     },
+    "//#runtime": {
+      "dependsOn": ["//#gen"],
+      "inputs": [
+        "vibestack.json",
+        "package.json",
+        "apps/*/package.json",
+        "packages/*/package.json",
+        ".cache/toolchain.json",
+        {
+          "mode": "dependencyOutputs",
+          "from": ["//#gen"],
+          "globs": [
+            "gen/**/*.{ts,vibe,json}",
+            "apps/*/gen/**/*.{ts,vibe,json}",
+            "packages/*/gen/**/*.{ts,vibe,json}"
+          ]
+        }
+      ]
+    },
     "//#gen": {
       "env": [
         "!VITE_*"
@@ -199,7 +218,7 @@
     },
     "//#typecheck": {
       "dependsOn": [
-        "//#gen"
+        "//#runtime"
       ],
       "inputs": [
         "package.json",
@@ -218,7 +237,7 @@
     },
     "//#test": {
       "dependsOn": [
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "inputs": [
@@ -362,7 +381,7 @@
     "@vc/control#typecheck": {
       "dependsOn": [
         "gen",
-        "//#gen",
+        "//#runtime",
         "^build"
       ],
       "inputs": [

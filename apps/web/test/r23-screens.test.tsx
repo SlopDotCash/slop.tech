@@ -6,6 +6,7 @@ import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
+import { waitForUi } from "./wait-for-ui.ts"
 import { approvalServer, expired, mismatched, pending, policy, webRequest } from "./web-contract.ts"
 import { nativeTarget } from "./native-target.ts"
 import { App } from "../src/App.tsx"
@@ -472,7 +473,7 @@ const mountApp = (to: string, options: ServerOptions = {}) => {
   }
   mounted.push(close)
   const text = () => document.body.textContent ?? ""
-  const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 3000 })
+  const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 3000 })
   return { server, text, shows, close }
 }
 
@@ -515,11 +516,11 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   const area = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no prd textarea")
   setInput(area, "Guests pay a 30% deposit on booking.")
   clickByText("Save")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_editPrd")))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_editPrd")))
   await page.shows("Saved Deposits and refunds")
 
   clickByText("Update story")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && typeof c.input === "object" && c.input !== null && "id" in c.input && c.input.id === 4)))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && typeof c.input === "object" && c.input !== null && "id" in c.input && c.input.id === 4)))
   await page.close()
 })
 
@@ -538,13 +539,13 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   act(() => pin.click())
   await design.shows("Send to agent")
   clickByText("No change needed")
-  await vi.waitFor(() => assert.isTrue(design.server.toolCalls.some((c) => c.tool === "review_markNoChangeNeeded")))
+  await waitForUi(() => assert.isTrue(design.server.toolCalls.some((c) => c.tool === "review_markNoChangeNeeded")))
   await design.close()
 
   const changed = mountApp(`/tidewater/${designProject}/design`, { unsharedRevision: true })
-  const enable = await vi.waitFor(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
+  const enable = await waitForUi(() => document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch"))
   act(() => enable.click())
-  await vi.waitFor(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
+  await waitForUi(() => assert.deepEqual(changed.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
     org: designOrg, project: designProject, threadId: designThread, sha: designSha,
   }))
   await changed.close()
@@ -554,25 +555,25 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   const designUrl = currentPreview.previewUrl
   const alternateUrl = alternatePreview.previewUrl
   const previews = mountApp(`${reviewPath}&${pinned}&section=deposits&story=s4`, { unsharedRevision: true })
-  const version = await vi.waitFor(() => document.querySelector<HTMLSelectElement>("#design-version") ?? assert.fail("no preview selector"))
+  const version = await waitForUi(() => document.querySelector<HTMLSelectElement>("#design-version") ?? assert.fail("no preview selector"))
   assert.strictEqual(version.value, designThread)
   setSelect(version, alternateThread)
-  await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
+  await waitForUi(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
   const edit = [...document.querySelectorAll("a")].find((link) => link.textContent === "Edit with Chat") ?? assert.fail("no edit link")
   act(() => edit.click())
-  await vi.waitFor(() => assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(window.location.search)), {
+  await waitForUi(() => assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(window.location.search)), {
     view: "edit", thread: alternateThread, revision: alternateSha,
   }))
   assert.strictEqual(window.location.pathname, `/${designOrg}/${designProject}/design`)
   await previews.close()
 
   const recover = async (path: string, url?: string) => {
-    const link = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>(`a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
     assert.isNull(document.querySelector("iframe"))
     assert.isNull(document.querySelector("#design-share"))
     act(() => link.click())
     assert.strictEqual(window.location.pathname + window.location.search, path)
-    if (url) await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), url))
+    if (url) await waitForUi(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), url))
   }
   const stale = mountApp(`${reviewPath}&thread=${designThread}&revision=${"a".repeat(40)}`, { unsharedRevision: true })
   await recover(reviewPath, designUrl)
@@ -589,18 +590,18 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   act(() => navigate(`/${designOrg}/${designProject}/design?view=unknown&${pinned}`))
   await recover(reviewPath, designUrl)
   act(() => navigate(`${reviewPath}&revision=${alternateSha}`))
-  await vi.waitFor(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
+  await waitForUi(() => assert.strictEqual(document.querySelector("iframe")?.getAttribute("src"), alternateUrl))
   const sameRevision = livePreview(designThread, alternateSha, "c")
   act(() => stale.server.publishPreviews([sameRevision, alternatePreview]))
   await recover(reviewPath, sameRevision.previewUrl)
   act(() => navigate(`${reviewPath}&thread=${alternateThread}&revision=${alternateSha}`))
-  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLSelectElement>("#design-version")?.value, alternateThread))
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLSelectElement>("#design-version")?.value, alternateThread))
   act(() => stale.server.publishPreviews([currentPreview, livePreview(alternateThread, designSha, "d")]))
   await recover(reviewPath, designUrl)
   assert.isFalse(stale.server.toolCalls.some((c) => c.tool === "review_share"))
   const recoveredShare = document.querySelector<HTMLButtonElement>("#design-share") ?? assert.fail("no share switch")
   act(() => recoveredShare.click())
-  await vi.waitFor(() => assert.deepStrictEqual(stale.server.toolCalls.filter((c) => c.tool === "review_share"), [
+  await waitForUi(() => assert.deepStrictEqual(stale.server.toolCalls.filter((c) => c.tool === "review_share"), [
     { tool: "review_share", input: { org: designOrg, project: designProject, threadId: designThread, sha: designSha } },
   ]))
   await stale.close()
@@ -628,14 +629,14 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   publication.delay = previousRead.promise
   clickByText("Check again")
   const reads = () => reloaded.server.toolCalls.filter((call) => call.tool === "review_readReview")
-  await vi.waitFor(() => assert.lengthOf(reads(), 2))
+  await waitForUi(() => assert.lengthOf(reads(), 2))
   unavailable()
 
   const rotated = "e".repeat(64)
   delete publication.delay
   publication.current = { ...publishedReview, link: rotated, sha: alternateSha }
   act(() => reloaded.server.publishShare(rotated))
-  await vi.waitFor(() => assert.deepEqual(reads().at(-1)?.input, { org: designOrg, project: designProject, link: rotated }))
+  await waitForUi(() => assert.deepEqual(reads().at(-1)?.input, { org: designOrg, project: designProject, link: rotated }))
   await reloaded.shows("Check again")
   await act(async () => {
     previousRead.resolve()
@@ -652,7 +653,7 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   act(() => reloaded.server.publishPreviews([livePreview(designThread, designSha, "f")]))
   await reloaded.shows("Check again")
   act(() => unavailable().click())
-  await vi.waitFor(() => assert.strictEqual(document.querySelector("#design-share")?.getAttribute("aria-checked"), "false"))
+  await waitForUi(() => assert.strictEqual(document.querySelector("#design-share")?.getAttribute("aria-checked"), "false"))
   await reloaded.close()
 
   publication.current = publishedReview
@@ -671,11 +672,11 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   const nameField = document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no review name")
   setInput(nameField, "Nadia")
   clickByText("Continue")
-  await vi.waitFor(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_joinReview")))
+  await waitForUi(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_joinReview")))
   await review.shows("Looks good")
 
   clickByText("Looks good")
-  await vi.waitFor(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_approve")))
+  await waitForUi(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_approve")))
   await review.shows("You approved v2")
   await review.close()
 
@@ -707,7 +708,7 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Deploy")))
 
   clickByText("Roll back")
-  await vi.waitFor(() => assert.deepStrictEqual(web.server.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
+  await waitForUi(() => assert.deepStrictEqual(web.server.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
     { org: "tidewater", project: "harbor", version: 11, current: 12 }))
   await web.shows("Requested v11. Customer data stays unchanged.")
 
@@ -734,7 +735,7 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   clickByText("macOS")
   await web.shows("https://releases.slop.example/harbor/macos/latest.json")
   clickByText("Release download")
-  await vi.waitFor(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "builds_publishDownload")))
+  await waitForUi(() => assert.isTrue(web.server.toolCalls.some((c) => c.tool === "builds_publishDownload")))
 
   clickByText("Linux")
   await web.shows("Submit to Snap Store")
@@ -796,7 +797,7 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   assert.deepStrictEqual(page.server.agents.connections.map((client) => client.id), ["grant-a"])
 
   clickByText("Connect agent")
-  const setup = await vi.waitFor(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
+  const setup = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
   const pick = (name: string) => {
     const option = setup.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${name}"]`) ?? assert.fail("Missing vendor")
     act(() => option.click())
@@ -856,7 +857,7 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("presented in the last 5 minutes")
     await account.shows("iPhone · slop.tech")
     const clickAction = async (label: string) => {
-      const action = await vi.waitFor(() => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
+      const action = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === label && !button.disabled) ?? assert.fail(`No available action for ${label}`))
       act(() => action.click())
     }
     clickByText("Verify with a passkey")
@@ -865,12 +866,12 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     await account.shows("YubiKey 5")
     await clickAction("Remove passkey YubiKey 5")
     clickByText("Remove passkey")
-    await vi.waitFor(() => assert.deepStrictEqual(account.server.passkeys.map((key) => key.id), ["pk1"]))
+    await waitForUi(() => assert.deepStrictEqual(account.server.passkeys.map((key) => key.id), ["pk1"]))
     await clickAction("Sign out iPhone · slop.tech")
-    await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0", "s2"]))
+    await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0", "s2"]))
     await account.shows("Sign out other devices")
     clickByText("Sign out other devices")
-    await vi.waitFor(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
+    await waitForUi(() => assert.deepStrictEqual(account.server.sessions.map((session) => session.id), ["s0"]))
 
     clickByText("Notifications")
     await account.shows("Open inbox")
@@ -886,10 +887,10 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
     clickByText("Appearance")
     const themeSelect = document.querySelector<HTMLSelectElement>("#prefs-theme") ?? assert.fail("no theme select")
     setSelect(themeSelect, "dark")
-    await vi.waitFor(() => assert.isTrue(document.documentElement.classList.contains("dark")))
+    await waitForUi(() => assert.isTrue(document.documentElement.classList.contains("dark")))
     clickByText("Sign-in")
     await clickAction("Sign out this device")
-    await vi.waitFor(() => assert.isEmpty(account.server.sessions))
+    await waitForUi(() => assert.isEmpty(account.server.sessions))
     await account.close()
 
     const approval = (key: string) => mountApp(`/approve/${key}?org=${designOrg}`, { canonicalOrg: true })
@@ -936,7 +937,7 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
 
   const ready = Promise.withResolvers<void>()
   const page = mountApp("/staff/organizations", { staff: true, directoryReady: ready.promise })
-  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Loading organizations"]')))
+  await waitForUi(() => assert.isNotNull(document.querySelector('[aria-label="Loading organizations"]')))
   assert.notInclude(page.text(), "No organizations found")
   const staff = page.server.staff
   staff.status = 503
@@ -1017,10 +1018,10 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
   try {
     act(() => { document.dispatchEvent(new Event("visibilitychange")) })
-    await vi.waitFor(() => assert.notInclude(page.text(), "Project Delta"))
+    await waitForUi(() => assert.notInclude(page.text(), "Project Delta"))
     visibility.mockReturnValue("visible")
     act(() => { document.dispatchEvent(new Event("visibilitychange")) })
-    await vi.waitFor(() => assert.lengthOf(staff.accessDelays, 1))
+    await waitForUi(() => assert.lengthOf(staff.accessDelays, 1))
   } finally {
     visibility.mockRestore()
   }
@@ -1028,7 +1029,7 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   assert.notInclude(page.text(), "Trial Heavy")
   staff.granted = false
   act(() => { window.dispatchEvent(new Event("focus")) })
-  await vi.waitFor(() => assert.isEmpty(staff.accessDelays))
+  await waitForUi(() => assert.isEmpty(staff.accessDelays))
   assert.notInclude(page.text(), "Project Delta")
   revoked.resolve()
   await page.shows("Not found")
