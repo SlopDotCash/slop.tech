@@ -35,6 +35,7 @@ module node {
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
   import { sendS3 } from "@vc/kit"
   import { r2TwinKeys } from "@vc/twins"
+  import { commands, runCli } from "@repo/cli"
 
   /** @throws {never} */
   export function makeControlProxy(getHandler: () => ((req: Request) => Promise<Response>) | undefined): (request: Request) => Promise<Response> {
@@ -66,9 +67,11 @@ module node {
     }
   }
 
-  /** @throws {never} */
-  export function boxBinPath(bin: URL): string {
-    return `${fileURLToPath(bin)}:${process.env.PATH ?? ""}`
+  export async function publishedImage(boatUrl: string, key: string, root: URL): Promise<string> {
+    const out: Array<string> = []
+    const rootDir = fileURLToPath(root)
+    await runCli({ argv: ["box", "image", "--url", boatUrl, "--key", key, "--json"], commands, rootDir, cwd: rootDir, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
+    return (JSON.parse(out.join("")) as { readonly data?: { readonly image?: string } }).data?.image ?? ""
   }
 
   /** @throws {never} */
@@ -145,7 +148,7 @@ module node {
     }
   }
 }
-import { boxBinPath, sha256Of, dropWorkspaces, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
+import { dropWorkspaces, publishedImage, sha256Of, makeCacheWorker, makeControlProxy, makeDispatch, makeGatewayProxy, type BeforeAsk } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 
@@ -239,12 +242,15 @@ effect function openFullStack(tag: string, runner = false) {
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
   const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
   const runSecret = "e2e-run-secret"
+  const taskImage = runner ? try promise(() => publishedImage(endpoints.boat, "boat_twin_e2e_key", new URL("../../..", import.meta.url))) : "slop-box-bare"
+  if (!runner) try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/images`, { body: { name: taskImage } }))
 
   const secrets: Readonly<Record<string, string>> = {
     BOAT_API_KEY: "boat_twin_e2e_key",
     RUNNERS_API_TOKEN: "runners_twin_e2e_key",
     RUNNERS_URL: endpoints.runners,
     BOAT_WEBHOOK_SECRET: "whsec_boat_e2e",
+    BOAT_TASK_IMAGE: taskImage,
     CLOUDFLARE_API_TOKEN: "cf_twin_token",
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_ZONE_ID: zoneId,
@@ -361,7 +367,7 @@ effect function openFullStack(tag: string, runner = false) {
   const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
 
   const origin = (secrets.VC_ORIGIN ?? "").replace(/\/+$/, "")
-  return { stack, endpoints, dir, namespace, origin, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
+  return { stack, endpoints, dir, namespace, taskImage, origin, staffLog, forwarded, flags, lists, repos, settle, closeRunner, readMachineState, stepMachine, signUp, apiTool, sweep }
 }
 
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
@@ -809,7 +815,7 @@ it.live(`Create the app and watch it build (${buildsCite}): Create app waits for
           { kind: "text", text: said },
         ]
         const rule = (text: string, proves: boolean) => ({ text, quint: `pure def ${proves ? "alwaysKept" : "sometimesDone"}(s: State): bool = true`, proves })
-        try expectStatus(try promise(() => sendHttp("POST", `${env.endpoints.boat}/__twin/script`, { body: { accountEnv: { PATH: boxBinPath(new URL("../../box/bin", import.meta.url)) } } })), 200, "the box runs slop.tech's runner")
+        try check(env.taskImage.startsWith("slop-box-") && env.taskImage !== "slop-box-bare", `the box runs slop.tech's runner from the published image, not ${env.taskImage}`)
 
         try scripted(env, [changeReply("Made a booking screen and a bookings screen, with a story each.", {
           screens: [
