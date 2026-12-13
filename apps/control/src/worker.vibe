@@ -341,8 +341,8 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const wallet = stateOfWallet && cashBasisWallet(stateOfWallet, billing?.rows)
   const asOf = try (try Clock).now
   const included = wallet && generationIncluded(wallet) && (wallet.paidThroughMs === 0 || asOf < wallet.paidThroughMs)
-  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: supportProjectLimit + 1, offset: 0 })) : []
-  const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0 })) : []
+  const projects = lists ? try promise(() => lists.query({ kind: "projects", orgId: org, limit: supportProjectLimit + 1, offset: 0, now: asOf })) : []
+  const recent = lists ? try promise(() => lists.query({ kind: "activity", orgId: org, limit: 6, offset: 0, now: asOf })) : []
   const history = try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportActivity))(recent))
   const activity = try Effect.forEach(history.filter((entry) => entry.event_id !== eventId).slice(0, 5), (entry) => effect {
     const kind = entry.event_kind

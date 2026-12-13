@@ -817,7 +817,8 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   change, deal key applied, trial started), organization (rename) and staff
   (support view opened,
   suspended, reinstated). Owners and Admins read the record on `#team`
-  (Activity). It is kept 12 months. Export saves the entries shown with
+  (Activity). The view and support history cover the last 12 calendar
+  months in UTC. Export saves the entries shown with
   the current filter. A store submission and its final decision appear
   separately, including when Slop learns of both at once.
 - A person can delete their account: they leave every organization, their
