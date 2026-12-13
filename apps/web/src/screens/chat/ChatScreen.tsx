@@ -1050,7 +1050,8 @@ function createChatActions(args: {
     const payload = replaceBuild ? { ...input, replaceBuild } : mark ? { ...input, expectedSha: mark.sha } : input
     const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, payload, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
-      const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused")
+      const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused" &&
+        !(outcome.value.why.kind === "NotAnInput" && outcome.value.why.retryable))
       if (mark && !refused) followChanges(from)
       draftFiles.update({
         busy: false,

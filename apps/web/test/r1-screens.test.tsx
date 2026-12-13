@@ -79,6 +79,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   let isSignedIn = options.signedIn ?? true
   const toolCalls: Array<{ readonly tool: string; readonly input: unknown; readonly idem: string | null }> = []
   const exportResponses: Array<() => Response> = []
+  const recoveryResponses: Array<() => Response> = []
   let projects = options.projects ?? [
     { id: "harbor", name: "Harbor Booking", running: 2, waiting: 1 },
     { id: "fieldnotes", name: "Fieldnotes", running: 0, waiting: 0 },
@@ -258,6 +259,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       const headers = new Headers(init?.headers)
       if (!webRequest(init?.method, tool, parsed)) return jsonResponse({}, 400)
       toolCalls.push({ tool, input: parsed, idem: headers.get("idempotency-key") })
+      if (tool === "chat_startThread") {
+        const next = recoveryResponses.shift()
+        if (next) return next()
+      }
       if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint") {
         if (tool !== "handoff_handOff" && headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
         const handoff = options.handoffResponse?.(tool)
@@ -366,7 +371,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
 
   const fetcher: typeof globalThis.fetch = (input, init) => Promise.resolve(handleFetch(input, init))
 
-  return { fetcher, toolCalls, watchCounts, exportResponses, publish }
+  return { fetcher, toolCalls, watchCounts, exportResponses, recoveryResponses, publish }
 }
 
 const mountApp = (to: string, options: FakeServerOptions = {}) => {
@@ -1039,10 +1044,18 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   clickByText("Compare")
   await page.shows("Restore as a new change")
   assert.isFalse(page.server.toolCalls.some((c) => c.tool === "chat_startThread"))
+  page.server.recoveryResponses.push(() => jsonResponse({ kind: "refused", why: { kind: "NotAnInput", issues: "Activity unavailable", retryable: true } }, 503))
   clickByText("Restore as a new change")
   await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_startThread")?.input, {
     recovery: { branch: "main", action: "restore", head: "a".repeat(40), selected: "b".repeat(40), tree: "c".repeat(40) },
   }))
+  await page.shows("Could not confirm the recovery thread")
+  clickByText("Restore as a new change")
+  await vi.waitFor(() => {
+    const attempts = page.server.toolCalls.filter((call) => call.tool === "chat_startThread")
+    assert.lengthOf(attempts, 2)
+    assert.deepStrictEqual(attempts[1], attempts[0])
+  })
   await page.close()
 
   const devPage = mountApp("/tidewater/harbor/settings/secrets", { role: "Developer" })
