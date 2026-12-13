@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"
-import { useState } from "react"
+import { type ComponentProps, type ComponentType, useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -104,6 +104,19 @@ export function Showcase() {
   )
 }
 
+
+export function GalleryLink(props: Omit<ComponentProps<"a">, "href">) {
+  return <Link {...props} to="/#made" />
+}
+
+export function OpeningExample({ back: Back }: { readonly back?: ComponentType<ComponentProps<typeof GalleryLink>> }) {
+  return (
+    <div className="m-auto flex h-full flex-wrap items-center justify-center gap-4 p-8">
+      <span role="status" className="text-muted-foreground">Opening preview…</span>
+      {Back ? <Back className="font-medium text-primary hover:underline">All projects</Back> : null}
+    </div>
+  )
+}
 
 function focusGallery(node: HTMLElement | null) {
   if (!node || window.location.hash !== "#made") return

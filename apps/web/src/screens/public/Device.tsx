@@ -3,7 +3,7 @@ import { Alert, Button, Card, Input, Label, Skeleton } from "@repo/ui"
 import { Stream } from "effect"
 import { useReducer, useState } from "react"
 import { useLive } from "../../live.ts"
-import { navigate } from "../../location.ts"
+import { navigate, trackVisit } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { askOf, respondToDevice, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -35,6 +35,7 @@ function Decide({ runtime, viewer, request, back, retry }: DeviceProps & {
 }) {
   const [decision, setDecision] = useState<Decision>({ kind: "review" })
   const choose = async (choice: DeviceDecision) => {
+    const stillHere = trackVisit()
     setDecision({ kind: "submitting", choice })
     const result = await attempt(runtime, respondToDevice(request, choice))
     if (result.kind === "failed") {
@@ -42,7 +43,7 @@ function Decide({ runtime, viewer, request, back, retry }: DeviceProps & {
       return
     }
     const leave = safeBack(back)
-    if (leave) return navigate(leave, { replace: true })
+    if (leave && stillHere()) return navigate(leave, { replace: true })
     setDecision({ kind: choice === "approve" ? "approved" : "denied" })
   }
   if (decision.kind === "approved") return <p role="status">Approved. Return to your terminal.</p>

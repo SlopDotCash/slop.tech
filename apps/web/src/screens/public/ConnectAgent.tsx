@@ -9,7 +9,7 @@ import { type Vendor, vendors } from "./catalog.ts"
 import { browserOrigin } from "./code.ts"
 import { VendorMark } from "./VendorMark.tsx"
 
-export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; readonly onPick: (vendor: Vendor) => void }) {
+export function VendorPicker({ vendor, onPick, disabled }: { readonly vendor: Vendor; readonly onPick: (vendor: Vendor) => void; readonly disabled?: boolean }) {
   return (
     <div role="radiogroup" aria-label="Agent" className="@container flex flex-wrap gap-2">
       {(Object.keys(vendors) as Vendor[]).map((id) => (
@@ -19,7 +19,8 @@ export function VendorPicker({ vendor, onPick }: { readonly vendor: Vendor; read
           role="radio"
           aria-label={vendors[id].name}
           aria-checked={vendor === id}
-          onClick={() => onPick(id)}
+          disabled={disabled}
+          onClick={() => { if (vendor !== id) onPick(id) }}
           className="flex min-w-0 grow basis-1/4 flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-1 py-3 transition-colors hover:border-input aria-checked:border-info aria-checked:ring-1 aria-checked:ring-info @lg:basis-0"
         >
           <VendorMark vendor={id} large />

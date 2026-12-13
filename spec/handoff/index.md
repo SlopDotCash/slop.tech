@@ -84,7 +84,9 @@ pure val initial: Work = {
 
 The person confirms the code on a VibeCloud page, after signing in there;
 the page names the agent, the computer and the person. Confirming it pairs
-that computer with the person.
+that computer with the person. When a decision finishes, return to the
+original setup page only if the person is still on that confirmation.
+Leaving while approval or denial is in progress keeps the new page open.
 
 In Studio, open the thread menu and choose Connect computer. Run
 `slop pair --org <org> --project <project> --thread <thread>` in the terminal.

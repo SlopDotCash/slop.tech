@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
 import { Alert, Button, cn, Input, Label, Textarea } from "@repo/ui"
+import { ids } from "@vc/kit"
 import { useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -16,12 +17,12 @@ import { useLive } from "../../live.ts"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
-import { href } from "../../routes.ts"
+import { href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { createOrganization, type OrgLink, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
-import { isVendor, type Vendor, vendors } from "./catalog.ts"
+import { type Vendor, vendors } from "./catalog.ts"
 import { Recovery } from "./Closed.tsx"
 import { OnYourComputer, VendorPicker } from "./ConnectAgent.tsx"
 import { PageLoading } from "./PublicLayout.tsx"
@@ -45,10 +46,11 @@ interface FirstOrganizationProps {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
   readonly kept: Kept
+  readonly agent?: Vendor
   readonly onCreated: (org: OrgLink) => Promise<void>
 }
 
-function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizationProps) {
+function FirstOrganization({ runtime, viewer, kept, agent, onCreated }: FirstOrganizationProps) {
   const suggestion = suggestedOrgName(viewer)
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
@@ -72,7 +74,8 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
     setBusy(true)
     setError(undefined)
     const first = viewer.orgs.length === 0
-    if (first) navigate("/start?step=project", { replace: true })
+    const destination = agent ? { agent } : { step: "project" as const }
+    if (first) navigate(startHref({ place: "start", ...destination }), { replace: true })
     const stillHere = trackVisit()
     const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
     if (!stillHere() || draftOwner() !== viewer.id) {
@@ -84,8 +87,8 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
       setError(outcome.error?.reason ?? "Could not create your organization.")
       return
     }
-    if (!first) navigate(href("/start", {}, { step: "project", org: outcome.value.id }), { replace: true })
-    await onCreated(outcome.value)
+    if (!first || agent) navigate(startHref({ place: "start", org: outcome.value.id, ...destination }), { replace: true })
+    if (!agent) await onCreated(outcome.value)
   }
 
   return (
@@ -252,16 +255,12 @@ function FirstProject({ runtime, org, draft, onStart, onSwitchToAgent }: FirstPr
 interface StartProps {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
-  readonly agent: string | null
-  readonly step?: string | null
-  readonly org: string | null
+  readonly destination: StartReturn
 }
 
-export function Start({ runtime, viewer, agent, step, org }: StartProps) {
-  const [picked, setPicked] = useState<Vendor | undefined>(undefined)
+export function Start({ runtime, viewer, destination }: StartProps) {
+  const { agent, step, org } = destination
   const [starting, setStarting] = useState(false)
-  const [showAgent, setShowAgent] = useState(false)
-  const [justCreated, setJustCreated] = useState(false)
   const draft = useProjectDraft(runtime, viewer.id, starting)
   const { tier = "Normal", prompt, attachments, error, setError, updateTier } = draft
   const promptText = prompt || undefined
@@ -270,12 +269,12 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
     ...(promptText === undefined ? {} : { prompt: promptText }),
     ...(attachments.length > 0 ? { attachments } : {}),
   }
-  const vendor = picked ?? (isVendor(agent) ? agent : named(promptText) ?? "claude")
-  const setup = step === "organization" || (org === null && viewer.orgs.length === 0)
-  const targets = setup ? [] : viewer.orgs.filter((item) => org === null || item.id === org)
-  const ids = targets.map((item) => item.id)
+  const vendor = agent ?? named(promptText) ?? "claude"
+  const setup = step === "organization" || (!org && viewer.orgs.length === 0)
+  const targets = setup ? [] : viewer.orgs.filter((item) => !org || item.id === org)
+  const orgIds = targets.map((item) => item.id)
   const [revision, setRevision] = useState(0)
-  const target = useLive(runtime, `start/${viewer.id}/${ids.join("/")}/${revision}`, () => workspaceChoices(viewer.id, ids, "build"))
+  const target = useLive(runtime, `start/${viewer.id}/${orgIds.join("/")}/${revision}`, () => workspaceChoices(viewer.id, orgIds, "build"))
   const canStartInBrowser = Boolean(promptText?.trim()) || attachments.length > 0
 
   const launchFromPrompt = async (org: OrgLink) => {
@@ -290,8 +289,8 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
     setStarting(true)
     setError(undefined)
     const stillHere = trackVisit()
-    if (rotatesMemberships(ids)) {
-      const fresh = await attempt(runtime, firstOpenWorkspace(viewer.id, ids, "build"))
+    if (rotatesMemberships(orgIds)) {
+      const fresh = await attempt(runtime, firstOpenWorkspace(viewer.id, orgIds, "build"))
       if (!stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt: text, tier, attachments })) {
         setStarting(false)
         return
@@ -334,8 +333,6 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
   }
 
   const handleOrgCreated = async (org: OrgLink) => {
-    setJustCreated(true)
-    setShowAgent(false)
     if (draft.busy || (!prompt.trim() && !attachments.length)) return
     const stillHere = trackVisit()
     setStarting(true)
@@ -345,7 +342,7 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
     if (submittedDraft({ person: viewer.id, prompt, tier, attachments })) await launchFromPrompt(org)
   }
 
-  if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} onCreated={handleOrgCreated} />
+  if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} agent={agent} onCreated={handleOrgCreated} />
   const choice = target.kind === "value" ? target.value : target
   if (choice.kind === "waiting") return <PageLoading>Checking organizations…</PageLoading>
   if (choice.kind === "failed" || choice.kind === "unavailable") {
@@ -353,11 +350,11 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
       <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
         <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
         <Button onClick={() => setRevision(revision + 1)}>Try again</Button>
-        <Link to="/account/closed">Organization recovery</Link>
+        <Link to={href("/account/closed", {}, { agent })}>Organization recovery</Link>
       </div>
     )
   }
-  if (choice.kind === "closed") return <Recovery runtime={runtime} viewer={viewer} closedOrg={org ?? undefined} targets={targets} members={choice.members} />
+  if (choice.kind === "closed") return <Recovery runtime={runtime} viewer={viewer} closedOrg={org} agent={agent} targets={targets} members={choice.members} />
   const homeOrg = targets.find((item) => item.id === choice.org)
   if (!homeOrg) return <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
   if (choice.kind === "billing") {
@@ -366,13 +363,21 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
         <h1 className="text-2xl font-semibold tracking-tight">Builder access needed</h1>
         <Said text={promptText} attachments={attachments} />
         <p>Billing members can manage payments. Ask an Owner or Admin for a builder role, or create your own organization.</p>
-        <Button asChild><Link to="/start?step=organization">Create organization</Link></Button>
+        <Button asChild><Link to={startHref({ place: "start", step: "organization", agent })}>Create organization</Link></Button>
         <Link to={to.org(homeOrg.id)}>Open {homeOrg.name}</Link>
       </div>
     )
   }
 
-  if (canStartInBrowser && !showAgent && !agent && step !== "project") {
+  const selected = ids.parse("OrgId", homeOrg.id)
+  const connect = (agent: Vendor, replace = false) => navigate(startHref({ place: "start", org: selected, agent }), { replace })
+  const edit = (
+    <Button variant="outline" disabled={starting} onClick={() => navigate(startHref({ place: "start", org: selected, agent, step: "project" }))}>
+      {canStartInBrowser ? "Edit brief" : "Start a project here"}
+    </Button>
+  )
+
+  if (canStartInBrowser && !agent && step !== "project") {
     return (
       <div className="mx-auto flex max-w-xl flex-col gap-6 pt-8">
         <h1 className="text-3xl font-bold tracking-tight">Start in {homeOrg.name}</h1>
@@ -381,20 +386,21 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
         <div className="flex flex-wrap gap-3">
           <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} side="bottom" />
           <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
-          <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
+          {edit}
+          <Button variant="ghost" disabled={starting} onClick={() => connect(vendor)}>Connect your agent</Button>
         </div>
       </div>
     )
   }
 
-  if (!showAgent && (step === "project" || justCreated)) {
+  if (step === "project") {
     return (
       <FirstProject
         runtime={runtime}
         org={homeOrg}
         draft={draft}
         onStart={() => launchFromPrompt(homeOrg)}
-        onSwitchToAgent={() => setShowAgent(true)}
+        onSwitchToAgent={() => connect(vendor)}
       />
     )
   }
@@ -403,18 +409,19 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
     <div className="mx-auto flex max-w-xl flex-col gap-8 pt-2 sm:pt-10">
       <h1 className="text-2xl font-semibold tracking-tight">Connect your agent</h1>
       <Said text={promptText} attachments={attachments} />
-      <VendorPicker vendor={vendor} onPick={setPicked} />
-      <OnYourComputer vendor={vendor} back="/start" org={org === null ? undefined : homeOrg.id} />
+      <VendorPicker vendor={vendor} disabled={starting} onPick={(next) => connect(next, true)} />
+      <OnYourComputer vendor={vendor} back="/start" org={selected} />
       {error ? <Alert variant="destructive">{error}</Alert> : null}
-      {canStartInBrowser ? (
-        <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-          <span className="text-sm text-muted-foreground">Or begin right in {homeOrg.name} with your prompt{attachments.length > 0 ? " and files" : ""}.</span>
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
-          <Button variant="outline" size="sm" disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>
-            Start in browser
-          </Button>
-        </div>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
+        <p className="w-full text-sm text-muted-foreground">Or build in {homeOrg.name} with Slop.</p>
+        {canStartInBrowser ? (
+          <>
+            <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
+            <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
+          </>
+        ) : null}
+        {edit}
+      </div>
     </div>
   )
 }

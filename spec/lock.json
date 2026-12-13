@@ -2204,7 +2204,7 @@
         "d5aa6e7301f8"
       ],
       "Story: Connect the agent I already use / Sign-in from a terminal shows a device code, and only the person confirms it": [
-        "4098c6cf7de1",
+        "7e9b52435c3c",
         "5e6d72d756a0",
         "be47d0135fc9"
       ],
@@ -3022,7 +3022,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "8f4c01a90731"
+        "ded1e207f10d"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

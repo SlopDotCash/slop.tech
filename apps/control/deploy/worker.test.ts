@@ -17,7 +17,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, chromium, type Page, type Route } from "playwright";
 import { expect } from "vitest";
 import { hashAssetDirectory, resolveStage } from "vibestack/alchemy";
 import { callControlTool, loadSession, pairComputer, pollDeviceToken, requestDeviceCode, saveSession } from "vibecloud";
@@ -400,7 +400,11 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
   page.on("request", (request) => requests.push(new URL(request.url()).pathname));
   const guestAsset = `${origin}/assets/Guest-*.js`;
   const example = `${origin}/examples/feed#design`;
-  await page.route(guestAsset, (route) => route.abort());
+  const home = page.getByRole("link", { name: "All projects", exact: true });
+  await page.route(guestAsset, async (route) => {
+    await home.waitFor();
+    await route.abort();
+  });
   const [missing] = await Promise.all([
     page.waitForEvent("requestfailed", { predicate: (request) => /^\/assets\/Guest-[^/]+\.js$/.test(new URL(request.url()).pathname), timeout: 10000 }),
     page.goto(example),
@@ -438,7 +442,6 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
 
   await page.goto(`${origin}/examples/cash#plan`);
   await page.locator('nav a[aria-current="page"][href="#plan"]').waitFor();
-  const home = page.getByRole("link", { name: "All projects", exact: true });
   await home.first().click();
   const prompt = page.getByRole("textbox", { name: "What do you want to build?" });
   await prompt.waitFor();
@@ -469,9 +472,23 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
   await page.getByRole("button", { name: /^High,/ }).click();
   const high = page.getByRole("button", { name: /^Model quality, High,/ });
   await high.waitFor();
+  const pack = `${origin}/guest/cash/workspace.pack`;
+  const pending = Promise.withResolvers<Route>();
+  await page.route(pack, (route) => pending.resolve(route), { times: 1 });
+  const [request] = await Promise.all([
+    page.waitForRequest(pack),
+    page.getByRole("link", { name: "Explore slop.cash" }).click(),
+  ]);
+  const stopped = page.waitForEvent("requestfailed", { predicate: (item) => item === request });
+  await home.click();
+  await page.locator("#made:focus").waitFor();
+  await (await pending.promise).continue();
+  await stopped;
+  expect(await prompt.inputValue()).toBe(brief);
+  await attachment.waitFor();
+  await high.waitFor();
   await page.getByRole("link", { name: "Explore The Feed" }).click();
   expect(await project.inputValue()).toBe("feed");
-  const pack = `${origin}/guest/cash/workspace.pack`;
   await page.route(pack, (route) => route.abort());
   await project.selectOption("cash");
   await retry.waitFor();

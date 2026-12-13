@@ -28,7 +28,9 @@ the first screen for that model.
 Switching examples and choosing All projects stays in the same tab without
 reloading it. The return link moves focus to the examples. A brief,
 its selected model and attached files survive the trip even when browser
-storage is full. If an example’s data fails to load, retry in place at the
+storage is full. I can return to the gallery while the viewer, its data or
+a standalone preview is still loading. A late download never takes me
+back into an example. If an example’s data fails to load, retry in place at the
 same stage or return to the gallery. If the viewer script itself cannot
 load, offer both a page reload and a way back without a reload.
 
@@ -65,8 +67,14 @@ choice, including a change made on the Start page. Older history entries without
 a prompt still require the same owner and ordered files. Missing or changed
 files never restore just the text of that message.
 Submitting a brief clears only the submitted work, including its model
-choice. Switching from the first project form to agent setup keeps the
-current prompt, files and model together. A late reply cannot erase a change
+choice. Switching between the first project form and agent setup keeps
+the current organization, agent, prompt, files and model together. I can open
+the form from either a saved brief or agent setup, even with no prompt.
+I can remove and reattach a missing file before sending. Choosing an
+agent, making an organization for that agent or returning from a
+terminal decision never submits my brief. I can start with Slop without
+connecting a personal agent. If I need to create another organization to
+continue setup, my agent choice stays with the brief. A late reply cannot erase a change
 of model. If I leave Start while a project is launching, confirmation
 clears the submitted brief without taking me away from the page I chose.
 That change is visible in any open Home, Start or Projects form. If I
@@ -98,10 +106,9 @@ browser history entry cannot replace the text, attach newer files to an
 older prompt or bring back a cleared brief. Returning from terminal
 approval or sign-in keeps the organization I explicitly chose.
 
-On screen, a prompt typed on the home page before sign-up is kept through
-sign-up and never asked for again: once the person has connected their
-agent, the project is made from it and opens in its chat, with the prompt as
-the first message.
+A prompt typed before sign-up stays ready to send without retyping it.
+Starting in the browser or completing the agent’s project creation
+opens the project in its chat with the prompt as the first message.
 
 Owners, Admins, Developers and Billing members can read a project's current
 phase by organization and project ID. The result includes those IDs and the
