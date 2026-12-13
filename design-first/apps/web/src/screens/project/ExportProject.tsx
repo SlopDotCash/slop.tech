@@ -58,13 +58,13 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
         setProblem("That version could not be downloaded just now. Try again in a moment, or pick another version.")
         return
       }
-      if (built.value.source === undefined) {
-        setProblem(`Version ${version} was built before slop.tech kept what a download needs, so it has none. Every version built from now on keeps it.`)
+      const { source, files, commit, customerData } = built.value
+      if (source === undefined && kind === "source") {
+        setProblem(`Version ${version} was built before slop.tech kept its code, so it has none to download. Every version built from now on keeps it.`)
         return
       }
-      const { source, files, commit, customerData } = built.value
-      const archive = archiveFiles("source", source)
-      const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit }
+      const archive: Record<string, Uint8Array> = source === undefined ? {} : archiveFiles("source", source)
+      const manifest = { format: "slop.tech/v1", project: place.project, name, appVersion: version, commit: commit ?? null, source: source === undefined ? "not-kept" : "source/" }
       if (kind === "project") {
         const result = await attempt(place.runtime, downloadOf(place.org, place.project, design))
         if (result.kind !== "ok") {
@@ -98,7 +98,7 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
           </div>
         )}
         {version === undefined || app === undefined ? (
-          <p className="text-sm text-muted-foreground">Once the app is built, you can download it here too.</p>
+          <p className="text-sm text-muted-foreground">{app !== undefined && app.live > 0 ? "Every version of the app was taken down, so its code can’t be downloaded." : "Once the app is built, you can download it here too."}</p>
         ) : (
           <div className="flex flex-col gap-3 border-t border-border pt-4">
             <Label htmlFor="export-version">App version</Label>
@@ -108,7 +108,7 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
             <p className="text-sm">{owner
               ? "The project download holds this version of the app with the current design and stories. The design may have changed since this version was built."
               : advanced ? "You can download this version's app code. Only the owner can download the whole project." : "Only the owner can download the whole project."}</p>
-            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app, and are not in the download. Passwords and keys for other services, and anything saved in a browser, are not in it either.</p>
+            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app, and are not in this download: download them from See what your app keeps on the App tab. Passwords and keys for other services, and anything saved in a browser, are not in it either.</p>
             <div className="flex flex-wrap gap-2">
               {advanced ? <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download app code</Button> : null}
               {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project</Button> : null}

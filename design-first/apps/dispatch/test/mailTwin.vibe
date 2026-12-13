@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and an account sends at most 5 an hour to one email, 20 an hour for one place, 200 a day for one app and 1,000 a day in all"
+// spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"
 import { Twins, startTwins } from "@vc/twins"
 
 export effect function mailTwin(scope: Scope.Scope): string!! {

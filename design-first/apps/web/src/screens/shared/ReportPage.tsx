@@ -31,8 +31,16 @@ function Closed() {
   )
 }
 
+function OwnApp() {
+  return (
+    <EmptyState title="This is your own app">
+      Reports come from the people who use it. To change it or take it offline, open its project on slop.tech.
+    </EmptyState>
+  )
+}
+
 type Submission =
-  | { readonly kind: "ready" | "sending" | "sent" | "closed" }
+  | { readonly kind: "ready" | "sending" | "sent" | "closed" | "refused" }
   | { readonly kind: "failed"; readonly why: string; readonly idem: IdemKey }
 
 interface FormProps {
@@ -56,6 +64,7 @@ function ReportForm({ runtime, card, why, onWhy, changed, onChanged }: FormProps
     const outcome = await attempt(runtime, reportPage(card, said, idem))
     if (outcome.kind === "ok") setState({ kind: "sent" })
     else if (outcome.error?.kind === "Unavailable" && outcome.error.status === 409 && !changed) onChanged()
+    else if (outcome.error?.kind === "Forbidden") setState({ kind: "refused" })
     else setState(closed(outcome.error) ? { kind: "closed" } : { kind: "failed", why: said, idem })
   }
   if (state.kind === "closed") return <Closed />
@@ -72,6 +81,7 @@ function ReportForm({ runtime, card, why, onWhy, changed, onChanged }: FormProps
           <Textarea id="page-report-why" maxLength={longestWhy} disabled={busy} value={why} onChange={(event) => onWhy(event.target.value)} />
           {changed ? <Alert variant="info">This page changed while you were writing. Check it above, then send your report.</Alert> : null}
           {state.kind === "failed" ? <Alert variant="destructive">We couldn’t confirm your report. Try again.</Alert> : null}
+          {state.kind === "refused" ? <Alert variant="destructive">slop.tech can’t take a report about this page from you. If you were invited to it, sign in with the account you were invited with.</Alert> : null}
           <Button type="submit" className="self-end" disabled={busy || said === ""}>Send report</Button>
         </form>
       )}
@@ -89,7 +99,7 @@ export function ReportPage({ runtime, page, person }: { readonly runtime: AppRun
       <h1 className="text-2xl font-semibold tracking-tight">Report this page</h1>
       {card.kind === "waiting" ? <Skeleton className="h-20 rounded-xl" /> : card.kind === "failed"
         ? closed(card.error) ? <Closed /> : <LoadFailed why={card.error} retry={card.retry} subject="The page" />
-        : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} why={why} onWhy={setWhy} changed={stale !== undefined} onChanged={() => setStale(card.value.receipt)} />}
+        : card.value.own ? <OwnApp /> : <ReportForm key={card.value.receipt} runtime={runtime} card={card.value} why={why} onWhy={setWhy} changed={stale !== undefined} onChanged={() => setStale(card.value.receipt)} />}
     </main>
   )
 }

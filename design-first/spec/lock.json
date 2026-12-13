@@ -441,7 +441,7 @@
         "dcd46b3dd4a4"
       ],
       "Story: Download the app's code / Download app code is offered only once a build made the app's preview": [
-        "dcf6dcc090a4",
+        "311244224716",
         "c6274250514d",
         "64aafb7d0902"
       ],
@@ -1861,9 +1861,9 @@
         "acbe88bfe702",
         "294cf450702f"
       ],
-      "Story: Publish and go back / Exporting a version does not depend on the plan, on a pause of the published app or on a paused account": [
-        "eeea00dbd4f1",
-        "a34b067216d8",
+      "Story: Publish and go back / Exporting a version does not depend on the owner's plan, on a pause of the published app or on a paused account": [
+        "6de2f6fd89ad",
+        "3101d066081c",
         "5bd1f6d62def"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
@@ -1918,7 +1918,7 @@
         "620e54404069"
       ],
       "Story: Keep what my app's users save / Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them": [
-        "a3135d28b36d",
+        "4aae9f7d28c6",
         "116f0f4d4579",
         "cc077ac8f14b"
       ],
@@ -1931,22 +1931,27 @@
         "8e338643763c",
         "8a9a042a80d7"
       ],
+      "Story: Keep what my app's users save / Makers see, download and tidy everything an address keeps on slop.tech's own page": [
+        "6d048869729c",
+        "ddfa9e48a455",
+        "3a0237b817e3"
+      ],
       "Story: Keep what my app's users save / A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out": [
         "fcabd3c2d98d",
         "c20486225bf2"
       ],
-      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and an account sends at most 5 an hour to one email, 20 an hour for one place, 200 a day for one app and 1,000 a day in all": [
-        "ee71d40412db",
-        "5cfb25b4c568"
+      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers": [
+        "535837069f2a",
+        "fa3937b9baf2"
       ],
-      "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room": [
-        "07c3e719587d",
-        "13cbd1c128df"
+      "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
+        "15f4cc2e3c81",
+        "bf90b8b1b864"
       ],
-      "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there": [
-        "49df9f02c37a",
-        "980344f15b40",
-        "5889feb1a247"
+      "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
+        "b6d4292bbe4f",
+        "cdf93c6efa0a",
+        "e9ea96aa3cb2"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "20261d50b458"
@@ -2301,7 +2306,7 @@
         "83717f1f75b8"
       ],
       "## Story: Take down what breaks the rules": [
-        "a67dcf42f216"
+        "6fdd90e74f94"
       ],
       "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
         "9520464455e1",
@@ -2791,7 +2796,7 @@
         "282bae782ea4"
       ],
       "## Story: Share a project and open what is shared": [
-        "c0e794893edb"
+        "d5f7a5c0ee04"
       ],
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
@@ -2824,7 +2829,7 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "fcc684816594"
+        "1daa74c0397d"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
@@ -2921,7 +2926,7 @@
         "a682e29003e2"
       ],
       "## Story: Look after slop.tech as staff": [
-        "c1e4a47455d9"
+        "2460990e8b68"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",

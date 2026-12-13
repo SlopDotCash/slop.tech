@@ -3,6 +3,9 @@ import { Schema } from "effect"
 
 export const appDataRoot = "/_slop/"
 
+export const callsAppData = (files: ReadonlyArray<{ readonly base64: string }>): boolean =>
+  files.some((file) => atob(file.base64).includes(appDataRoot))
+
 export const shelfNames = ["mine", "shared", "site", "inbox"] as const
 export type ShelfName = (typeof shelfNames)[number]
 
@@ -20,6 +23,9 @@ export type AppDataRoute =
   | { readonly kind: "signOut"; readonly method: "POST"; readonly path: "/_slop/sign-out"; readonly says: string }
   | { readonly kind: "leave"; readonly method: "DELETE"; readonly path: "/_slop/me"; readonly says: string }
   | { readonly kind: "maker"; readonly method: "GET"; readonly path: "/_slop/maker?next="; readonly says: string }
+  | { readonly kind: "data"; readonly method: "GET"; readonly path: "/_slop/data"; readonly says: string }
+  | { readonly kind: "tidy"; readonly method: "POST"; readonly path: "/_slop/data"; readonly says: string }
+  | { readonly kind: "export"; readonly method: "GET"; readonly path: "/_slop/data/export"; readonly says: string }
   | { readonly kind: "list"; readonly method: "GET"; readonly path: "/_slop/<shelf>/<collection>?limit=&after="; readonly says: string }
   | { readonly kind: "add"; readonly method: "POST"; readonly path: "/_slop/<shelf>/<collection>"; readonly says: string }
   | { readonly kind: "read"; readonly method: "GET"; readonly path: "/_slop/<shelf>/<collection>/<id>"; readonly says: string }
@@ -34,6 +40,9 @@ export const appDataRoutes = [
   { kind: "signOut", method: "POST", path: "/_slop/sign-out", says: "signs the user out" },
   { kind: "leave", method: "DELETE", path: "/_slop/me", says: "deletes the signed-in user and everything they own here" },
   { kind: "maker", method: "GET", path: "/_slop/maker?next=", says: "open this as a page (a link, not fetch) for the app's makers: after slop.tech says they may build the app, me.maker is true and they see and tidy every record" },
+  { kind: "data", method: "GET", path: "/_slop/data", says: "slop.tech's own page for the app's makers, opened as a link: everything the app keeps, where they read, download and remove records and people. Link makers to /_slop/maker?next=/_slop/data" },
+  { kind: "tidy", method: "POST", path: "/_slop/data", says: "what that page's buttons send; the app never calls it" },
+  { kind: "export", method: "GET", path: "/_slop/data/export", says: "that page's download of everything the address keeps; the app never calls it" },
   { kind: "list", method: "GET", path: "/_slop/<shelf>/<collection>?limit=&after=", says: "the records the user may read, newest first: {records, next}; limit is 1 to 100 (50 if left out), and next, when not null, is the after of the following page" },
   { kind: "add", method: "POST", path: "/_slop/<shelf>/<collection>", says: "body {data}: adds a record and answers 201 with it" },
   { kind: "read", method: "GET", path: "/_slop/<shelf>/<collection>/<id>", says: "one record" },
@@ -78,6 +87,6 @@ export const appGuide = [
   "- The app works signed out: show what a signed-out visitor may see and a Sign in form that sends the email and says to check the inbox.",
   "- Read records leniently: an older or newer version of the app may have written them. Add new fields with a default when they are missing, and never reshape or rename a collection.",
   "- Retry a failed read once; slop.tech may be restarting.",
-  "- An admin view shows only when me.maker is true, and otherwise offers a link to /_slop/maker for the app's makers. me.maker turns false ten minutes after a maker last opened a page of the app; opening a page again asks slop.tech again.",
+  "- The app's makers read, download and remove what it keeps on slop.tech's own page, /_slop/data, so never build an admin view for that. Show makers a link to /_slop/maker?next=/_slop/data. Build maker screens only to put up Site records through the app's own forms; show them only when me.maker is true, and otherwise offer that link. me.maker turns false ten minutes after a maker last opened a page of the app; opening a page again asks slop.tech again.",
   "- /_slop answers only on slop.tech, from the preview on. Tests stand in for it by answering src/slop.ts's calls themselves, the way the API above says.",
 ].join("\n")

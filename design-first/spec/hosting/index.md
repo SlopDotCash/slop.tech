@@ -283,16 +283,28 @@ pure def stepRestoreOnlySelectsARelease(before: App, via: str, after: App): bool
     after.preview == before.preview and after.live == before.live and publishedAnswers(after))
 ```
 
-### Exporting a version does not depend on the plan, on a pause of the published app or on a paused account
+### Exporting a version does not depend on the owner's plan, on a pause of the published app or on a paused account
 
-Owners and people who can edit export a version's code on Free as on any
+The owner exports a version's code and the whole project on Free as on any
 plan, while billing has paused the published app, and while their own
-account is paused, as they download the design and its stories: who may
-export which version never turns on a plan or a pause.
+account is paused, as they download the design and its stories: what the
+owner may export never turns on a plan or a pause. Someone invited to edit
+exports a version's code while they are an editor, which takes a paid plan
+of their own ([Web](../web/index.md#shared-with-me-lists-the-live-projects-others-shared-with-the-person-and-someone-invited-to-edit-acts-as-a-viewer-until-they-have-a-paid-plan));
+without one they see the project as a viewer does and export nothing.
+Export project offers the versions that may be exported. Once staff took
+down every version the app was built to, it says that is why none can be
+downloaded, and the App tab stops offering Download app code.
 
 ```quint
 pure def lawAPauseLeavesExportsAlone(a: App, version: int, by: Sender): bool =
   mayExportVersion({ ...a, paused: true }, version, by) iff mayExportVersion({ ...a, paused: false }, version, by)
+
+pure def lawTheOwnerExportsEveryAvailableVersion(a: App, version: int): bool =
+  availableVersion(a, version) implies mayExportVersion(a, version, Owner)
+
+pure def anyVersionExportable(a: App, by: Sender): bool =
+  mayExportVersion(a, a.live, by) or a.released.some(v => mayExportVersion(a, v, by))
 ```
 
 ### Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back
@@ -470,7 +482,8 @@ pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bo
 
 The preview keeps its own records and users and the published app its own:
 publishing copies nothing, so the published app starts empty, and what
-people try on the preview never reaches the published app. A new version at
+people try on the preview never reaches the published app, save the Site a
+maker copies across from the preview's data page. A new version at
 either address keeps what was saved there. Renaming the app keeps them too,
 though its users sign in again at the new address. The app reaches what it
 keeps only through `/_slop/` on its own address, never a database, server,
@@ -551,6 +564,29 @@ pure def isMaker(r: I::Role): bool = I::may(r, I::Build)
 pure def lawMakersAreTheOwnerAndEditors(r: I::Role): bool = isMaker(r) iff (r == I::Owner or r == I::Editor)
 ```
 
+### Makers see, download and tidy everything an address keeps on slop.tech's own page
+
+At `/_slop/data` on each address, a page from slop.tech, never from the app,
+shows the app's makers how much room is used, each shelf's collections with
+their records, newest first, and the people signed up there. They read any
+record, remove the ones they tick or a whole collection at once, remove a
+person with everything that person owns, and download everything the address
+keeps as one file. On the preview they may also copy its Site to the
+published app: the published app's Site becomes the preview's, and nothing
+else is copied. Anyone else who opens the page is offered to open it as a
+maker and sees none of it. The App tab links each address's page as "See
+what your app keeps".
+
+```quint
+pure def maySeeTheData(v: AppVisitor): bool = v.appMaker
+pure def copiedToThePublishedApp(s: AppShelf): bool = s == SiteShelf
+
+pure def lawWhoSeesTheDataReadsAndTidiesEveryRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
+  maySeeTheData(v) implies (mayReadRecord(s, v, owner) and mayChangeRecord(s, v, owner))
+pure def lawACopyTakesOnlyTheSite(s: AppShelf): bool =
+  copiedToThePublishedApp(s) iff s == SiteShelf
+```
+
 ### A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out
 
 A user of the app signs in with an emailed link. Opening the link shows a
@@ -595,104 +631,146 @@ pure val sesValues = Set(
 )
 ```
 
-### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and an account sends at most 5 an hour to one email, 20 an hour for one place, 200 a day for one app and 1,000 a day in all
+### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers
 
 Its subject is "Sign in to" and the address, and its text says the link
 works once for 15 minutes, to ignore it if you did not ask, and how to
 report the app. The link carries only its own token: where the app asked to
 go once signed in stays with slop.tech. Asking to sign in answers the same
 whether or not a mail went, except when a limit is reached. Every limit
-belongs to the account: the preview and the published app share their app's
-200, every app of an account shares its 1,000, and an email or a place is
-counted across all of them, so making more addresses sends no more mail.
-One place is one IPv4 address or one IPv6 network of 64 bits, so no one
-place can spend an app's day, or an account's, and keep its users from
-signing in. An ask counts against every limit at once, as it is made, so
-asks made together never pass a limit; an ask whose mail could not go out
-is given back.
+belongs to the account: an account sends at most 5 an hour to one email, 20
+an hour for one place and 60 an hour for one network, 200 a day for one app,
+the preview and the published app together, and 1,000 a day for all its
+apps. One place is one IPv4 address or one IPv6 network of 64 bits, and one
+network is that IPv4 address or the IPv6 network of 48 bits around it, so a
+sender that moves around its own allocation is still counted. An email
+counts as one however many +tags it carries. Mail to the app's own users,
+emails that signed in at that address before, counts against its own 200 and
+1,000, apart from mail to newcomers: strangers asking for links for new
+emails never keep the app's users from signing in. An ask counts against
+every limit at once, as it is made, so asks made together never pass a
+limit; an ask whose mail could not go out is given back. What the limits
+keep names an email or a place only by a keyed digest, and is gone two days
+later.
 
 ```quint
 pure val mailsPerEmailHour = 5
 pure val mailsPerPlaceHour = 20
+pure val mailsPerNetworkHour = 60
 pure val mailsPerAppDay = 200
 pure val mailsPerAccountDay = 1000
 
-pure def mayMail(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+type DayCounts = { users: int, newcomers: int }
+
+pure def mayMail(toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
   toEmailThisHour < mailsPerEmailHour and fromPlaceThisHour < mailsPerPlaceHour and
+  fromNetworkThisHour < mailsPerNetworkHour and
   fromAppToday < mailsPerAppDay and fromAccountToday < mailsPerAccountDay
+
+pure def mayMailTo(toAUser: bool, toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, app: DayCounts, account: DayCounts): bool =
+  mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour,
+    if (toAUser) app.users else app.newcomers, if (toAUser) account.users else account.newcomers)
 
 pure val toEmailThisHourValues = Set(0, 4, 5, 6)
 pure val fromPlaceThisHourValues = Set(0, 19, 20, 21)
+pure val fromNetworkThisHourValues = Set(0, 59, 60, 61)
 pure val fromAppTodayValues = Set(0, 199, 200, 201)
 pure val fromAccountTodayValues = Set(0, 999, 1000, 1001)
+pure val appNewcomersValues = Set(0, 199, 200, 201)
+pure val accountNewcomersValues = Set(0, 999, 1000, 1001)
 
-pure def lawTheSixthMailAnHourToOneEmailIsRefused(fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
-  not(mayMail(5, fromPlaceThisHour, fromAppToday, fromAccountToday))
-pure def lawThe21stMailAnHourForOnePlaceIsRefused(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
-  not(mayMail(toEmailThisHour, 20, fromAppToday, fromAccountToday))
-pure def lawThe201stMailADayFromOneAppIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromAccountToday: int): bool =
-  not(mayMail(toEmailThisHour, fromPlaceThisHour, 200, fromAccountToday))
-pure def lawThe1001stMailADayFromOneAccountIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int): bool =
-  not(mayMail(toEmailThisHour, fromPlaceThisHour, fromAppToday, 1000))
-pure def lawOnePlaceCannotSpendAnAppsDayInAnHour(fromPlaceThisHour: int): bool =
-  mayMail(0, fromPlaceThisHour, 0, 0) implies fromPlaceThisHour + 1 < mailsPerAppDay
-pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
-  (toEmailThisHour <= 4 and fromPlaceThisHour <= 19 and fromAppToday <= 199 and fromAccountToday <= 999) implies
-    mayMail(toEmailThisHour, fromPlaceThisHour, fromAppToday, fromAccountToday)
+pure def lawTheSixthMailAnHourToOneEmailIsRefused(fromPlaceThisHour: int, fromNetworkThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(5, fromPlaceThisHour, fromNetworkThisHour, fromAppToday, fromAccountToday))
+pure def lawThe21stMailAnHourForOnePlaceIsRefused(toEmailThisHour: int, fromNetworkThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, 20, fromNetworkThisHour, fromAppToday, fromAccountToday))
+pure def lawThe61stMailAnHourForOneNetworkIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, fromPlaceThisHour, 60, fromAppToday, fromAccountToday))
+pure def lawThe201stMailADayFromOneAppIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour, 200, fromAccountToday))
+pure def lawThe1001stMailADayFromOneAccountIsRefused(toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, fromAppToday: int): bool =
+  not(mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour, fromAppToday, 1000))
+pure def lawOneNetworkCannotSpendAnAppsDayInAnHour(fromNetworkThisHour: int): bool =
+  mayMail(0, 0, fromNetworkThisHour, 0, 0) implies fromNetworkThisHour + 1 < mailsPerAppDay
+pure def lawNewcomersNeverKeepTheUsersOut(appNewcomers: int, accountNewcomers: int): bool =
+  mayMailTo(true, 0, 0, 0, { users: 0, newcomers: appNewcomers }, { users: 0, newcomers: accountNewcomers })
+pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromPlaceThisHour: int, fromNetworkThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  (toEmailThisHour <= 4 and fromPlaceThisHour <= 19 and fromNetworkThisHour <= 59 and fromAppToday <= 199 and fromAccountToday <= 999) implies
+    mayMail(toEmailThisHour, fromPlaceThisHour, fromNetworkThisHour, fromAppToday, fromAccountToday)
 ```
 
-### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room
+### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
 
 One place is one IPv4 address or one IPv6 network of 64 bits, so a sender
 that changes addresses within its network is still one place. A flood of
-inbox records therefore fills only the inbox's quarter: Mine, Shared and Site
-keep the rest of the room.
+inbox records therefore fills only the inbox's quarter, and slowly: Mine,
+Shared and Site keep the rest of the room, and the makers clear what a flood
+left with one press on the data page.
 
 ```quint
 pure val recordBytes = 65536
 pure val addressBytes = 1073741824
 pure val inboxBytes = 268435456
 pure val inboxAddsPerMinute = 30
+pure val inboxAddsPerPlaceDay = 200
 pure val inboxAddsPerMinuteInAll = 300
 
 pure def recordFits(bytes: int, kept: int): bool = bytes <= recordBytes and kept + bytes <= addressBytes
 pure def inboxFits(bytes: int, inboxKept: int, kept: int): bool = recordFits(bytes, kept) and inboxKept + bytes <= inboxBytes
-pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int): bool =
-  fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll
+pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
+  fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll and
+  fromPlaceToday < inboxAddsPerPlaceDay
 
 pure val bytesValues = Set(0, 1, 65536, 65537)
 pure val inboxKeptValues = Set(0, 268369920, 268435455, 268435456)
 pure val keptValues = Set(0, 268435456, 1073676288, 1073741823)
 pure val fromPlaceThisMinuteValues = Set(0, 29, 30)
 pure val inAllThisMinuteValues = Set(0, 299, 300)
+pure val fromPlaceTodayValues = Set(0, 199, 200)
 
 pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: int): bool =
   inboxFits(bytes, inboxKept, kept) implies inboxKept + bytes < addressBytes
-pure def lawTheInboxStopsAtEitherRate(fromPlaceThisMinute: int, inAllThisMinute: int): bool =
-  (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300) implies not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute))
+pure def lawTheInboxStopsAtEveryRate(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
+  (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300 or fromPlaceToday >= 200) implies
+    not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute, fromPlaceToday))
 ```
 
-### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there
+### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day
 
 Signing in costs only an email address, so no one user may fill the app's
 room or flood a guestbook: past either limit they are told so, while
-everyone else keeps adding. What a user keeps counts until they remove it or
-delete themselves. The app's makers are never held to it.
+everyone else keeps adding. Nor may many users together: Mine and Shared
+hold at most half the address, and the inbox at most a quarter, so strangers
+never take the room the makers' Site needs. Someone who signs in for the
+first time at an address joins it; one place joins at most 10 new users to
+an address a day, and past that is told to try again tomorrow while the
+app's users go on signing in. What a user keeps counts until they remove it,
+delete themselves or a maker removes them. The app's makers are never held
+to it.
 
 ```quint
 pure val userBytes = 67108864
 pure val userAddsPerMinute = 60
+pure val allUsersBytes = 536870912
+pure val newUsersPerPlaceDay = 10
 
 pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
+pure def usersFit(bytes: int, usersKept: int): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes
+pure def mayJoin(joinedFromPlaceToday: int): bool = joinedFromPlaceToday < newUsersPerPlaceDay
 
 pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
 pure val addedThisMinuteValues = Set(0, 59, 60, 61)
+pure val usersKeptValues = Set(0, 536805376, 536870911, 536870912)
+pure val joinedFromPlaceTodayValues = Set(0, 9, 10, 11)
 
 pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int): bool =
   userFits(bytes, userKept) implies userKept + bytes < addressBytes
 pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
+pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int): bool =
+  (usersFit(bytes, usersKept) and inboxKept <= inboxBytes) implies usersKept + bytes + inboxKept < addressBytes
+pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): bool =
+  joinedFromPlaceToday >= newUsersPerPlaceDay implies not(mayJoin(joinedFromPlaceToday))
 ```
 
 ## Story: Wire and tool bindings for hosting

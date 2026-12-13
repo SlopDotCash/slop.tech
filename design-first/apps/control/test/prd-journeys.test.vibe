@@ -519,7 +519,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
 )
 
 // spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Wire and tool bindings for names"
-it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, a user signs in and saves on the preview, publish and the published app starts empty, publish again and go back, and each address keeps what its users saved (${j2Cite})`, () =>
+it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, a user signs in and saves on the preview, publish and the published app starts empty, publish again and go back, each address keeps what its users saved, and a store release of an app that saves through its address is refused (${j2Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j2")
@@ -562,7 +562,7 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         return [app.preview, app.published, app.previous]
       }
       const passMain = (seq: number) => effect {
-        try builtFromMain(env, { org, project }, `main-${seq}`, `<h1>Kayak Hire version ${seq}</h1>`)
+        try builtFromMain(env, { org, project }, `main-${seq}`, seq < 3 ? `<h1>Kayak Hire version ${seq}</h1>` : `<h1>Kayak Hire version ${seq}</h1><script>fetch("/_slop/me")</script>`)
         try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: `main-${seq}`, billed: 0, reused: 0 }, seq) })
         try env.stack.cells.settle()
       }
@@ -670,6 +670,9 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try same(try read, [2, 2, 1])
       try expectStatus(try env.apiTool("hosting_goBack", `session:${owner}`, { org, project }), 200, "j2 go back")
       try same(try read, [2, 1, 0])
+      try passMain(3)
+      const savesData = try native({ ...draft, version: 3 })
+      try same([savesData.status, (savesData.json as { readonly error?: string }).error?.startsWith("This app saves what its users add")], [409, true])
       try same(
         [previewHost, previewUsed, savedOnPreview, previewSessionOnPublished, publishedAtFirst, savedOnPublished, try trips(published, onPublished), try trips(preview, onPreview)],
         [preview, 303, 201, null, [], 201, [{ kayak: "Blue" }], [{ kayak: "Red" }]],

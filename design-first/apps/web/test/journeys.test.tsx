@@ -1226,6 +1226,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Published")
   await topBar("Open app")
   act(() => navigate(app))
+  await vi.waitFor(() => assert.deepStrictEqual([...document.querySelectorAll<HTMLAnchorElement>('a[aria-label^="See what your app keeps"]')].map((a) => a.href), ["https://my-shop--preview.slop.tech/_slop/maker?next=%2F_slop%2Fdata", "https://my-shop.slop.tech/_slop/maker?next=%2F_slop%2Fdata"]), wait)
   await click("button", "Export project")
   await find('[role="dialog"] button', "Download project")
   const plainly = document.querySelector('[role="dialog"]')?.textContent ?? ""
@@ -1269,6 +1270,9 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   press(words, "Enter")
   await showsInCanvas("Ferns on sale")
   await vi.waitFor(() => assert.strictEqual(document.activeElement?.id, "chat-input"), wait)
+  const undoButton = document.querySelector('header button[aria-label^="Undo"]')
+  const tabs = document.querySelector("header nav")
+  assert.isTrue(undoButton !== null && tabs !== null && (undoButton.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
   await click("header button", "Undo: You ferns on sale")
   await showsInCanvas("Hello, plant lover")
   act(() => navigate(app))
@@ -1295,10 +1299,13 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("Back to version 1")
   await hides("Go back to the previous version")
   await click("button", "Published versions")
-  await click("button", "Restore version 2")
-  await shows("Restored app version 2")
-  await click("button", "Restore version 1")
-  await shows("Restored app version 1")
+  await shows("Going back changes the published app. Your design, preview and what your app’s users saved stay as they are.")
+  await click("button", "Publish version 2 again")
+  await shows("Version 2 is published again")
+  await shows("Go back to the previous version")
+  assert.notInclude(text(), "Go back to version 1")
+  await click("button", "Go back to the previous version")
+  await shows("Back to version 1")
   await click("button", "Export project")
   await click('[role="dialog"] button', "Download app code")
   await vi.waitFor(() => assert.lengthOf(saved, 1), wait)
@@ -1310,10 +1317,19 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   const archive = unzipSync(new Uint8Array(await (saved[1] ?? new Blob()).arrayBuffer()))
   const manifest = JSON.parse(strFromU8(archive["manifest.json"] ?? new Uint8Array())) as { readonly appVersion: number; readonly designRevision: number; readonly customerData: unknown }
   assert.deepStrictEqual([manifest.appVersion, manifest.designRevision, manifest.customerData], [2, 2, { status: "kept-on-slop", addresses: ["preview", "published"], included: false }])
-  assert.include(text(), "and are not in the download")
+  assert.include(text(), "and are not in this download: download them from See what your app keeps")
   assert.deepStrictEqual(archive["source/package.json"], source["source/package.json"])
   assert.include(strFromU8(archive["site/index.html"] ?? new Uint8Array()), "Hello, plant lover")
   assert.include(strFromU8(archive["stories.json"] ?? new Uint8Array()), "Join")
+  assert.isTrue(twin.forgetCode(project, 2))
+  await click('[role="dialog"] button', "Download app code")
+  await shows("Version 2 was built before slop.tech kept its code")
+  await click('[role="dialog"] button', "Download project")
+  await vi.waitFor(() => assert.lengthOf(saved, 3), wait)
+  const older = unzipSync(new Uint8Array(await (saved[2] ?? new Blob()).arrayBuffer()))
+  const olderManifest = JSON.parse(strFromU8(older["manifest.json"] ?? new Uint8Array())) as { readonly source: string; readonly commit: unknown }
+  assert.deepStrictEqual([olderManifest.source, olderManifest.commit, Object.keys(older).some((path) => path.startsWith("source/"))], ["not-kept", null, false])
+  assert.include(strFromU8(older["site/index.html"] ?? new Uint8Array()), "Hello, plant lover")
   await click('[role="dialog"] button', "Close")
   await click('ol[aria-label="Your app"] button', "Stop publishing")
   await shows("Not published")
@@ -1415,6 +1431,12 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("It asks for card numbers")
   await shows("It opens for nobody, you included, until our team puts it back.")
   assert.isNull(document.querySelector('a[aria-label="Open the preview"], a[aria-label="Share the preview"]'))
+  await click("button", "Technical detail")
+  await shows("Preview live")
+  assert.notInclude(document.querySelector('section[aria-label="Technical detail"]')?.textContent ?? "", "Download app code")
+  await click("button", "Export project")
+  await shows("Every version of the app was taken down, so its code can’t be downloaded.")
+  await click('[role="dialog"] button', "Close")
   act(() => navigate(at))
   await topBar("Update app")
   assert.isNull(document.querySelector("header a[href^='https://']"))
@@ -1439,9 +1461,8 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   assert.isTrue(twin.reinstate(project, "ThePublished"))
   const report = "/report?page=plant-shop.slop.tech"
   const owner = open(twin, report)
-  await type("#page-report-why", "My own page")
-  await click('button[type="submit"]', "Send report")
-  await unavailable()
+  await shows("This is your own app")
+  assert.isNull(document.querySelector("#page-report-why"))
   await owner()
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
   const earlier = open(twin, report)
@@ -1458,10 +1479,15 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await earlier()
 
   let missingReceipt = true
+  let refusedOnce = true
   let lostConfirmation = true
   const reporting = open({
     ...twin,
     fetch: async (input, init) => {
+      if (refusedOnce && typeof input === "string" && input.endsWith("/api/v1/page/report")) {
+        refusedOnce = false
+        return new Response(JSON.stringify({ error: "sign_in", detail: "Sign in as someone invited to this preview to report it." }), { status: 403 })
+      }
       const response = await twin.fetch(input, init)
       if (missingReceipt && typeof input === "string" && input.includes("/api/v1/page?host=")) {
         missingReceipt = false
@@ -1482,6 +1508,10 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await shows("plant-shop.slop.tech")
   assert.isNull(document.querySelector('a[href^="/signin"]'))
   await type("#page-report-why", "It asks for card numbers")
+  await click('button[type="submit"]', "Send report")
+  await shows("slop.tech can’t take a report about this page from you.")
+  assert.notInclude(text(), "The page may have changed")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "It asks for card numbers")
   await click('button[type="submit"]', "Send report")
   await shows("We couldn’t confirm your report.")
   assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "It asks for card numbers")

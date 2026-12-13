@@ -477,8 +477,9 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
 19. The project's menu offers "Download a copy" of the design and the stories
     to the owner and to anyone who can edit; Settings downloads every project
     the person owns. Once a build exists, this menu and Export project in
-    App also offer a ZIP of the source for the preview or a chosen published
-    version. Only the owner can download the full project ZIP. It adds the
+    App open the export dialog, which offers a ZIP of the source for the
+    preview or a chosen published version only while Advanced mode is on.
+    Only the owner can download the full project ZIP. It adds the
     current design, stories, rendered screens and built website. Its manifest
     identifies the design revision, app version and Git commit separately.
     What the app's users saved and their sign-ins stay on slop.tech, at the
@@ -537,7 +538,9 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 16. A domain is paid for on a one-off Stripe Checkout, apart from the plan.
 17. A download of the design and the stories is always available. A download
     of the app's code is available in Advanced mode. Neither depends on the
-    plan.
+    owner's plan: the owner downloads both on Free. Someone invited to edit
+    downloads them while they are an editor, which takes a paid plan of their
+    own.
 18. The product never uses the word credits, never charges for another
     person's action, and never shows a price for the first time after the
     button is pressed.
@@ -653,8 +656,9 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    app shows whenever the design is ahead of the app.
 6. "Go back to the previous version" makes the last published version live
    again in one press. It changes the app, not what the app's users have
-   saved, and says so. Published versions lets an editor restore any
-   retained release and move forward again. It checks that the live version
+   saved, and says so. Published versions lets an editor go back to any
+   older retained version, or publish a newer one again, in the same words,
+   without repeating the previous version. It checks that the live version
    is still the one shown before switching.
 7. An app's name is unique across slop.tech. A name that is taken, reserved
    or imitates a known brand, digits for letters included ("paypa1",
@@ -667,8 +671,12 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    The preview keeps its own data and users, and publishing copies nothing,
    so the published app starts empty. The app's users sign in with a link
    emailed by slop.tech. The person and their editors see and tidy
-   everything the app keeps. Restoring a release or downloading the project
-   leaves what the app's users saved where it is.
+   everything the app keeps on slop.tech's own page at each address, which
+   "See what your app keeps" on the App tab opens: they read records, remove
+   the ones they tick, a whole collection or a person with what they saved,
+   download everything as one file, and copy what they put up on the
+   preview's Site to the published app. Going back or downloading the
+   project leaves what the app's users saved where it is.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -864,7 +872,14 @@ The privacy page says this in the same plain words.
 - **An app's own users.** The emails and data of the people who use an app
   someone built live only in that app's two stores, one for the preview and
   one for the published app, are deleted with the project, and a user of
-  the app can delete themselves and everything they saved in it.
+  the app can delete themselves and everything they saved in it. The app's
+  makers see, download and remove them. To limit sign-in mail, slop.tech
+  keeps a keyed digest of each email and network that asked, never the
+  email or address itself, for two days.
+- **Your name on your app.** The bar at the foot of every public page of an
+  app names its maker by the name on their account, as Google or Apple gave
+  it, so anyone who opens the app sees it. Someone with no name on their
+  account is left off the bar, and no part of their email is shown.
 - **What is never held.** Card numbers stay with Stripe. slop.tech holds no
   password.
 
@@ -1127,7 +1142,10 @@ Use a dedicated runner per OS. Each runner accepts only the configured
 organization, project, application ID and target. Before enrollment, test
 the publisher's own shell with its normal signing tools. Keep the shell
 outside the repository and the results directory. Only checked client
-assets go into its fresh `dist` directory. An exported project cannot
+assets go into its fresh `dist` directory. A shell serves them from its own
+origin, where an app's `/_slop/` calls cannot reach its address, so control
+refuses a native release of a version whose client files call `/_slop/` and
+says to share the app's address instead. An exported project cannot
 choose a build command or supply its own signing shell.
 
 1. Prepare a private JSON file with `origin` (the runner's HTTPS origin),

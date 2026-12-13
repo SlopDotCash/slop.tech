@@ -47,6 +47,7 @@ export interface ControlTwin {
   readonly failBuild: (project: string) => boolean
   readonly takeDown: (project: string, part: "ThePreview" | "ThePublished", why: string) => boolean
   readonly reinstate: (project: string, part: "ThePreview" | "ThePublished") => boolean
+  readonly forgetCode: (project: string, version: number) => boolean
   readonly domainSeen: (project: string) => boolean
 }
 
@@ -162,8 +163,8 @@ function answerPage({ kept, pageAt, granted, isStaff, now, save }: PageTwin, url
   const owner = who?.org === p.org
   if (found.part === "preview" && !found.anyone && !owner && (!who || granted(who, p, "AppPreview") === "Closed")) return json({ error: "not_found" }, 404)
   if (reading) {
-    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").split("@")[0] ?? ""
-    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt })
+    const maker = (kept.people.find((each) => each.org === p.org)?.name ?? "").trim()
+    return json({ app: p.name, maker, address: host, part: found.part, receipt: found.receipt, own: owner })
   }
   const why = text(asked.why).trim()
   if (why === "" || why.length > 500) return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)

@@ -689,11 +689,12 @@ keeps it.
 
 ### Download app code is offered only once a build made the app's preview
 
-Owners and people who can edit see it, on Free as on any plan and while
-their account is paused
-([Hosting](../hosting/index.md#exporting-a-version-does-not-depend-on-the-plan-on-a-pause-of-the-published-app-or-on-a-paused-account)).
+The owner sees it on Free as on any plan and while their account is paused,
+and so does someone invited to edit while they are an editor
+([Hosting](../hosting/index.md#exporting-a-version-does-not-depend-on-the-owners-plan-on-a-pause-of-the-published-app-or-on-a-paused-account)).
 Before the app was first built there is no code to download, and it is not
-offered; it is first offered when a build's preview is ready.
+offered; it is first offered when a build's preview is ready. Once staff
+took down every version the app was built to, Hosting no longer offers it.
 
 ```quint
 pure def codeOffered(bs: Builds): bool = bs.built >= 0

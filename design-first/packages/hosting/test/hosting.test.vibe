@@ -313,6 +313,15 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const whileR2Fails = try call(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
       const codeKept = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
       try same([whileR2Fails.ok, atob(codeKept.source?.[0]?.base64 ?? "")], [false, `${org} source 6`])
+      const bundles = storeOf(endpoints.r2, cells.namespace)
+      try Effect.tryPromise(() => dropBundle(bundles, versionBundle(ref, 6)))
+      try Effect.tryPromise(() => putBundle(bundles, versionBundle(ref, 6), { files: [{ path: "index.html", base64: btoa(`<h1>${org} version 6</h1>`) }] }))
+      const builtBeforeCodeWasKept = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
+      const oldProject = try value<AppBundle>(cells, owner, "hosting_downloadSource", { ...at, version: 6, archive: "project" })
+      try same(
+        [builtBeforeCodeWasKept.commit, builtBeforeCodeWasKept.source, builtBeforeCodeWasKept.files, oldProject.source, atob(oldProject.files[0]?.base64 ?? "")],
+        [undefined, undefined, [], undefined, `<h1>${org} version 6</h1>`],
+      )
       try cells.close()
     }
   },

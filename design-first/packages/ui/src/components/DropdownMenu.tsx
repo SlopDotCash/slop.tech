@@ -175,9 +175,12 @@ export function DropdownMenuContent({
           setOpen(false);
         }
       };
+      const onScroll = () => setOpen(false);
       document.addEventListener("pointerdown", onPointerDown);
+      window.addEventListener("scroll", onScroll, { passive: true });
       return () => {
         document.removeEventListener("pointerdown", onPointerDown);
+        window.removeEventListener("scroll", onScroll);
       };
     },
     [containerRef, focusTargetRef, setOpen],

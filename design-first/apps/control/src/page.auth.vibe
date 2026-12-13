@@ -57,16 +57,18 @@ effect function makerOf(org: OrgId) {
   const lists = try Effect.serviceOption(ListsService)
   if (Option.isNone(lists)) return ""
   const named = Effect.tryPromise(() => lists.value.store.named([ownerOfSpace(org), org])) catch () => []
-  const said = named.map((each) => each.kind === "Person" ? (each.account ? each.name.trim() || each.address : "") : each.name).find((name) => name.trim() !== "") ?? ""
-  return said.split("@")[0]?.trim() ?? ""
+  return named.map((each) => each.kind === "Person" ? (each.account ? each.name.trim() : "") : each.name.trim()).find((name) => name !== "") ?? ""
 }
+
+const ownPage = (evidence: Evidence | undefined, page: Page) => evidence?.kind === "session" && spaceOf(evidence.person) === page.cell.org
 
 export effect function pageCard(request: Request, url: URL) {
   const page = try pageAt(url.searchParams.get("host") ?? "")
   if (page === undefined) return notHere()
   if (!page.anyone && (try visitorOf(request, page.cell)).kind !== "admitted") return notHere()
   const maker = try makerOf(page.cell.org)
-  return json({ app: page.app, maker, address: page.host, part: page.part, receipt: page.receipt })
+  const own = ownPage(try (try Credentials).evidence(request), page)
+  return json({ app: page.app, maker, address: page.host, part: page.part, receipt: page.receipt, own })
 }
 
 const visitorAt = (page: Page): Acting => ({
@@ -92,7 +94,7 @@ export effect function reportPage(request: Request) {
   if (Option.isNone(asked) || why === "") return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
   const page = try pageAt(asked.value.host)
   if (page === undefined) return notHere()
-  if (evidence?.kind === "session" && spaceOf(evidence.person) === page.cell.org) return json({ error: "own_page", detail: "This is your own app." }, 403)
+  if (ownPage(evidence, page)) return json({ error: "own_page", detail: "This is your own app." }, 403)
   const reporter = try reporterOf(page, evidence)
   if (reporter === undefined) return json({ error: "sign_in", detail: "Sign in as someone invited to this preview to report it." }, 403)
   if (asked.value.receipt !== page.receipt) return json({ error: "page_changed" }, 409)

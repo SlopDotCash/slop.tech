@@ -1154,10 +1154,12 @@ const hostingTools = bindTools(
         const provider = makeHostingProvider(secrets, endpoints)
         const key = versionBundle(projectAt(request).cell, request.version)
         const bundle = provider.builtApp(key) catch () => undefined
-        if (bundle?.commit === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
-        const source = provider.builtSource(key) catch effect () => { throw { kind: "Rejected" as const, event: "downloadSource" } }
+        if (bundle === undefined) throw { kind: "Rejected" as const, event: "downloadSource" }
+        const files = request.archive === "project" ? bundle.files : []
         const customerData = { status: "kept-on-slop", addresses: ["preview", "published"], included: false } as const
-        return { commit: bundle.commit, files: request.archive === "project" ? bundle.files : [], ...(source === undefined ? {} : { source }), customerData }
+        if (bundle.commit === undefined) return { files, customerData }
+        const source = provider.builtSource(key) catch effect () => { throw { kind: "Rejected" as const, event: "downloadSource" } }
+        return { commit: bundle.commit, files, ...(source === undefined ? {} : { source }), customerData }
       },
     },
     stopPublishing: { at: projectAt, run: (acting, _input, send) => send("" as InstanceKey, { type: "stopPublishing" }, hostingSenderOf(acting)) },

@@ -22,5 +22,5 @@ export type { NativeStart, NativeRelease } from "./native.ts";
 export { nativeDestinations, NativeRequest, NativeResponse } from "./native.ts";
 export { s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";
-export { RecordSent, SignInAsked, appDataErrors, appDataRoot, appDataRoutes, appGuide, collectionPattern, recordIdPattern, shelfNames, shelfWords } from "./appPlatform.ts";
+export { RecordSent, SignInAsked, appDataErrors, callsAppData, appDataRoot, appDataRoutes, appGuide, collectionPattern, recordIdPattern, shelfNames, shelfWords } from "./appPlatform.ts";
 export type { AppDataError, AppDataRoute, ShelfName } from "./appPlatform.ts";

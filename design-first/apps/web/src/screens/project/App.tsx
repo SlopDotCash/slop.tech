@@ -6,7 +6,7 @@ import type { Account } from "../../../gen/billing.effect.vibe"
 import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
-import { behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
+import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
 import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
@@ -201,6 +201,10 @@ function Part({ title, children }: { readonly title: string; readonly children: 
   )
 }
 
+function KeptData({ address }: { readonly address: string }) {
+  return <Button asChild size="sm" variant="ghost"><a href={`https://${address}/_slop/maker?next=${encodeURIComponent("/_slop/data")}`} target="_blank" rel="noreferrer" aria-label={`See what your app keeps at ${address}`}>See what your app keeps</a></Button>
+}
+
 function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean }) {
   const { app, takenDown } = view.hosting
   const previewOpens = previewOffered(app, opensPreview)
@@ -231,6 +235,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
             <div className="flex flex-wrap gap-2">
               <Button asChild size="sm" variant="outline"><a href={`https://${addresses.preview}`} target="_blank" rel="noreferrer" aria-label="Open the preview">Open</a></Button>
               {canEdit ? <Button asChild size="sm" variant="outline"><Link to={to.share(place.project, "app")} aria-label="Share the preview">Share</Link></Button> : null}
+              {canEdit ? <KeptData address={addresses.preview} /> : null}
             </div>
           ) : takenDown.preview === "" && previewOffered(app, true) ? <p className="text-sm text-muted-foreground">Ask the owner to invite you to the preview.</p> : null}
         </Part>
@@ -250,6 +255,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
                 {canEdit && canPublish(app, "Owner") ? publish : null}
                 {publishedOffered(app) ? <Button asChild size="sm" variant="outline"><a href={`https://${addresses.answers}`} target="_blank" rel="noreferrer" aria-label="Open the published app">Open</a></Button> : null}
                 {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
+                {canEdit && publishedOffered(app) ? <KeptData address={addresses.answers} /> : null}
               </div>
             </>
           ) : (
@@ -266,7 +272,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
           )}
         </Part>
       </ol>
-      <p className="text-sm text-muted-foreground">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>
+      <p className="text-sm text-muted-foreground">Anything saved in the preview stays in the preview, and your published app keeps its own. What you put up on the preview’s Site can be copied to it from See what your app keeps.</p>
     </div>
   )
 }
@@ -338,7 +344,7 @@ const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Wor
 
 const activityWords: Readonly<Record<Activity, string>> = { Idle: "", Starting: "starting", Reading: "reading the code", Writing: "writing code", Commanding: "running a command", Testing: "testing" }
 
-function Technical({ builds, stories, canEdit, onExport }: { readonly builds: Builds; readonly stories: ReadonlyArray<Story>; readonly canEdit: boolean; readonly onExport: () => void }) {
+function Technical({ builds, stories, canEdit, exportable, onExport }: { readonly builds: Builds; readonly stories: ReadonlyArray<Story>; readonly canEdit: boolean; readonly exportable: boolean; readonly onExport: () => void }) {
   const build = builds.current
   const asked = build.asked.map((id) => stories.find((story) => story.id === id)?.title ?? "a story since deleted")
   const steps = Object.entries(build.steps).map(([task, step]) => [`Step ${Number(task) + 1}`, `${step.title === "" ? "the app as a whole" : step.title}: ${[stepWords[step.state], activityWords[step.activity]].filter((word) => word !== "").join(", ")}`] as const)
@@ -359,7 +365,7 @@ function Technical({ builds, stories, canEdit, onExport }: { readonly builds: Bu
               <Facts facts={facts} />
             </section>
           ))}
-          {canEdit && codeOffered(builds) ? <div className="flex"><Button size="sm" variant="outline" onClick={onExport}><Icon name="download" />Download app code</Button></div> : null}
+          {canEdit && exportable && codeOffered(builds) ? <div className="flex"><Button size="sm" variant="outline" onClick={onExport}><Icon name="download" />Download app code</Button></div> : null}
         </div>
       </Disclosure>
     </section>
@@ -371,9 +377,11 @@ function Releases({ place, view, onExport }: { readonly place: Place; readonly v
   const [switching, setSwitching] = useState<number>()
   const restore = async (version: number) => {
     setSwitching(version)
-    await done(place, restoreRelease(place.org, place.project, version, app.published), `Restored app version ${version}`)
+    await done(place, restoreRelease(place.org, place.project, version, app.published), version < app.published ? `Back to version ${version}` : `Version ${version} is published again`)
     setSwitching(undefined)
   }
+  const previousOffered = app.previous > 0 && view.hosting.takenDown.published === ""
+  const others = [...app.released].reverse().filter((version) => !(previousOffered && version === app.previous))
   return (
     <section aria-label="App versions" className="flex flex-col gap-3 rounded-xl border border-border p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -382,14 +390,14 @@ function Releases({ place, view, onExport }: { readonly place: Place; readonly v
       </div>
       {app.released.length === 0 ? <p className="text-sm text-muted-foreground">Versions you publish will appear here.</p> : (
         <Disclosure summary="Published versions">
-          <p className="text-sm text-muted-foreground">Restoring a release changes the live website. Your design, preview, store releases and customer data stay as they are.</p>
+          <p className="text-sm text-muted-foreground">Going back changes the published app. Your design, preview and what your app’s users saved stay as they are.</p>
           <ol className="mt-2 divide-y divide-border">
-            {[...app.released].reverse().map((version) => (
+            {others.map((version) => (
               <li key={version} className="flex items-center gap-2 py-2 text-sm">
                 <span className="grow">Version {version}</span>
                 {version === app.published ? <span>{app.online && !app.paused && app.publishedDown === "" ? "Live" : "Offline"}</span> : null}
                 {canRestoreRelease(app, version, app.published, "Editor") ? (
-                  <Button size="sm" variant="outline" disabled={switching !== undefined} loading={switching === version} onClick={() => void restore(version)}>Restore version {version}</Button>
+                  <Button size="sm" variant="outline" disabled={switching !== undefined} loading={switching === version} onClick={() => void restore(version)}>{version < app.published ? `Go back to version ${version}` : `Publish version ${version} again`}</Button>
                 ) : null}
               </li>
             ))}
@@ -420,7 +428,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
   const { builds } = view.build
   const build = builds.current
   const primary = primaryNow(view)
-  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} stories={shown.view.doc.stories} canEdit={canEdit} onExport={onExport} /> : null
+  const technical = buildDetailOn(gate, "AppPage") ? <Technical builds={builds} stories={shown.view.doc.stories} canEdit={canEdit} exportable={anyVersionExportable(view.hosting.app, "Editor")} onExport={onExport} /> : null
   const retry = () => onOpen(build.kind === "Create" ? "create" : "update")
   const top = running(build) ? <Progress builds={builds} canEdit={canEdit} onStop={() => onOpen("stop")} />
     : toldOf(builds) === "BuildFailed" ? <Failure place={place} build={build} built={builds.built >= 0} canEdit={canEdit} onRetry={retry} />

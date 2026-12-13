@@ -1250,13 +1250,16 @@ and someone invited to edit without a paid plan sees one line saying what a
 plan adds. The project name's menu offers Download a copy of the design and
 its stories to the owner and to anyone who can edit. Version history lets
 them read a story and its steps and download any saved design without
-restoring it. After a build, the same menu and Export project on App
-offer the checked source ZIP. Only the owner can export the project ZIP,
+restoring it. After a build, the same menu and Export project on App open
+the export dialog, which offers the checked source ZIP only while Advanced
+mode is on. Only the owner can export the project ZIP,
 which adds the design, stories, rendered screens and built website. Its
 manifest names the app version, the source commit and the separate design
-revision. What the app's users saved stays on slop.tech and is in no
-download. The dialog and manifest say so. Advanced mode's Download app code
-opens the same dialog.
+revision; for a version built before slop.tech kept app code it holds no
+source and its manifest says so. What the app's users saved stays on
+slop.tech and is in no project download: the dialog and manifest say so,
+and the dialog points to See what your app keeps, where the makers download
+it. Advanced mode's Download app code opens the same dialog.
 They can pick a published release or the uploaded preview. The link opens the
 shared view without an account: the design to click through and comment
 on, beside its stories to read and the visitor's own comments, each sent to
@@ -1434,15 +1437,21 @@ again; once stopped, it offers to publish that version again and, while the
 preview is newer, to publish the preview instead. A preview or published app staff took down says so, with the reason
 they gave, and offers nothing that opens it: a preview taken down answers
 nobody, its owner included. Under the preview and the published app the App
-tab says "Anything saved in the preview stays in the preview. Your published
-app keeps its own." The app's name can be changed, after a warning that its old
+tab says "Anything saved in the preview stays in the preview, and your
+published app keeps its own. What you put up on the preview's Site can be
+copied to it from See what your app keeps." Beside each address that
+answers, someone who may build sees "See what your app keeps", which opens
+slop.tech's own page of what that address keeps
+([Hosting](../hosting/index.md#makers-see-download-and-tidy-everything-an-address-keeps-on-sloptechs-own-page)). The app's name can be changed, after a warning that its old
 addresses stop working and "People signed in to your app sign in again."
 Deleting a project says "What your app's users saved is deleted with it after
 30 days". The build's own rules are in [Builds](../builds/),
 what is published in [Hosting](../hosting/) and names in
-[Names](../hosting/names.md). Published versions lets an editor make a
-retained release live again, including a newer one after going back. This
-leaves the preview, design, store releases and customer data unchanged.
+[Names](../hosting/names.md). Published versions lets an editor "Go back to
+version N" for an older retained version, or "Publish version N again" for
+a newer one after going back, and does not list the version the Previous
+row already offers. It says "Going back changes the published app. Your
+design, preview and what your app's users saved stay as they are."
 
 An owner can open Publish to stores on App, choose iOS, Android, macOS,
 Windows or Linux, and enter the application ID from their publisher account.
@@ -2156,8 +2165,10 @@ went wrong", newest first, with its trace, its project and whose build it
 was. Reports lists each report, newest first, with its project, whether it
 was about the design, the preview or the published app, and why. The report
 page at `/report?page=<address>`, which the bar at the foot of every app
-preview and published app opens, names the app, its maker and its address,
-asks what is wrong and sends it, and asks no one to sign in. Staff never send a message,
+preview and published app opens, names the app, its maker when they have
+a name and its address, asks what is wrong and sends it, and asks no one to
+sign in. It tells the app's own owner that it is their app and offers no
+form, and a refused report keeps what was typed. Staff never send a message,
 publish or spend calls as a customer: the console offers none of that. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
