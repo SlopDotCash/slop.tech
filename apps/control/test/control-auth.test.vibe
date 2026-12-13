@@ -8,7 +8,7 @@ import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
-import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
+import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
 import { Authenticator } from "../deploy/spikes/webauthn.ts"
@@ -3130,6 +3130,8 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       membershipCeiling: (org, person) => Effect.promise(() => membershipCeiling(mem.db, org, person)),
     })
     const chat = chatWithAdmission(admit, undefined, builds)
+    const checkNamespace = `handoff-checks-${ids.make("RunId")}`
+    try scriptBoatCommands(checkNamespace, 30)
     const modules = areas.map((area) => area.name === "chat" ? chat : area)
     const command: Cells.Shape["command"] = (ref, event) => effect {
       return try (try cells.at(ref)).command(event)
@@ -3140,7 +3142,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       policy: policiesFor("20"),
       usage: usageSink(command, mem.db),
       dir: scratchDir(),
-      secrets,
+      secrets: { ...secrets, TWIN_NAMESPACE: checkNamespace },
     })
     read = readCells(cells)
     const bridge = try acquireRelease(promise(() => openHttpBridge((request) => handler(request))), (local) => promise(() => local.close()))
