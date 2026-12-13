@@ -85,9 +85,13 @@ const platform: Party = "Platform"
 function decodeAccount(raw: unknown) {
   if (typeof raw !== "object" || raw === null || !("reminder" in raw)) return decodeState(raw)
   const reminder = raw.reminder
-  return decodeState(typeof reminder === "object" && reminder !== null && !("failed" in reminder)
-    ? { ...raw, reminder: { ...reminder, failed: false } }
-    : raw)
+  return decodeState({
+    told: initial.told,
+    ...raw,
+    reminder: typeof reminder === "object" && reminder !== null && !("failed" in reminder)
+      ? { ...reminder, failed: false }
+      : reminder,
+  })
 }
 
 export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> = {
@@ -163,7 +167,10 @@ const buildText = {
   failed: { subject: "Your app could not be built", text: "Something went wrong, and no calls were used: your preview and published app are as they were. Try again from your app on slop.tech:" },
 }
 
-const appTabOf = (project: string) => `/p/${encodeURIComponent(project)}/app`
+const appTabOf = (project: unknown) => {
+  const id = ids.parse("ProjectId", project)
+  return id ? `/p/${id}/app` : "/projects"
+}
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
@@ -792,8 +799,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptBuildsTellBilling.instance,
-      Schema.Struct({ ready: Schema.Boolean, project: Schema.String }),
-      (m) => ({ event: { type: "tell" as const, ready: m.ready, project: m.project } satisfies Event, detail: undefined }),
+      Schema.Struct({ ready: Schema.Boolean, project: Schema.optional(Schema.String) }),
+      (m) => ({ event: { type: "tell" as const, ready: m.ready, project: m.project ?? initial.told } satisfies Event, detail: undefined }),
       fromBuilds,
     ),
     accept(
