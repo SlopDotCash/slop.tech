@@ -44,6 +44,36 @@ a late result cannot restore work removed from the outbox. Existing
 subscriptions to erased content end and new ones are refused. These
 restrictions survive a restart.
 
+Each saved cell records its own name. Opening it for a different cell
+fails. An operator can list named snapshots or check one with
+`cells verify-log --sqlite`. A filename cannot establish identity.
+The check is read-only and requires one matching cell. Each selected
+machine needs a log numbered from one through its saved sequence, and
+each stream needs its machine. A starting sequence narrows the events
+checked while the sequence check still covers the whole stream. Each
+checked event identifies a valid source cell. Tool calls start here,
+while a delivered message can originate in another cell. Empty,
+erased and partially retained logs cannot establish a complete history.
+The check never reconstructs state, replays work or exports team activity.
+The old `cells replay` command refuses before reading or writing anything.
+
+Staff can list the cell records reported to Control. Pages show the most
+recent updates first, breaking ties by cell name. A filter matches literal
+text. Inspection requires the exact name. The CLI follows every page and
+reports a malformed or repeated page instead of showing an incomplete list.
+Each record shows when that cell last reported a change. It includes the
+number of machines, pending outbox entries and whether the cell is erased.
+It excludes the contents of a machine or message. A missing report leaves
+the counts unknown. An empty listing cannot establish that no cells exist.
+
+After commands and message delivery, report changed counts to Control
+without delaying the result. Opening a view does not create a report.
+If reporting fails, try again after the next command or delivery, even
+after restart. A late report cannot replace a newer observation, including
+two changes in the same millisecond. Erasure supersedes all older reports.
+While delivery is slow, keep one report in flight and remember only the
+latest update. A stalled write cannot block reporting indefinitely.
+
 For a complete membership or billing roster snapshot from the sign-in
 service, the cell remembers the latest committed revision for that listener
 and key. An older or repeated snapshot is acknowledged without overwriting

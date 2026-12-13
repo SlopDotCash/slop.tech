@@ -1,9 +1,9 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
 import { assert, it } from "@effect/vitest"
-import { Transport, accept, bindTools, defineArea, emit, host, ids, remoteMachine } from "@vc/kit"
+import { Transport, accept, bindTools, cellName, defineArea, emit, host, ids, remoteMachine } from "@vc/kit"
 import type { CellRef, GenMachine, InstanceKey, OrgId, ProjectId, WireInstance } from "@vc/kit"
 import { startTwins } from "@vc/twins"
-import { inCells } from "../src/index.ts"
+import { type Database, inCells } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
 const story = `spec/delivery/index.md, "Story: A message between cells is applied once"`
@@ -131,7 +131,14 @@ it.live(`A message between cells is applied once: a page's machine round-trips a
 
 it.live(`Nothing is lost and nothing is taken twice: a manual network holds messages until delivered, repeats them, and a crash on either side loses none and applies none twice (${kept}; ${story})`, () => effect {
   provide startTwins(["clock"]) {
-    const cells = try inCells([probe], { schedule: "manual" })
+    const databases = new Map<string, Database>()
+    const cells = try inCells([probe], {
+      schedule: "manual",
+      bindHosts: (ref, db, hosts) => {
+        databases.set(cellName(ref), db)
+        return hosts
+      },
+    })
     const org = ids.make("OrgId")
     const first = ids.make("ProjectId")
     const second = ids.make("ProjectId")
@@ -165,6 +172,13 @@ it.live(`Nothing is lost and nothing is taken twice: a manual network holds mess
     try same(try heard(cells, toSecond), 1)
     try cells.advance(60 * 60_000)
     try check(cells.inFlight().length === 0, "the sender kept a row the receiver acknowledged")
+    for (const ref of [sender, toFirst, toSecond]) {
+      const name = cellName(ref)
+      try same(databases.get(name)?.rows("select name from cell"), [{ name }])
+    }
+    databases.get(cellName(toSecond))?.run("update cell set name = ?", cellName(toFirst))
+    const reopened = try Effect.exit(cells.crash(toSecond))
+    try check(Exit.isFailure(reopened), "a different project's database was accepted on restart")
   }
 })
 

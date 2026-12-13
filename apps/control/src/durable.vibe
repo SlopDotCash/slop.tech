@@ -1,4 +1,5 @@
 // spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"
+// spec/delivery/index.md, "Story: A message between cells is applied once"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
@@ -23,7 +24,7 @@ import type { Watching } from "./durable.platform.ts"
 import { hangUp, messages, remember, say, socketOf, sqlDriver, watchRequest, watching } from "./durable.platform.ts"
 import { Credentials, ReviewLinks, StaffAudit, viewerFromJson, viewerJson } from "./edge.auth.vibe"
 import { GitEdge, d1PermitStore, defaultPushBodyLimit, type GitEdgeConfig } from "./git.vibe"
-import { ListsService, persistentListsStore, organizationListHosts, projectAfterPump, projectListHosts, withProjectTimer, type ListsStore } from "./lists.vibe"
+import { ListsService, persistentListsStore, organizationListHosts, projectAfterPump, projectListHosts, cellReporter, withProjectTimer, type ListsStore } from "./lists.vibe"
 import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
@@ -225,10 +226,11 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
   return effect {
     const state = try Cloudflare.DurableObjectState
     return effect {
+      const runtimeContext = try RuntimeContext
       const time = followed(wired.clock, wired.pollMs)
       const store = sqlDriver(state.raw, time.wall)
       const courier = courierOver(reach)
-      let running: CellRuntime | undefined = undefined
+      let running: { readonly name: string; readonly runtime: CellRuntime; readonly report?: ReturnType<typeof cellReporter> } | undefined = undefined
       const forwarding = new Map<RawWebSocket, Fiber.Fiber<void>>()
       const follow = (runtime: CellRuntime, socket: RawWebSocket, watch: Watching) => effect {
         forwarding.set(socket, fork.detached forward(runtime, socket, watch))
@@ -243,19 +245,20 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
         const bound = ref.kind === "org" && lists ? { ...cell, hosts: organizationListHosts(cell.hosts, lists) }
           : ref.kind === "project" && lists ? { ...cell, hosts: projectListHosts(cell.hosts, lists, over) }
           : ref.kind === "thread" && lists && read ? { ...cell, hosts: threadPolicyHosts(cell.hosts, lists, over, read, {
-            deliver: (signal) => running ? running.command({ kind: "signal", signal }) : Effect.fail({ kind: "Unreachable" as const }),
+            deliver: (signal) => running ? running.runtime.command({ kind: "signal", signal }) : Effect.fail({ kind: "Unreachable" as const }),
           }) } : cell
         provide CellStore = over, Courier = courier, Clock = time.clock, ProviderInputs = wired.inputs {
           return try serveCell(bound, ref as never, wired.policy)
         }
       }
       effect function runtimeFor(name: string) {
-        if (running !== undefined) return running
+        if (running !== undefined) {
+          if (running.name !== name) return try Effect.die("Cell identity does not match the running cell")
+          return running.runtime
+        }
         const ref = try cellRef(name)
-        try sure(() => store.run("create table if not exists cell (name text primary key)"))
-        try sure(() => store.run("insert or ignore into cell (name) values (?)", name))
         const runtime = try served(ref, store)
-        running = runtime
+        running = { name, runtime, report: lists && cellReporter(lists, store, ref) }
         if (ref.kind === "org" && policies) try restorePolicy(policies, ref.org, store, try time.clock.now)
         if (ref.kind === "project" && policies) try restoreProjectPolicy(policies, ref.org, ref.project, store)
         for (const { socket, watch } of watching(state.raw)) try follow(runtime, socket, watch)
@@ -264,17 +267,25 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
       const named = () => sure(() => store.rows<{ readonly name: string }>("select name from sqlite_master where type = 'table' and name = 'cell'").length === 0
         ? undefined
         : store.rows<{ readonly name: string }>("select name from cell")[0]?.name)
-      effect function made(name: string) {
-        return running !== undefined || (try named()) === name
-      }
       effect function readable(name: string) {
-        return (try made(name)) ? try runtimeFor(name) : try served(try cellRef(name), unwritten)
+        return running !== undefined || (try named()) !== undefined ? try runtimeFor(name) : try served(try cellRef(name), unwritten)
+      }
+      const scheduleReport = effect {
+        const send = running?.report
+        if (send) {
+          provide RuntimeContext = runtimeContext {
+            try state.waitUntil(effect { try send(try time.clock.now) })
+          }
+        }
       }
       const base = {
         command: (name: string, command: Command) => effect {
           const runtime = try runtimeFor(name)
           if (storage) try loadSigningIdentity(storage, try cellRef(name), command)
-          return try runtime.command(command)
+          const reply = try runtime.command(command)
+          const readOnly = command.kind === "tool" && def.tools.find((tool) => tool.instance.fullName === command.tool)?.instance.does.tag === "Reads"
+          if (!readOnly) try scheduleReport
+          return reply
         },
         read: (name: string, area: string, key: InstanceKey, viewer: Acting) => effect {
           const frame = try firstFrame((try readable(name)).watch(area, key, viewer))
@@ -286,14 +297,13 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
           const name = url?.searchParams.get("cell") ?? undefined
           const watch = try readWatch(request.headers["x-watch"])
           if (name === undefined || watch === undefined) return HttpServerResponse.empty({ status: 400 })
-          const live = try made(name)
           const runtime = try readable(name)
           const opened = try Effect.exit(Stream.runHead(runtime.watch(watch.area, watch.key, watch.viewer)))
           if (Exit.isFailure(opened)) return HttpServerResponse.empty({ status: 403 })
           const [response, socket] = try Cloudflare.upgrade({ tags: [`${watch.area}/${watch.key}`] })
           remember(socket.ws, watch)
           const head = Option.getOrUndefined(opened.value)
-          const active = running ?? (live ? runtime : undefined)
+          const active = running?.runtime
           if (active !== undefined) try follow(active, socket.ws, watch)
           else if (head !== undefined) try sure(() => say(socket.ws, JSON.stringify(head)))
           return response
@@ -304,9 +314,10 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
           const runtime = try runtimeFor(name)
           const now = try time.clock.now
           try runtime.command({ kind: "alarm", now })
+          try scheduleReport
           try state.waitUntil(effect {
-            try runtime.pump
-            if (lists) try projectAfterPump(lists, store, try cellRef(name), try time.clock.now)
+            try ensuring(runtime.pump, scheduleReport)
+            if (lists && def.kind === "thread") try projectAfterPump(lists, store, try cellRef(name), try time.clock.now)
           })
         },
         webSocketMessage: (socket: Cloudflare.WebSocket, message: string | ArrayBuffer) => effect {

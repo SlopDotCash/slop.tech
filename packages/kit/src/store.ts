@@ -5,6 +5,7 @@ import type { AskId, CellRef, SqlDriver } from "./kit.ts"
 import { cellName, ids } from "./ids.ts"
 
 export const cellSchema = [
+  "create table cell (name text primary key)",
   "create table machine (area text, key text, state text not null, seq integer not null, primary key (area, key))",
   "create table row (area text, kind text, id text, body text not null, primary key (area, kind, id))",
   "create table log (area text, key text, seq integer, event text, by text, at integer, cause text, primary key (area, key, seq))",

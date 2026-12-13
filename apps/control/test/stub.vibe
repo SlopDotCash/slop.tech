@@ -127,15 +127,17 @@ const notes = defineArea({
   tools: bindTools(
     {
       add: tool("notes_add", "Build", ["Web", "Cli", "Agent"]),
+      peek: { ...tool("notes_peek", "Build", ["Web", "Cli"]), does: { tag: "Reads" } },
       jot: tool("notes_jot", needsNothing, ["Web", "Cli"]),
       publish: tool("notes_publish", "Build", ["Web"], "Passkey"),
       remark: tool("notes_remark", "Comment", ["Web"]),
       sweep: tool("notes_sweep", needsNothing, []),
       seal: tool("notes_seal", needsNothing, ["Web", "Cli"], "Passkey"),
     },
-    { add: NoteInput, jot: JotInput, publish: NoteInput, remark: NoteInput, sweep: ProjectInput, seal: ProjectInput },
+    { add: NoteInput, peek: ProjectInput, jot: JotInput, publish: NoteInput, remark: NoteInput, sweep: ProjectInput, seal: ProjectInput },
     {
       add: { at: projectAt, run: (acting, input, send) => Effect.map(send(notesKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after) },
+      peek: { at: projectAt, run: (_acting, _input, _send, read) => Effect.map(read, ({ state }) => state) },
       jot: {
         at: (input) => ({ cell: parseCellName(input.cell) ?? { kind: "platform" }, key: jotsKey }),
         run: (acting, input, send) => Effect.map(send(jotsKey, { type: "add", text: input.text }, acting.principal), ({ after }) => after),

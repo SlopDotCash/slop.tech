@@ -193,7 +193,7 @@ it.live(`Work as a team: each credential reaches only its own tenant and the too
     try Effect.try(() => {
       assert.deepStrictEqual(
         (manifest.body as { readonly tools: ReadonlyArray<{ readonly name: string }> }).tools.map((t) => t.name),
-        ["billing_checkout", "notes_add", "notes_jot", "notes_publish", "notes_remark", "notes_seal", "containers_start"],
+        ["billing_checkout", "notes_add", "notes_peek", "notes_jot", "notes_publish", "notes_remark", "notes_seal", "containers_start"],
       )
       assert.deepStrictEqual([anonymous.status, anonymous.headers["www-authenticate"]?.includes("/.well-known/oauth-protected-resource")], [401, true])
       assert.deepStrictEqual([added.status, added.body], [200, { kind: "done", value: { notes: ["hello"] }, before: { notes: [] }, after: { notes: ["hello"] }, seq: 1 }])

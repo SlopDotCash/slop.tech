@@ -66,7 +66,8 @@ const ControlStack = Alchemy.Stack(
       },
     });
     const main = yield* Effect.promise(() => prebuild("stub.ts"));
-    const stubbed = yield* Cloudflare.Worker("ControlStub", { main, env: { STORAGE: storage } }, controlWorker(stubAreas, stubCredentials));
+    const reports = yield* Cloudflare.D1.Database("StubDb", {});
+    const stubbed = yield* Cloudflare.Worker("ControlStub", { main, env: { STORAGE: storage, DB: reports } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
   }),
 );
@@ -1088,6 +1089,9 @@ test("Connect the agent I already use: in local workerd the control Worker answe
   expect([unknown.status, streamed.status, streamed.headers.get("allow"), anonymous.status, anonymous.headers.get("www-authenticate")?.includes("oauth-protected-resource")])
     .toEqual([404, 405, "POST", 401, true]);
 
+  const unopened = ids.make("ProjectId");
+  const peek = yield* call(stub, "notes_peek", { org, project: unopened });
+  expect(peek.body.value).toEqual({ notes: [] });
   const jotted = [];
   for (const cell of everyCell) {
     const headers = cell.kind === "platform" ? as(`staff:${owner}`) : as(`agent:vibecloud-cli:mcp:${owner}`);
@@ -1095,6 +1099,19 @@ test("Connect the agent I already use: in local workerd the control Worker answe
     jotted.push([cell.kind, reply]);
   }
   expect(jotted).toEqual(everyCell.map((cell) => [cell.kind, { kind: "done", value: { notes: ["booted"] }, before: { notes: [] }, after: { notes: ["booted"] }, seq: 1 }]));
+  const directory = `${stub}/api/v1/lists/cells`;
+  const denied = yield* Effect.promise(() => fetch(directory, { headers: as(`session:${owner}`) }));
+  expect(denied.status).toBe(403);
+  yield* Effect.gen(function* () {
+    const response = yield* Effect.promise(() => fetch(directory, { headers: as(`staff:${owner}`) }));
+    expect(response.status).toBe(200);
+    const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+      cell: Schema.NonEmptyString, status: Schema.String, machines: Schema.Natural, outboxPending: Schema.Natural, updated_at: Schema.Natural,
+    })) }))(yield* Effect.promise(() => response.json()));
+    const observed = items.filter((row) => row.status === "reported" && row.machines > 0).map((row) => row.cell);
+    expect(items.map((row) => row.cell)).not.toContain(cellName({ kind: "project", org, project: unopened }));
+    if (everyCell.some((cell) => !observed.includes(cellName(cell)))) return yield* Effect.fail("Waiting for the seven committed cell reports");
+  }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
 }));
 
 test("Work runs only while the organization may pay for it: in workerd a box asks its organization for a lease through the courier, works once granted, and a project at its cap gets none (spec/system/index.md, \"Story: Work runs only while the organization may pay for it\")", Effect.gen(function* () {

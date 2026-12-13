@@ -286,11 +286,11 @@ effect function currentRevision(key: InstanceKey) {
 
 effect function resolveLatestRunKey(key: InstanceKey): InstanceKey!never!CellStore {
   const store = try CellStore
-  const [row] = store.rows<{ readonly body: string }>(
+  const [row] = store.rows<{ readonly body: InstanceKey }>(
     "select body from row where area = 'checks' and kind = 'latestRun' and id = ?",
     key,
   )
-  return row === undefined || row.body === "" ? key : (row.body as InstanceKey)
+  return row?.body ?? key
 }
 
 effect function readStoredDetail(key: InstanceKey) {
@@ -469,21 +469,17 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
 }
 
 const checksLens: Lens<Run, Run, unknown> = {
-  load: (key: InstanceKey) => effect {
-    const resolved = try resolveLatestRunKey(key)
-    return try baseChecksLens.load(resolved)
-  },
+  resolveKey: resolveLatestRunKey,
+  load: baseChecksLens.load,
   write: (key: InstanceKey, accepted: Run, detail: unknown) => effect {
-    const resolved = try resolveLatestRunKey(key)
-    try baseChecksLens.write(resolved, accepted, undefined)
-    try persistChecksDetail(resolved, accepted, detail)
+    try baseChecksLens.write(key, accepted, undefined)
+    try persistChecksDetail(key, accepted, detail)
   },
   rows: (key: InstanceKey) => effect {
-    const resolved = try resolveLatestRunKey(key)
-    const run = try baseChecksLens.load(resolved)
-    const stored = try readStoredDetail(resolved)
+    const run = try baseChecksLens.load(key)
+    const stored = try readStoredDetail(key)
     if (run.trigger === "NotArrived" && stored === undefined) return []
-    return [buildDetailRow(resolved, run, stored)]
+    return [buildDetailRow(key, run, stored)]
   },
 }
 
@@ -591,6 +587,11 @@ schema StageJobInput {
   previewHtml?: string
 }
 
+effect function pinnedRun(key: InstanceKey) {
+  if ((try resolveLatestRunKey(key)) !== key) return undefined
+  return try baseChecksLens.load(key)
+}
+
 const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
   name: "checks_run_stage",
   when: (accepted: Run, event: ChecksEvent) =>
@@ -605,6 +606,7 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
       previewHtml: detailField(detail, "previewHtml"),
     },
   }),
+  readForDelivery: pinnedRun,
   perform: (key: InstanceKey, accepted: Run, idem, context) =>
     effect {
       const meta = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobInput)(context.input))
@@ -663,10 +665,9 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
       }
     },
   complete: (key, _input, result) => effect {
-    if ((try resolveLatestRunKey(key)) !== key) return { kind: "stale" as const }
-    const run = try baseChecksLens.load(key)
+    const run = try pinnedRun(key)
     const reported = Option.getOrUndefined(Schema.decodeUnknownOption(StageJobResult)(result))
-    if (run.result !== "Running" || reported?.stage !== upNext(run)) return { kind: "stale" as const }
+    if (run?.result !== "Running" || reported?.stage !== upNext(run)) return { kind: "stale" as const }
     return { kind: "accepted" as const, detail: result }
   },
 }
@@ -689,9 +690,11 @@ const openFailureJob: Job<ChecksEvent, Run> = {
     input: Option.getOrNull(Schema.decodeUnknownOption(RevisionChecksSchema)(detail)),
   }),
   perform: (_key, _run, _idem, { input }) => Effect.succeed({ events: [{ type: "openInThread" as const }], result: input }),
-  complete: (key, _input, result) => result === null
-    ? Effect.succeed({ kind: "accepted" as const, detail: result })
-    : completeRevision(key, result),
+  complete: (key, _input, result) => effect {
+    if (result !== null) return try completeRevision(key, result)
+    if ((try resolveLatestRunKey(key)) !== key) return { kind: "stale" as const }
+    return { kind: "accepted" as const, detail: result }
+  },
 }
 
 function beginReport({ outcome }: RevisionChecks): ChecksEvent {

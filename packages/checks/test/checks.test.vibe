@@ -97,6 +97,7 @@ it.live(`${storyCheck} — independent projects consume their own ten Boat stage
       try cells.settle()
 
       const summary = try callReadChecks(cells, org, project)
+      try same(try callReadChecks(cells, org, project, "thread-1"), summary)
       try same(summary.run.trigger, "Push")
       try same(summary.run.result, "Passed")
       try same(summary.run.position, 10)
@@ -294,12 +295,9 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         try same([previous.run.result, active.run.result, active.run.trigger, side.run.result, side.run.trigger],
           ["Cancelled", "Running", "Merge", "Running", "Push"])
         try result(other)
-        const latest = try (runtime.watch("checks", "" as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
-        const detail = latest[0]?.rows?.[0] as ChecksDetailRow | undefined
-        try same([detail?.runKey, detail?.sha], [checksRunKey(next.ref, next.sha), next.sha])
         try same((try callReadChecks(cells, org, project, "side")).run.result, "Failed")
         const from: CellRef = { kind: "org", org }
-        try runtime.command({
+        const stopLatest = () => runtime.command({
           kind: "signal",
           signal: {
             id: "stop-latest", from, to: ref, key: "" as InstanceKey,
@@ -307,8 +305,6 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
             cause: { cell: from, area: "identity", key: "" as InstanceKey, seq: 1 },
           },
         })
-        try same((try callReadChecks(cells, org, project, checksRunKey(next.ref, next.sha))).run.result, "Cancelled")
-
         const thread = ids.make("ThreadId")
         const chat = { kind: "thread" as const, org, project, thread }
         const commit = (digit: string, merged = false) => {
@@ -338,7 +334,25 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         try handIn(prior, 4, { project: ids.make("ProjectId") })
         try handIn(prior, 5, { trigger: "Merge", merged: true })
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.trigger, "NotArrived")
-        try handIn(prior, 6)
+        const stoppedKey = checksRunKey(next.ref, next.sha)
+        const watch = (key: InstanceKey) => runtime.watch("checks", key, builderOf(org, "Developer"))
+        try scoped(effect {
+          const latest = try Stream.toPull(watch("" as InstanceKey))
+          const [running] = try latest
+          const detail = running.rows?.[0] as ChecksDetailRow | undefined
+          try same([detail?.runKey, detail?.sha, running.seq], [stoppedKey, next.sha, 1])
+          try stopLatest()
+          const [stopped] = try latest
+          try same(stopped.seq, 2)
+          try same((try callReadChecks(cells, org, project, stoppedKey)).run.result, "Cancelled")
+          try handIn(prior, 6)
+          try stopLatest()
+          const [fresh] = try latest
+          const started = fresh.rows?.[0] as ChecksDetailRow | undefined
+          try same([started?.runKey, fresh.seq], [checksRunKey(prior.ref, prior.sha), 1])
+          try same((try callReadChecks(cells, org, project, thread)).run.result, "Running")
+          try same(try (watch(stoppedKey) |> Stream.take(%, 1) |> Stream.runCollect(%)), [stopped])
+        })
         try handIn(current, 7)
         try result(prior)
         try push(prior)
@@ -374,8 +388,11 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
         }
         const database = openDatabase(dir + "/" + cellName(ref).replace(/[^A-Za-z0-9]/g, "_") + ".db")
+        const stops = database.rows(`select log.key, log.seq, machine.seq as saved, json_extract(log.cause, '$.area') as source
+          from log left join machine using (area, key) where log.area = 'checks' and json_extract(log.event, '$.type') = 'stopWithItsWork'`)
         database.run("insert into row (area,kind,id,body) values ('projects','meta',?,?)", project, JSON.stringify({ githubCI: true }))
         database.close()
+        try same(stops, [{ key: stoppedKey, seq: 2, saved: 2, source: "identity" }])
         const external = commit("7")
         try handIn(external, 9, { githubCI: false })
         try cells.settle()
@@ -507,17 +524,20 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
       const projB = ids.make("ProjectId")
       const refB: CellRef = { kind: "project", org, project: projB }
       const rtB = try cells.at(refB)
-      try rtB.command({
+      const queueRun = (key: InstanceKey, seq: number) => rtB.command({
         kind: "signal",
         signal: {
-          id: "sig-handin-b",
+          id: `sig-handin-b-${seq}`,
           from: refB,
           to: refB,
-          key: "run-pause" as InstanceKey,
+          key,
           body: { kind: "wire", wire: "chatHandInChecks", msg: { trigger: "Push" } },
-          cause: { cell: refB, area: "chat", key: "run-pause" as InstanceKey, seq: 1 },
+          cause: { cell: refB, area: "chat", key: "run-pause" as InstanceKey, seq },
         },
       })
+      const latestRun = checksRunKey("run-pause", 2)
+      try queueRun("run-pause" as InstanceKey, 1)
+      try queueRun(latestRun, 2)
       try rtB.command({
         kind: "signal",
         signal: {
@@ -530,6 +550,7 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
         },
       })
       const paused = try callReadChecks(cells, org, projB, "run-pause")
+      try same(try callReadChecks(cells, org, projB, latestRun), paused)
       try same(paused.run.result, "Cancelled")
       try same(paused.run.pausedGrace, true)
       try same(paused.run.position, 1)

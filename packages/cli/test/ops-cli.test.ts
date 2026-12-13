@@ -128,6 +128,7 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
     db.exec(`
       create table cell (name text primary key);
       create table machine (area text, key text, state text not null, seq integer not null, primary key (area, key));
+      create table row (area text, kind text, id text, body text not null, primary key (area, kind, id));
       create table log (area text, key text, seq integer, event text, by text, at integer, cause text, primary key (area, key, seq));
       create table outbox (id text primary key, kind text, target text, body text, due integer, attempts integer default 0);
       create table inbox (id text primary key, at integer);
@@ -136,36 +137,21 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
     db.prepare("insert into cell (name) values (?)").run(cellName);
     db.prepare("insert into machine (area, key, state, seq) values (?, ?, ?, ?)").run(
       "identity",
-      "main",
+      "",
       JSON.stringify({ suspended: false, members: 2 }),
       options.mismatchSeq ? 9 : 2,
     );
-    db.prepare("insert into log (area, key, seq, event, by, at, cause) values (?, ?, ?, ?, ?, ?, ?)").run(
-      "identity",
-      "main",
-      1,
-      JSON.stringify({ type: "signIn" }),
-      "Owner",
-      1700000000000,
-      null,
-    );
-    db.prepare("insert into log (area, key, seq, event, by, at, cause) values (?, ?, ?, ?, ?, ?, ?)").run(
-      "identity",
-      "main",
-      2,
-      JSON.stringify({ type: "invite" }),
-      "Owner",
-      1700000001000,
-      null,
-    );
-    db.prepare("insert into outbox (id, kind, target, body, due, attempts) values (?, ?, ?, ?, ?, ?)").run(
-      "out_1",
-      "wire",
-      "org:org_01",
-      JSON.stringify({ type: "orgUpdated" }),
-      1700000002000,
-      0,
-    );
+    const cause = JSON.stringify({ cell: { kind: "org", org: cellName.slice(4) }, area: "~tool", key: "command", seq: 0 });
+    const thread = "thr_" + "2".repeat(26);
+    const delivered = JSON.stringify({
+      cell: { kind: "thread", org: cellName.slice(4), project: "prj_" + "3".repeat(26), thread },
+      area: "handoff", key: thread, seq: 1, at: 1700000000000,
+    });
+    const log = db.prepare("insert into log (area, key, seq, event, by, at, cause) values (?, ?, ?, ?, ?, ?, ?)");
+    log.run("identity", "", 1, JSON.stringify({ type: "pairComputer" }), "null", 1700000000000, delivered);
+    log.run("identity", "", 2, JSON.stringify({ type: "invite" }), JSON.stringify("Owner"), 1700000001000, cause);
+    const outbox = db.prepare("insert into outbox (id, kind, target, body, due, attempts) values (?, ?, ?, ?, ?, ?)");
+    for (let n = 1; n <= 51; n++) outbox.run(`out_${n}`, "wire", cellName, JSON.stringify({ type: "orgUpdated" }), 1700000002000 + n, 0);
     db.prepare("insert into inbox (id, at) values (?, ?)").run("in_1", 1700000000500);
     db.prepare("insert into lease (id, holder, until, epoch) values (?, ?, ?, ?)").run("lse_1", "runner-1", 1700000090000, 1);
   } finally {
@@ -302,7 +288,14 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     }
   });
 
-  it('cells: health, list, inspect, replay over HTTP and local SQLite (spec/identity/index.md, "Story: Work as a team")', async () => {
+  it('cells: inspect the right cell and verify its log without side effects (spec/identity/index.md, "Story: Work as a team"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice")', async () => {
+    const goodName = "org:org_" + "0".repeat(26);
+    const badName = "org:org_" + "1".repeat(26);
+    const directory = [
+      { cell: "platform", status: "reported", machines: 2, outboxPending: 0, updated_at: 1700000002000 },
+      { cell: goodName, status: "reported", machines: 3, outboxPending: 1, updated_at: 1700000001000 },
+    ];
+    let secondPage: Record<string, unknown> = {};
     const server = await startServer((call, _req, res) => {
       if (call.path === "/api/v1/health") {
         sendJson(res, 200, { ok: true, region: "local" });
@@ -316,25 +309,14 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         sendJson(res, 401, { error: "unauthorized" });
         return;
       }
-      if (call.path === "/api/v1/lists/cells") {
+      if (call.path.startsWith("/api/v1/lists/cells")) {
+        const query = new URL(call.path, "http://localhost").searchParams;
+        const offset = Number(query.get("offset"));
+        const limit = Math.min(1, Number(query.get("limit")));
         sendJson(res, 200, {
-          cells: [
-            { cell: "org:org_01", status: "active", machines: 3, outboxPending: 1 },
-            { cell: "platform", status: "active", machines: 2, outboxPending: 0 },
-          ],
+          kind: "cells", offset, limit, items: directory.slice(offset, offset + limit).map((item) => ({ ...item, data: { notes: ["private"] } })),
+          ...(offset === 1 ? secondPage : {}),
         });
-        return;
-      }
-      if (call.path.startsWith("/api/v1/lists/cells?")) {
-        sendJson(res, 200, {
-          cell: "org:org_01",
-          machines: [{ area: "identity", key: "main", seq: 4 }],
-          outbox: [{ id: "out_1", kind: "wire", attempts: 0 }],
-        });
-        return;
-      }
-      if (call.method === "POST" && call.path === "/api/v1/tools/identity_exportRecord") {
-        sendJson(res, 200, { ok: true, replayed: 4, seq: 4 });
         return;
       }
       sendJson(res, 404, { error: "not found" });
@@ -357,43 +339,107 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
 
     const listed = await execCli(["cells", "list", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(listed.code).toBe(0);
-    const listData = (listed.json as { readonly data: { readonly cells: readonly unknown[] } }).data;
-    expect(listData.cells).toHaveLength(2);
+    expect((listed.json as { data: { cells: unknown[] } }).data.cells).toEqual(directory);
 
-    const inspected = await execCli(["cells", "inspect", "--url", server.url, "--token", "staff_secret", "--cell", "org:org_01", "--json"]);
-    expect(inspected.code).toBe(0);
-    const inspectData = (inspected.json as { readonly data: { readonly cell: string; readonly machines: readonly unknown[] } }).data;
-    expect(inspectData.cell).toBe("org:org_01");
-    expect(inspectData.machines).toHaveLength(1);
-
-    const replayed = await execCli(["cells", "replay", "org:org_01", "--url", server.url, "--token", "staff_secret", "--area", "identity", "--from-seq", "1", "--json"]);
-    expect(replayed.code).toBe(0);
-    const replayCall = server.calls.find((c) => c.path === "/api/v1/tools/identity_exportRecord");
-    expect(replayCall?.headers["idempotency-key"]).toMatch(/^cli-cells-replay-/);
-    expect(replayCall?.json).toEqual({ org: "org_01", key: "identity", cell: "org:org_01", fromSeq: 1 });
+    const remote = ["--url", server.url, "--token", "staff_secret", "--json"];
+    const inspected = await execCli(["cells", "inspect", "--cell", goodName, ...remote]);
+    expect(inspected).toMatchObject({ code: 0, json: { data: directory[1] } });
+    expect((await execCli(["cells", "inspect", "org:org", ...remote])).code).toBe(1);
+    for (const invalid of [
+      { kind: "orgs" }, { offset: 0 }, { limit: 0 }, { limit: 201 }, { items: directory }, { items: [directory[0]] },
+      { items: [{ ...directory[1], updated_at: -1 }] }, { items: [{ ...directory[1], updated_at: Number.MAX_SAFE_INTEGER }] },
+      { items: [{ ...directory[1], status: "healthy" }] },
+    ]) {
+      secondPage = invalid;
+      expect((await execCli(["cells", "list", ...remote])).code).toBe(1);
+    }
+    expect((await execCli(["cells", "inspect", "platform", ...remote])).code).toBe(1);
+    secondPage = {};
+    const before = server.calls.length;
+    expect((await execCli(["cells", "replay", goodName, ...remote, "--area", "identity", "--from-seq", "1"])).code).toBe(2);
+    expect((await execCli(["cells", "verify-log", goodName, ...remote])).code).toBe(2);
+    expect(server.calls).toHaveLength(before);
 
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-cli-cells-"));
     tempDirs.push(dir);
-    const goodDb = makeTempSqliteCell(dir, "org_01.sqlite", "org:org_01");
-    const badDb = makeTempSqliteCell(dir, "org_bad.sqlite", "org:org_bad", { mismatchSeq: true });
+    const goodDb = makeTempSqliteCell(dir, "org_01.sqlite", goodName);
+    const badDb = makeTempSqliteCell(dir, "org_bad.sqlite", badName, { mismatchSeq: true });
+    const original = fs.readFileSync(goodDb);
+    const local = (action: string, file: string, ...args: string[]) => execCli(["cells", action, "--sqlite", file, "--json", ...args]);
 
-    const sqliteList = await execCli(["cells", "list", "--sqlite", dir, "--json"]);
+    const sqliteList = await local("list", dir);
     expect(sqliteList.code).toBe(0);
     expect((sqliteList.json as { readonly data: { readonly cells: readonly unknown[] } }).data.cells).toHaveLength(2);
+    const unnamed = fs.mkdtempSync(path.join(dir, "unnamed-"));
+    new DatabaseSync(path.join(unnamed, "unrelated.db")).close();
+    expect((await local("list", unnamed)).code).toBe(1);
+    expect(await local("list", dir, "--cell", "platform")).toMatchObject({ code: 0, json: { data: { cells: [] } } });
+    const snapshot = await local("inspect", goodDb);
+    expect(snapshot).toMatchObject({
+      code: 0, json: { data: { cell: goodName, machines: [{ area: "identity", key: "", seq: 2 }], inboxCount: 1, outboxPending: 51 } },
+    });
+    expect((snapshot.json as { data: { outbox: unknown[] } }).data.outbox).toHaveLength(50);
+    expect(await local("inspect", dir, badName)).toMatchObject({ code: 0, json: { data: { cell: badName, file: badDb } } });
+    for (const action of ["inspect", "verify-log"]) {
+      expect((await local(action, dir)).code).toBe(1);
+      expect((await local(action, goodDb, "--cell", badName)).code).toBe(1);
+      expect((await local(action, dir, "--cell", "org_01")).code).toBe(1);
+      expect((await local(action, dir, goodName, "--cell", badName)).code).toBe(2);
+    }
+    expect((await local("replay", goodDb)).code).toBe(2);
+    expect(await local("verify-log", dir, "--cell", goodName)).toMatchObject({
+      code: 0, json: { data: { cell: goodName, file: goodDb, eventsChecked: 2, machinesChecked: 1 } },
+    });
+    expect(await local("verify-log", goodDb, "--area", "identity", "--from-seq", "2")).toMatchObject({
+      code: 0, json: { data: { area: "identity", fromSeq: 2, eventsChecked: 1 } },
+    });
+    expect((await local("verify-log", badDb)).code).toBe(1);
+    expect((await local("verify-log", badDb, "--from-seq", "2")).code).toBe(1);
+    expect((await local("verify-log", goodDb, "--area", "unknown")).code).toBe(1);
+    expect((await local("verify-log", goodDb, "--from-seq", "3")).code).toBe(1);
+    for (const seq of ["0", "2.5", "9007199254740992"]) {
+      expect((await local("verify-log", goodDb, "--from-seq", seq)).code).toBe(2);
+    }
+    expect(fs.readFileSync(goodDb)).toEqual(original);
 
-    const sqliteInspect = await execCli(["cells", "inspect", "--sqlite", goodDb, "--json"]);
-    expect(sqliteInspect.code).toBe(0);
-    const sqData = (sqliteInspect.json as { readonly data: { readonly cell: string; readonly machines: readonly unknown[]; readonly inboxCount: number } }).data;
-    expect(sqData.cell).toBe("org:org_01");
-    expect(sqData.machines).toHaveLength(1);
-    expect(sqData.inboxCount).toBe(1);
-
-    const sqliteReplayOk = await execCli(["cells", "replay", "--sqlite", goodDb, "--json"]);
-    expect(sqliteReplayOk.code).toBe(0);
-    expect((sqliteReplayOk.json as { readonly data: { readonly replayedEvents: number } }).data.replayedEvents).toBe(2);
-
-    const sqliteReplayBad = await execCli(["cells", "replay", "--sqlite", badDb, "--json"]);
-    expect(sqliteReplayBad.code).toBe(1);
+    const copy = path.join(dir, "copy.db");
+    fs.copyFileSync(goodDb, copy);
+    expect((await local("verify-log", dir, goodName)).code).toBe(1);
+    for (const change of [
+      "DROP TABLE log",
+      "DELETE FROM cell",
+      "INSERT INTO cell VALUES ('platform')",
+      "UPDATE cell SET name = 'other'",
+      "DELETE FROM machine",
+      "DELETE FROM log",
+      "INSERT INTO machine SELECT area, 'extra', state, seq FROM machine",
+      "INSERT INTO log SELECT area, 'extra', seq, event, by, at, cause FROM log",
+      "DELETE FROM log WHERE seq = 1",
+      "UPDATE log SET seq = 3 WHERE seq = 2; UPDATE machine SET seq = 3",
+      "UPDATE machine SET state = 'null'",
+      "UPDATE log SET event = '{}' WHERE seq = 2",
+      "UPDATE log SET by = 'bad' WHERE seq = 2",
+      "UPDATE log SET cause = 'null' WHERE seq = 2",
+      "UPDATE log SET cause = json_remove(cause, '$.cell.org') WHERE seq = 2",
+      "UPDATE log SET cause = json_set(cause, '$.cell.kind', 'other', '$.area', 'identity') WHERE seq = 2",
+      "UPDATE log SET cause = json_set(cause, '$.cell.org', 'invalid', '$.area', 'identity') WHERE seq = 2",
+      "UPDATE log SET cause = json_set(cause, '$.at', -1) WHERE seq = 2",
+      `UPDATE log SET cause = json_set(cause, '$.cell.org', '${badName.slice(4)}') WHERE seq = 2`,
+      `UPDATE cell SET name = 'project:${goodName.slice(4)}/prj_${"0".repeat(26)}';
+       UPDATE machine SET area = 'projects', state = '{"phase":"Purged"}';
+       UPDATE log SET area = 'projects';
+       UPDATE log SET cause = json_set(cause, '$.cell.kind', 'project', '$.cell.project', 'prj_${"0".repeat(26)}') WHERE seq = 2;
+       INSERT INTO row VALUES ('~kit', 'erased', 'project', 'true')`,
+    ]) {
+      fs.copyFileSync(goodDb, copy);
+      const db = new DatabaseSync(copy);
+      try {
+        db.exec(change);
+      } finally {
+        db.close();
+      }
+      expect((await local("verify-log", copy, "--from-seq", "2")).code, change).toBe(1);
+    }
   });
 
   it('seed: resets and seeds the demo org, members, projects, deal key, and Stripe test payment (spec/billing/index.md, "Story: Know what everything costs")', async () => {

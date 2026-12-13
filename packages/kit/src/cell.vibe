@@ -234,8 +234,9 @@ function lensFor(host: AnyHost, person?: PersonId) {
   return person && host.lens.forPerson ? host.lens.forPerson(person) : host.lens
 }
 
-effect function step(r: Run, host: AnyHost, key: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean, person?: PersonId): Stepped!ToolError!Store {
+effect function step(r: Run, host: AnyHost, requested: InstanceKey, event: { readonly type: string }, by: unknown, cause: LogPosition, detail: unknown, gated: boolean, person?: PersonId): Stepped!ToolError!Store {
   const area = host.module
+  const key = host.lens.resolveKey ? try inArea(area, host.lens.resolveKey(requested)) : requested
   try elapse(r, host, key, r.now)
   const lens = lensFor(host, person)
   const before = try inArea(area, lens.load(key))
@@ -914,9 +915,10 @@ effect function askedBy(key: InstanceKey) {
   return row?.by
 }
 
-effect function frameOf(cell: Cell, area: string, key: InstanceKey, person?: PersonId) {
-  if (area === kitArea) return try askFrame(key)
+effect function frameOf(cell: Cell, area: string, requested: InstanceKey, person?: PersonId) {
+  if (area === kitArea) return try askFrame(requested)
   const host = hostOf(cell, area)
+  const key = host?.lens.resolveKey ? try inArea(area, host.lens.resolveKey(requested)) : requested
   const [last] = try rows<{ readonly seq: number | null }>("select max(seq) as seq from log where area = ? and key = ?", area, key)
   const lens = host && lensFor(host, person)
   const state = lens === undefined ? undefined : try inArea(area, lens.load(key))
@@ -927,11 +929,14 @@ effect function frameOf(cell: Cell, area: string, key: InstanceKey, person?: Per
   return frame
 }
 
-effect function migrate() {
+effect function migrate(name: string) {
   const present = new Set((try rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")).map((t) => t.name))
   for (const statement of cellSchema) {
     if (!present.has(statement.split(" ")[2] ?? "")) try run(statement)
   }
+  const [saved, extra] = try rows<{ readonly name: string }>("select name from cell limit 2")
+  if (!saved) try run("insert into cell (name) values (?)", name)
+  else if (extra || saved.name !== name) return try die(new Error("Stored cell identity does not match the requested cell"))
 }
 
 effect function wakesOf(cell: Cell) {
@@ -1243,7 +1248,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const recovering = ref.kind === "project" ? def.hosts.find((host) => host.recoverPurge !== undefined) : undefined
   const openedAt = recovering ? try clock.now : 0
   const opened = atomically(store, inStore(effect {
-    try migrate()
+    try migrate(cell.name)
     cell.erased = (ref.kind === "thread" || ref.kind === "project") && (try kept<boolean>("erased", ref.kind)) === true
     if (!cell.erased && cell.ref.kind === "project" && recovering?.recoverPurge) {
       const key = cell.ref.project as unknown as InstanceKey
