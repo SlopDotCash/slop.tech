@@ -1,17 +1,11 @@
 // spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"
 import { assert, it } from "@effect/vitest"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
-import { llmTwinKeys } from "../src/llm.vibe"
 
 module node {
-  import { createEmulatorControlClient, parseSseStream as rawParseSseStream } from "vibestack/emulate"
+  import { createEmulatorControlClient } from "vibestack/emulate"
 
   export { createEmulatorControlClient }
-
-  /** @throws {never} */
-  export function parseSseEvents(text: string): ReadonlyArray<string | undefined> {
-    return rawParseSseStream(text).map((e) => e.event)
-  }
 
   export interface Answered {
     readonly status: number
@@ -52,7 +46,7 @@ module node {
   }
 }
 
-import { alive, createEmulatorControlClient, http, parseSseEvents } from node
+import { alive, createEmulatorControlClient, http } from node
 
 effect function same(actual: unknown, expected: unknown) {
   try Effect.try(() => assert.deepStrictEqual(actual, expected))
@@ -67,37 +61,38 @@ effect function waitFor<A>(probe: () => A!unknown, done: (value: A) => boolean) 
   return try probe()
 }
 
-it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+tool_use with deterministic token metering, strict scripting, namespace isolation, and FaultArmory (spec/models/index.md, "Story: Record every model call")`, () => effect {
+it.live(`Record every model call: the model twin answers only the gateway's OpenAI-compatible chat completions, JSON and streamed with tool calls, meters tokens, refuses a model no trusted seller serves, replays an Idempotency-Key's first answer, and keeps strict scripting, usage and FaultArmory per namespace (spec/models/index.md, "Story: Record every model call")`, () => effect {
   provide startTwins(["llm", "clock"]) {
     const { endpoints } = try Twins
     const llm = endpoints.llm
     const origin = llm.replace(/\/llm$/, "")
     const nsA = { [NAMESPACE_HEADER]: "ns-llm-a" }
     const nsB = { [NAMESPACE_HEADER]: "ns-llm-b" }
-    const antHeaders = { "x-api-key": llmTwinKeys.anthropic, "anthropic-version": "2023-06-01", ...nsA }
-    const oaiHeaders = { authorization: `Bearer ${llmTwinKeys.openai}`, ...nsA }
-    const gemHeaders = { "x-goog-api-key": llmTwinKeys.gemini, ...nsA }
+    const keyA = { authorization: "Bearer inf_twin_chat", ...nsA }
+    const keyB = { authorization: "Bearer inf_twin_chat", ...nsB }
+    const chat = `${llm}/v1/chat/completions`
+    const ask = (headers: Readonly<Record<string, string>>, content: string, extra: Readonly<Record<string, unknown>> = {}) =>
+      promise(() => http("POST", chat, { headers, body: { model: "claude-sonnet-5.5", messages: [{ role: "user", content }], ...extra } }))
 
-    const antNoKey = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, { headers: { "anthropic-version": "2023-06-01", ...nsA }, body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "hi" }] } }))
-    const antNoVersion = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, { headers: { "x-api-key": llmTwinKeys.anthropic, ...nsA }, body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "hi" }] } }))
-    const antModels = try promise(() => http("GET", `${llm}/anthropic/v1/models`, { headers: antHeaders }))
-    const antCount = try promise(() => http("POST", `${llm}/anthropic/v1/messages/count_tokens`, { headers: antHeaders, body: { model: "claude-sonnet-4-6", messages: [{ role: "user", content: "Count these words carefully" }] } }))
-    const antJson = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 128, system: [{ type: "text", text: "You are helpful.", cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "Hello Claude" }] },
-    }))
+    const noKey = try promise(() => http("POST", chat, { headers: nsA, body: { model: "claude-sonnet-5.5", messages: [{ role: "user", content: "hi" }] } }))
+    const models = try promise(() => http("GET", `${llm}/v1/models`, { headers: keyA }))
+    const untrusted = try promise(() => http("POST", chat, { headers: keyA, body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "hi" }] } }))
+    const vendorRoute = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, { headers: { "x-api-key": "inf_twin_chat", "anthropic-version": "2023-06-01", ...nsA }, body: { model: "claude-sonnet-5.5", max_tokens: 64, messages: [{ role: "user", content: "hi" }] } }))
+    const echoed = try ask(keyA, "Hello gateway")
     try same(
       {
-        auth: [antNoKey.status, antNoKey.json.error.type, antNoVersion.status, antNoVersion.json.error.type],
-        models: [antModels.status, antModels.json.data.length >= 3],
-        count: [antCount.status, antCount.json.input_tokens > 0],
-        json: [antJson.status, antJson.json.type, antJson.json.content[0].text, antJson.json.usage.input_tokens > 0, antJson.json.usage.output_tokens > 0, antJson.json.usage.cache_read_input_tokens > 0],
+        auth: [noKey.status, noKey.json.error.code],
+        models: [models.status, models.json.object, (models.json.data as ReadonlyArray<{ readonly id: string }>).map((m) => m.id)],
+        untrusted: [untrusted.status, untrusted.json.error.code],
+        vendorRoute: vendorRoute.status,
+        echoed: [echoed.status, echoed.json.choices[0].message.content, echoed.json.usage.prompt_tokens > 0, echoed.json.usage.completion_tokens > 0],
       },
       {
-        auth: [401, "authentication_error", 400, "invalid_request_error"],
-        models: [200, true],
-        count: [200, true],
-        json: [200, "message", "Echo: Hello Claude", true, true, true],
+        auth: [401, "invalid_api_key"],
+        models: [200, "list", ["deepseek-v4.1-flash", "claude-haiku-5.5", "claude-sonnet-5.5", "claude-opus-5.5"]],
+        untrusted: [404, "no_sellers_for_model"],
+        vendorRoute: 404,
+        echoed: [200, "Echo: Hello gateway", true, true],
       },
     )
 
@@ -105,109 +100,29 @@ it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+too
       headers: nsA,
       body: {
         replies: [
-          { kind: "tool_use", id: "toolu_weather_1", name: "get_weather", input: { city: "Paris" }, text: "Checking weather.", usage: { inputTokens: 120, outputTokens: 45, cachedTokens: 60 } },
-          { kind: "tool_use", id: "toolu_weather_2", name: "get_weather", input: { city: "Tokyo" }, usage: { inputTokens: 80, outputTokens: 30, cachedTokens: 20 } },
-          { kind: "error", status: 529, errorType: "overloaded_error", message: "Anthropic overloaded", retryAfter: 7 },
+          { kind: "tool_use", id: "call_weather_1", name: "get_weather", input: { city: "Paris" }, text: "Checking weather.", usage: { inputTokens: 120, outputTokens: 45, cachedTokens: 60 } },
+          { kind: "tool_use", id: "call_weather_2", name: "get_weather", input: { city: "Tokyo" }, usage: { inputTokens: 80, outputTokens: 30, cachedTokens: 20 } },
+          { kind: "error", status: 429, message: "Slow down", retryAfter: 7 },
         ],
       },
     }))
-    const antToolJson = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 256, tools: [{ name: "get_weather", input_schema: { type: "object" } }], messages: [{ role: "user", content: "Weather in Paris?" }] },
-    }))
-    const antToolStream = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 256, stream: true, messages: [{ role: "user", content: "Weather in Tokyo?" }] },
-    }))
-    const antOverload = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "Retry me" }] },
-    }))
-    const antEvents = parseSseEvents(antToolStream.text)
+    const weatherTool = [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }]
+    const toolJson = try ask({ ...keyA, "idempotency-key": "call_1:1" }, "Weather in Paris?", { tools: weatherTool })
+    const replayed = try ask({ ...keyA, "idempotency-key": "call_1:1" }, "Weather in Paris?", { tools: weatherTool })
+    const toolStream = try ask(keyA, "Weather in Tokyo?", { stream: true, stream_options: { include_usage: true } })
+    const limited = try ask(keyA, "Retry me")
     try same(
       {
-        toolJson: [antToolJson.status, antToolJson.json.stop_reason, antToolJson.json.content[1].type, antToolJson.json.content[1].name, antToolJson.json.usage.input_tokens, antToolJson.json.usage.output_tokens, antToolJson.json.usage.cache_read_input_tokens],
-        toolStream: [antToolStream.status, antToolStream.headers["content-type"].includes("text/event-stream"), antEvents[0], antEvents.includes("content_block_delta"), antEvents[antEvents.length - 1], antToolStream.text.includes("input_json_delta"), antToolStream.text.includes("Tokyo")],
-        overload: [antOverload.status, antOverload.json.error.type, antOverload.headers["retry-after"]],
+        toolJson: [toolJson.status, toolJson.json.choices[0].finish_reason, toolJson.json.choices[0].message.content, toolJson.json.choices[0].message.tool_calls[0].function.name, toolJson.json.usage.prompt_tokens, toolJson.json.usage.completion_tokens, toolJson.json.usage.prompt_tokens_details.cached_tokens],
+        replayed: [replayed.status, replayed.json.choices[0].message.tool_calls[0].id],
+        toolStream: [toolStream.status, toolStream.headers["content-type"].includes("text/event-stream"), toolStream.text.includes("\"tool_calls\""), toolStream.text.includes("Tokyo"), toolStream.text.includes("\"finish_reason\":\"tool_calls\""), toolStream.text.includes("[DONE]")],
+        limited: [limited.status, limited.json.error.code, limited.headers["retry-after"]],
       },
       {
-        toolJson: [200, "tool_use", "tool_use", "get_weather", 120, 45, 60],
-        toolStream: [200, true, "message_start", true, "message_stop", true, true],
-        overload: [529, "overloaded_error", "7"],
-      },
-    )
-
-    const oaiModels = try promise(() => http("GET", `${llm}/openai/v1/models`, { headers: oaiHeaders }))
-    const oaiNoStore = try promise(() => http("POST", `${llm}/openai/v1/responses`, {
-      headers: oaiHeaders,
-      body: { model: "gpt-6.2-sol", store: false, input: "Plan the migration" },
-    }))
-    const oaiNoStoreLookup = try promise(() => http("GET", `${llm}/openai/v1/responses/${String(oaiNoStore.json.id)}`, { headers: oaiHeaders }))
-    const oaiStored = try promise(() => http("POST", `${llm}/openai/v1/responses`, {
-      headers: oaiHeaders,
-      body: { model: "gpt-6.2-sol", store: true, input: "Remember this" },
-    }))
-    const oaiStoredLookup = try promise(() => http("GET", `${llm}/openai/v1/responses/${String(oaiStored.json.id)}`, { headers: oaiHeaders }))
-    const oaiStream = try promise(() => http("POST", `${llm}/openai/v1/responses`, {
-      headers: oaiHeaders,
-      body: { model: "gpt-6.2-sol", store: false, stream: true, input: "Stream response" },
-    }))
-    const siwcLimited = try promise(() => http("POST", `${llm}/openai/v1/responses`, {
-      headers: { authorization: `Bearer ${llmTwinKeys.siwcLimited}`, ...nsA },
-      body: { model: "gpt-6.2-sol", store: false, input: "Should hit SIWC cap" },
-    }))
-    const oaiChat = try promise(() => http("POST", `${llm}/openai/v1/chat/completions`, {
-      headers: oaiHeaders,
-      body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "Chat test" }] },
-    }))
-    const xaiChat = try promise(() => http("POST", `${llm}/xai/v1/chat/completions`, {
-      headers: { authorization: `Bearer ${llmTwinKeys.xai}`, ...nsA },
-      body: { model: "grok-4.7", messages: [{ role: "user", content: "Hello Grok" }] },
-    }))
-    const metaChat = try promise(() => http("POST", `${llm}/meta/v1/chat/completions`, {
-      headers: { authorization: `Bearer ${llmTwinKeys.meta}`, ...nsA },
-      body: { model: "muse-spark-1.3", stream: true, messages: [{ role: "user", content: "Hello Muse" }] },
-    }))
-    try same(
-      {
-        models: [oaiModels.status, oaiModels.json.object, (oaiModels.json.data as ReadonlyArray<{ readonly id: string }>).some((m) => m.id === "gpt-6.2-sol")],
-        noStore: [oaiNoStore.status, oaiNoStore.json.store, oaiNoStore.json.output_text, oaiNoStoreLookup.status],
-        stored: [oaiStored.status, oaiStoredLookup.status, oaiStoredLookup.json.id === oaiStored.json.id],
-        stream: [oaiStream.status, oaiStream.text.includes("response.created"), oaiStream.text.includes("response.completed"), oaiStream.text.includes("[DONE]")],
-        siwc: [siwcLimited.status, siwcLimited.json.error.code],
-        chat: [oaiChat.status, oaiChat.json.choices[0].message.content, oaiChat.json.usage.prompt_tokens > 0, oaiChat.json.usage.completion_tokens > 0],
-        aliases: [xaiChat.status, xaiChat.json.model, xaiChat.json.choices[0].message.content, metaChat.status, metaChat.headers["content-type"].includes("text/event-stream"), metaChat.text.includes("[DONE]")],
-      },
-      {
-        models: [200, "list", true],
-        noStore: [200, false, "Echo: Plan the migration", 404],
-        stored: [200, 200, true],
-        stream: [200, true, true, true],
-        siwc: [429, "subscription_sharing_usage_limit_exceeded"],
-        chat: [200, "Echo: Chat test", true, true],
-        aliases: [200, "grok-4.7", "Echo: Hello Grok", 200, true, true],
-      },
-    )
-
-    const gemBadAuth = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:generateContent`, { headers: nsA, body: { contents: [{ role: "user", parts: [{ text: "hi" }] }] } }))
-    const gemJson = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:generateContent`, {
-      headers: gemHeaders,
-      body: { contents: [{ role: "user", parts: [{ text: "Explain slop.tech" }] }] },
-    }))
-    const gemStream = try promise(() => http("POST", `${llm}/gemini/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse`, {
-      headers: gemHeaders,
-      body: { contents: [{ role: "user", parts: [{ text: "Stream Gemini" }] }] },
-    }))
-    try same(
-      {
-        badAuth: [gemBadAuth.status, gemBadAuth.json.error.status],
-        json: [gemJson.status, gemJson.json.candidates[0].content.parts[0].text, gemJson.json.usageMetadata.promptTokenCount > 0, gemJson.json.usageMetadata.candidatesTokenCount > 0],
-        stream: [gemStream.status, gemStream.headers["content-type"].includes("text/event-stream"), gemStream.text.includes("Stream Gemini"), gemStream.text.includes("usageMetadata")],
-      },
-      {
-        badAuth: [401, "UNAUTHENTICATED"],
-        json: [200, "Echo: Explain slop.tech", true, true],
-        stream: [200, true, true, true],
+        toolJson: [200, "tool_calls", "Checking weather.", "get_weather", 120, 45, 60],
+        replayed: [200, "call_weather_1"],
+        toolStream: [200, true, true, true, true, true],
+        limited: [429, "rate_limit_exceeded", "7"],
       },
     )
 
@@ -225,30 +140,21 @@ it.live(`LLM emulator serves Anthropic, OpenAI/xAI/Meta, and Gemini JSON+SSE+too
         ],
       },
     }))
-    const matched = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "Please calculate invoice now" }] },
-    }))
-    const unmatched = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: antHeaders,
-      body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "Totally unscripted prompt" }] },
-    }))
-    const nsBUnrestricted = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, {
-      headers: { "x-api-key": llmTwinKeys.anthropic, "anthropic-version": "2023-06-01", ...nsB },
-      body: { model: "claude-sonnet-4-6", max_tokens: 64, messages: [{ role: "user", content: "Ns B stays independent" }] },
-    }))
+    const matched = try ask(keyA, "Please calculate invoice now")
+    const unmatched = try ask(keyA, "Totally unscripted prompt")
+    const nsBUnrestricted = try ask(keyB, "Ns B stays independent")
     const usageA = try promise(() => http("GET", `${origin}/__control/llm/usage`, { headers: nsA }))
     const usageB = try promise(() => http("GET", `${origin}/__control/llm/usage`, { headers: nsB }))
     const ctrlA = try Effect.try(() => createEmulatorControlClient(origin, "ns-llm-a"))
-    try promise(() => ctrlA.armFault({ method: "POST", path: "/llm/openai/v1/chat/completions", status: 429, retryAfter: 15, remaining: 1 }))
-    const faultedA = try promise(() => http("POST", `${llm}/openai/v1/chat/completions`, { headers: oaiHeaders, body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "rate limited" }] } }))
-    const unaffectedB = try promise(() => http("POST", `${llm}/openai/v1/chat/completions`, { headers: { authorization: `Bearer ${llmTwinKeys.openai}`, ...nsB }, body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "ns b ok" }] } }))
+    try promise(() => ctrlA.armFault({ method: "POST", path: "/llm/v1/chat/completions", status: 429, retryAfter: 15, remaining: 1 }))
+    const faultedA = try ask(keyA, "calculate invoice again")
+    const unaffectedB = try ask(keyB, "ns b ok")
     try same(
       {
-        matched: [matched.status, matched.json.content[0].text, matched.json.usage.input_tokens, matched.json.usage.output_tokens, matched.json.usage.cache_read_input_tokens],
+        matched: [matched.status, matched.json.choices[0].message.content, matched.json.usage.prompt_tokens, matched.json.usage.completion_tokens, matched.json.usage.prompt_tokens_details.cached_tokens],
         unmatched: [unmatched.status, unmatched.json.error.code],
-        nsB: [nsBUnrestricted.status, nsBUnrestricted.json.content[0].text],
-        usage: [usageA.json.totals.requests > usageB.json.totals.requests, usageB.json.totals.requests, usageA.json.byVendor.anthropic.inputTokens >= 700],
+        nsB: [nsBUnrestricted.status, nsBUnrestricted.json.choices[0].message.content],
+        usage: [usageA.json.totals.requests > usageB.json.totals.requests, usageB.json.totals.requests, usageA.json.byModel["claude-sonnet-5.5"].inputTokens >= 700],
         fault: [faultedA.status, faultedA.headers["retry-after"], unaffectedB.status],
       },
       {

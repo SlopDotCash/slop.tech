@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/system/index.md, "Story: Work runs only while the team may work"
 import { Twins, startTwins } from "@vc/twins"
-import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ThreadId, ToolInstance } from "@vc/kit"
+import type { Acting, AreaModule, CellKind, CellRef, ContainerId, Endpoints, Evidence, GenMachine, Instant, InstanceKey, LeaseId, Listener, OrgId, PersonId, ProjectId, ToolInstance } from "@vc/kit"
 import { bindTools, cellName, defineArea, host, ids, parseCellName, wholeState } from "@vc/kit"
 import { decodeState as decodeOrg, initial as orgInitial } from "../gen/identity.effect.vibe"
 import type { Org, Role } from "../gen/identity.effect.vibe"
@@ -21,7 +21,6 @@ const fixed = (prefix: string, n: number) => `${prefix}01JDW${String(n).padStart
 
 export const org = fixed("org_", 1) as OrgId
 export const project = fixed("prj_", 1) as ProjectId
-export const thread = fixed("thr_", 1) as ThreadId
 export const container = fixed("ctr_", 1) as ContainerId
 export const owner = fixed("per_", 1) as PersonId
 export const outsider = fixed("per_", 2) as PersonId
@@ -38,7 +37,6 @@ const rejected = { kind: "Rejected" as const }
 export const everyCell: ReadonlyArray<CellRef> = [
   { kind: "org", org },
   { kind: "project", org, project },
-  { kind: "thread", org, project, thread },
   { kind: "container", org, project, container },
   { kind: "person", person: owner },
   { kind: "cache", scope: org },
@@ -111,7 +109,7 @@ const later = (state: Notes, _last: Instant, now: Instant) => {
   }
 }
 
-const kinds: ReadonlyArray<CellKind> = ["org", "project", "thread", "container", "person", "cache", "platform"]
+const kinds: ReadonlyArray<CellKind> = ["org", "project", "container", "person", "cache", "platform"]
 
 const projectAt = (input: { readonly org: string; readonly project: string }) =>
   ({ cell: { kind: "project", org: input.org as OrgId, project: input.project as ProjectId }, key: notesKey }) satisfies { readonly cell: CellRef; readonly key: InstanceKey }

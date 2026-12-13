@@ -125,7 +125,6 @@ export function orgOf(cell: CellRef): OrgId | undefined {
   return match (cell) {
     when { kind: "org", let org }: org;
     when { kind: "project", let org }: org;
-    when { kind: "thread", let org }: org;
     when { kind: "container", let org }: org;
     when { kind: "cache", let scope }: scope === "public" ? undefined : scope;
     when { kind: "person" }: undefined;
@@ -136,7 +135,6 @@ export function orgOf(cell: CellRef): OrgId | undefined {
 function runReaches(run: Extract<Principal, { kind: "run" }>, cell: CellRef): boolean {
   return match (cell) {
     when { kind: "project", let org, let project }: org === run.org && project === run.project;
-    when { kind: "thread" }: false;
     when { kind: "container", let org, let project, let container }: org === run.org && project === run.project && container === run.container;
     when { kind: "org" }: false;
     when { kind: "cache" }: false;

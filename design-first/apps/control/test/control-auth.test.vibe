@@ -1457,7 +1457,6 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const project = ids.make("ProjectId")
     const at = { org, project }
     const created = try env.status("projects_create", ada, { ...at, origin: "Named", name: "Yoga" })
-    const thread: CellRef = { kind: "thread", org, project, thread: ids.make("ThreadId") }
     const change = {
       screens: [{ name: "Home", html: `<main data-el="m"><h1 data-el="t">Yoga</h1></main>` }],
       stories: [{ title: "Book a class", purpose: "A member books a class", behind: false, steps: [{ text: "Read the title", elements: ["t"] }] }],
@@ -1467,11 +1466,11 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     }
     try (try env.stack.cells.at({ kind: "project", org, project })).command({ kind: "signal", signal: {
       id: `sig:chatApplyDesign:${project}`,
-      from: thread,
+      from: { kind: "project", org, project },
       to: { kind: "project", org, project },
       key: "design" as InstanceKey,
       body: { kind: "wire", wire: "chatApplyDesign", msg: { turn: 1, who: "Chat", base: 0, change } },
-      cause: { cell: thread, area: "chat", key: "design" as InstanceKey, seq: 1 },
+      cause: { cell: { kind: "project", org, project }, area: "chat", key: "design" as InstanceKey, seq: 1 },
     } })
     try env.stack.cells.settle()
     const comment = { ...at, element: 3, text: "Make the title bigger" }

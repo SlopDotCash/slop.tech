@@ -3,7 +3,7 @@ import type { CellRef, InstanceKey } from "./kit.ts"
 type Brand<T, B extends string> = T & { readonly __brand: B }
 
 const prefixes: Readonly<Record<string, string>> = {
-  OrgId: "org_", ProjectId: "prj_", ThreadId: "thr_", ContainerId: "ctr_",
+  OrgId: "org_", ProjectId: "prj_", ContainerId: "ctr_",
   PersonId: "per_", RunId: "run_", LeaseId: "lse_",
 }
 
@@ -59,7 +59,6 @@ export function cellName(ref: CellRef): string {
   switch (ref.kind) {
     case "org": return `org:${ref.org}`
     case "project": return `project:${ref.org}/${ref.project}`
-    case "thread": return `thread:${ref.org}/${ref.project}/${ref.thread}`
     case "container": return `container:${ref.org}/${ref.project}/${ref.container}`
     case "person": return `person:${ref.person}`
     case "cache": return `cache:${ref.scope}`
@@ -77,10 +76,6 @@ export function parseCellName(name: string): CellRef | undefined {
     case "platform": return rest === "" && name === "platform" ? { kind: "platform" } : undefined
     case "org": return parts.length === 1 && org ? { kind: "org", org } : undefined
     case "project": return parts.length === 2 && org && project ? { kind: "project", org, project } : undefined
-    case "thread": {
-      const thread = ids.parse("ThreadId", parts[2])
-      return parts.length === 3 && org && project && thread ? { kind: "thread", org, project, thread } : undefined
-    }
     case "container": {
       const container = ids.parse("ContainerId", parts[2])
       return parts.length === 3 && org && project && container ? { kind: "container", org, project, container } : undefined

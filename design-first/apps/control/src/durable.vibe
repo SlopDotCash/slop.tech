@@ -58,6 +58,11 @@ export type AuthWorkerFactory = (deps: AuthWorkerDeps) => AuthWorkerBundle
 
 const refusedWatch = 4403
 
+const retiredCell: CellShape = {
+  command: () => Effect.die("ThreadCell hosts no machine"),
+  read: () => succeed(undefined),
+}
+
 const unwritten: SqlDriver = { rows: () => [], run: () => undefined, transaction: (body) => body(), setAlarm: () => undefined }
 
 schema Wired {
@@ -98,8 +103,9 @@ interface Wiring {
 
 effect function cellNamespaces() {
   return {
-    org: try OrgCell, project: try ProjectCell, thread: try ThreadCell, container: try ContainerCell,
+    org: try OrgCell, project: try ProjectCell, container: try ContainerCell,
     person: try PersonCell, cache: try CacheCell, platform: try PlatformCell,
+    retired: try ThreadCell,
   }
 }
 
@@ -299,7 +305,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     return Layer.mergeAll(
       OrgCell.make(lower(defs.org, wired, reach)),
       ProjectCell.make(lower(defs.project, wired, reach)),
-      ThreadCell.make(lower(defs.thread, wired, reach)),
+      ThreadCell.make(succeed(succeed(retiredCell))),
       ContainerCell.make(lower(defs.container, wired, reach)),
       PersonCell.make(lower(defs.person, wired, reach)),
       CacheCell.make(lower(defs.cache, wired, reach)),

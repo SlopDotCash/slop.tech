@@ -56,7 +56,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "cfbba70e50c4c3cfb812897e6f5c058e4653c959b8283876a4a302d982c5a531",
+      "contractHash": "2f1ba22f98220428ed37e4230d13139000b5d183e09c16b2d770a0e8e0e413ed",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
@@ -77,13 +77,13 @@
       "kind": "llm",
       "provider": "vibestack-custom",
       "baseUrlEnv": "LLM_API_BASE_URL",
-      "docsUrl": "https://docs.anthropic.com/en/api/messages",
+      "docsUrl": "https://www.surplusintelligence.ai/llms-full.txt",
       "files": [
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "deff0979c926e8b357425816bc9194e4f39b3b65316ff60c6e528c749007c9f5",
-      "notes": "Deterministic LLM emulator covering Anthropic Messages, OpenAI Responses/Chat, Gemini generateContent, the model gateway's OpenAI-compatible chat completions (an Idempotency-Key replays its first answer per key) and model list at its root (/v1), SSE streaming, token usage, and strict QA mode (mounted at /llm)."
+      "contractHash": "7249f36ef1ee2b5baf0fccaf4bf2c0e66f802247af97bc8f134fa8d88641bdf6",
+      "notes": "Deterministic emulator of the one model gateway, surplusintelligence.ai: its OpenAI-compatible chat completions (JSON and SSE with tool calls and token usage; an Idempotency-Key replays its first answer per key; only the trusted models it lists) and model list at its root (/v1), with scripted replies and strict QA mode (mounted at /llm)."
     },
     {
       "service": "oauth",

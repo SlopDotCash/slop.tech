@@ -14,7 +14,6 @@ import type { SharedPart } from "./rows.ts"
 type Brand<T, B extends string> = T & { readonly __brand: B }
 export type OrgId = Brand<string, "OrgId">
 export type ProjectId = Brand<string, "ProjectId">
-export type ThreadId = Brand<string, "ThreadId">
 export type ContainerId = Brand<string, "ContainerId">
 export type PersonId = Brand<string, "PersonId">
 export type RunId = Brand<string, "RunId">
@@ -36,7 +35,6 @@ export type IdemKey = Brand<string, "IdemKey">
 export type CellRef =
   | { readonly kind: "org"; readonly org: OrgId }
   | { readonly kind: "project"; readonly org: OrgId; readonly project: ProjectId }
-  | { readonly kind: "thread"; readonly org: OrgId; readonly project: ProjectId; readonly thread: ThreadId }
   | { readonly kind: "container"; readonly org: OrgId; readonly project: ProjectId; readonly container: ContainerId }
   | { readonly kind: "person"; readonly person: PersonId }
   | { readonly kind: "cache"; readonly scope: OrgId | "public" }
