@@ -8,7 +8,7 @@ import type { AppRuntime } from "../../shell/watches.ts"
 export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitting: boolean) {
   const [draft, setDraft] = useState(initial)
   if (draft.person !== initial.person) setDraft(initial)
-  const [problem, setError] = useState<string>()
+  const [problem, setProblem] = useState<string>()
   const error = problem ?? (homeDraftUnsaved() ? "This browser could not save your draft. Keep this tab open." : undefined)
   const [dragging, setDragging] = useState(false)
   const [reading, setReading] = useState(false)
@@ -18,13 +18,13 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
   const update = (next: HomeDraft) => {
     setDraft(next)
     saveHomeDraft(next)
-    setError(undefined)
+    setProblem(undefined)
   }
   const updatePrompt = (prompt: string) => update({ ...draft, prompt })
   const chooseDraft = (choice: "restore" | "keep") => {
     if (busy || !draft.person) return
     setDraft(resolveHomeDraft(draft.person, choice))
-    setError(undefined)
+    setProblem(undefined)
     fieldRef.current?.focus()
   }
   const removeAttachment = (id: string) => {
@@ -37,7 +37,7 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     const result = await readBrowserFiles(files, draft.attachments)
     if (!result.ok || !current() || !fieldRef.current) {
       setReading(false)
-      if (!result.ok && current()) setError(result.message)
+      if (!result.ok && current()) setProblem(result.message)
       return
     }
     const saved = await attempt(runtime, storeFiles(result.attachments))
@@ -47,7 +47,7 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
       return
     }
     update({ person: loadHomeDraft().person, prompt: fieldRef.current.value, attachments: [...draft.attachments, ...result.attachments] })
-    if (saved.kind === "failed") setError(storageWarning)
+    if (saved.kind === "failed") setProblem(storageWarning)
   }
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = [...(event.currentTarget.files ?? [])]
@@ -64,5 +64,5 @@ export function useProjectDraft(runtime: AppRuntime, initial: HomeDraft, submitt
     if (!event.clipboardData.getData("text/plain")) event.preventDefault()
     void addFiles([...event.clipboardData.files])
   }
-  return { ...draft, error, setError, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste }
+  return { ...draft, error, setError: setProblem, busy, dragging, setDragging, fieldRef, fileInputRef, updatePrompt, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste }
 }
