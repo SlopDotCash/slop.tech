@@ -85,12 +85,20 @@ it("Credits preserve USD payments, caps and refundable original cash through SQL
       return [wallet.balance, wallet.spent, receipt?.refundableCents, wallet.buildsPaused, wallet.projectPaused];
     };
     assert.deepEqual(await reconcile("pi_bonus", "ch_bonus", "refunded", 666), [1500, 0, 1000, false, false]);
-    await account.dispatch({ type: "reserveDomain", amount: 300 });
+    await account.dispatch({ type: "changeProjectCap", cap: 1500 });
+    const all = { orderId: ids.make("IdemKey"), registrationCents: 1000, holdCredits: 1500 };
+    await account.dispatch({ type: "reserveDomain", amount: all.holdCredits }, all);
+    await assert.rejects(reconcile("pi_next", "dp_held", "paused", 1000));
+    await account.dispatch({ type: "releaseDomain" }, all, "Staff");
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 1000);
+    await account.dispatch({ type: "changeProjectCap", cap: 500 });
+    const order = { orderId: ids.make("IdemKey"), registrationCents: 200, holdCredits: 300 };
+    await account.dispatch({ type: "reserveDomain", amount: 300 }, order);
     account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
     await assert.rejects(reconcile("pi_next", "ch_next", "refunded", 101));
     assert.equal(account.wallet().balance, 1200);
     assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 0);
-    await account.dispatch({ type: "releaseDomain" }, undefined, "Staff");
+    await account.dispatch({ type: "releaseDomain" }, order, "Staff");
     account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
     await account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff");
     assert.deepEqual(await reconcile("pi_next", "ch_next", "refunded", 101), [1098, 250, 732, false, false]);
@@ -98,6 +106,44 @@ it("Credits preserve USD payments, caps and refundable original cash through SQL
     assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
     assert.deepEqual(await reconcile("pi_next", "dp_next", "lost", 899), [0, 250, 0, true, true]);
     assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
+  } finally {
+    account.db.close();
+  }
+});
+
+it('Domain approval binds the USD price and the paid credits taken from each Checkout (spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once")', async () => {
+  const account = ledger();
+  try {
+    await account.dispatch({ type: "makeOrganization", hadTrial: true });
+    await account.dispatch({ type: "creditCheckout", amount: 1000, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1000, paymentIntent: "pi_domain" });
+    const order = { orderId: ids.make("IdemKey"), registrationCents: 820, holdCredits: 1230 };
+    await assert.rejects(account.dispatch({ type: "reserveDomain", amount: 820 }, { ...order, holdCredits: 820 }));
+    await account.dispatch({ type: "reserveDomain", amount: order.holdCredits }, order);
+    const funds = () => account.db.rows("select available, credits from billing_checkout_payment order by rowid");
+    assert.deepEqual(funds(), [{ available: 180, credits: 270 }]);
+    await account.dispatch({ type: "newMonth" }, undefined, "Staff");
+    await account.dispatch({ type: "settleDomain" }, order, "Staff");
+    assert.deepEqual(funds(), [{ available: 180, credits: 270 }]);
+    assert.equal(account.wallet().balance, 270);
+    const refund = await account.dispatch({ type: "refund" }, { kind: "requestedRefund", amount: 180 });
+    assert.equal(refund.kind, "run");
+    if (refund.kind === "run") assert.deepEqual((refund.input as { legs: unknown }).legs, [{ paymentIntent: "pi_domain", amount: 180 }]);
+    await account.dispatch({ type: "creditCheckout", amount: 1001, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1001, paymentIntent: "pi_odd" });
+    const pending = { orderId: ids.make("IdemKey"), registrationCents: 820, holdCredits: 1229 };
+    await account.dispatch({ type: "reserveDomain", amount: pending.holdCredits }, pending);
+    assert.deepEqual(funds().at(-1), { available: 181, credits: 272 });
+    await account.dispatch({ type: "charge", cost: 40, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    assert.deepEqual(funds().at(-1), { available: 114, credits: 172 });
+    await account.dispatch({ type: "releaseDomain" }, pending, "Staff");
+    assert.deepEqual(funds().at(-1), { available: 934, credits: 1401 });
+    const retry = { orderId: ids.make("IdemKey"), registrationCents: 821, holdCredits: 1231 };
+    await account.dispatch({ type: "reserveDomain", amount: retry.holdCredits }, retry);
+    await account.dispatch({ type: "charge", cost: 1, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    assert.deepEqual(funds().at(-1), { available: 112, credits: 168 });
+    await account.dispatch({ type: "releaseDomain" }, retry, "Staff");
+    const [summary] = await account.run(walletRefundRows(account.key));
+    assert.equal(summary?.refundableCents, 932);
+    assert.equal(account.wallet().cashSpent - (summary?.cashBonusSpent ?? 0), 820 + 1001 - 932);
   } finally {
     account.db.close();
   }
@@ -112,6 +158,13 @@ it("Legacy paid balances retain cash value beside new grants and meter carry mig
     account.db.run("insert into billing_checkout_payment values ('pi_legacy', '', 500)");
     await account.dispatch({ type: "creditCheckout", amount: 1000, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1000, paymentIntent: "pi_new" });
     assert.equal(account.wallet().balance, 2000);
+    const order = { orderId: ids.make("IdemKey"), registrationCents: 820, holdCredits: 980 };
+    await account.dispatch({ type: "reserveDomain", amount: order.holdCredits }, order);
+    assert.deepEqual(account.db.rows("select available, credits from billing_checkout_payment order by rowid"), [
+      { available: 0, credits: 0 }, { available: 680, credits: 1020 },
+    ]);
+    await account.dispatch({ type: "releaseDomain" }, order, "Staff");
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 1500);
     await account.dispatch({ type: "charge", cost: 240, meter: "MeteredInference", inProject: true }, undefined, "Staff");
     assert.equal(account.wallet().balance, 1400);
     assert.deepEqual(account.db.rows("select payment_intent, available, credits from billing_checkout_payment order by rowid"), [
