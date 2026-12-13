@@ -1425,6 +1425,8 @@ publication or native release approval.
 ```quint
 pure def manageSource(access: Access, phase: P::Phase): bool =
   downloads(access) and access == Owner and phase == P::Active
+pure def sourceShown(access: Access, phase: P::Phase, gate: Gate): bool =
+  manageSource(access, phase) and buildDetailOn(gate, AppPage)
 pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion: str): str =
   val matches = bindingSha != "" and bindingSha == runSha
   if (P::sourcePassed(matches, runStatus == "completed", conclusion == "success")) "success"
@@ -1434,6 +1436,8 @@ pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion
   else runStatus
 pure def lawSourceRequiresAnActiveOwner(access: Access, phase: P::Phase): bool =
   manageSource(access, phase) implies (access == Owner and phase == P::Active)
+pure def lawSourceShowsOnlyWithAdvancedOn(access: Access, phase: P::Phase, gate: Gate): bool =
+  sourceShown(access, phase, gate) implies (gate == On and manageSource(access, phase))
 pure def lawSourceSuccessNeedsACompletedRun(bindingSha: str, runSha: str, runStatus: str, conclusion: str): bool =
   sourceRunLabel(bindingSha, runSha, runStatus, conclusion) == "success" implies
     (bindingSha != "" and bindingSha == runSha and runStatus == "completed" and conclusion == "success" and P::externalActionsCredits == 0)

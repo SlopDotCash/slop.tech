@@ -2299,7 +2299,7 @@
         "a15a689da579"
       ],
       "## Story: Use GitHub as the source of truth": [
-        "8495495bddb9"
+        "0e3f1ecac21e"
       ],
       "Story: Use GitHub as the source of truth / Synchronizing advances only a single changed side and preserves divergent work": [
         "6425b22b4cbf",
@@ -2887,8 +2887,8 @@
       ],
       "Story: Share a project and open what is shared / The owner can connect source and inspect external CI from Export": [
         "298b76223da6",
-        "22d3cfda8126",
-        "f5b0f5b13bf6"
+        "ab4e2c8e90f4",
+        "4f7a384b1a9a"
       ],
       "## Story: Create the app, follow its build and publish it": [
         "1daa74c0397d"

@@ -39,10 +39,11 @@ interface ExportProps {
   readonly design: number | undefined
   readonly app: App | undefined
   readonly advanced: boolean
+  readonly source: boolean
   readonly onClose: () => void
 }
 
-export function ExportProject({ place, name, owner, design, app, advanced, onClose }: ExportProps) {
+export function ExportProject({ place, name, owner, design, app, advanced, source, onClose }: ExportProps) {
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
   const version = versions.find((v) => v === picked) ?? versions.find((v) => v === app?.live) ?? versions[0]
@@ -116,7 +117,7 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
             </div>
           </div>
         )}
-        {owner && advanced ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
+        {source ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
         {copy === undefined ? null : <SavedCopy copy={copy} />}
       </DialogContent>
     </Dialog>

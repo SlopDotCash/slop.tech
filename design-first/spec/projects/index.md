@@ -503,7 +503,8 @@ pure val toolRestoreProject: T::Tool = {
 
 The default remains the internal Artifacts Git repository, durable design
 history, checked app bundles, hosting and explicit native release approvals.
-The Export dialog offers source connection management to the active owner.
+The Export dialog offers source connection management to the active owner
+while Advanced mode is on.
 Connecting requires a short-lived, single-use OAuth state bound to that
 person, project and current connection epoch. An invalid workflow or repository
 does not reserve the binding. Connecting, disconnecting or revoking rotates
