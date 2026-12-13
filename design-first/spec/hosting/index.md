@@ -843,7 +843,11 @@ address's room
 ([Billing](../billing/index.md#staff-see-what-each-app-address-keeps-and-what-that-costs-a-month-and-are-told-what-hosting-cost-is-not-measured)).
 An address writes that record after a change only when its room moved by 1
 MiB or more since it last recorded, or a minute or more has passed, and the
-first change it saves records it. The record is written once the answer to
+first change it saves records it. A copy of the preview's Site still
+arriving is not part of what the address keeps: while one is part-way in,
+the address does not record, and it records again when that copy lands or
+is refused, or when a new copy starts and throws the unfinished one away.
+The record is written once the answer to
 the change has gone, so it never holds up or refuses a write. The record
 lives beside what takes previews' passes and sign-in puzzles once, and
 writing it this seldom keeps the busiest app from slowing those for every

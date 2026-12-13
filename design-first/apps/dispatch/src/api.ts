@@ -376,7 +376,7 @@ function exported(sql: Sql, asked: StoreAsk, visitor: AppVisitor): Response {
 
 /** @throws {never} */
 function changesTheRoom(asked: StoreAsk, method: string): boolean {
-  return asked.kind === "erase" || asked.kind === "siteIn" || (asked.kind === "answer" && method !== "GET" && method !== "HEAD")
+  return asked.kind === "erase" || asked.kind === "siteStart" || asked.kind === "siteIn" || (asked.kind === "answer" && method !== "GET" && method !== "HEAD")
 }
 
 /** @throws {never} */
@@ -621,7 +621,8 @@ async function decoded<A>(response: Response, schema: Schema.Codec<A>): Promise<
 async function copySite(stores: AppStores, app: string, asked: StoreAsk, keepRoom: KeepRoom): Promise<Response> {
   const from = stores.at(appAddress(app, "preview"))
   const to = stores.at(appAddress(app, "published"))
-  const started = await decoded(await to.fetch(storeRequest("/_slop/site-start", { ...asked, kind: "siteStart" })), SiteStarted)
+  const kept = async (request: Request) => roomKept(await to.fetch(request), keepRoom, app, appAddress(app, "published"), asked.now)
+  const started = await decoded(await kept(storeRequest("/_slop/site-start", { ...asked, kind: "siteStart" })), SiteStarted)
   if (started === undefined) return problem("unavailable")
   let revision: number | undefined
   for (let after = 0; ;) {
@@ -629,7 +630,7 @@ async function copySite(stores: AppStores, app: string, asked: StoreAsk, keepRoo
     if (given === undefined || (revision !== undefined && revision !== given.revision) || (given.next !== null && given.next <= after)) return problem("unavailable")
     revision = given.revision
     const page = { copy: started.copy, after, records: given.records, next: given.next } satisfies typeof SiteMoved.Type
-    const taken = await roomKept(await to.fetch(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify(page) })), keepRoom, app, appAddress(app, "published"), asked.now)
+    const taken = await kept(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify(page) }))
     if (taken.status === 507) return doneAt({}, "copyFull")
     if (!taken.ok) return problem("unavailable")
     if (given.next === null) return doneAt({}, "copied")

@@ -2006,7 +2006,7 @@
         "bf90b8b1b864"
       ],
       "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB or a minute after it last recorded, once its answer has gone, and as nothing when the purge empties it": [
-        "6e92726618fb",
+        "f45aa6f42b7f",
         "38c146d701c1"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [

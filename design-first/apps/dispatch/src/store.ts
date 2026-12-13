@@ -321,9 +321,14 @@ export function roomTaken(sql: Sql): number {
 }
 
 /** @throws {never} */
+function siteStaged(sql: Sql): boolean {
+  return ready(sql) && sql.exec("SELECT 1 FROM site_staging LIMIT 1").length > 0
+}
+
+/** @throws {never} */
 export function roomToRecord(sql: Sql, now: number, emptied: boolean): number | undefined {
   const bytes = roomTaken(sql)
-  if (!emptied && !roomWorthRecording(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt"))) return undefined
+  if (!emptied && (siteStaged(sql) || !roomWorthRecording(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt")))) return undefined
   for (const [key, value] of [["roomRecorded", bytes], ["roomRecordedAt", now]] as const) {
     sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(value))
   }
