@@ -3,11 +3,11 @@ import { Alert, Button, Input, Spinner } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
-import { loadHomeDraft } from "../../attachments.ts"
+import { useHomeDraft } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
-import type { Kept } from "../../location.ts"
 import { credits } from "../../money.ts"
+import { startHref } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -47,6 +47,7 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
     onEntered(outcome.value.viewer)
   }
   if (step.kind === "sent") {
+    const resume = typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? startHref(returnTo) : "/start"
     return (
       <div className="flex flex-col gap-2">
         <strong>Check your email</strong>
@@ -54,7 +55,7 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
         {resumeDraft ? (
           <>
             <p className="text-sm">Your draft is saved in this tab. Open the email link in this browser, then return here if it opens a new tab.</p>
-            <Button asChild><a href="/start">Continue with my draft</a></Button>
+            <Button asChild><a href={resume}>Continue with my draft</a></Button>
           </>
         ) : null}
         <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Back</Button>
@@ -172,30 +173,27 @@ export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBa
 }
 
 interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
-  readonly kept: Kept
   readonly invite?: string | null
 }
 
-export function SignIn({ runtime, mode, kept, invite, returnTo, onEntered }: SignInProps) {
+export function SignIn({ runtime, mode, invite, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
 
-  const storedDraft = loadHomeDraft()
-  const promptText = kept.prompt ?? (storedDraft.prompt || undefined)
-  const promptAttachments = kept.attachments && kept.attachments.length > 0 ? kept.attachments : storedDraft.attachments
+  const { prompt, attachments } = useHomeDraft()
 
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite ? "Accept invitation" : join ? "Start free" : "Sign in"}</h1>
       {invite ? (
         <Alert variant="info">You have been invited to join an organization on slop.tech. Sign in with the email address that received the invitation to review it.</Alert>
-      ) : <Said text={promptText} attachments={promptAttachments} />}
+      ) : <Said text={prompt} attachments={attachments} />}
       {join && !invite ? <TrialFacts /> : null}
       <Doors
         key={invite || mode}
         runtime={runtime}
         mode={mode}
         passkey={!join || Boolean(invite)}
-        resumeDraft={join && !invite && (Boolean(promptText) || promptAttachments.length > 0)}
+        resumeDraft={join && !invite && (Boolean(prompt.trim()) || attachments.length > 0)}
         returnTo={invite ? `/signin?invite=${encodeURIComponent(invite)}` : returnTo}
         onEntered={onEntered}
       />

@@ -1,20 +1,20 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { Button, Spinner } from "@repo/ui"
+import { Button } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, type ReactNode, Suspense, useReducer } from "react"
 import { firstOpenWorkspace } from "./frames.vibe"
 import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { type Live, useLive } from "./live.ts"
-import { type Here, type Kept, navigate } from "./location.ts"
-import { approvalTarget, isConsentRoute, projectReturn, type Route } from "./routes.ts"
+import { type Here, navigate } from "./location.ts"
+import { approvalTarget, isConsentRoute, projectReturn, type Route, startHref, startReturn } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Consent } from "./screens/public/Consent.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
 import { Pricing } from "./screens/public/Pricing.tsx"
-import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
+import { NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Start } from "./screens/public/Start.tsx"
 import { ReviewScreen, StopReviewEmails } from "./screens/review/ReviewScreen.tsx"
@@ -25,19 +25,10 @@ import { to } from "./shell/where.ts"
 
 const modeOf = (route: Route): Mode => (route.query.get("mode") === "join" ? "join" : "in")
 
-function PageLoading({ children = "Loading workspace…" }: { readonly children?: string }) {
-  return (
-    <div role="status" className="flex items-center justify-center gap-2 p-8">
-      <Spinner aria-hidden />
-      <h1 className="text-sm font-medium">{children}</h1>
-    </div>
-  )
-}
-
 function WorkspaceHome({ runtime, viewer }: { readonly runtime: AppRuntime; readonly viewer: Viewer }) {
   const ids = viewer.orgs.map(({ id }) => id)
   const [revision, retry] = useReducer((prior: boolean) => !prior, false)
-  const choice = useLive(runtime, `home/${viewer.id}/${ids.join("/")}/${revision}`, () => Stream.fromEffect(firstOpenWorkspace(viewer.id, ids)))
+  const choice = useLive(runtime, `home/${viewer.id}/${ids.join("/")}/${revision}`, () => Stream.fromEffect(firstOpenWorkspace(viewer.id, ids, "open")))
   if (choice.kind === "waiting") return <PageLoading />
   if (choice.kind === "failed" || choice.value.kind === "unavailable") {
     return <Bare><h1>Could not check your organizations.</h1><Button onClick={retry}>Try again</Button><Link to="/account/closed">Organization recovery</Link></Bare>
@@ -47,16 +38,16 @@ function WorkspaceHome({ runtime, viewer }: { readonly runtime: AppRuntime; read
   return <><PageLoading /><Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} /></>
 }
 
-function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly kept: Kept }) {
+function SignInPage({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   if (isConsentRoute(route)) return <Consent key={`${viewer?.id}/${route.query}`} runtime={runtime} viewer={viewer} query={route.query} />
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
   const back = route.query.get("back")
   const invite = route.query.get("invite")
   if (codes.length > 0) {
     const code = codes.length === 1 ? deviceCode(codes[0] ?? "") : undefined
-    return code ? <Device key={code} runtime={runtime} viewer={viewer} code={code} back={back} kept={kept} /> : <BadCode />
+    return code ? <Device key={code} runtime={runtime} viewer={viewer} code={code} back={back} /> : <BadCode />
   }
-  if (route.query.get("device") !== null) return <EnterCode back={back} kept={kept} />
+  if (route.query.get("device") !== null) return <EnterCode back={back} />
   if (viewer && invite) {
     return (
       <div className="mx-auto flex max-w-sm flex-col gap-6 pt-2 sm:pt-12">
@@ -74,17 +65,14 @@ function SignInPage({ runtime, viewer, route, kept }: { readonly runtime: AppRun
   if (viewer) return <WorkspaceHome runtime={runtime} viewer={viewer} />
   const mode = modeOf(route)
   const entered = () => {
-    if (!invite && mode === "join") navigate("/start", { replace: true, kept })
+    if (!invite && mode === "join") navigate("/start", { replace: true })
   }
-  return <SignIn runtime={runtime} mode={mode} kept={kept} invite={invite} returnTo={mode === "in" ? "/signin?mode=in" : undefined} onEntered={entered} />
+  return <SignIn runtime={runtime} mode={mode} invite={invite} returnTo={mode === "in" ? "/signin?mode=in" : undefined} onEntered={entered} />
 }
 
-function PublicPage({ runtime, viewer, route, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly here: Here }) {
+function PublicPage({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   if (route.place === "pricing") return <Pricing viewer={viewer} />
-  if (route.place === "start") {
-    return <SignIn runtime={runtime} mode="join" kept={here.kept} onEntered={() => undefined} />
-  }
-  return <SignInPage runtime={runtime} viewer={viewer} route={route} kept={here.kept} />
+  return <SignInPage runtime={runtime} viewer={viewer} route={route} />
 }
 
 function Bare({ children }: { readonly children: ReactNode }) {
@@ -131,16 +119,23 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
   if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
-  const signIn = <SignIn runtime={runtime} mode="in" kept={here.kept} returnTo={approvalTarget(route) ?? projectReturn(route)} onEntered={() => undefined} />
+  const signIn = <SignIn runtime={runtime} mode="in" returnTo={approvalTarget(route) ?? projectReturn(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
-  const inOnboarding = viewer !== undefined && (
-    route.place === "start" ||
-    (viewer.orgs.length === 0 && (route.shell === "org" || route.shell === "project"))
-  )
-  if (inOnboarding) {
+  if (route.place === "start" || (viewer?.orgs.length === 0 && (route.shell === "org" || route.shell === "project"))) {
+    const target = startReturn(route)
+    if (!target) return (
+      <Bare>
+        <div className="mx-auto flex max-w-md flex-col items-start gap-4 pt-8">
+          <h1 className="text-2xl font-semibold tracking-tight">Invalid organization link</h1>
+          <Button asChild variant="outline"><Link to="/">Back to Home</Link></Button>
+        </div>
+      </Bare>
+    )
     return (
       <PublicLayout place="start" signinMode={null} viewer={viewer}>
-        <Start runtime={runtime} viewer={viewer} agent={route.query.get("agent")} step={route.query.get("step")} org={route.query.get("org")} kept={here.kept} />
+        {viewer
+          ? <Start key={viewer.id} runtime={runtime} viewer={viewer} agent={target.agent ?? null} step={target.step} org={target.org ?? null} />
+          : <SignIn key={startHref(target)} runtime={runtime} mode="join" returnTo={target} onEntered={() => undefined} />}
       </PublicLayout>
     )
   }
@@ -150,7 +145,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     </Suspense>
   )
   const layout = (page: ReactNode) => <PublicLayout place={route.place} signinMode={route.query.get("mode")} viewer={viewer}>{page}</PublicLayout>
-  return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} here={here} />)
+  return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} />)
 }
 
 export default function SessionPage({ runtime, here, viewer, retry }: {

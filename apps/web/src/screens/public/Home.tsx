@@ -9,13 +9,12 @@ import {
   clearSubmittedDraft,
   hasPreviousHomeDraft,
   homeDraftUnsaved,
-  loadHomeDraft,
   saveHomeDraft,
   restoreHomeDraft,
 } from "../../attachments.ts"
 import { draftDestination, resolveFiles, storageWarning } from "../../drafts.vibe"
 import { Icon } from "../../Icon.tsx"
-import { type Kept, navigate } from "../../location.ts"
+import { navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -60,20 +59,16 @@ function AgentBar({ draft }: { readonly draft: string }) {
 interface HomeProps {
   readonly runtime: AppRuntime
   readonly person: PersonId | undefined
-  readonly kept: Kept
   readonly retryIdentity: (() => void) | undefined
 }
 
-export function Home({ runtime, person, kept, retryIdentity }: HomeProps) {
+export function Home({ runtime, person, retryIdentity }: HomeProps) {
   const [starting, setStarting] = useState(false)
-  const stored = loadHomeDraft()
   const previous = person && hasPreviousHomeDraft(person)
-  const history = !previous && (!kept.person || kept.person === person) && (kept.prompt !== undefined || kept.attachments?.length)
-  const initial = history ? kept : !stored.person || stored.person === person ? stored : undefined
   const {
     prompt, tier = "Normal", attachments, error: attachError, setError: setAttachError, busy, dragging, setDragging, fieldRef,
     fileInputRef, updatePrompt, updateTier, chooseDraft, removeAttachment, handleFileChange, handleDrop, handlePaste,
-  } = useProjectDraft(runtime, { person, prompt: initial?.prompt ?? "", tier: initial?.tier, attachments: initial?.attachments ?? [] }, starting)
+  } = useProjectDraft(runtime, person, starting)
 
   const start = async () => {
     if (busy) return
@@ -91,6 +86,11 @@ export function Home({ runtime, person, kept, retryIdentity }: HomeProps) {
     }
     const home = destination.value
     if (home.kind === "continue") {
+      setStarting(false)
+      navigate(home.to)
+      return
+    }
+    if (home.kind === "signin") {
       const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
       if (!fieldRef.current) return
       setStarting(false)

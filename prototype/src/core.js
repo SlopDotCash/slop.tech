@@ -417,7 +417,28 @@ const VC = (() => {
   const vendorOf = (harness) => Object.keys(state.vendors).find((id) => state.vendors[id].harness === harness) || "claude";
 
   /* The person's role in the open organization, and the organization places each role may open. */
-  const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
+  const role = (workspace = state) => workspace.team.find((m) => m.email === state.me.email && !m.pending)?.role ?? null;
+  const memberships = () => [state, ...state.orgs].filter((o) => role(o));
+  const keepHomeDraft = () => {
+    const { prompt, promptAttachments = [], promptTier } = state.ui;
+    if (!prompt.trim() && !promptAttachments.length) return false;
+    Object.assign(state.ui, { newProject: VC_PROJECT_DRAFT(prompt, promptAttachments, promptTier), prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "" });
+    return true;
+  };
+  const chooseWorkspace = (purpose) => {
+    const available = memberships().filter((o) => !o.org.deleted);
+    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY.build.includes(role(o))));
+    if (!eligible) {
+      if (purpose === "open" && state.org.deleted && !available.length) go("closed");
+      else {
+        Object.assign(state.ui, { dialog: "orgs", dialogArg: purpose === "build" ? "home-draft" : null });
+        toast(purpose === "build" ? "Choose an organization where you can build, or create one." : "Choose an active organization.");
+      }
+      return false;
+    }
+    if (eligible !== state) switchOrg(eligible.org.name);
+    return true;
+  };
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
   const may = (place) => (place === "admin" ? state.me.signedIn && state.me.staff === true : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
@@ -1057,7 +1078,12 @@ const VC = (() => {
           return;
         }
       }
-      if (goEl) { ev.preventDefault(); go(goEl.dataset.go); return; }
+      if (goEl) {
+        ev.preventDefault();
+        if (goEl.dataset.go === "projects" && goEl.closest(".public-nav") && !chooseWorkspace("open")) render();
+        else go(goEl.dataset.go);
+        return;
+      }
       if (menu) render();
     });
     document.addEventListener("toggle", (ev) => {
@@ -1260,9 +1286,9 @@ const VC = (() => {
 
   return {
     get state() { return state; },
-    applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
+    applyKey, bill, builders, covered, generation, canGenerate, generationMessage, chooseWorkspace, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
-    route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
+    route, tabStatus, role, memberships, keepHomeDraft, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),
     screen: (name, def) => { screens[name] = def; },

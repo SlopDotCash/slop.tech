@@ -3,7 +3,9 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport } from "@vc/kit"
+import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { may } from "./shell/may.ts"
+import { watchCells } from "./transport.vibe"
 
 export schema OrgFrame {
   readonly name: string
@@ -705,25 +707,77 @@ export function watched<A>(watch: Watch<A>) {
     |> Stream.mapEffect(%, (frame) => decode(normalizeCellState(watch, frame.state, frame.rows, frame.seq)))
 }
 
+type Membership =
+  | { readonly kind: "waiting" }
+  | { readonly kind: "value"; readonly value: OrgFrame }
+  | { readonly kind: "failed"; readonly trouble: "missing" | "broken" }
+
+const decodeMember = Schema.decodeUnknownOption(OrgFrame)
+const membershipWait = "10 seconds"
+const liveGroups = 3
+export const rotatesMemberships = (orgs: ReadonlyArray<OrgId>) => orgs.length > liveGroups * mostSubscriptions
+
 export function recoveryFrames(person: PersonId, orgs: ReadonlyArray<OrgId>) {
-  if (orgs.length === 0) return Stream.empty
-  return Stream.zipLatestAll(...orgs.map((org) => {
-    const changes = watched(orgOf(org, person))
-      |> Stream.map(%, (value) => ({ kind: "value" as const, value }))
-      |> Stream.catch(%, (error) => Stream.make({ kind: "failed" as const, trouble: error instanceof Forbidden ? "missing" as const : "broken" as const }))
-    return Stream.concat(Stream.make({ kind: "waiting" as const }), changes)
-  }))
+  const targets = orgs.map((org, index) => ({ ...orgOf(org, person), index }))
+  const rotate = rotatesMemberships(orgs)
+  const groups = []
+  for (let offset = 0; offset < targets.length; offset += mostSubscriptions) {
+    const group = targets.slice(offset, offset + mostSubscriptions)
+    const changes = watchCells(group)
+      |> Stream.map(%, (event) => {
+        const { target } = event
+        if (event.kind !== "frame") return { index: target.index, member: { kind: "failed" as const, trouble: event.kind === "missing" ? "missing" as const : "broken" as const } }
+        const { state, rows, seq } = event.frame
+        const value = decodeMember(normalizeCellState(target, state, rows, seq))
+        const member: Membership = Option.isSome(value) ? { kind: "value", value: value.value } : { kind: "failed", trouble: "broken" }
+        return { index: target.index, member }
+      })
+      |> Stream.catch(%, () => Stream.fromIterable(group.map(({ index }) => ({ index, member: { kind: "failed" as const, trouble: "missing" as const } }))))
+    groups.push(rotate ? Stream.suspend(() => {
+      const pending = new Set(group.map(({ index }) => index))
+      const snapshot = changes
+        |> Stream.takeUntil(%, ({ index }) => pending.delete(index) && pending.size === 0)
+        |> Stream.interruptWhen(%, Effect.sleep(membershipWait))
+      return Stream.concat(snapshot, Stream.suspend(() => Stream.fromIterable([...pending].map((index) => ({
+        index, member: { kind: "failed" as const, trouble: "broken" as const },
+      })))))
+    }) : changes)
+  }
+  const updates = Stream.mergeAll(groups, { concurrency: liveGroups })
+  return (rotate ? Stream.repeat(updates, Schedule.spaced(membershipWait)) : updates)
+    |> Stream.scan(%, () => targets.map((): Membership => ({ kind: "waiting" })), (current, { index, member }) => current.with(index, member))
 }
 
-export effect function firstOpenWorkspace(person: PersonId, orgs: ReadonlyArray<OrgId>) {
-  let unavailable = false
-  for (const org of orgs) {
-    const state = Effect.timeout(Stream.runHead(watched(orgOf(org, person))), "10 seconds") catch () => Option.none<OrgFrame>()
-    if (Option.isNone(state)) {
-      unavailable = true
-      continue
+type WorkspaceChoice =
+  | { readonly kind: "waiting" }
+  | { readonly kind: "closed"; readonly members: ReadonlyArray<Membership> }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "billing" | "open"; readonly org: OrgId }
+
+export function workspaceChoices(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build"): Stream.Stream<WorkspaceChoice, never, Transport> {
+  if (!orgs.length) return Stream.make({ kind: "closed" as const, members: [] })
+  const deadline = Stream.concat(Stream.make(false), Stream.fromEffect(Effect.as(Effect.sleep(membershipWait), true)))
+  return Stream.zipLatestWith(recoveryFrames(person, orgs), deadline, (frames, expired) => {
+    let unavailable = false
+    let billing: OrgId | undefined
+    for (const [index, state] of frames.entries()) {
+      if (state.kind === "waiting" && !expired) return { kind: "waiting" as const }
+      if (state.kind !== "value") {
+        if (purpose === "build") return { kind: "unavailable" as const }
+        unavailable = true
+        continue
+      }
+      if (state.value.phase !== "Active" || state.value.suspended) continue
+      const org = orgs[index]
+      if (purpose === "open" || may(state.value.role, "build")) return { kind: "open" as const, org }
+      billing ??= org
     }
-    if (state.value.phase === "Active" && !state.value.suspended) return { kind: "open" as const, org }
-  }
-  return unavailable ? { kind: "unavailable" as const } : { kind: "closed" as const }
+    if (unavailable) return { kind: "unavailable" as const }
+    return billing ? { kind: "billing" as const, org: billing } : { kind: "closed" as const, members: frames }
+  })
+}
+
+export effect function firstOpenWorkspace(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build") {
+  const choice = try Stream.runHead(Stream.filter(workspaceChoices(person, orgs, purpose), (next) => next.kind !== "waiting"))
+  return Option.isSome(choice) ? choice.value : { kind: "unavailable" as const }
 }

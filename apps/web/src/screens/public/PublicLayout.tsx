@@ -1,11 +1,20 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"
-import { Button, EmptyState } from "@repo/ui"
+import { Button, EmptyState, Spinner } from "@repo/ui"
 import type { ReactNode } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
 import type { Place } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 import { to } from "../../shell/where.ts"
+
+export function PageLoading({ children = "Loading workspace…" }: { readonly children?: string }) {
+  return (
+    <div role="status" className="flex items-center justify-center gap-2 p-8">
+      <Spinner aria-hidden />
+      <h1 className="text-sm font-medium">{children}</h1>
+    </div>
+  )
+}
 
 interface PublicLayoutProps {
   readonly place: Place

@@ -513,7 +513,15 @@ export const Clock: Context.Service<"Clock", ClockShape> = clockTag
 export type Clock = "Clock"
 export type Courier = "Courier"
 
+export const mostSubscriptions = 32
+
+export type CellTarget = { readonly cell: CellRef; readonly area: string; readonly key: InstanceKey }
+export type WatchUpdate<T> =
+  | { readonly kind: "frame"; readonly target: T; readonly frame: Frame }
+  | { readonly kind: "missing" | "broken" | "disconnected"; readonly target: T }
+
 export interface TransportShape {
+  readonly watchMany?: <T extends CellTarget>(targets: ReadonlyArray<T>) => Stream.Stream<WatchUpdate<T>, { readonly kind: "Forbidden" }>
   readonly tool: (fullName: string, input: unknown, idem: IdemKey) => Effect.Effect<Reply, ToolError>
   readonly watch: (cell: CellRef, area: string, key: InstanceKey) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
 }

@@ -3,7 +3,7 @@ import { Alert, Button, Card, Input, Label, Skeleton } from "@repo/ui"
 import { Stream } from "effect"
 import { useReducer, useState } from "react"
 import { useLive } from "../../live.ts"
-import { type Kept, navigate } from "../../location.ts"
+import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { askOf, respondToDevice, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -20,7 +20,6 @@ interface DeviceProps {
   readonly viewer: Viewer | undefined
   readonly code: string
   readonly back: string | null
-  readonly kept: Kept
 }
 
 type Decision =
@@ -29,7 +28,7 @@ type Decision =
   | { readonly kind: "failed"; readonly message: string }
   | { readonly kind: "approved" | "denied" }
 
-function Decide({ runtime, viewer, request, back, kept, retry }: DeviceProps & {
+function Decide({ runtime, viewer, request, back, retry }: DeviceProps & {
   readonly viewer: Viewer
   readonly request: DeviceRequest
   readonly retry: () => void
@@ -43,7 +42,7 @@ function Decide({ runtime, viewer, request, back, kept, retry }: DeviceProps & {
       return
     }
     const leave = safeBack(back)
-    if (leave) return navigate(leave, { replace: true, kept })
+    if (leave) return navigate(leave, { replace: true })
     setDecision({ kind: choice === "approve" ? "approved" : "denied" })
   }
   if (decision.kind === "approved") return <p role="status">Approved. Return to your terminal.</p>
@@ -121,7 +120,7 @@ export function BadCode() {
   )
 }
 
-export function EnterCode({ back, kept }: { readonly back: string | null; readonly kept: Kept }) {
+export function EnterCode({ back }: { readonly back: string | null }) {
   const [typed, setTyped] = useState("")
   const [note, setNote] = useState(false)
   return (
@@ -134,7 +133,7 @@ export function EnterCode({ back, kept }: { readonly back: string | null; readon
             event.preventDefault()
             const code = deviceCode(typed)
             setNote(!code)
-            if (code) navigate(deviceReturn(code, back), { kept })
+            if (code) navigate(deviceReturn(code, back))
           }}
         >
           <Label htmlFor="device-code">The code your terminal shows</Label>

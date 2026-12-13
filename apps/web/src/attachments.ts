@@ -410,6 +410,13 @@ const HOME_DRAFT_KEY = "slop.home-draft.v1"
 type StoredDraft = HomeDraft & { readonly revision?: string }
 type Drafts = readonly [StoredDraft, ...StoredDraft[]]
 const blank = (person?: string): StoredDraft => ({ person, prompt: "", attachments: [] })
+const hidden = blank()
+const draftListeners = new Set<() => void>()
+export function subscribeHomeDraft(listener: () => void) {
+  draftListeners.add(listener)
+  return () => { draftListeners.delete(listener) }
+}
+
 const hasContent = (draft: HomeDraft) => draft.prompt.trim() !== "" || draft.attachments.length > 0
 const sameBrief = (a: HomeDraft, b: HomeDraft) => a.prompt.trim() === b.prompt.trim() &&
   a.attachments.length === b.attachments.length && a.attachments.every((file, index) => file.id === b.attachments[index]?.id)
@@ -452,7 +459,7 @@ export const homeDraftUnsaved = () => memoryDrafts?.saved === false
 
 export function loadHomeDraft(): StoredDraft {
   const [current] = drafts()
-  return current.person && current.person !== person ? blank() : current
+  return current.person && current.person !== person ? hidden : current
 }
 
 export function restoreHomeDraft(): HomeDraft {
@@ -488,6 +495,7 @@ function persist(next: Drafts, forgetOwner = false): boolean {
   if (before.length !== next.length || before[0].attachments !== next[0].attachments) {
     releaseDraftFiles(before.flatMap((draft) => draft.attachments))
   }
+  for (const listener of draftListeners) listener()
   return saved
 }
 

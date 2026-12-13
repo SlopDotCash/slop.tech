@@ -49,7 +49,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
 
 function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
   const here = useHere()
-  const { route, kept } = here
+  const { route } = here
   const landing = route?.place === "home" || route?.place === "connect"
   const needsWorkspace = !landing && route?.place !== "review" && route?.place !== "reviewStop"
   const [check, checkAgain] = useReducer((previous: number) => previous + 1, 0)
@@ -61,7 +61,7 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
     return (
       <PublicLayout place={route.place} signinMode={null} viewer={person ? { id: person } : undefined}>
         <title>{title}</title>
-        {route.place === "home" ? <Home runtime={runtime} person={person} kept={kept} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
+        {route.place === "home" ? <Home runtime={runtime} person={person} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
       </PublicLayout>
     )
   }

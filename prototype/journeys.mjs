@@ -137,10 +137,26 @@ const JOURNEYS = [
         && (showcase.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING)
         && links.claude?.startsWith("claude://claude.ai/new?q=") && links.claude.includes("slop.tech")
         && links.antigravity?.startsWith("antigravity://open?prompt=") && links.antigravity.includes("slop.tech")
-        && links.grokBuild?.startsWith("cursor://anysphere.cursor-deeplink/prompt?text=") && links.grokBuild.includes("slop.tech")
+        && links["grok-build"]?.startsWith("cursor://anysphere.cursor-deeplink/prompt?text=") && links["grok-build"].includes("slop.tech")
         && links.chatgpt?.startsWith("codex://threads/new?prompt=") && links.chatgpt.includes("slop.tech") && links.chatgpt.includes("mode=chat"));
     });
     if (!homeOk) throw new Error("agent deeplinks or header are missing, misordered, or malformed");
+    at("hand the current brief to a desktop agent");
+    const agentPrompts = () => page.locator("[data-agent-deeplink]").evaluateAll((links) => links.map((link) => {
+      const query = new URL(link.href).searchParams;
+      return query.has("text") ? decodeURIComponent(query.get("text")) : query.get("prompt") ?? query.get("q");
+    }));
+    if ((await agentPrompts()).some((value) => value !== "Connect to https://slop.tech and help me build an app.")) throw new Error("empty brief lost the connection prompt");
+    const longBrief = "Kayaks & canoes. ".repeat(600).trim();
+    await fill("#home-prompt", longBrief);
+    const grok = '[data-agent-deeplink="grok-build"]';
+    if (await page.locator(grok).getAttribute("href") !== "cursor://anysphere.cursor-deeplink/prompt") throw new Error("oversized agent link did not fall back to the clipboard");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.locator(grok).evaluate((link) => link.addEventListener("click", (event) => event.preventDefault(), { once: true }));
+    await tap(grok);
+    if (await page.evaluate(() => navigator.clipboard.readText()) !== "Connect to https://slop.tech and build: " + longBrief) throw new Error("the clipboard lost the long brief");
+    await fill("#home-prompt", "  Kayaks & canoes + 10%  ");
+    if ((await agentPrompts()).some((value) => value !== "Connect to https://slop.tech and build: Kayaks & canoes + 10%")) throw new Error("an agent link lost the edited brief");
     at("open a project through the workspace"); await nav("projects"); await tap('.projects-card [data-act="open-project"][data-id="harbor"]'); await route("chat"); await see("Harbor Booking");
     at("sign out"); await avatar("Sign out"); await toast("Signed out"); await route("signin?mode=in");
     at("type a prompt on the home page"); await tap('.public-nav [data-go="home"]'); if (await has('.home [data-act="open-project"], .home [data-go="projects"]')) throw new Error("signed-out home shows private projects");
@@ -634,6 +650,30 @@ const JOURNEYS = [
       await route("projects");
       if (await visits() !== before) throw new Error("a rejected staff link recorded a support visit");
     }
+    at("return as a Billing member with a Home draft");
+    await avatar("Sign out");
+    await open("home");
+    const brief = "Build a marina calendar";
+    await fill("#home-prompt", brief);
+    await press("Start");
+    await fill("#signin-email", "ana@tidewater.example");
+    await press("Email me a link");
+    await demo("email-link");
+    await expect('.dialog [data-act="org-open"][data-name="Tidewater Studio"]');
+    if (await dialog().locator('[data-act="org-open"]').count() !== 1) throw new Error("another person's workspace appeared in the picker");
+    await press("Tidewater Studio", dialog());
+    await route("projects");
+    if (await has("#projects-prompt")) throw new Error("Billing gained builder access");
+    at("carry the same draft into a new organization");
+    await open("home");
+    if (await page.locator("#home-prompt").inputValue() !== brief) throw new Error("opening Billing lost the Home draft");
+    await press("Start");
+    await press("New organization", dialog());
+    await press("Create", dialog());
+    await route("projects");
+    if (await page.locator("#projects-prompt").inputValue() !== brief) throw new Error("creating the organization lost the Home draft");
+    await reach('[data-act="open-dialog"][data-name="orgs"]');
+    await press("Tidewater Studio", dialog());
     await demo("view-as");
     await toast("Viewing as Mara Okafor");
     at("see both staff actions in the organization record"); await nav("team"); await press("Activity"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization");

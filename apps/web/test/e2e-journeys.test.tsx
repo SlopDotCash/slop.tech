@@ -6,7 +6,7 @@ import { assert, it } from "@effect/vitest"
 import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
 import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
-import { ids, threadNumberOf } from "@vc/kit"
+import { ids, mostSubscriptions, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -17,7 +17,7 @@ import { App } from "../src/App.tsx"
 import { clearHomeDraft, loadHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
-import { makeHttpSession } from "../src/session.vibe"
+import { makeHttpSession, type OrgLink } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
 await import("../src/Workspace.tsx")
@@ -32,6 +32,7 @@ type Role = "Owner" | "Admin" | "Developer" | "Billing"
 interface LoopbackOptions {
   readonly interruptFirstBuild?: boolean
   readonly anotherWorkspace?: boolean
+  readonly billingOrgs?: ReadonlyArray<Required<OrgLink>>
   readonly role?: Role
   readonly staff?: boolean
   readonly signedIn?: boolean
@@ -198,7 +199,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let productionStopped = false
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
-  const watchers = new Map<string, Set<ServerResponse>>()
+  const watchers = new Map<ServerResponse, Set<string>>()
 
   let projects = [
     ...(options.agentProject ? [
@@ -410,6 +411,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     [`org:${organizationId}/approvals/mara`]: preferences,
   }
 
+  for (const { id, name } of options.billingOrgs ?? []) scenes[`org:${id}/identity/mara`] = { name, role: "Billing", ...active }
   const rowsBySub = new Map<string, ReadonlyArray<unknown>>()
   const devices = new Map<string, { activeDeviceSessionId?: string; lastRecordingUrl?: string; lastDeviceSeconds?: number }>([
     ["ios", { activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }],
@@ -435,10 +437,15 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     if (rows !== undefined) rowsBySub.set(sub, rows)
     const frame = { seq: position, state: nextState, rows: rowsBySub.get(sub) }
     const payload = `event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`
-    const clients = watchers.get(sub)
-    if (!clients) return
-    for (const res of clients) {
-      if (!res.writableEnded) res.write(payload)
+    for (const [res, subscriptions] of watchers) {
+      if (!res.writableEnded && subscriptions.has(sub)) res.write(payload)
+    }
+  }
+  const revoke = (sub: string) => {
+    for (const [res, subscriptions] of watchers) {
+      if (res.writableEnded || !subscriptions.delete(sub)) continue
+      res.write(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+      if (!subscriptions.size) res.end()
     }
   }
 
@@ -486,6 +493,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn) return writeJson(req, res, 401, [])
         const orgs = organization === undefined ? [] : [organization]
         if (replacement) orgs.push(replacement)
+        if (options.billingOrgs) orgs.unshift(...options.billingOrgs)
         if (options.anotherWorkspace) orgs.unshift(joinedOrg)
         if (received.status === "accepted") orgs.push(joinedOrg)
         return writeJson(req, res, 200, orgs)
@@ -502,7 +510,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         const created = { id: options.firstOrg ?? ids.make("OrgId"), slug, name }
         if (organization) replacement = created
         else organization = created
-        scenes[`org:${created.id}/identity/mara`] = { name, role: "Owner", ...active }
+        const identity = `org:${created.id}/identity/mara`
+        publish(identity, scenes[identity] ?? { name, role: "Owner", ...active })
         scenes[`org:${created.id}/billing/`] = { spent: 0, cap: 20000, balance: 0 }
         return writeJson(req, res, 503, { error: "Try again." })
       }
@@ -731,14 +740,24 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
 
       if (path === "/api/v1/watch") {
-        const sub = url.searchParams.get("sub") ?? ""
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
-        if (options.workspaceApproval && sub === `list:${organizationId}:waiting`) {
+        const requested = [...new Set(url.searchParams.getAll("sub"))]
+        if (!requested.length || requested.length > mostSubscriptions) return writeJson(req, res, 400, { error: "invalid subscriptions" })
+        if (options.workspaceApproval && requested.length === 1 && requested[0] === `list:${organizationId}:waiting`) {
           waitingWatches += 1
           res.writeHead(204, { ...corsHeaders(req), "cache-control": "no-store" })
           res.end()
           return
         }
+        const list = (sub: string) => sub === `list:${organization?.id}:waiting` || sub === `list:${joinedOrg.id}:waiting`
+          || (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
+          || (sub === `list:${organization?.id}:activity` && (role === "Owner" || role === "Admin"))
+          || (sub === `list:${organization?.id}:projects` && role !== "Billing")
+          || (sub === `list:${joinedOrg.id}:projects` && (options.anotherWorkspace || received.status === "accepted"))
+        const allowed = new Set(requested.filter((sub) => list(sub) || Object.hasOwn(scenes, sub)))
+        if (!allowed.size) return writeJson(req, res, 403, { error: "forbidden" })
+        watchers.set(res, allowed)
+        res.once("close", () => watchers.delete(res))
         res.writeHead(200, {
           ...corsHeaders(req),
           "content-type": "text/event-stream",
@@ -746,23 +765,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           connection: "keep-alive",
         })
         res.flushHeaders()
-        const list = sub === `list:${organization?.id}:waiting` || sub === `list:${joinedOrg.id}:waiting`
-          || (sub === `list:${organization?.id}:deleted` && !denyDeletedList && (role === "Owner" || role === "Admin"))
-          || (sub === `list:${organization?.id}:activity` && (role === "Owner" || role === "Admin"))
-          || (sub === `list:${organization?.id}:projects` && role !== "Billing")
-          || (sub === `list:${joinedOrg.id}:projects` && (options.anotherWorkspace || received.status === "accepted"))
-        if (!list && !Object.hasOwn(scenes, sub)) {
-          res.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
-          return
+        for (const sub of requested.reverse()) {
+          if (!allowed.has(sub)) res.write(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+          else if (!list(sub)) {
+            const frame = { seq, state: scenes[sub], rows: rowsBySub.get(sub) }
+            res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
+          }
         }
-        const frame = { seq, state: scenes[sub], rows: rowsBySub.get(sub) }
-        if (!list) res.write(`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`)
-        const bucket = watchers.get(sub) ?? new Set<ServerResponse>()
-        bucket.add(res)
-        watchers.set(sub, bucket)
-        req.on("close", () => {
-          bucket.delete(res)
-        })
         return
       }
 
@@ -1119,12 +1128,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const baseUrl = `http://127.0.0.1:${address.port}`
 
   const stop = async () => {
-    for (const bucket of watchers.values()) {
-      for (const res of bucket) {
-        if (!res.writableEnded) res.end()
-      }
-      bucket.clear()
-    }
+    for (const res of watchers.keys()) if (!res.writableEnded) res.end()
     watchers.clear()
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -1145,6 +1149,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     domainProject,
     questionThread,
     deletionAsk,
+    watchConnections: () => [...watchers.values()].map((subs) => [...subs]),
     waitingWatches: () => waitingWatches,
     answerQuestion: () => { waitingRows = waitingRows.filter((row) => "ask_id" in row) },
     interruptRestore: () => { rejectNextRestore = true },
@@ -1153,12 +1158,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       else if (id === joinedOrg.id) received.status = "removed"
       const sub = `org:${id}/identity/mara`
       delete scenes[sub]
-      for (const watcher of watchers.get(sub) ?? []) watcher.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+      revoke(sub)
     },
     revokeTrash: () => {
       denyDeletedList = true
-      const sub = `list:${options.checkoutOrg}:deleted`
-      for (const watcher of watchers.get(sub) ?? []) watcher.end(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
+      revoke(`list:${options.checkoutOrg}:deleted`)
     },
     checkoutAsk: () => checkoutAsk,
     planQuote: () => planQuote,
@@ -1806,6 +1810,150 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await autoFail.shows("Project quota exceeded in control")
   clearHomeDraft()
   await autoFail.close()
+
+  const verifyLaunch = async (launch: typeof setup, eligible: string, prompt: string) => {
+    const project = await vi.waitFor(() =>
+      ids.parse("ProjectId", launch.srv.toolCalls.find((call) => call.tool === "projects_create")?.input.project) ?? assert.fail("no project created"))
+    await launch.lands(`/${eligible}/${project}/chat`)
+    const writes = launch.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread")
+    assert.deepStrictEqual(writes.map(({ tool, input }) => [tool, input.org, input.project, input.prompt]), [
+      ["projects_create", eligible, project, prompt],
+      ["chat_startThread", eligible, project, prompt],
+    ])
+    return project
+  }
+
+  const active = { phase: "Active", suspended: false, daysDeleted: 0 }
+  const newOrg = ids.make("OrgId")
+  const newPrompt = "Build a boat repair log"
+  saveHomeDraft({ prompt: newPrompt, attachments: [] })
+  const recovery = await mountLoopback("/start", { firstOrg: newOrg })
+  const createdIdentity = `org:${newOrg}/identity/mara`
+  recovery.srv.publish(createdIdentity, {})
+  await recovery.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("no org name input"), "Repair Studio")
+  await clickButton("Continue")
+  await recovery.shows("Could not check your organizations.")
+  assert.isEmpty(recovery.srv.toolCalls)
+  recovery.srv.scenes[createdIdentity] = { ...active, name: "Repair Studio", role: "Owner" }
+  await clickButton("Try again")
+  await recovery.shows("Start your first project")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("textarea")?.value, newPrompt)
+  assert.isEmpty(recovery.srv.toolCalls)
+  await clickButton("Start project")
+  await verifyLaunch(recovery, newOrg, newPrompt)
+  await recovery.close()
+
+  for (const { signedIn, prompt, ...membership } of [
+    { signedIn: true, prompt: "Build a tide chart", role: "Billing", suspended: false },
+    { signedIn: false, prompt: "Build a marina calendar", role: "Developer", suspended: true },
+  ] as const) {
+    const eligible = ids.make("OrgId")
+    const launch = await mountLoopback("/", { checkoutOrg: eligible, anotherWorkspace: true, signedIn })
+    const first = launch.srv.joinedOrg
+    const channel = `org:${first.id}/identity/mara`
+    const identity = { name: first.name, phase: "Active", daysDeleted: 0, ...membership }
+    launch.srv.publish(channel, signedIn ? {} : identity)
+    await launch.shows(signedIn ? "Open workspace" : "What do you want to build?")
+    setInput(document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt"), prompt)
+    await clickButton("Start")
+    if (signedIn) {
+      await launch.shows("Could not check your organizations. Try again.")
+      assert.isEmpty(launch.srv.toolCalls)
+      launch.srv.publish(channel, identity)
+      await clickButton("Start")
+    } else {
+      await launch.lands("/signin?mode=join")
+      await clickButton("Google")
+      await launch.lands(resume)
+      assert.deepStrictEqual(launch.srv.signInReturns, [resume])
+      await launch.shows(prompt)
+      await clickButton("Start in browser")
+    }
+    await verifyLaunch(launch, eligible, prompt)
+    if (membership.suspended) {
+      act(() => navigate("/pricing"))
+      await openWorkspace(launch)
+      await launch.lands(`/${eligible}`)
+    }
+    await launch.close()
+  }
+
+  const billingOrgs = Array.from({ length: 39 }, (_, i) => ({ id: ids.make("OrgId"), name: `Dock ${i + 1}`, slug: `dock-${i + 1}` }))
+  const fleet = "Schedule daily ferry runs"
+  saveHomeDraft({ prompt: fleet, attachments: [] })
+  const many = await mountLoopback("/start", { checkoutOrg: org, billingOrgs })
+  await many.shows("Start in Tidewater Studio")
+  assert.isBelow(many.srv.watchConnections().length, 6)
+  const changeMember = ({ id, name }: OrgLink, role?: Role) =>
+    act(() => many.srv.publish(`org:${id}/identity/mara`, role ? { ...active, name, role } : {}))
+  changeMember(billingOrgs[32])
+  await many.shows("Could not check your organizations.")
+  assert.notInclude(many.text(), "Start in browser")
+  changeMember(billingOrgs[1], "Developer")
+  await many.shows("Start in Dock 2")
+  changeMember(billingOrgs[1], "Billing")
+  await many.shows("Could not check your organizations.")
+  changeMember(billingOrgs[32], "Billing")
+  await many.shows("Start in Tidewater Studio")
+  await many.shows(fleet)
+  assert.isEmpty(many.srv.toolCalls)
+  await clickButton("Start in browser")
+  const fleetProject = await verifyLaunch(many, org, fleet)
+  await many.shows("Booking deposits")
+  publishCheckedReview(many.srv, org, fleetProject, "Booking deposits")
+  await many.shows("Preview ready")
+  act(() => navigate("/"))
+  await many.shows("Open workspace")
+  await vi.waitFor(() => assert.deepStrictEqual(many.srv.watchConnections(), []))
+  await many.close()
+
+  const payer = await mountLoopback("/", { checkoutOrg: org, role: "Billing" })
+  await payer.shows("Open workspace")
+  const payerPrompt = "Build a store for charts"
+  setInput(document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt"), payerPrompt)
+  await clickButton("Start")
+  await payer.lands("/start")
+  await payer.shows(payerPrompt)
+  const changeRole = (role: Role) => act(() => payer.srv.publish(`org:${org}/identity/mara`, { ...active, name: "Tidewater Studio", role }))
+  changeRole("Developer")
+  await payer.shows("Start in browser")
+  await payer.shows(payerPrompt)
+  changeRole("Billing")
+  await payer.shows("Builder access needed")
+  assert.notInclude(payer.text(), "Start in browser")
+  clickLink("Create organization")
+  await payer.shows("Name your organization")
+  await payer.shows(payerPrompt)
+  act(() => navigate("/"))
+  await openWorkspace(payer)
+  await payer.lands(`/${org}`)
+  assert.isEmpty(payer.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread"))
+  await payer.close()
+
+  const pinned = await mountLoopback(`/start?org=${org}`, { checkoutOrg: org, anotherWorkspace: true, role: "Billing" })
+  await pinned.shows("Builder access needed")
+  assert.isEmpty(pinned.srv.toolCalls)
+  await pinned.close()
+  clearHomeDraft()
+
+  const destination = `/start?org=${org}&step=project`
+  const pinnedPrompt = "Build a ferry schedule"
+  saveHomeDraft({ prompt: pinnedPrompt, attachments: [] })
+  const returning = await mountLoopback(destination, { signedIn: false, checkoutOrg: org, anotherWorkspace: true })
+  await returning.shows(pinnedPrompt)
+  setInput(document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"), "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await returning.shows("Check your email")
+  assert.exists(document.querySelector(`main a[href="${destination}"]`))
+  await clickButton("Back")
+  await clickButton("Google")
+  await returning.shows("Start your first project")
+  assert.deepStrictEqual(returning.srv.signInReturns, [destination, destination])
+  await returning.lands(destination)
+  await clickButton("Start project")
+  await verifyLaunch(returning, org, pinnedPrompt)
+  await returning.close()
 
   const failing = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
   await failing.shows("Harbor Booking")

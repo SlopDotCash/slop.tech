@@ -12,10 +12,11 @@ export effect function draftDestination(person?: PersonId) {
   if (Option.isNone(result)) throw new SignInRefused({ reason: "Could not check your session." })
   const current = result.value
   if (person && person !== current?.id) throw new SignInRefused({ reason: "Your account changed. Reload and try again." })
-  if (!current) return { kind: "continue" as const, to: "/signin?mode=join" }
+  if (!current) return { kind: "signin" as const, to: "/signin?mode=join" }
   if (!current.orgs.length) return { kind: "continue" as const, to: "/start" }
-  const workspace = try firstOpenWorkspace(current.id, current.orgs.map(({ id }) => id))
+  const workspace = try firstOpenWorkspace(current.id, current.orgs.map(({ id }) => id), "build")
   if (workspace.kind === "unavailable") throw new SignInRefused({ reason: "Could not check your organizations. Try again." })
+  if (workspace.kind === "billing") return { kind: "continue" as const, to: "/start" }
   if (workspace.kind === "closed") return { kind: "continue" as const, to: "/account/closed" }
   return { kind: "open" as const, org: workspace.org, person: current.id }
 }
