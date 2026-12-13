@@ -17,6 +17,9 @@ quotes, invoices and wallet debits all honor its terms. Keep any existing
 record. An Owner or Billing member with a recorded key sees that a discount
 is unconfirmed and should check the quoted price before paying. Neither the
 label nor the key alone proves a saving. Without a record, omit the offer.
+The warning follows the held offer in this organization, including a named
+offer whose last use was just taken. It clears on surrender, revocation or
+expiry. Checking for it discloses no other offer or code.
 
 In the walkthrough, redeeming is **Apply**, behind a "Have a deal key?" link at
 sign-up and in Billing, where the person types the key's code, and a
@@ -25,6 +28,11 @@ applies a key. In the local harness the issuer saves a digest of the
 normalized code with the offer. Only the issuer's record for this
 organization and offer can establish a match. Caller-supplied claims of a
 match have no authority. An invalid attempt consumes no uses.
+Applying a code without an offer identifier finds the matching issue in
+this organization. An explicit identifier must agree with the code.
+Applying the held code again returns its current terms without using
+another redemption or recording another change. Giving up the deal
+without an identifier releases the held offer.
 
 ### A key is a percent key or a free-usage key, with a state, uses left and days left to its end date
 
@@ -304,6 +312,13 @@ the plan fee, and spends no allowance. With no key held, a charge adds the
 provider's price plus the markup. While the organization holds another key,
 its charges are that key's business and are not counted here.
 
+In the local walkthrough, preview each positive infrastructure charge on
+the held offer, or at list price on the default record if none is held.
+The input is the original provider quote. Apply the markup once. This
+preview compares full prices before wallet limits, never authorizes a
+debit and never consumes an allowance for inference. Each offer keeps
+its usage until the monthly reset, even if given up and later reclaimed.
+
 ```quint
 pure def termsOf(d: Deal): Terms = if (not(d.held)) ListPrice else if (d.kind == Percent) PercentOff else Waived
 pure def canCharge(d: Deal, cost: int): bool = cost > 0
@@ -333,18 +348,35 @@ The workspace pays $25 per builder with no key held, nothing
 under a free-usage key, and the discounted fee under a percent key. While the
 organization holds another key, its fee is not counted here. Giving a key up
 and redeeming it again refills nothing.
+The monthly billing notice supplies the wallet's current builder count
+and charges one fee on the held record, or the default record if none is
+held. On every other record with prior usage
+the same notice clears the allowance counters without counting another
+fee. Only the monthly service may send that reset.
 
 ```quint
-pure def newMonth(d: Deal): Deal =
-  val counted = if (d.holdsOther) 0 else P::planUnits(d.builders)
+pure def canNewMonth(d: Deal, builders: int, by: Role): bool =
+  by == Staff and builders >= 0
+pure def newMonth(d: Deal, builders: int, by: Role): Deal =
+  val counted = if (d.holdsOther) 0 else P::planUnits(builders)
   val fee = counted * planFee(termsOf(d), d.percent)
-  { ...d, used: 0, pastAllowance: 0, charged: d.charged + fee, saved: d.saved + counted * planPrice - fee }
+  { ...d, builders: builders, used: 0, pastAllowance: 0, charged: d.charged + fee, saved: d.saved + counted * planPrice - fee }
+pure def canResetAllowance(d: Deal, by: Role): bool =
+  by == Staff and not(d.held) and (d.used > 0 or d.pastAllowance > 0)
+pure def resetAllowance(d: Deal, by: Role): Deal =
+  { ...d, used: 0, pastAllowance: 0 }
 pure def stepAllowanceRefillsOnlyMonthly(before: Deal, via: str, after: Deal): bool =
-  after.used < before.used implies via == "newMonth"
+  (after.used < before.used or after.pastAllowance < before.pastAllowance) implies
+    (via == "newMonth" or (via == "resetAllowance" and not(before.held)))
+pure def stepResetLeavesTheFeeAlone(before: Deal, via: str, after: Deal): bool =
+  via == "resetAllowance" implies
+    (not(before.held) and after == { ...before, used: 0, pastAllowance: 0 })
 pure def stepAMonthChargesThePlanFee(before: Deal, via: str, after: Deal): bool =
   val each = if (not(before.held)) planPrice else if (before.kind == Unlimited) 0 else planFee(PercentOff, before.percent)
-  val fee = if (before.holdsOther) 0 else before.builders * each
-  via == "newMonth" implies (after.charged == before.charged + fee and after.used == 0)
+  val counted = if (before.holdsOther) 0 else after.builders
+  val fee = counted * each
+  via == "newMonth" implies (after.charged == before.charged + fee and after.used == 0 and
+    after.pastAllowance == 0 and after.saved == before.saved + counted * planPrice - fee)
 ```
 
 ### An organization can use up a free-usage key's allowance and go on at the provider's price
@@ -542,7 +574,7 @@ pure val acceptBillingNewMonthKeys: W::Wire = {
 
 pure val toolReadKey: T::Tool = {
   name: "readKey", fullName: "keys_readKey", does: T::Reads, as: Set(),
-  needs: "Nothing", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+  needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolRedeemKey: T::Tool = {
   name: "redeem", fullName: "keys_redeem", does: T::Sends("redeem"),

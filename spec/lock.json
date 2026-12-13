@@ -707,7 +707,7 @@
         "f6a40a4cd519"
       ],
       "Story: Know what everything costs / A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance": [
-        "55435f19e667",
+        "a5aa933bc60a",
         "eaefb2d86021",
         "bf66ba829f36"
       ],
@@ -2134,7 +2134,7 @@
         "7a01f4f18f86"
       ],
       "Story: A message between cells is applied once / An outbox row is sent again until it is acknowledged": [
-        "77233ebbd670",
+        "9a68cded4d53",
         "9ee0960de72d",
         "7a01f4f18f86"
       ],
@@ -2763,7 +2763,7 @@
         "f09183091a50"
       ],
       "## Story: Redeem a key": [
-        "e3b312a7eecd"
+        "a0725a69f161"
       ],
       "Story: Redeem a key / A key is a percent key or a free-usage key, with a state, uses left and days left to its end date": [
         "d1fa11319cf0",
@@ -2821,13 +2821,13 @@
         "8b23fb26903c"
       ],
       "Story: Redeem a key / A charge is priced by the key the organization holds, and its allowance is never overspent": [
-        "3b02b937f777",
+        "6475f3437e09",
         "9989a206afa0",
         "d2c745f5929f"
       ],
       "Story: Redeem a key / A new month charges the plan fee at the held key's price and refills the allowance, and nothing else refills it": [
-        "4dffc6d709c0",
-        "795c05a1e6e1",
+        "5050fdb7f8f7",
+        "48d14b1fe22f",
         "4686ca7e554c"
       ],
       "Story: Redeem a key / An organization can use up a free-usage key's allowance and go on at the provider's price": [
@@ -2893,7 +2893,7 @@
       ],
       "Story: Wire and tool bindings for deal keys / Deal keys declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "c01f2f1ccb6c",
+        "dd9163072a5b",
         "678a048cc563"
       ]
     },

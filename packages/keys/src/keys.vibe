@@ -1,22 +1,27 @@
 // spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "Story: Issue and revoke keys"
 // spec/keys/index.md, "Each key has its own code, matched ignoring capitals and surrounding spaces, and a label that defaults to its size"
 // spec/keys/index.md, "Redeeming needs an active key with uses left and an organization that holds no other key"
+// spec/keys/index.md, "A refused Apply changes nothing and says why: no such key, revoked, ended on its end date, or no uses left"
 import {
   CellStore,
   accept,
   bindTools,
+  cellName,
   defineArea,
   fingerprint,
   host,
   randomKey,
+  wholeState,
   type Acting,
   type CellRef,
   type GenMachine,
   type Instant, type TimerTicks,
   type InstanceKey,
   type Listener,
+  type LogPosition,
   type OrgId,
   type SendIn,
+  type SqlDriver,
 } from "@vc/kit"
 import type { Sender } from "../gen/_machine.ts"
 import {
@@ -31,6 +36,7 @@ import {
   decodeState,
   initial,
   live,
+  managesCards,
   termsOf,
   toolGiveUpKey,
   toolIssuePercent,
@@ -79,7 +85,13 @@ export const keysMachine: GenMachine<Deal, Event, Sender<Role>, Deal> = {
 }
 
 function keysReads(_key: InstanceKey, viewer: Acting): string {
-  return viewer.role === "Staff" ? "Nothing" : "SeeUsage"
+  return viewer.role === "Staff" ? "Nothing" : "ManageCards"
+}
+
+function heldOffer(store: SqlDriver) {
+  return store.rows<{ key: InstanceKey }>(
+    "select key from machine where area = 'keys' and json_extract(state, '$.held') = 1 limit 1",
+  )[0]
 }
 
 function keysClock(state: Deal, _last: Instant, _now: Instant, ticks: TimerTicks) {
@@ -93,6 +105,14 @@ export const keysHost = host(keysMachine, {
   self: succeed(staffSender()),
   reads: keysReads,
   clock: keysClock,
+  lens: {
+    ...wholeState<Deal, Deal>(decodeState, initial),
+    rows: (key: InstanceKey) => effect {
+      if (key !== defaultKey) return []
+      const held = heldOffer(try CellStore)
+      return held && held.key !== defaultKey ? [{ kind: "heldDeal" }] : []
+    },
+  },
 })
 
 schema OrgKeyInput {
@@ -135,36 +155,61 @@ schema IssueUnlimitedInput {
   readonly suffix?: string
 }
 
-const keyOf = (key: string | undefined): InstanceKey => (key && key !== "" ? key : defaultKey) as InstanceKey
+const keyOf = (key: string | undefined): InstanceKey => (key ?? defaultKey) as InstanceKey
 const orgCell = (org: string, key?: string) => ({ cell: { kind: "org", org: org as OrgId } as CellRef, key: keyOf(key) })
 
-effect function issue(acting: Acting, input: OrgKeyInput, send: SendIn, code: string, event: Extract<Event, { type: "issuePercent" | "issueUnlimited" }>) {
+effect function offers(acting: Acting, input: OrgKeyInput, needs: "Staff" | "ManageCards") {
+  const allowed = needs === "Staff" ? acting.principal.kind === "staff"
+    : acting.principal.kind === "person" && acting.org === input.org && managesCards(acting.role ?? "Outsider")
   const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
+  if (!allowed || !store || !store.rows("select 1 from cell where name = ?", cellName(orgCell(input.org).cell)).length) {
+    throw { kind: "NotPermitted" as const, needs }
+  }
+  return store
+}
+
+effect function issue(acting: Acting, input: OrgKeyInput, send: SendIn, code: string, event: Extract<Event, { type: "issuePercent" | "issueUnlimited" }>) {
+  const store = try offers(acting, input, "Staff")
   const digest = fingerprint([input.org, code])
-  if (!store || store.rows("select 1 from row where area = 'keys' and kind = 'offer' and body = ? limit 1", digest).length) {
+  if (store.rows("select 1 from row where area = 'keys' and kind = 'offer' and body = ? limit 1", digest).length) {
     throw { kind: "Rejected" as const, event: event.type }
   }
   const key = keyOf(input.key)
   const result = try send(key, event, roleOfActing(acting))
   store.run("insert into row (area, kind, id, body) values ('keys', 'offer', ?, ?)", key, digest)
+  if (key !== defaultKey && suspended(store)) {
+    const paused = try send(key, { type: "suspend" }, staffSender())
+    return { code, deal: paused.after }
+  }
   return { code, deal: result.after }
 }
 
-effect function checkOrganization(event: "redeem" | "giveUp") {
-  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
-  if (!store || store.rows(
-    "select 1 from machine where area = 'keys' and (json_extract(state, '$.suspended') = 1 or (? = 'redeem' and json_extract(state, '$.held') = 1)) limit 1",
-    event,
-  ).length) throw { kind: "Rejected" as const, event }
+function suspended(store: SqlDriver) {
+  return store.rows("select 1 from machine where area = 'keys' and json_extract(state, '$.suspended') = 1 limit 1").length > 0
 }
 
-effect function issuedAs(input: OrgKeyInput, code: string) {
-  const store = Option.getOrUndefined(try Effect.serviceOption(CellStore))
-  const key = keyOf(input.key)
-  const normalized = normalizeKeyCode(code)
-  const match = store?.rows("select 1 from row where area = 'keys' and kind = 'offer' and id = ? and body = ?",
-    key, fingerprint([input.org, normalized]))
-  return match?.length ? classifyTypedCode(code, normalized) : "NotThisCode" as const
+effect function currentOffer(acting: Acting, input: OrgKeyInput, event: "redeem" | "giveUp") {
+  const store = try offers(acting, input, "ManageCards")
+  if (suspended(store)) throw { kind: "Rejected" as const, event }
+  return { store, held: heldOffer(store) }
+}
+
+function issuedOffer(store: SqlDriver, input: OrgKeyInput, code: string) {
+  const [offer] = store.rows<{ key: InstanceKey; state: string }>(
+    `select m.key, m.state from row r join machine m on m.area = r.area and m.key = r.id
+      where r.area = 'keys' and r.kind = 'offer' and r.body = ? limit 1`,
+    fingerprint([input.org, normalizeKeyCode(code)]),
+  )
+  return input.key === undefined || input.key === offer?.key ? offer : undefined
+}
+
+function endDate(store: SqlDriver, key: InstanceKey) {
+  const [issue] = store.rows<{ endedOn: string | null }>(
+    `select date((at + ? * json_extract(event, '$.days')) / 1000, 'unixepoch') as endedOn from log
+      where area = 'keys' and key = ? and json_extract(event, '$.type') in ('issuePercent', 'issueUnlimited')
+      order by seq limit 1`, dayMs, key,
+  )
+  return issue?.endedOn
 }
 
 const keysTools = bindTools(
@@ -187,23 +232,35 @@ const keysTools = bindTools(
   {
     readKey: {
       at: (input) => orgCell(input.org, input.key),
-      run: () => succeed({ ok: true }),
+      run: (acting, input) => effect {
+        const current = heldOffer(try offers(acting, input, "ManageCards"))
+        return { held: current !== undefined && (input.key === undefined || input.key === current.key) }
+      },
     },
     redeem: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        try checkOrganization("redeem")
-        const typed = try issuedAs(input, input.code)
-        const sender = roleOfActing(acting)
-        const result = try send(keyOf(input.key), { type: "redeem", typed }, sender)
+        const { store, held } = try currentOffer(acting, input, "redeem")
+        const offer = issuedOffer(store, input, input.code)
+        const deal = offer ? try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Schemas.Deal))(offer.state)) : initial
+        if (deal.held) return deal
+        const typed = offer ? classifyTypedCode(input.code, normalizeKeyCode(input.code)) : "NotThisCode"
+        const reason = answer(deal, typed)
+        if (reason !== "Applies") {
+          const endedOn = reason === "EndedOn" && offer && endDate(store, offer.key)
+          throw { kind: "Rejected", event: "redeem", reason, ...(endedOn ? { endedOn } : {}) } as const
+        }
+        if (!offer || held) throw { kind: "Rejected" as const, event: "redeem" }
+        const result = try send(offer.key, { type: "redeem", typed }, roleOfActing(acting))
         return result.after
       },
     },
     giveUp: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        try checkOrganization("giveUp")
-        const result = try send(keyOf(input.key), { type: "giveUp" }, roleOfActing(acting))
+        const { held } = try currentOffer(acting, input, "giveUp")
+        if (!held || (input.key !== undefined && input.key !== held.key)) throw { kind: "Rejected" as const, event: "giveUp" }
+        const result = try send(held.key, { type: "giveUp" }, roleOfActing(acting))
         return result.after
       },
     },
@@ -226,8 +283,10 @@ const keysTools = bindTools(
     revoke: {
       at: (input) => orgCell(input.org, input.key),
       run: (acting, input, send) => effect {
-        if (input.code !== undefined && (try issuedAs(input, input.code)) === "NotThisCode") throw { kind: "Rejected" as const, event: "revoke" }
-        const result = try send(keyOf(input.key), { type: "revoke" }, roleOfActing(acting))
+        const store = try offers(acting, input, "Staff")
+        const key = input.code === undefined ? keyOf(input.key) : issuedOffer(store, input, input.code)?.key
+        if (key === undefined) throw { kind: "Rejected" as const, event: "revoke" }
+        const result = try send(key, { type: "revoke" }, roleOfActing(acting))
         return result.after
       },
     },
@@ -235,32 +294,62 @@ const keysTools = bindTools(
 )
 
 schema EmptyWireMsg {}
+const MonthWire = Schema.Struct({ builders: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) })
 schema ChargeWireMsg { readonly cost: number }
 schema CronElapseMsg { readonly days?: number }
+
+function fromOrganization(cause: LogPosition, target: CellRef, area: "identity" | "billing") {
+  return cause.area === area && target.kind === "org" && cause.cell.kind === "org" && cause.cell.org === target.org
+}
+
+effect function changeSuspension(cause: LogPosition, target: CellRef, type: "suspend" | "reinstate") {
+  if (!fromOrganization(cause, target, "identity")) return []
+  const records = (try CellStore).rows<{ key: InstanceKey; suspended: number }>(
+    "select key, json_extract(state, '$.suspended') as suspended from machine where area = 'keys'",
+  )
+  const on = type === "suspend"
+  const keys = records.filter((row) => !!row.suspended !== on).map((row) => row.key)
+  if (on && !records.some((row) => row.key === defaultKey)) keys.push(defaultKey)
+  return keys.map((key) => ({ key, event: { type }, detail: undefined }))
+}
 
 const keysAccepts = [
   accept(
     acceptIdentitySuspendKeys.instance,
     EmptyWireMsg,
-    () => ({ event: { type: "suspend" as const }, detail: undefined }),
+    (_, cause, _key, target) => changeSuspension(cause, target, "suspend"),
     () => succeed(staffSender()),
   ),
   accept(
     acceptIdentityReinstateKeys.instance,
     EmptyWireMsg,
-    () => ({ event: { type: "reinstate" as const }, detail: undefined }),
+    (_, cause, _key, target) => changeSuspension(cause, target, "reinstate"),
     () => succeed(staffSender()),
   ),
   accept(
     acceptBillingChargeKeys.instance,
     ChargeWireMsg,
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost }, detail: undefined }),
+    (msg, cause, _key, target) => effect {
+      if (!fromOrganization(cause, target, "billing")) return []
+      const key = heldOffer(try CellStore)?.key ?? defaultKey
+      return [{ key, event: { type: "charge" as const, cost: msg.cost }, detail: undefined }]
+    },
     () => succeed(staffSender()),
   ),
-  accept(
+  accept<Event, Sender<Role>, undefined, typeof MonthWire.Type>(
     acceptBillingNewMonthKeys.instance,
-    EmptyWireMsg,
-    () => ({ event: { type: "newMonth" as const }, detail: undefined }),
+    MonthWire,
+    ({ builders }, cause, _key, target) => effect {
+      if (!fromOrganization(cause, target, "billing")) return []
+      const store = try CellStore
+      const key = heldOffer(store)?.key ?? defaultKey
+      const others = store.rows<{ key: InstanceKey }>(`select key from machine where area = 'keys' and key <> ?
+        and (json_extract(state, '$.used') > 0 or json_extract(state, '$.pastAllowance') > 0)`, key)
+      return [
+        { key, event: { type: "newMonth" as const, builders }, detail: undefined },
+        ...others.map(({ key }) => ({ key, event: { type: "resetAllowance" as const }, detail: undefined })),
+      ]
+    },
     () => succeed(staffSender()),
   ),
 ]

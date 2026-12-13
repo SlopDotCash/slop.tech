@@ -71,6 +71,12 @@ is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
 remaining project cap.
 
+For a Building or Production charge that takes funds, send the original
+provider cost to the deal preview once. The preview compares the full
+quote before caps. Inference and zero debits send no preview. The wallet
+and refund ledger use the actual amounts paid, independently of that
+comparison.
+
 ```quint
 pure def funds(w: Wallet): int = w.balance + w.trialCredit + w.included
 pure def committed(w: Wallet): int = w.spent + w.domainHold

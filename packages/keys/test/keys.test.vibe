@@ -10,7 +10,9 @@ import {
   keys,
   normalizeKeyCode,
   planFee,
+  Schemas,
   usagePrice,
+  type answer,
   type Deal,
 } from "../src/index.ts"
 import { driver } from "./drivers/keys.ts"
@@ -52,6 +54,22 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
 
     try env.crash(orgCell)
     const rt = try env.at(orgCell)
+    const request = (tool: string, input: object, acting = owner) =>
+      rt.command({ kind: "tool", tool, acting, input, idem: ids.make("IdemKey") })
+    const refusal = (reason: Exclude<ReturnType<typeof answer>, "Applies">, endedOn?: string) => ({
+      kind: "refused", why: { kind: "Rejected", event: "redeem", reason, ...(endedOn ? { endedOn } : {}) },
+    } as const)
+    const frame = (key = "") => rt.watch("keys", key as InstanceKey, owner)
+      |> Stream.take(%, 1) |> Stream.runCollect(%) |> Effect.map(%, (frames) => frames[0])
+    const deal = (key = "") => frame(key) |> Effect.flatMap(%, (value) => Schema.decodeUnknownEffect(Schemas.Deal)(value?.state))
+    const signal = (wire: string, seq: number, msg: object = {}) => rt.command({
+      kind: "signal",
+      signal: {
+        id: `sig-${seq}`, from: orgCell, to: orgCell, key: "" as InstanceKey,
+        body: { kind: "wire", wire, msg },
+        cause: { cell: orgCell, area: wire.startsWith("billing") ? "billing" : "identity", key: "" as InstanceKey, seq },
+      },
+    })
     const replay = try rt.command(issue)
     try Effect.try(() => assert.deepStrictEqual(replay, issued))
     const offer = { org, key: "limited" }
@@ -62,14 +80,16 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
     const wrong = "VC-OTHER-2026"
     const reissue = try rt.command({ ...issue, input: { ...issue.input, word: "OTHER" }, idem: ids.make("IdemKey") })
     try Effect.try(() => assert.strictEqual(reissue.kind, "refused"))
+    for (const input of [{ org, code: wrong }, { org, key: "unissued", code: issuedCode }]) {
+      const refused = try request("keys_redeem", input)
+      try Effect.try(() => assert.deepStrictEqual(refused, refusal("NoSuchKey")))
+    }
     for (const input of [
-      { org, code: wrong },
       { org, code: "bad", typed: "AsIssued" },
       { org, code: issuedCode, typed: "AsIssued" },
       { org, code: wrong, issuedCode: wrong },
-      { org, key: "unissued", code: issuedCode },
     ]) {
-      const refused = try rt.command({ kind: "tool", tool: "keys_redeem", acting: owner, input, idem: ids.make("IdemKey") })
+      const refused = try request("keys_redeem", input)
       try Effect.try(() => assert.strictEqual(refused.kind, "refused"))
     }
     const redeemed = try rt.command({
@@ -80,60 +100,35 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       idem: "idem-redeem-1" as IdemKey,
     })
 
+    const repeated = try request("keys_redeem", { org, code: issuedCode })
+    const billing = actingAs("Billing", org, ids.make("PersonId"))
+    const summary = try request("keys_readKey", { org }, billing)
+    try Effect.try(() => {
+      assert.deepStrictEqual(repeated.kind === "done" && repeated.value, redeemed.kind === "done" && redeemed.value)
+      assert.deepStrictEqual(summary.kind === "done" && summary.value, { held: true })
+    })
+    for (const actor of [staff, actingAs("Admin", org, ownerPerson), { ...owner, org: ids.make("OrgId") }]) {
+      const read = try request("keys_readKey", { org }, actor)
+      const retry = try request("keys_redeem", { org, code: issuedCode }, actor)
+      try Effect.try(() => assert.deepStrictEqual([read.kind, retry.kind], ["refused", "refused"]))
+    }
     const limited = try env.transport(staff).tool("keys_issueUnlimited", { ...offer, uses: 1, allowance: 5000, days: 14 }, ids.make("IdemKey"))
     const code = limited.kind === "done" ? (limited.value as { readonly code: string }).code : ""
-    const otherOffer = try rt.command({
-      kind: "tool", tool: "keys_redeem", acting: owner, input: { ...offer, code: issuedCode }, idem: ids.make("IdemKey"),
-    })
+    const otherOffer = try request("keys_redeem", { ...offer, code: issuedCode })
     try Effect.try(() => assert.strictEqual(otherOffer.kind, "refused"))
     const day = 24 * 3_600_000
     const issuedAt = env.clockNow()
     try env.advance(day / 2)
-    const overlapping = try rt.command({
-      kind: "tool", tool: "keys_redeem", acting: owner, input: { ...offer, code }, idem: ids.make("IdemKey"),
-    })
+    const overlapping = try request("keys_redeem", { ...offer, code })
     try Effect.try(() => assert.strictEqual(overlapping.kind, "refused"))
 
-    const charged = try rt.command({
-      kind: "signal",
-      signal: {
-        id: "sig-charge-1",
-        from: orgCell,
-        to: orgCell,
-        key: "" as InstanceKey,
-        body: { kind: "wire", wire: "billingChargeKeys", msg: { cost: 1000 } },
-        cause: { cell: orgCell, area: "billing", key: "" as InstanceKey, seq: 1 },
-      },
-    })
-    const suspended = try rt.command({
-      kind: "signal",
-      signal: {
-        id: "sig-suspend-1",
-        from: orgCell,
-        to: orgCell,
-        key: "" as InstanceKey,
-        body: { kind: "wire", wire: "identitySuspendKeys", msg: {} },
-        cause: { cell: orgCell, area: "identity", key: "" as InstanceKey, seq: 2 },
-      },
-    })
-    const giveUpWhileSuspended = try rt.command({
-      kind: "tool",
-      tool: "keys_giveUp",
-      acting: owner,
-      input: { org },
-      idem: "idem-giveup-suspended" as IdemKey,
-    })
-    const reinstated = try rt.command({
-      kind: "signal",
-      signal: {
-        id: "sig-reinstate-1",
-        from: orgCell,
-        to: orgCell,
-        key: "" as InstanceKey,
-        body: { kind: "wire", wire: "identityReinstateKeys", msg: {} },
-        cause: { cell: orgCell, area: "identity", key: "" as InstanceKey, seq: 3 },
-      },
-    })
+    const charged = try signal("billingChargeKeys", 1, { cost: 1000 })
+    const suspended = try signal("identitySuspendKeys", 2)
+    const giveUpWhileSuspended = try request("keys_giveUp", { org })
+    const pausedRetry = try request("keys_redeem", { org, code: issuedCode })
+    const pausedOffer = try deal(offer.key)
+    try Effect.try(() => assert.deepStrictEqual([pausedRetry.kind, pausedOffer.suspended], ["refused", true]))
+    const reinstated = try signal("identityReinstateKeys", 3)
     const revoked = try rt.command({
       kind: "tool",
       tool: "keys_revoke",
@@ -142,13 +137,84 @@ it.live(`Redeem a key & Issue and revoke keys: staff issues VC-<WORD>-<4> percen
       idem: "idem-revoke-1" as IdemKey,
     })
 
-    const lastUse = try env.transport(owner).tool("keys_redeem", { ...offer, code }, ids.make("IdemKey"))
+    const withdrawnRetry = try request("keys_redeem", { org, code: ` ${issuedCode.toLowerCase()} ` }, billing)
+    const wrongTarget = try request("keys_redeem", { org, key: "", code })
+    const lastUse = try env.transport(owner).tool("keys_redeem", { org, code: ` ${code.toLowerCase()} ` }, ids.make("IdemKey"))
+    const again = try request("keys_redeem", { ...offer, code }, billing)
+    const held = try request("keys_readKey", { org })
+    const warning = try frame()
+    const wrongRelease = try request("keys_giveUp", { org, key: "" })
+    const wrongRevoke = try request("keys_revoke", { org, key: "", code }, staff)
+    try Effect.try(() => {
+      assert.deepStrictEqual(withdrawnRetry, refusal("WasRevoked"))
+      assert.deepStrictEqual(wrongTarget, refusal("NoSuchKey"))
+      assert.deepStrictEqual([wrongRelease.kind, wrongRevoke.kind], ["refused", "refused"])
+      assert.deepStrictEqual(again.kind === "done" && again.value, lastUse.kind === "done" && lastUse.value)
+      assert.deepStrictEqual(held.kind === "done" && held.value, { held: true })
+      assert.deepStrictEqual(warning?.rows, [{ kind: "heldDeal" }])
+    })
+    try signal("identitySuspendKeys", 4)
+    const blocked = try request("keys_redeem", { org, code })
+    try signal("billingChargeKeys", 5, { cost: 1000 })
+    const beforeMonth = try deal(offer.key)
+    try signal("identityReinstateKeys", 6)
+    try signal("billingNewMonthKeys", 7, { builders: 3 })
+    const afterMonth = try deal(offer.key)
+    const original = try deal()
+    try Effect.try(() => {
+      assert.deepStrictEqual([blocked.kind, beforeMonth.suspended, afterMonth.suspended], ["refused", true, false])
+      assert.deepStrictEqual([beforeMonth.used, afterMonth.used, afterMonth.charged, afterMonth.recorded], [1000, 0, 0, 1])
+      assert.deepStrictEqual([afterMonth.builders, afterMonth.saved - beforeMonth.saved], [3, 7500])
+      assert.strictEqual(original.charged, 1400)
+    })
     try env.setClock(issuedAt + 14 * day + 1000)
-    const ended = try (rt.watch("keys", offer.key as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    const expired = ended[0]?.state as Deal
+    const cleared = try frame()
+    const expired = try deal(offer.key)
+    const stale = try request("keys_redeem", { org, code })
     try Effect.try(() => {
       assert.strictEqual(lastUse.kind === "done" && (lastUse.value as Deal).status, "Exhausted")
       assert.deepStrictEqual([expired.status, expired.daysLeft, expired.held], ["Expired", 0, false])
+      assert.deepStrictEqual(cleared?.rows, [])
+      assert.deepStrictEqual(stale, refusal("EndedOn", new Date(issuedAt + 14 * day).toISOString().slice(0, 10)))
+    })
+
+    const recurring = { org, key: "partner", allowance: 500, uses: 3, days: 30, word: "PARTNER", suffix: "5555" }
+    const partner = { org, code: "VC-PARTNER-5555" }
+    try request("keys_issueUnlimited", recurring, staff)
+    try request("keys_redeem", partner)
+    try signal("billingChargeKeys", 8, { cost: 600 })
+    const gaveUp = try request("keys_giveUp", { org }, billing)
+    const noWarning = try frame()
+    try request("keys_redeem", partner)
+    const reclaimed = try deal(recurring.key)
+    try request("keys_giveUp", { org })
+    try signal("billingNewMonthKeys", 9, { builders: 1 })
+    const reset = try deal(recurring.key)
+    const fallback = try deal()
+    const finalUse = try request("keys_redeem", partner)
+    const withdrawn = try request("keys_revoke", { org, code: " vc-partner-5555 " }, staff)
+    const final = try frame()
+    const released = try request("keys_readKey", { org })
+    try Effect.try(() => {
+      assert.deepStrictEqual([gaveUp.kind, noWarning?.rows, reclaimed.held, reclaimed.used, reclaimed.pastAllowance], ["done", [], true, 500, 100])
+      assert.deepStrictEqual([reset.used, reset.pastAllowance, reset.charged, fallback.charged], [0, 0, 100, 3900])
+      assert.deepStrictEqual([finalUse.kind, withdrawn.kind, final?.rows], ["done", "done", []])
+      assert.deepStrictEqual(released.kind === "done" && released.value, { held: false })
+    })
+
+    const single = { org, key: "single" }
+    try request("keys_issuePercent", { ...issue.input, ...single, uses: 1, word: "SINGLE" }, staff)
+    const singleEnd = env.clockNow() + issue.input.days * day
+    const oneUse = { org, code: "VC-SINGLE-2026" }
+    const used = try request("keys_redeem", oneUse)
+    const returned = try request("keys_giveUp", single)
+    const spent = try request("keys_redeem", oneUse)
+    try env.setClock(singleEnd + 3 * day)
+    const delayed = try request("keys_redeem", oneUse)
+    try Effect.try(() => {
+      assert.deepStrictEqual([used.kind, returned.kind], ["done", "done"])
+      assert.deepStrictEqual(spent, refusal("NoUsesLeft"))
+      assert.deepStrictEqual(delayed, refusal("EndedOn", new Date(singleEnd).toISOString().slice(0, 10)))
     })
 
     try promise(() => Promise.resolve(driver.reset()))

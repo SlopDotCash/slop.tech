@@ -1,6 +1,7 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
+// spec/billing/index.md, "A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
-import { emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
+import { emitBillingChargeKeys, emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment } from "./providers.vibe"
 import { recordUsage } from "./usage.vibe"
 import { creditGrant, price, reversedGrant } from "../gen/billing__prices.effect.vibe"
@@ -340,8 +341,11 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
         return skip
       }
     }
+    const preview: JobPlan = event.type === "charge" && (event.meter === "Building" || event.meter === "Production") && accepted.spent > prior.spent
+      ? { kind: "many", inputs: [], reports: [{ wire: emitBillingChargeKeys.instance, details: [event.cost] }] }
+      : skip
     const spent = event.type === "settleDomain" ? prior.domainHold : prior.balance - accepted.balance
-    if (spent <= 0) return skip
+    if (spent <= 0) return preview
 
     const db = try ledger()
     const available = db.rows<Payment>(
@@ -373,7 +377,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     }
     if (!isRefund(event)) {
       trackBonus(db, key, "cashBonusSpent", spent - remaining - cash)
-      return skip
+      return preview
     }
     if (cash + remaining === 0) return skip
     return try scheduleRefund(db, key, cash + remaining, remaining, legs, now)

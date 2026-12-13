@@ -219,7 +219,7 @@ const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
 const j11Cite = `spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "Story: Try before paying"; spec/keys/index.md, "Story: Redeem a key"; spec/hosting/index.md, "Story: Run a long-lived backend"`
-const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"`
+const j12Cite = `spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/keys/index.md, "Story: Redeem a key"; spec/keys/index.md, "A charge is priced by the key the organization holds, and its allowance is never overspent"`
 const j13Cite = `spec/projects/index.md, "Story: Keep my work mine"; spec/identity/index.md, "Story: Close the organization"`
 
 effect function check(condition: boolean, message: string) {
@@ -3313,6 +3313,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
     provide fullTwinLayer() {
       const registry = memoryD1()
       const env = try openFullStack("j11", registry)
+      try env.stack.setClock(Date.UTC(2026, 0, 15))
       const registrar = { kind: "domainRegistrar", sandbox: true }
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
@@ -3399,7 +3400,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 8000 }), 200, "j11 changeCap")
       try expectStatus(try env.apiTool("billing_changeProjectCap", `session:${owner}`, { org, cap: 2000 }), 200, "j11 changeProjectCap")
 
-      const issued = try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, percent: 50, uses: 1, days: 30, word: "HARBOR", suffix: "4471" })
+      const issued = try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, key: "harbor", percent: 50, uses: 1, days: 31, word: "HARBOR", suffix: "4471" })
       try expectStatus(issued, 200, "j11 keys_issuePercent")
       const { code } = try Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }))(issued.json.value)
       try same(code, "VC-HARBOR-4471")
@@ -3435,7 +3436,12 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       }
       try same(appAfter.app.engine, "Postgres")
       try same(appAfter.app.database, 0)
-      try env.stack.advanceClock(31 * dayMs)
+      try env.stack.cells.crash(orgRef)
+      try env.stack.advanceClock(31 * dayMs + 1000)
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 10, inProject: true }])
+      const expiredOffer = try env.readMachineState<{ status: string; held: boolean }>(orgRef, "keys", "harbor" as InstanceKey)
+      const listPrice = () => env.readMachineState<{ charged: number }>(orgRef, "keys", "" as InstanceKey)
+      try same([expiredOffer?.status, expiredOffer?.held, (try listPrice())?.charged], ["Expired", false, 18])
       const balanceAfterInboxExpiry = (try wallet()).balance
       try expectStatus(try webhook("evt_checkout_duplicate_after_inbox_expiry"), 200, "j11 Stripe wallet receipt retained")
       try same((try wallet()).balance, balanceAfterInboxExpiry)
@@ -3444,8 +3450,9 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "MeteredInference", cost: 100, inProject: false }])
       const generated = try wallet()
       try same([beforeGeneration.balance - generated.balance, generated.spent - beforeGeneration.spent], [250, 250])
-      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 500, inProject: true }])
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Building", cost: 490, inProject: true }])
       const beforeRefund = try wallet()
+      try same((try listPrice())?.charged, 900)
       try check(beforeRefund.balance > 0 && beforeRefund.balance < 3750, "a refund after real wallet spend must be partial")
       const refundable = Math.floor(beforeRefund.balance * 2500 / 3750)
       const refundInput = { org, amount: refundable }
@@ -3753,8 +3760,61 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
       try check(codeField.type === "string" || codeField.anyOf?.some(({ type }) => type === "string") === true, "j12 revoke accepts a deal code")
       try expectStatus(try env.apiTool("keys_issueUnlimited", `staff:${staff}`, { org, allowance: 5000, uses: 1, days: 30, word: "STAFF", suffix: "9001" }), 200, "j12 keys_issueUnlimited")
       const revoke = (code: string) => env.apiTool("keys_revoke", `staff:${staff}`, { org, code })
+      const redeem = (code: string) => env.apiTool("keys_redeem", `session:${owner}`, { org, code })
+      const preview = (key = "") => effect {
+        const frame = try firstFrame((try env.stack.cells.at(orgRef)).watch("keys", key as InstanceKey, releaseOwner(org, owner)))
+        return try Schema.decodeUnknownEffect(Schema.Struct({ held: Schema.Boolean, used: Schema.Int, charged: Schema.Int, saved: Schema.Int }))(frame?.state)
+      }
+      const notice = (person: PersonId, held: boolean, key = "") => effect {
+        const watched = try env.watchCell(orgRef, "keys", `session:${person}`, key)
+        try expectStatus(watched, 200, "j12 deal notice")
+        const frame = (try Effect.try(() => sseEvents(watched.text)))[0]?.[1].frame
+        const { seq } = try Schema.decodeUnknownEffect(Schema.Struct({ seq: Schema.Int }))(frame)
+        try same(frame, { seq, state: { held } })
+      }
+      const spent = () => effect {
+        const wallet = try env.apiTool("billing_readWallet", `session:${owner}`, { org })
+        return (try Schema.decodeUnknownEffect(Schema.Struct({ spent: Schema.Int }))(wallet.json.value)).spent
+      }
+      try expectStatus(try redeem("VC-STAFF-9001"), 200, "j12 redeem free usage")
+      try notice(owner, true)
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [
+        { type: "charge", meter: "MeteredInference", cost: 118, inProject: false },
+        { type: "charge", meter: "Building", cost: 75, inProject: true },
+      ])
+      try same(try spent(), 430)
+      try same(try preview(), { held: true, used: 75, charged: 0, saved: 135 })
       try expectStatus(try revoke("VC-STAFF-9002"), 409, "j12 cannot revoke another code")
       try expectStatus(try revoke("VC-STAFF-9001"), 200, "j12 keys_revoke")
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "charge", meter: "Production", cost: 10, inProject: true }])
+      const list = { held: false, used: 75, charged: 18, saved: 135 }
+      try same(try preview(), list)
+      try same(try spent(), 448)
+
+      const key = "partial"
+      try expectStatus(try env.apiTool("keys_issuePercent", `staff:${staff}`, { org, key, percent: 50, uses: 1, days: 30, word: "HALF", suffix: "9003" }), 200, "j12 issue named discount")
+      try expectStatus(try redeem("VC-HALF-9003"), 200, "j12 apply named offer by code")
+      const biller = ids.make("PersonId")
+      const admin = ids.make("PersonId")
+      try env.seatMember(org, biller, "Billing")
+      try env.seatMember(org, admin, "Admin")
+      try notice(owner, true)
+      try notice(biller, true, key)
+      try expectStatus(try env.watchCell(orgRef, "keys", `session:${admin}`), 403, "j12 deal notice requires ManageCards")
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [
+        { type: "charge", meter: "Building", cost: 49, inProject: true },
+        { type: "charge", meter: "Production", cost: 10, inProject: true },
+      ])
+      try same(try spent(), 500)
+      try same(try preview(key), { held: true, used: 0, charged: 69, saved: 19 })
+      try same(try preview(), list)
+
+      const wallet = try env.stack.cells.at(orgRef)
+      const seats = [owner, ids.make("PersonId"), ids.make("PersonId")].map((person) => ({ person, name: person, tenure: `${person}/2` }))
+      try wallet.command({ kind: "outside", type: "billing.rosterConfirmed", body: { revision: 2, billers: 1, seats }, id: "j12-roster", receipt: "j12-roster" })
+      try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "newMonth" }])
+      try same(try preview(key), { held: true, used: 0, charged: 3819, saved: 3769 })
+      try same(try preview(), { ...list, used: 0 })
 
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_suspend")
       env.flags.suspended = true
@@ -3763,6 +3823,8 @@ it.live(`Journey 12: Staff Console — lowest-margin-first table, read-only supp
 
       try expectStatus(try env.apiTool("identity_reinstate", `staff:${staff}`, { org, key: owner }), 200, "j12 identity_reinstate")
       env.flags.suspended = false
+      try expectStatus(try revoke("VC-HALF-9003"), 200, "j12 revoke named offer")
+      try notice(biller, false)
       try env.stack.close()
     }
   },

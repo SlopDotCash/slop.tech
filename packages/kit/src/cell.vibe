@@ -131,16 +131,17 @@ function wake(r: Run, area: string, key: string, next: number | undefined) {
   r.pending.wakes.set(wakeKey(area, key), next)
 }
 
-function wakesOfRun(r: Run): ReadonlyArray<number> {
-  const kept = [...r.cell.wakes].filter(([k]) => !r.pending.wakes.has(k)).map(([, at]) => at)
-  return [...kept, ...[...r.pending.wakes.values()].filter((at): at is number => at !== undefined)]
+function wakesOfRun(r: Run): ReadonlyMap<string, number> {
+  if (r.pending.wakes.size === 0) return r.cell.wakes
+  return applyWakes(r, new Map(r.cell.wakes))
 }
 
-function commit(r: Run) {
-  for (const [k, at] of r.pending.wakes) {
-    if (at === undefined) r.cell.wakes.delete(k)
-    else r.cell.wakes.set(k, at)
+function applyWakes(r: Run, wakes: Map<string, number>) {
+  for (const [id, due] of r.pending.wakes) {
+    if (due === undefined) wakes.delete(id)
+    else wakes.set(id, due)
   }
+  return wakes
 }
 
 function orgOf(ref: CellRef): CellRef | undefined {
@@ -323,6 +324,7 @@ effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey,
     try refused(rule.wire.onRefused, id, { wire, key, why: "not a message of this wire" })
     return "refused"
   }
+  if (sharedTimers(host)) try elapseShared(r, host)
   const plan = rule.event(decoded.value, cause, key, r.cell.ref)
   const received = Effect.isEffect(plan) ? try inArea(host.module, plan) : plan
   const arrivals: ReadonlyArray<{ readonly key?: InstanceKey; readonly event: unknown; readonly detail: unknown }> = "event" in received ? [received] : received
@@ -577,6 +579,9 @@ effect function onTool(r: Run, c: ToolCommand, asked: Asked | undefined): CellRe
   if (approval !== undefined && approval.kind === "refused") return approval
   const store = try CellStore
   const hosts = hostsOfArea(r.cell, area)
+  for (const host of hosts) {
+    if (sharedTimers(host)) try elapseShared(r, host)
+  }
   const cause = position(r.cell, "~tool", c.idem, 0)
   const person = c.acting.principal.kind === "person" ? c.acting.principal.person : undefined
   const first: { stepped?: Stepped } = {}
@@ -731,6 +736,33 @@ effect function elapse(r: Run, host: AnyHost, key: InstanceKey, to: number) {
       if (r.pending.erase) return
     }
     last = until
+  }
+}
+
+function sharesState(host: AnyHost | undefined, key?: InstanceKey) {
+  if (host?.lens.sharedKey !== undefined) return host.lens.sharedKey === key
+  return host !== undefined && !loadsOnlyItsKey(host.lens)
+}
+
+function sharedTimers(host: AnyHost) {
+  return host.clock !== undefined && host.lens.rows !== undefined && sharesState(host)
+}
+
+function sharedDue(wakes: ReadonlyMap<string, number>, host: AnyHost, now: number) {
+  const prefix = wakeKey(host.module, "")
+  const keys: Array<InstanceKey> = []
+  for (const [id, due] of wakes) {
+    if (due <= now && id.startsWith(prefix)) keys.push(id.slice(prefix.length) as InstanceKey)
+  }
+  return keys
+}
+
+effect function elapseShared(r: Run, host: AnyHost, keys = sharedDue(wakesOfRun(r), host, r.now)) {
+  for (const key of keys) {
+    const id = wakeKey(host.module, key)
+    if (r.pending.wakes.has(id) && (r.pending.wakes.get(id) ?? Infinity) > r.now) continue
+    try elapse(r, host, key, r.now)
+    if (r.pending.erase) return
   }
 }
 
@@ -908,7 +940,7 @@ effect function wakeAt(r: Run, sending: ReadonlySet<string>) {
   const renewAt = try renewal(r)
   const [asked] = try rows<{ readonly at: number | null }>("select min(json_extract(body, '$.at')) as at from row where area = ? and kind = 'stepUp'", kitArea)
   const expires = asked?.at === null || asked?.at === undefined ? undefined : asked.at + askMs
-  const times = [out?.due, ending?.until, renewAt, expires, recheck, ...(erased ? [] : wakesOfRun(r))].filter((t): t is number => typeof t === "number")
+  const times = [out?.due, ending?.until, renewAt, expires, recheck, ...(erased ? [] : wakesOfRun(r).values())].filter((t): t is number => typeof t === "number")
   return times.length === 0 ? undefined : Math.min(...times)
 }
 
@@ -994,17 +1026,11 @@ function subscriptions(cell: Cell) {
     else watchers.delete(area)
   }
 
-  function sharesState(area: string, key: InstanceKey) {
-    const host = area === kitArea ? undefined : hostOf(cell, area)
-    if (host?.lens.sharedKey !== undefined) return host.lens.sharedKey === key
-    return host !== undefined && !loadsOnlyItsKey(host.lens)
-  }
-
   function changed(touched: Run["touched"]) {
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
       all.set(wakeKey(area, key), { area, key })
-      if (!sharesState(area, key)) continue
+      if (area === kitArea || !sharesState(hostOf(cell, area), key)) continue
       for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
     }
     return all.values()
@@ -1015,6 +1041,12 @@ function subscriptions(cell: Cell) {
   }
 
   return { follow, changed, people }
+}
+
+effect function mayRead(cell: Cell, area: string, key: InstanceKey, viewer: Acting) {
+  if (!visible(cell, area) || !mayWatch(cell.ref, viewer)) return false
+  if (area !== kitArea) return hostOf(cell, area) !== undefined
+  return (try askedBy(key)) === principalKey(viewer.principal)
 }
 
 export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extract<CellRef, { kind: K }>, policy: Policies) {
@@ -1049,7 +1081,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
         cell.erased = true
         cell.wakes.clear()
         try PubSub.publish(frames, "erased")
-      } else if (!cell.erased) commit(r)
+      } else if (!cell.erased) applyWakes(r, cell.wakes)
       for (const { area, key } of changed(r.touched)) {
         if (!visible(cell, area)) continue
         for (const person of people(area, key)) {
@@ -1224,24 +1256,19 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     })
   }
 
-  effect function mayRead(area: string, key: InstanceKey, viewer: Acting) {
-    if (!visible(cell, area) || !mayWatch(cell.ref, viewer)) return false
-    if (area !== kitArea) return hostOf(cell, area) !== undefined
-    return (try inStore(askedBy(key))) === principalKey(viewer.principal)
-  }
-
   function watch(area: string, key: InstanceKey, viewer: Acting) {
     return Stream.unwrap(effect {
+      const host = hostOf(cell, area)
       const due = cell.wakes.get(wakeKey(area, key))
-      if (due !== undefined && mayWatch(cell.ref, viewer)) {
+      if (host && (due !== undefined || (cell.wakes.size > 0 && sharedTimers(host))) && mayWatch(cell.ref, viewer)) {
         const now = try clock.now
-        const host = hostOf(cell, area)
-        if (host && due <= now) try settle(now, (r) => elapse(r, host, key, now))
+        const keys = sharedTimers(host) ? sharedDue(cell.wakes, host, now) : due !== undefined && due <= now ? [key] : []
+        if (keys.length > 0) try settle(now, (r) => elapseShared(r, host, keys))
       }
       const subscription = try PubSub.subscribe(frames)
       const person = viewer.principal.kind === "person" && hostOf(cell, area)?.lens.forPerson ? viewer.principal.person : undefined
       const current = try Semaphore.withPermit(lock, effect {
-        if (!(try mayRead(area, key, viewer))) return undefined
+        if (!(try inStore(mayRead(cell, area, key, viewer)))) return undefined
         follow(area, key, person, 1)
         return try inStore(frameOf(cell, area, key, person))
       })
