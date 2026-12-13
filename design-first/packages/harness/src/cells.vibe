@@ -172,6 +172,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   }
 
   effect function dueIn(served: Live) {
+    if (!served.db.rows("select 1 from outbox limit 1").length) return []
     const at = try now
     return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
   }
