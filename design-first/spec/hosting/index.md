@@ -478,6 +478,13 @@ pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bo
 > let them sign in, without my choosing or setting up anything, so that what
 > I made works like a real app.
 
+Before an app reaches its preview, its tests and click-through already save
+and sign people in: the checks run them beside `vc-box app-api`, a local
+stand-in for `/_slop/` that answers the same routes from the same code as
+every address, empty for each run. It sends no mail: the sign-in mail it
+would send waits in a local inbox the tests read, and opening `/_slop/maker`
+there makes whoever opens it a maker. Neither exists on slop.tech.
+
 ### Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them
 
 The preview keeps its own records and users and the published app its own:

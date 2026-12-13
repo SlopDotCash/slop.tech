@@ -24,7 +24,7 @@
         "packages/twins/src/boat.vibe"
       ],
       "status": "verified",
-      "contractHash": "23ea79725a89a6f96087df3b28000d8c424a8bb155af508f9b11795812f734ac",
+      "contractHash": "313e6ac2a79fcecd51d0e499095b5cdb194005c355f23828a9cc0398be23f614",
       "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat).",
       "verifiedAt": "2026-12-13T01:02:27.512Z",
       "verifiedEndpoints": [
@@ -56,7 +56,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "2f1ba22f98220428ed37e4230d13139000b5d183e09c16b2d770a0e8e0e413ed",
+      "contractHash": "5fa2ed6a5f8067e51f9870fb0efd35a093fd309cc659c4367f31a59d4cbb2c8b",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {

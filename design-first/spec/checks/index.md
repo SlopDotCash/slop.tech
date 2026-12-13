@@ -47,6 +47,14 @@ not be kept" and the size it found, so its helper trims it on its task and
 the merge never meets the limit first on main. A Git
 archive exclusion does not remove an ordinary file from the checked source.
 Only a preview accepted by Hosting can replace the source offered for download.
+Every check machine starts from the helper image a task's machine starts
+from ([Container pool](../containers/pool.md#story-start-the-next-task-on-a-warm-spare)),
+so a run checks the app where its helper did, and while no image is named
+no check machine is made. The tests and the click-through each run beside
+a local stand-in for the app's `/_slop/` storage and sign-in
+([Hosting](../hosting/index.md#story-keep-what-my-apps-users-save)), empty
+for each stage, so an app that saves or signs people in does so in its
+checks before its preview does.
 
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 

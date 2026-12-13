@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { sendS3, type BundleStore, type RepoAt } from "@vc/kit";
+import { HELPER_BIN, sendS3, type BundleStore, type RepoAt } from "@vc/kit";
 import type { Stage, Trigger } from "../gen/checks.ts";
 
 export type App =
@@ -75,6 +75,7 @@ export const installScript = "if [ -f pnpm-lock.yaml ]; then pnpm install --froz
 const install = `{ ${installScript}; } && mkdir -p node_modules && rm -f node_modules/.slop-generated && touch node_modules/.slop-installed`;
 const installedFirst = `{ [ -f node_modules/.slop-installed ] || { ${install}; }; }`;
 const generate = "pnpm run generate && touch node_modules/.slop-generated";
+const besideAppApi = `PATH="${HELPER_BIN}:$PATH" vc-box app-api --`;
 
 /** @throws {never} */
 export function appOf(packageJson: string | undefined): App {
@@ -103,7 +104,8 @@ export function stageCommand(stage: Stage, app: App): string | undefined {
     ? `${installedFirst} && { [ -f node_modules/.slop-generated ] || { ${generate}; }; }`
     : installedFirst;
   if (!app.scripts.includes(script)) return stage === "Preview" ? prepared : undefined;
-  return `${prepared} && pnpm run ${script}`;
+  const run = `pnpm run ${script}`;
+  return `${prepared} && ${stage === "Tests" || stage === "Exploration" ? `${besideAppApi} ${run}` : run}`;
 }
 
 async function sha256(text: string): Promise<Uint8Array> {

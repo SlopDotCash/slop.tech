@@ -440,6 +440,19 @@ it.live(`Use a domain I own (${storyDomain})`, () =>
       try same([released.domain.standing, try route(config, routeKeys.domain(shop))], ["NoDomain", undefined])
       const reclaimed = try value<Connected>(cells, owner, "hosting_connectDomain", { org, project: ids.make("ProjectId"), host: shop })
       try same(reclaimed.connected, true)
+
+      const blocked = "blocked.example.co.uk"
+      const refusedAt = { org, project: ids.make("ProjectId") }
+      try control(endpoints, config, "fail", { route: "custom_hostnames", method: "POST", status: 422, times: 100 })
+      try value(cells, owner, "hosting_connectDomain", { ...refusedAt, host: blocked })
+      try cells.advance(60_000)
+      const refusedHere = try value<{ readonly domain: Domain; readonly whatToDo: string }>(cells, owner, "hosting_readDomain", refusedAt)
+      try same([refusedHere.domain.standing, refusedHere.domain.problem, refusedHere.whatToDo], ["NeedsAttention", "DomainRefused", "This domain can't be used here. Check the spelling or use another domain. After a day, Slop disconnects it."])
+      for (let hour = 0; hour < 25; hour++) try cells.advance(3_600_000)
+      for (let minute = 0; minute < 3; minute++) try cells.advance(60_000)
+      const refusedGone = try value<{ readonly domain: Domain }>(cells, owner, "hosting_readDomain", refusedAt)
+      try same([refusedGone.domain.standing, try route(config, routeKeys.domain(blocked))], ["NoDomain", undefined])
+
       try cells.close()
     }
   },

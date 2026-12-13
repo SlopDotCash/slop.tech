@@ -1,0 +1,18 @@
+// spec/swarm/index.md, "Story: Give a goal and let it run"; spec/hosting/index.md, "Story: Keep what my app's users save"
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { serveAppApi } from "./appApi.vibe"
+import { main } from "./task.vibe"
+
+module node {
+  /** @throws {never} */
+  export function asked(): ReadonlyArray<string> {
+    return process.argv.slice(2)
+  }
+}
+
+import { asked } from node
+
+const [mode, ...rest] = asked()
+if (mode === "app-api") serveAppApi(rest)
+else NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))

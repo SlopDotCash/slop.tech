@@ -21,7 +21,8 @@
     "@vc/checks": "workspace:*",
     "@vc/cache": "workspace:*",
     "@effect/platform-node": "catalog:",
-    "vibelang": "catalog:"
+    "vibelang": "catalog:",
+    "@vc/dispatch": "workspace:*"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

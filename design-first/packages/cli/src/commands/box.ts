@@ -12,9 +12,12 @@ import { HELPER_BIN, dropOneOff, imageOf, makeOneOff, readied, runIn, saveImage,
 const job = JSON.parse(readFileSync(process.argv[1], "utf8"))
 const boat = { url: process.env.BOAT_API_URL, apiKey: process.env.BOAT_API_KEY }
 const probeHelper = 'export PATH="' + HELPER_BIN + ':$PATH"; command -v vc-box && node --check "$HOME/.local/share/slop-box/dist/vc-box.mjs" && vc-box'
+const probeAppApi = "export PATH=\\"" + HELPER_BIN + ":$PATH\\"; vc-box app-api -- node -e 'fetch(process.env.SLOP_API + \\"/_slop/me\\").then((r) => r.json()).then((me) => process.exit(me.user === null && me.maker === false ? 0 : 1), () => process.exit(1))'"
 const helperIn = async (sandbox) => {
   const ran = await runIn(boat, sandbox, { command: probeHelper, env: {}, reaches: [], timeoutSeconds: 30 })
-  return { found: ran.exitCode === 2 && ran.output.includes("usage: vc-box task"), exitCode: ran.exitCode ?? null, output: ran.output.slice(0, 2000) }
+  if (ran.exitCode !== 2 || !ran.output.includes("usage: vc-box task")) return { found: false, exitCode: ran.exitCode ?? null, output: ran.output.slice(0, 2000) }
+  const served = await runIn(boat, sandbox, { command: probeAppApi, env: {}, reaches: [], timeoutSeconds: 60 })
+  return { found: served.exitCode === 0, exitCode: served.exitCode ?? null, output: (served.exitCode === 0 ? ran.output : "vc-box app-api did not answer /_slop/me: " + served.output).slice(0, 2000) }
 }
 const ready = async (sandbox) => {
   const state = await Effect.runPromise(Effect.result(readied(boat, sandbox)))
@@ -172,7 +175,7 @@ async function probeImage(ctx: CliContext, boat: BoatTarget, image: string): Pro
   const lines = [
     boat.url,
     `  machine  ${result.ready === true ? `ready from ${image}` : `not made from ${image}${result.failed === undefined ? "" : `: ${result.failed}`}`}`,
-    `  vc-box   ${found ? "on the PATH of a new task machine" : `missing: ${(result.output ?? "").slice(0, 200) || "no output"}`}`,
+    `  vc-box   ${found ? "on the PATH of a new task machine, its app-api answering /_slop" : `missing: ${(result.output ?? "").slice(0, 200) || "no output"}`}`,
   ];
   const data = { url: boat.url, image, current: true, ...result, found };
   return found ? { ok: true, data, lines } : { ok: false, message: lines.join("\n"), exitCode: 1, data };
@@ -182,7 +185,7 @@ const usage = "pnpm cli box image|probe [--url <boat base>] [--key <key>] [--ima
 
 export const boxCommand = defineCommand({
   name: "box",
-  summary: "Build and publish the helper image that task machines start from, or probe that BOAT_TASK_IMAGE is the image this checkout builds and a new task machine has vc-box on its PATH",
+  summary: "Build and publish the helper image that task machines start from, or probe that BOAT_TASK_IMAGE is the image this checkout builds and a new task machine has vc-box on its PATH with its app-api answering /_slop",
   usage,
   flags: {
     url: { kind: "string", short: "u", description: "Boat API base URL (defaults to BOAT_API_URL)" },

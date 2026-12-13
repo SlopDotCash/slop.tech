@@ -78,7 +78,8 @@ export {
   type WebResponse,
 } from "./platform.ts"
 export { dispatchEffect, handleDispatch } from "./dispatch.vibe"
-export { answerApp, answerStore, appAddress, appCookie, eraseApp, placeOf, routeOf, sqlAppStores, storeHeader, type AppStores, type StoreEnv, type StoreFetcher } from "./api.ts"
+export { answerApp, answerStore, appAddress, appCookie, eraseApp, isAppData, placeOf, problem, routeOf, sqlAppStores, storeHeader, type Answering, type AppStores, type StoreEnv, type StoreFetcher } from "./api.ts"
+export { reportUrl } from "./bar.ts"
 export { AppStore, durableAppStores, durableSql, type DurableNamespaceLike, type DurableStateLike } from "./appStore.ts"
 export { add, askLink, erase, list, ready, useLink, visitorOf, type Sql, type SqlRow, type SqlValue, type WireRecord } from "./store.ts"
 export { eraseAfterMs, sweepErased, type KvSweepable } from "./sweep.ts"

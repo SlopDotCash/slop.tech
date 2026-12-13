@@ -279,6 +279,9 @@ importers:
       '@vc/containers':
         specifier: workspace:*
         version: link:../../packages/containers
+      '@vc/dispatch':
+        specifier: workspace:*
+        version: link:../dispatch
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit
