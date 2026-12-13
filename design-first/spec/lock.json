@@ -514,7 +514,7 @@
         "3014a2106abb"
       ],
       "Story: Never install twice / A cached entry's content always matches the hash recorded when it was written": [
-        "74d72e03fb1d",
+        "2230c7289e3d",
         "ccf4afbaeeaa",
         "d72c8f096c2b"
       ],
@@ -524,7 +524,7 @@
         "d72c8f096c2b"
       ],
       "Story: Never install twice / Only a cached entry is restored, and a restore counts as a use": [
-        "e3b0c44298fc",
+        "cd53a3fb1840",
         "3577101d65ac",
         "d72c8f096c2b"
       ],
@@ -539,7 +539,11 @@
         "d72c8f096c2b"
       ],
       "## Story: Keep my cache mine": [
-        "dedee0eab09c"
+        "6aff682f9be1"
+      ],
+      "Story: Keep my cache mine / A project can measure only its own private cache": [
+        "4a27c7b77b86",
+        "d65d9f613f88"
       ],
       "Story: Keep my cache mine / slop.tech itself writes only public packages and toolchains, and the project's own runs write every kind": [
         "5bbc33ddf3c9",
@@ -608,6 +612,11 @@
         "85b9f356a08a",
         "b4255c47b765",
         "de6bde07cb75"
+      ],
+      "Story: Forget what nobody uses / An entry of the project is never larger than the whole quota": [
+        "54c725c4f1ad",
+        "e0e7174dd4ea",
+        "9f9b974b0bfb"
       ],
       "Story: Forget what nobody uses / The organization is billed for the gigabytes its quota counts, and a shared entry for nothing": [
         "219d4a9ae537",
@@ -779,150 +788,150 @@
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87f1206060b5",
-        "df7e3111f616"
+        "81222f519cb8"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "4f7cf7f07589",
-        "1726cac15e80",
-        "4d7be904901a"
+        "7a5a3ba19ae6",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "2dae5b4380e0",
-        "6551c1b03125",
-        "4d7be904901a"
+        "aaff6248aed2",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule": [
         "c41c2319e6ae",
-        "517de6ee85c9",
-        "4d7be904901a"
+        "16ccadad7246",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A run can skip what its app does not declare and still pass": [
         "e3b0c44298fc",
-        "f11c095e75fa",
-        "4d7be904901a"
+        "38abbed70a1c",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
-        "e3b0c44298fc",
-        "b90891f7bcc9",
-        "4d7be904901a"
+        "82ab07755148",
+        "a958d4f93d47",
+        "9037d8f309b3"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
-        "0b2d558ee760",
-        "4d7be904901a"
+        "5d88bd0ab06e",
+        "9037d8f309b3"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "02994bcf0232",
-        "faee84d0adfc",
-        "4d7be904901a"
+        "f80ba83355e2",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
-        "8f653cf888ad",
-        "4d7be904901a"
+        "fd7a0faec3d9",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
-        "d331e38d4600",
-        "4d7be904901a"
+        "a028e6341316",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main": [
         "5ec3e91af146",
-        "bf84d4d2a842",
-        "4a2befba5d51"
+        "0b0a55297696",
+        "ca0aadd35647"
       ],
       "Story: Check every change / A failure carries what its stage found": [
         "0cedb67e12c9",
-        "0a50ec56e0af",
-        "1fbbc28751d1"
+        "abb53d24aca7",
+        "26e7f765c48d"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
-        "106f29f411d8",
-        "4d7be904901a"
+        "47d4799d39a0",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
-        "7ab387e9a324",
-        "4d7be904901a"
+        "94f3bd8da064",
+        "9037d8f309b3"
       ],
       "Story: Check every change / A failed run on main can be opened on main": [
         "e3b0c44298fc",
-        "9561b99df1c0",
-        "4d7be904901a"
+        "eb1e256d5440",
+        "9037d8f309b3"
       ],
       "## Story: Stop paying for stale runs": [
         "c2476ec6f830"
       ],
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
         "2f559033ab4c",
-        "428428167854",
-        "4d7be904901a"
+        "3ac5fd77259d",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / Ending its task, deleting its project or suspending its organization cancels a run that is still running": [
         "4171f86a4dde",
-        "1e089d217588",
-        "4d7be904901a"
+        "b7ef9b4ff760",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
-        "fd4694bddb05",
-        "4d7be904901a"
+        "a7d8b3f5be10",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
-        "d9d47171329f",
-        "c1f7133c5edf",
-        "4d7be904901a"
+        "6290a31c06a5",
+        "de3838df074d",
+        "157b67df86ba"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
         "80fff3a8795d",
-        "bcd3efe1b04a",
-        "4d7be904901a"
+        "2b18474a44bd",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
         "a70c09631a37",
-        "6e8a090d95e4",
-        "4d7be904901a"
+        "464d17e3e7a0",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
         "b8d57c6aad07",
-        "e2f946665576",
-        "4d7be904901a"
+        "0ed9d4dc2b90",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
         "a80e4a8b5ab4",
-        "7aa041e28f95",
-        "321a3b6c2ad7"
+        "f5c6f1f11144",
+        "d457c32685ff"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
-        "ac61c2f863c2",
-        "4d7be904901a"
+        "213f3f1cd811",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
-        "7fa6fe5c8682",
-        "4d7be904901a"
+        "2f8f7f21ebc4",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
-        "75380b2c773f",
-        "4d7be904901a"
+        "4b481620b5e6",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
-        "d9b3826a37c4",
-        "4d7be904901a"
+        "4e4eae7ef97c",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage but its preview deploy when trusted runs wrote their results": [
         "e3b0c44298fc",
-        "1133b0337975",
-        "4d7be904901a"
+        "95a30ef722df",
+        "9037d8f309b3"
       ],
       "Story: Stop paying for stale runs / A run on main always builds its preview": [
         "e3b0c44298fc",
-        "f0e010240c45",
-        "4d7be904901a"
+        "ef0b85690566",
+        "9037d8f309b3"
       ],
       "## Story: Wire and tool bindings for checks": [
         "f4cf23a06a23"

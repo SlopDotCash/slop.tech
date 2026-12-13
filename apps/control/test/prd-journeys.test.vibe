@@ -2143,6 +2143,8 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const setup = { kind: "project" as const, org, project }
       const prompt = "Design the kayak reservation calendar"
       const note = "Allow weekend reservations"
+      const wallet = try cells.at({ kind: "org", org })
+      try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
       const created = try (try cells.at(setup)).command({
         kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
         input: { org, project, origin: "Prompted", name: "Kayak", prompt },
@@ -2211,13 +2213,25 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try send(discarded, "chat_startThread", { prompt: "Discard this idea", mode: "Plan" })
       try send(discarded, "chat_discard")
       try same(try calls(), [])
-      try cells.settle()
+      const projectCell = try cells.at(setup)
+      const setupState = () => effect {
+        const frame = try read(setup, "projects", project as unknown as InstanceKey, acting)
+        return parseProject(frame?.state)
+      }
+      let progress = try setupState()
+      while (progress?.phase === "Provisioning") {
+        const previous = progress.provisioned
+        try projectCell.pump
+        progress = try setupState()
+        try same(progress?.provisioned, previous + 1)
+      }
+      try same(progress?.phase, "Active")
+      try same((try status(kept)).phase, "provisioning")
       const unfunded = address()
+      try same(try projectAdmission(workCells)(unfunded, "generation", person), "paused")
       try send(unfunded, "chat_startThread", { prompt: "No funds", mode: "Plan" })
       try same((try status(unfunded)).phase, "failed")
       try same(try calls(), [])
-      const wallet = try cells.at({ kind: "org", org })
-      try wallet.command({ kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
       try wallet.command({ kind: "outside", type: "billing.makeOrganization", id: "create-wallet", body: { hadTrial: false } })
       try wallet.command({
         kind: "outside", type: "stripe.checkout.session.completed", id: "generation", receipt: "generation",
@@ -2228,7 +2242,6 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1500), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
       try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
-      try cells.at(kept)
       try cells.advance(2_000)
       try same(try status(kept), { phase: "waiting", last: answer })
       try same((try status(discarded)).phase, "done")
@@ -2244,7 +2257,6 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try check(request.includes(requirements) && !request.includes("old.txt"), "only the retained file reaches the model after setup")
       try cells.deliverAll()
       try same(try statement(), before)
-      const projectCell = try cells.at(setup)
       const draft = (section: string) => effect {
         const target = address()
         const input = { org, project, section, body: `Offer rentals on ${section}.`, id: 1, thread: target.thread }

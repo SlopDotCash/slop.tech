@@ -432,6 +432,28 @@ it.live(`Check every change & Preview every change & Never install twice: a vers
           assert.strictEqual(missRes.status, 200)
           assert.strictEqual(missRes.body.hit, false)
 
+          try Effect.scoped(effect {
+            const misrouted = try runBoxDaemon({
+              org, project, container, workspaceDir, volumesRoot, runTokenSecret: signingSecret, clock: () => nowMs,
+              cacheUrl: `${cacheGw.url}/wrong-prefix`, cacheToken: cacheGw.token,
+            })
+            const routeError = try httpJson(`${misrouted.url}/cache/restore`, {
+              method: "POST", token, body: { hash: "abc123" },
+            })
+            assert.deepStrictEqual([routeError.status, routeError.body.hit, routeError.body.payloadBase64], [502, undefined, undefined])
+            const noKey = try httpJson(`${misrouted.url}/cache/restore`, { method: "POST", token, body: {} })
+            assert.deepStrictEqual([noKey.status, noKey.body.error, noKey.body.hit], [400, "cache_key_required", undefined])
+          })
+
+          try Effect.scoped(effect {
+            const offline = try runBoxDaemon({ org, project, container, workspaceDir, volumesRoot, runTokenSecret: signingSecret, clock: () => nowMs })
+            const noEntry = try httpJson(`${offline.url}/cache/restore`, { method: "POST", token, body: { hash: "abc123" } })
+            const refused = try httpJson(`${offline.url}/cache/save`, {
+              method: "POST", token, body: { hash: "abc123", payloadBase64: utf8ToBase64("x") },
+            })
+            assert.deepStrictEqual([noEntry.status, noEntry.body.error, noEntry.body.hit, refused.status, refused.body.error], [503, "cache_unavailable", undefined, 503, "cache_unavailable"])
+          })
+
           const payloadText = "compiled-artifact-v1"
           const payloadBase64 = utf8ToBase64(payloadText)
           const rejected = []

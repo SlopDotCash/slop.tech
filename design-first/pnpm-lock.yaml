@@ -304,6 +304,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      '@vc/cache-gateway':
+        specifier: workspace:*
+        version: link:../cache-gateway
       '@vc/control':
         specifier: workspace:*
         version: link:../control

@@ -28,6 +28,7 @@
     "@effect/vitest": "catalog:",
     "@repo/cli": "workspace:*",
     "@types/node": "catalog:",
+    "@vc/cache-gateway": "workspace:*",
     "@vc/control": "workspace:*",
     "@vc/harness": "workspace:*",
     "@vc/identity": "workspace:*",

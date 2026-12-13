@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, headOf, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
-import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, Clock as CellClock, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropBundle, dropOneOff, emit, headOf, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, sha256Hex, taskBranch, wholeState } from "@vc/kit"
+import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, Lens, OrgId, ProjectId, RepoAt } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
   acceptProjectsStopChecks,
@@ -15,13 +15,15 @@ import {
   emitChecksRulesBuilds,
   emitChecksStoreCache,
   emitChecksStoreTrustedCache,
+  receiptKind,
+  receiptLifetimeDays,
   stageAt,
   stageCount,
   toolReadChecks,
-  trustSensitive,
+  canReuseStage,
   upNext,
 } from "../gen/checks.ts"
-import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
+import type { Event as ChecksEvent, CheckRun as Run, Stage, Trigger } from "../gen/checks.ts"
 import { apply as applyGen, decodeEvent, decodeState, initial } from "../gen/checks.effect.vibe"
 import {
   appOf,
@@ -38,10 +40,10 @@ import {
   packScript,
   stageCommand,
   stageDisplayNames,
-  stageEntry,
+  stageReceipt,
   stageSeconds,
   unpacked,
-  type CacheProbe,
+  type StageReceipt,
   type Folder,
   type KeptStage,
   type Pin,
@@ -65,11 +67,13 @@ interface Machine {
 
 export service ChecksRunner {
   pin(runKey: string, trigger: Trigger, repo: RepoAt): (Pin | undefined)!ChecksRunnerError
-  lookup(entry: string): CacheProbe!ChecksRunnerError
+  receipt(repo: RepoAt, sha: string, stage: Stage, command: string, trigger: Trigger): StageReceipt!!
+  lookup(receipt: StageReceipt): boolean!ChecksRunnerError
   machine(runKey: string, repo: RepoAt, pin: Pin): Machine!ChecksRunnerError
   current(repo: RepoAt, pin: Pin): boolean!ChecksRunnerError
   execute(sandbox: string, stage: Stage, command: string, sha: string, shipTo: ShipTo | undefined): (StageExecution | { readonly superseded: true; readonly seconds: number })!ChecksRunnerError
-  keep(entry: string, trusted: boolean, body: string): KeptStage!ChecksRunnerError
+  keep(receipt: StageReceipt): KeptStage!ChecksRunnerError
+  discard(repo: RepoAt, runKey: string): void!ChecksRunnerError
   release(machine: Machine): void!ChecksRunnerError
 }
 
@@ -97,6 +101,8 @@ export interface CacheDetail {
   readonly entry: string
   readonly trusted: boolean
   readonly kept?: KeptStage
+  readonly reused?: ReceiptRow
+  readonly usedAt?: number
 }
 
 schema StopPayload { spent?: number }
@@ -104,10 +110,12 @@ schema HandInPayload { trigger?: "Push" | "Merge" }
 schema ReadChecksInput { org: string; project: string; key?: string }
 
 schema FoundRow { stage: string; output: string }
+schema ReceiptRow { writer: "Merge" | "Push"; sha256: string; expires: number }
 
 schema PinRow {
   ref: string
   sha: string
+  imageDigest?: string
   app: { kind: "files" } | { kind: "package"; scripts: string[] }
   sandbox?: string
   operation?: string
@@ -220,6 +228,37 @@ const checksMachine: GenMachine<Run, ChecksEvent, unknown, Run> = {
   decodeState: decodeRun,
 }
 
+const keptRun = wholeState<Run, Run>(decodeRun, initial)
+const dayMs = 24 * 60 * 60 * 1000
+
+const checksLens: Lens<Run, Run, CacheDetail | undefined> = {
+  load: keptRun.load,
+  write: (key, accepted, detail) => effect {
+    try keptRun.write(key, accepted, undefined)
+    if (detail?.usedAt === undefined) return
+    const sha256 = detail.kept?.sha256 ?? detail.reused?.sha256
+    const writer = detail.reused?.writer ?? accepted.trigger
+    if (sha256 === undefined || writer === "NotArrived") return
+    const store = try CellStore
+    if (accepted.position === accepted.skipped.length + 1) {
+      store.run("delete from row where area = 'checks' and kind = 'receipt' and case when json_valid(body) then coalesce(json_extract(body, '$.expires'), 0) <= ? else 1 end", detail.usedAt)
+    }
+    const expires = detail.usedAt + receiptLifetimeDays(stageAt(accepted.position)) * dayMs
+    const receipt: ReceiptRow = { writer, sha256, expires }
+    store.run("insert into row (area, kind, id, body) values ('checks', 'receipt', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", detail.entry, JSON.stringify(receipt))
+  },
+}
+
+const readReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(ReceiptRow))
+
+effect function acceptedReceipt(receipt: StageReceipt): (ReceiptRow | undefined)!! {
+  const store = try Effect.serviceOption(CellStore)
+  if (Option.isNone(store)) return undefined
+  const [row] = store.value.rows<{ readonly body: string }>("select body from row where area = 'checks' and kind = 'receipt' and id = ?", receipt.entry)
+  const decoded = readReceipt(row?.body)
+  return Option.isSome(decoded) && decoded.value.sha256 === receipt.sha256 ? decoded.value : undefined
+}
+
 export function refOfRun(runKey: string, trigger: Trigger): string | undefined {
   const found = /^(.+)\/(?:task-([0-9]+)-[0-9]+|main-[0-9]+)$/.exec(runKey)
   if (found === null) return trigger === "Merge" ? "refs/heads/main" : undefined
@@ -243,6 +282,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const bundles = bundleStoreOf(secrets, endpoints)
   const boat = boatOf(secrets, endpoints.boat)
   const image = (secrets.BOAT_TASK_IMAGE ?? "").trim()
+  const imageDigest = Effect.promise(() => sha256Hex(image))
   const unwired = (what: string, missing: ReadonlyArray<string>) => new ChecksRunnerError({ retryable: false, message: `${what} is not wired: ${missing.join(", ")} missing` })
   const creditError = (failure: { readonly retryable: boolean }) => new ChecksRunnerError({ retryable: failure.retryable, message: "Compute credits are unavailable or a receipt is pending" })
   const release = ({ sandbox, operation, person }: Machine) =>
@@ -280,6 +320,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
     return { kind: "built" as const, bundle: { files } }
   }
   const current = (repo: RepoAt, pin: Pin): boolean!ChecksRunnerError => effect {
+    if (pin.imageDigest !== (try imageDigest)) return false
     if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
     return pin.sha === (try Effect.tryPromise({ try: () => headOf(store.store, repo, pin.ref), catch: runnerFailed }))
   }
@@ -299,12 +340,13 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         const sha = try Effect.tryPromise({ try: () => headOf(store.store, repo, ref), catch: runnerFailed })
         if (sha === undefined) return undefined
         const manifest = try Effect.tryPromise({ try: () => readRepoFile(store.store, repo, sha, "package.json"), catch: runnerFailed })
-        return { ref, sha, app: appOf(manifest) }
+        return { ref, sha, imageDigest: try imageDigest, app: appOf(manifest) }
       },
-    lookup: (entry) =>
+    receipt: (repo, sha, stage, command, trigger) => Effect.promise(() => stageReceipt(repo, sha, stage, command, image, trigger)),
+    lookup: (receipt) =>
       bundles.kind === "unwired"
-        ? Effect.succeed({ hit: false, trusted: false })
-        : Effect.tryPromise({ try: () => lookupStage(bundles.store, entry), catch: runnerFailed }),
+        ? Effect.fail(unwired("the stage cache", bundles.missing))
+        : Effect.tryPromise({ try: () => lookupStage(bundles.store, receipt), catch: runnerFailed }),
     machine: (runKey, repo, pin) =>
       effect {
         if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
@@ -352,15 +394,19 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
         if (built.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe built app could not be collected: ${built.why}` }
         const code = try collected(sandbox, "code", source.files)
         if (code.kind === "refused") return { ...execution, passed: false, output: `${ran.output}\nThe app's code could not be kept: ${code.why}` }
-        if (!(try current(shipTo.repo, shipTo.pin))) return { superseded: true as const, seconds: execution.seconds }
+        if (!(try confirmed(current(shipTo.repo, shipTo.pin)))) return { superseded: true as const, seconds: execution.seconds }
         const version = { ...built.bundle, source: code.bundle.files, commit: shipTo.pin.sha }
         try Effect.tryPromise({ try: () => putBundle(bundles.store, runBundle(shipTo.repo, shipTo.runKey), version), catch: runnerFailed })
         return execution
       },
-    keep: (entry, trusted, body) =>
+    keep: (receipt) =>
       bundles.kind === "unwired"
         ? Effect.fail(unwired("the stage cache", bundles.missing))
-        : Effect.tryPromise({ try: () => keepStage(bundles.store, entry, trusted, body), catch: runnerFailed }),
+        : Effect.tryPromise({ try: () => keepStage(bundles.store, receipt), catch: runnerFailed }),
+    discard: (repo, runKey) =>
+      bundles.kind === "unwired"
+        ? Effect.void
+        : Effect.tryPromise({ try: () => dropBundle(bundles.store, runBundle(repo, runKey)), catch: runnerFailed }),
     release,
   }
 }
@@ -383,11 +429,13 @@ effect function pinFor(key: InstanceKey, trigger: Trigger, repo: RepoAt): (Pin |
   return found
 }
 
-const missed: CacheProbe = { hit: false, trusted: false }
-
 effect function stillAt(key: InstanceKey, position: number): boolean!! {
   const now = try readChecksState(key)
   return now.result === "Running" && now.position === position
+}
+
+effect function confirmed(read: boolean!ChecksRunnerError): boolean!! {
+  return (read |> Effect.retry(%, { times: 1, while: (error) => error.retryable })) catch () => false
 }
 
 const runStageJob = {
@@ -410,17 +458,22 @@ const runStageJob = {
         try keepFound(key, stage, `${refOfRun(key, accepted.trigger) ?? "The branch"} is not in the app's repository: nothing was handed in on it.`)
         return [{ type: "failStage" as const, seconds: 1 }]
       }
+      const trusted = accepted.trigger === "Merge"
+      if (pin.ref !== refOfRun(key, accepted.trigger) || trusted !== (pin.ref === "refs/heads/main")) return [{ type: "supersede" as const, spent: 0 }]
       const command = stageCommand(stage, pin.app)
       if (command === undefined) return [{ type: "skipStage" as const }]
-      const current = () => runner.current(repo, pin) |> Effect.mapError(%, (err) => ({ retryable: err.retryable }))
-      if (!(try current())) return [{ type: "supersede" as const, spent: 0 }]
-      const trusted = accepted.trigger === "Merge"
-      const entry = try Effect.promise(() => stageEntry(repo, pin.sha, stage, command, trusted && trustSensitive(stage)))
-      const detail: CacheDetail = { commit: pin.sha, entry, trusted }
+      const current = runner.current(repo, pin)
       const fresh = buildsTheApp(stage, accepted.trigger)
-      const cached = fresh ? missed : (runner.lookup(entry) catch () => undefined)
-      if (cached?.hit === true && (!trusted || !trustSensitive(stage) || cached.trusted)) {
-        return [{ event: { type: "reuseStage" as const, trustedResult: cached.trusted }, detail }]
+      const receipt = try runner.receipt(repo, pin.sha, stage, command, accepted.trigger)
+      const detail: CacheDetail = { commit: pin.sha, entry: receipt.entry, trusted }
+      const anchor = fresh ? undefined : try acceptedReceipt(receipt)
+      const clock = try CellClock
+      const cached = anchor === undefined ? false : (runner.lookup(receipt) catch () => undefined)
+      if (!(try current)) return [{ type: "supersede" as const, spent: 0 }]
+      if (!(try stillAt(key, accepted.position))) return []
+      if (cached && anchor !== undefined && canReuseStage(accepted, anchor.writer === "Merge")) {
+        const usedAt = try clock.now
+        if (anchor.expires > usedAt) return [{ event: { type: "reuseStage" as const, trustedResult: anchor.writer === "Merge" }, detail: { ...detail, reused: anchor, usedAt } }]
       }
       const machine = runner.machine(key, repo, pin) catch effect (err) => { throw { retryable: err.retryable } }
       const { sandbox } = machine
@@ -430,17 +483,25 @@ const runStageJob = {
         try forgetPin(key)
         return []
       }
+      if (sandbox !== pin.sandbox) {
+        if (!(try current)) return [{ type: "supersede" as const, spent: 0 }]
+        if (!(try stillAt(key, accepted.position))) return []
+      }
       const outcome = runner.execute(sandbox, stage, command, pin.sha, fresh ? { repo, runKey: key, pin } : undefined) catch effect (err) => {
         throw { retryable: err.retryable }
       }
       const seconds = Math.max(1, outcome.seconds)
-      if ("superseded" in outcome || (!fresh && !(try current()))) return [{ type: "supersede" as const, spent: seconds }]
+      if ("superseded" in outcome || !(try confirmed(current))) return [{ type: "supersede" as const, spent: seconds }]
+      if (!(try stillAt(key, accepted.position))) return []
       if (!outcome.passed) {
         try keepFound(key, stage, outcome.output)
         return [{ type: "failStage" as const, seconds }]
       }
-      const kept = fresh || cached === undefined || cached.hit ? undefined : (runner.keep(entry, trusted, JSON.stringify({ stage, sha: pin.sha, command, output: outcome.output })) catch () => undefined)
-      return [{ event: { type: "runStage" as const, seconds }, detail: kept === undefined ? detail : { ...detail, kept } }]
+      const mayStore = !fresh && cached !== undefined
+      const kept = mayStore ? (runner.keep(receipt) catch () => undefined) : undefined
+      if (mayStore && !(try confirmed(current))) return [{ type: "supersede" as const, spent: seconds }]
+      if (!(try stillAt(key, accepted.position))) return []
+      return [{ event: { type: "runStage" as const, seconds }, detail: kept === undefined ? detail : { ...detail, kept, usedAt: try clock.now } }]
     },
   giveUp: () => [{ type: "stopWithItsWork" as const, spent: 0 }],
 }
@@ -448,7 +509,7 @@ const runStageJob = {
 const releaseJob = {
   name: "checks_release",
   when: (accepted: Run, event: ChecksEvent) => accepted.result !== "Running" && event.type !== "openFailure",
-  perform: (key: InstanceKey) =>
+  perform: (key: InstanceKey, accepted: Run, _idem: unknown, cell: CellRef) =>
     effect {
       const pin = try pinned(key)
       if (pin?.sandbox !== undefined) {
@@ -456,6 +517,10 @@ const releaseJob = {
         runner.release({ ...pin, sandbox: pin.sandbox }) catch effect (err) => { throw { retryable: err.retryable } }
       }
       try forgetPin(key)
+      if (accepted.trigger === "Merge" && accepted.result !== "Passed" && accepted.position === stageCount - 1) {
+        const repo = repoOf(cell)
+        if (repo !== undefined) try (try ChecksRunner).discard(repo, key)
+      }
       return []
     },
 }
@@ -467,8 +532,9 @@ const openFailureJob = {
   perform: () => Effect.succeed([{ type: "openFailure" as const }]),
 }
 
-const checksHost = host<Run, ChecksEvent, unknown, Run, CacheDetail | undefined, ChecksRunner>(checksMachine, {
+const checksHost = host<Run, ChecksEvent, unknown, Run, CacheDetail | undefined, ChecksRunner | CellClock>(checksMachine, {
   cell: "project",
+  lens: checksLens,
   self: checksSelf,
   reads: () => "Build",
   jobs: [runStageJob, releaseJob, openFailureJob],
@@ -506,13 +572,9 @@ function ruleResultOf(after: Run, before: Run): "Proved" | "Tested" | "Failing" 
 
 type Detail = CacheDetail | undefined
 
-function kindOf(stage: Stage): "BuildOutput" | "InstalledPackages" | "ProofResults" {
-  return stage === "Model" || stage === "Proofs" ? "ProofResults" : stage === "Restore" ? "InstalledPackages" : "BuildOutput"
-}
-
 interface StoreMsg {
   readonly entry: string
-  readonly kind: "BuildOutput" | "InstalledPackages" | "ProofResults"
+  readonly kind: ReturnType<typeof receiptKind>
   readonly recorded: number
   readonly digest: number
   readonly gb: number
@@ -522,7 +584,7 @@ function storedBy(trusted: boolean) {
   return (after: Run, _before: unknown, detail: Detail): StoreMsg | undefined =>
     detail?.kept === undefined || detail.trusted !== trusted
       ? undefined
-      : { entry: detail.entry, kind: kindOf(stageAt(after.position)), recorded: detail.kept.digest, digest: detail.kept.digest, gb: Math.max(1, Math.ceil(detail.kept.bytes / 1e9)) }
+      : { entry: detail.entry, kind: receiptKind(stageAt(after.position)), recorded: detail.kept.digest, digest: detail.kept.digest, gb: Math.max(1, Math.ceil(detail.kept.bytes / 1e9)) }
 }
 
 function hitBy(trusted: boolean) {
@@ -621,19 +683,3 @@ export const checks: AreaModule<"checks"> = defineArea({
   secrets: [...new Set(["BOAT_API_KEY", "BOAT_TASK_IMAGE", "TWIN_NAMESPACE", ...repoStoreSecrets, ...bundleStoreSecrets])],
   providers: (secrets, endpoints) => Layer.succeed(ChecksRunner, makeChecksRunner(secrets, endpoints)),
 })
-
-export const box = {
-  run: (version: number): ("passed" | "failed")!! =>
-    effect {
-      if (!Number.isSafeInteger(version) || version <= 0) return "failed" as const
-      const started = (applyGen(initial, { type: "arrive", trigger: "Push" }) catch () => undefined) as Run | undefined
-      if (started === undefined) return "failed" as const
-      let state: Run = started
-      for (let i = 0; i < stageCount; i++) {
-        const next = (applyGen(state, { type: "runStage", seconds: 1 }) catch () => undefined) as Run | undefined
-        if (next === undefined) return "failed" as const
-        state = next
-      }
-      return state.result === "Passed" ? ("passed" as const) : ("failed" as const)
-    },
-}

@@ -300,7 +300,11 @@ async function handleV1Entries(
   }
   if (request.method === "GET" || request.method === "HEAD") {
     const read = await runtime.engine.read({ principal, namespace, key, includeBody: request.method === "GET" });
-    if (!read.ok) return errorResponse(read);
+    if (!read.ok) {
+      const response = errorResponse(read);
+      if (read.code === "not_found" || read.code === "cache_expired") response.headers.set("x-cache-status", "miss");
+      return response;
+    }
     const headers: Record<string, string> = {
       "content-type": "application/octet-stream",
       "content-length": String(read.entry.sizeBytes),

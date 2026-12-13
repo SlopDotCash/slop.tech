@@ -85,13 +85,13 @@ type Outcome = Running | Passed | Failed | Cancelled
 type Trigger = NotArrived | Push | Merge
 type Evidence = NoEvidence | ErrorOutput | TraceAndBrokenRule | UnprovedRule | FailingTest
 type Place = NotOpened | ItsTask | Main
-type Run = {
+type CheckRun = {
   trigger: Trigger, position: int, result: Outcome, reused: int, skipped: List[Stage], billed: int,
   cutOff: bool, reusedUntrusted: bool, opened: bool, shows: Evidence, openedIn: Place
 }
 
 pure val stageCount = 10
-pure val initial: Run = {
+pure val initial: CheckRun = {
   trigger: NotArrived, position: 0, result: Running, reused: 0, skipped: List(), billed: 0,
   cutOff: false, reusedUntrusted: false, opened: false, shows: NoEvidence, openedIn: NotOpened
 }
@@ -110,12 +110,12 @@ pure def stageAt(place: int): Stage =
   else if (place == 9) Exploration
   else Preview
 
-pure def upNext(r: Run): Stage = stageAt(r.position + 1)
+pure def upNext(r: CheckRun): Stage = stageAt(r.position + 1)
 pure def resultAt(place: int): Outcome = if (place >= stageCount) Passed else Running
-pure def arrived(r: Run): bool = r.trigger != NotArrived
+pure def arrived(r: CheckRun): bool = r.trigger != NotArrived
 
-pure def canArrive(r: Run, trigger: Trigger): bool = r == initial and trigger != NotArrived
-pure def arrive(r: Run, trigger: Trigger): Run = { ...r, trigger: trigger }
+pure def canArrive(r: CheckRun, trigger: Trigger): bool = r == initial and trigger != NotArrived
+pure def arrive(r: CheckRun, trigger: Trigger): CheckRun = { ...r, trigger: trigger }
 
 pure val fair_arrive = "weak"
 ```
@@ -126,8 +126,8 @@ The stage at the run's position runs for some seconds, which are billed.
 Passing it moves the run to the next stage, and the tenth pass ends the run.
 
 ```quint
-pure def canRunStage(r: Run, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
-pure def runStage(r: Run, seconds: int): Run =
+pure def canRunStage(r: CheckRun, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
+pure def runStage(r: CheckRun, seconds: int): CheckRun =
   { ...r, position: r.position + 1, result: resultAt(r.position + 1), billed: r.billed + seconds }
 
 pure val weight_runStage = 3
@@ -138,8 +138,8 @@ pure val weight_runStage = 3
 Its seconds are billed, and no later stage runs.
 
 ```quint
-pure def canFailStage(r: Run, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
-pure def failStage(r: Run, seconds: int): Run = { ...r, result: Failed, billed: r.billed + seconds }
+pure def canFailStage(r: CheckRun, seconds: int): bool = arrived(r) and r.result == Running and seconds > 0
+pure def failStage(r: CheckRun, seconds: int): CheckRun = { ...r, result: Failed, billed: r.billed + seconds }
 ```
 
 ### A stage the app declares nothing for is skipped: it passes without running, bills nothing and checks no rule
@@ -150,11 +150,11 @@ never skipped: it builds the app, or, with no `package.json`, takes its
 files as they are.
 
 ```quint
-pure def canSkipStage(r: Run): bool = arrived(r) and r.result == Running and upNext(r) != Preview
-pure def skipStage(r: Run): Run =
+pure def canSkipStage(r: CheckRun): bool = arrived(r) and r.result == Running and upNext(r) != Preview
+pure def skipStage(r: CheckRun): CheckRun =
   { ...r, position: r.position + 1, result: resultAt(r.position + 1), skipped: r.skipped.append(upNext(r)) }
 
-pure def alwaysSkippedStagesArePassedAndNotThePreview(r: Run): bool =
+pure def alwaysSkippedStagesArePassedAndNotThePreview(r: CheckRun): bool =
   r.skipped.every(s => s != Preview and r.position >= placeOf(s))
 
 pure def placeOf(s: Stage): int =
@@ -166,7 +166,7 @@ pure def placeOf(s: Stage): int =
 ### A run can skip what its app does not declare and still pass
 
 ```quint
-pure def sometimesPassedWithSkips(r: Run): bool = r.result == Passed and r.skipped.length() == stageCount - 1
+pure def sometimesPassedWithSkips(r: CheckRun): bool = r.result == Passed and r.skipped.length() == stageCount - 1
 
 pure val eval_witness_sometimesPassedWithSkips = (
   ("arrive", Merge),
@@ -177,16 +177,20 @@ pure val eval_witness_sometimesPassedWithSkips = (
 
 ### A run passes only when all ten stages passed
 
+A version number cannot prove that a check ran. Only Control records
+the stages for the repository and commit it pinned. The Box daemon
+offers no route to turn a version number into a passing result.
+
 ```quint
-pure def alwaysPassedMeansAllTen(r: Run): bool = (r.result == Passed) iff (r.position == stageCount)
+pure def alwaysPassedMeansAllTen(r: CheckRun): bool = (r.result == Passed) iff (r.position == stageCount)
 ```
 
 ### The position only advances, one stage at a time, and never past the last stage
 
 ```quint
-pure def alwaysPositionIsAStage(r: Run): bool = 0 <= r.position and r.position <= stageCount
+pure def alwaysPositionIsAStage(r: CheckRun): bool = 0 <= r.position and r.position <= stageCount
 
-pure def stepPositionOnlyAdvances(before: Run, after: Run): bool =
+pure def stepPositionOnlyAdvances(before: CheckRun, after: CheckRun): bool =
   after.position == before.position or after.position == before.position + 1
 ```
 
@@ -199,7 +203,7 @@ retries run out, because no machine or copy of the work can be had, ends
 the run cancelled, as if its work were stopped, and bills nothing for it.
 
 ```quint
-pure def leadsToEnded(r: Run, later: Run): bool = later.result != Running
+pure def leadsToEnded(r: CheckRun, later: CheckRun): bool = later.result != Running
 
 pure val fair_runStage = "weak"
 pure val within_leadsToEnded = 11
@@ -208,7 +212,7 @@ pure val within_leadsToEnded = 11
 ### A run can pass all ten stages
 
 ```quint
-pure def sometimesPassed(r: Run): bool = r.result == Passed and r.billed > 0
+pure def sometimesPassed(r: CheckRun): bool = r.result == Passed and r.billed > 0
 
 pure val eval_witness_sometimesPassed = (
   ("arrive", Push),
@@ -220,7 +224,7 @@ pure val eval_witness_sometimesPassed = (
 ### A run can fail at its proofs, with the six stages before them passed
 
 ```quint
-pure def sometimesFailedAtProofs(r: Run): bool = r.result == Failed and upNext(r) == Proofs
+pure def sometimesFailedAtProofs(r: CheckRun): bool = r.result == Failed and upNext(r) == Proofs
 ```
 
 ### A failed run is opened once, at the stage that failed: a push's on its task, a merge's on main
@@ -236,11 +240,11 @@ Only a failed run is opened.
 ```quint
 pure def placeFor(t: Trigger): Place = if (t == Merge) Main else ItsTask
 
-pure def canOpenFailure(r: Run): bool = r.result == Failed and not(r.opened)
-pure def openFailure(r: Run): Run =
+pure def canOpenFailure(r: CheckRun): bool = r.result == Failed and not(r.opened)
+pure def openFailure(r: CheckRun): CheckRun =
   { ...r, opened: true, shows: carries(upNext(r)), openedIn: placeFor(r.trigger) }
 
-pure def alwaysOnlyAFailureIsOpened(r: Run): bool = r.opened implies r.result == Failed
+pure def alwaysOnlyAFailureIsOpened(r: CheckRun): bool = r.opened implies r.result == Failed
 ```
 
 ### A failure carries what its stage found
@@ -260,7 +264,7 @@ pure def carries(s: Stage): Evidence =
   else if (s == Tests or s == Exploration) FailingTest
   else ErrorOutput
 
-pure def alwaysOpenedWithWhatItsStageFound(r: Run): bool =
+pure def alwaysOpenedWithWhatItsStageFound(r: CheckRun): bool =
   if (r.opened) r.shows == carries(upNext(r)) and r.openedIn == placeFor(r.trigger)
   else r.shows == NoEvidence and r.openedIn == NotOpened
 ```
@@ -271,7 +275,7 @@ The runner does not leave a failure unreported: opening it is the next thing
 that happens to it.
 
 ```quint
-pure def leadsToFailureOpened(r: Run, later: Run): bool = r.result == Failed implies later.opened
+pure def leadsToFailureOpened(r: CheckRun, later: CheckRun): bool = r.result == Failed implies later.opened
 
 pure val fair_openFailure = "weak"
 pure val within_leadsToFailureOpened = 1
@@ -280,7 +284,7 @@ pure val within_leadsToFailureOpened = 1
 ### A run that failed at its proofs can be opened there
 
 ```quint
-pure def sometimesOpenedAtProofs(r: Run): bool = r.opened and upNext(r) == Proofs
+pure def sometimesOpenedAtProofs(r: CheckRun): bool = r.opened and upNext(r) == Proofs
 
 pure val eval_witness_sometimesOpenedAtProofs = (
   ("arrive", Push),
@@ -292,7 +296,7 @@ pure val eval_witness_sometimesOpenedAtProofs = (
 ### A failed run on main can be opened on main
 
 ```quint
-pure def sometimesMainFailureOpened(r: Run): bool = r.trigger == Merge and r.opened
+pure def sometimesMainFailureOpened(r: CheckRun): bool = r.trigger == Merge and r.opened
 
 pure val eval_witness_sometimesMainFailureOpened = (
   ("arrive", Merge), ("runStage", 30), ("failStage", 30), "openFailure"
@@ -317,8 +321,8 @@ container was awake for them, and nothing after it is. A cancel that lands
 before a stage has run for a second bills nothing.
 
 ```quint
-pure def canSupersede(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
-pure def supersede(r: Run, spent: int): Run =
+pure def canSupersede(r: CheckRun, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
+pure def supersede(r: CheckRun, spent: int): CheckRun =
   { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
 ```
 
@@ -341,8 +345,8 @@ cancel is not recorded, and a machine made for a stage the cancel overtook
 is let go at once.
 
 ```quint
-pure def canStopWithItsWork(r: Run, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
-pure def stopWithItsWork(r: Run, spent: int): Run =
+pure def canStopWithItsWork(r: CheckRun, spent: int): bool = arrived(r) and r.result == Running and spent >= 0
+pure def stopWithItsWork(r: CheckRun, spent: int): CheckRun =
   { ...r, result: Cancelled, cutOff: spent > 0, billed: r.billed + spent }
 
 pure val spentValues = Set(0, 1, 30)
@@ -351,7 +355,7 @@ pure val spentValues = Set(0, 1, 30)
 ### Only a cancelled run has a stage cut off
 
 ```quint
-pure def alwaysOnlyACancelCutsOff(r: Run): bool = r.cutOff implies r.result == Cancelled
+pure def alwaysOnlyACancelCutsOff(r: CheckRun): bool = r.cutOff implies r.result == Cancelled
 ```
 
 ### A stage whose inputs did not change is reused from the cache and bills nothing
@@ -365,18 +369,35 @@ fresh machine, its setup installs missing dependencies and recreates any
 required generated files once in that checkout. A completely cached
 hand-in starts no machine.
 
-```quint
-pure def trustSensitive(s: Stage): bool = s == Model or s == Proofs
+Only a successful stage accepted for the current run can publish a
+receipt. The project records the digest of the receipt together with
+that acceptance. Reuse checks the complete stored bytes against that
+digest and binds the result to the organization, project, commit, stage,
+command, task image and trust level. Metadata alone cannot satisfy a
+stage. A missing, unreadable or mismatched receipt requires fresh work.
+The run and its task image must still be current when paid work
+begins and when the result is accepted. A receipt expires on the
+same schedule as its cache entry even if deleting the bytes failed.
+Only an accepted restore refreshes the receipt's lifetime. Restore
+records installed packages. Model and Proofs record proof results.
+Other stages record build outputs.
 
-pure def canReuseStage(r: Run, trustedResult: bool): bool =
+```quint
+import cache as C from "../cache"
+pure def trustSensitive(s: Stage): bool = s == Model or s == Proofs
+pure def receiptKind(s: Stage): C::Kind =
+  if (trustSensitive(s)) C::ProofResults else if (s == Restore) C::InstalledPackages else C::BuildOutput
+pure def receiptLifetimeDays(s: Stage): int = C::limitOf(receiptKind(s))
+
+pure def canReuseStage(r: CheckRun, trustedResult: bool): bool =
   arrived(r) and r.result == Running and
   ((r.trigger == Merge and trustSensitive(upNext(r))) implies trustedResult) and
   not(r.trigger == Merge and upNext(r) == Preview)
-pure def reuseStage(r: Run, trustedResult: bool): Run =
+pure def reuseStage(r: CheckRun, trustedResult: bool): CheckRun =
   { ...r, position: r.position + 1, result: resultAt(r.position + 1), reused: r.reused + 1,
     reusedUntrusted: r.reusedUntrusted or (trustSensitive(upNext(r)) and not(trustedResult)) }
 
-pure def stepReuseIsFree(before: Run, after: Run): bool =
+pure def stepReuseIsFree(before: CheckRun, after: CheckRun): bool =
   after.reused > before.reused implies after.billed == before.billed
 
 pure val weight_reuseStage = 3
@@ -393,7 +414,7 @@ branch may reuse what an ordinary run wrote, so an ordinary run cannot plant
 a pass that main is then judged by.
 
 ```quint
-pure def alwaysMainReliesOnlyOnTrustedResults(r: Run): bool =
+pure def alwaysMainReliesOnlyOnTrustedResults(r: CheckRun): bool =
   r.trigger == Merge implies not(r.reusedUntrusted)
 ```
 
@@ -406,14 +427,14 @@ nothing, or runs one stage and bills its seconds, and nothing billed is
 taken back.
 
 ```quint
-pure def stagesRun(r: Run): int =
+pure def stagesRun(r: CheckRun): int =
   r.position - r.reused - r.skipped.length() + (if (r.result == Failed) 1 else 0) + (if (r.cutOff) 1 else 0)
 
-pure def alwaysBilledOnlyForWork(r: Run): bool =
+pure def alwaysBilledOnlyForWork(r: CheckRun): bool =
   0 <= r.reused and r.reused + r.skipped.length() <= r.position and r.billed >= 0 and
   r.billed >= stagesRun(r) and (r.billed > 0 implies stagesRun(r) > 0)
 
-pure def stepBilledExactlyWhenAStageRan(before: Run, after: Run): bool =
+pure def stepBilledExactlyWhenAStageRan(before: CheckRun, after: CheckRun): bool =
   (stagesRun(after) == stagesRun(before) and after.billed == before.billed) or
   (stagesRun(after) == stagesRun(before) + 1 and after.billed > before.billed)
 ```
@@ -426,7 +447,7 @@ failed run changes nothing about it but that it is opened, where and with
 what.
 
 ```quint
-pure def stepFinishedOnlyOpens(before: Run, after: Run): bool =
+pure def stepFinishedOnlyOpens(before: CheckRun, after: CheckRun): bool =
   before.result != Running implies
     (after == before or
       (before.result == Failed and
@@ -442,7 +463,7 @@ not recorded.
 
 ```quint
 pure def lawPassedOrCancelledTakesNoEvent(
-  r: Run, trigger: Trigger, seconds: int, spent: int, trustedResult: bool
+  r: CheckRun, trigger: Trigger, seconds: int, spent: int, trustedResult: bool
 ): bool =
   (r.result == Passed or r.result == Cancelled) implies
     not(canArrive(r, trigger) or canRunStage(r, seconds) or canFailStage(r, seconds) or
@@ -453,20 +474,20 @@ pure def lawPassedOrCancelledTakesNoEvent(
 ### A run can be cancelled part way, with stages still to run
 
 ```quint
-pure def sometimesCancelledPartWay(r: Run): bool = r.result == Cancelled and r.position >= 3
+pure def sometimesCancelledPartWay(r: CheckRun): bool = r.result == Cancelled and r.position >= 3
 ```
 
 ### A cancel can cut a stage off, and can land before anything was billed
 
 ```quint
-pure def sometimesCutOffMidStage(r: Run): bool = r.cutOff and r.billed > 0
-pure def sometimesCancelledForFree(r: Run): bool = r.result == Cancelled and r.billed == 0
+pure def sometimesCutOffMidStage(r: CheckRun): bool = r.cutOff and r.billed > 0
+pure def sometimesCancelledForFree(r: CheckRun): bool = r.result == Cancelled and r.billed == 0
 ```
 
 ### A run whose inputs did not change passes and bills nothing
 
 ```quint
-pure def sometimesFreeRerun(r: Run): bool =
+pure def sometimesFreeRerun(r: CheckRun): bool =
   r.result == Passed and r.reused == stageCount and r.billed == 0
 
 pure val eval_witness_sometimesFreeRerun = (
@@ -480,13 +501,13 @@ pure val eval_witness_sometimesFreeRerun = (
 ### A push may reuse a model or proof result an ordinary run wrote
 
 ```quint
-pure def sometimesPushReusedUntrusted(r: Run): bool = r.trigger == Push and r.reusedUntrusted
+pure def sometimesPushReusedUntrusted(r: CheckRun): bool = r.trigger == Push and r.reusedUntrusted
 ```
 
 ### A run on main can reuse every stage but its preview deploy when trusted runs wrote their results
 
 ```quint
-pure def sometimesMainRebuildsOnlyItsPreview(r: Run): bool =
+pure def sometimesMainRebuildsOnlyItsPreview(r: CheckRun): bool =
   r.trigger == Merge and r.result == Passed and r.reused == stageCount - 1
 
 pure val eval_witness_sometimesMainRebuildsOnlyItsPreview = (
@@ -500,7 +521,7 @@ pure val eval_witness_sometimesMainRebuildsOnlyItsPreview = (
 ### A run on main always builds its preview
 
 ```quint
-pure def alwaysMainBuildsItsPreview(r: Run): bool =
+pure def alwaysMainBuildsItsPreview(r: CheckRun): bool =
   (r.trigger == Merge and r.position == stageCount) implies r.reused < stageCount
 ```
 

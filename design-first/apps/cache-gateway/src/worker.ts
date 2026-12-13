@@ -1,4 +1,4 @@
-import { verifyCacheToken } from "./crypto.ts";
+import { base64UrlEncode, verifyCacheToken } from "./crypto.ts";
 import { createCacheEngine, type CacheEngine, type EngineFailure } from "./engine.ts";
 import {
   createD1MetadataIndex,
@@ -110,18 +110,17 @@ function parseOptionalInt(value: string | null): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
 }
 
-function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { readonly ok: true; readonly namespace: string; readonly orgId: string } | EngineFailure {
+function resolveTurboNamespace(url: URL, principal: CachePrincipal | null): { readonly ok: true; readonly namespace: string; readonly orgId: string; readonly prefix: string } | EngineFailure {
   if (principal === null) return { ok: false, status: 401, code: "unauthorized", message: "Bearer token required for Turborepo remote cache." };
   if (principal.kind === "platform" || principal.kind === "sweeper") {
-    const team = url.searchParams.get("teamId") ?? url.searchParams.get("slug");
-    if (team === null || team === "") return { ok: false, status: 400, code: "invalid_namespace", message: "teamId or slug is required." };
-    return { ok: true, namespace: orgNamespace(team), orgId: team };
+    return { ok: false, status: 403, code: "forbidden", message: "A project or organization token is required for Turborepo." };
   }
   const requestedTeam = url.searchParams.get("teamId") ?? url.searchParams.get("slug");
   if (requestedTeam !== null && requestedTeam !== "" && requestedTeam !== principal.orgId) {
     return { ok: false, status: 403, code: "cross_org_forbidden", message: "Token organization does not match requested teamId/slug." };
   }
-  return { ok: true, namespace: orgNamespace(principal.orgId), orgId: principal.orgId };
+  const prefix = principal.projectId === undefined ? "turbo" : `turbo-project/${base64UrlEncode(new TextEncoder().encode(principal.projectId))}`;
+  return { ok: true, namespace: orgNamespace(principal.orgId), orgId: principal.orgId, prefix };
 }
 
 async function handleTurbo(request: Request, url: URL, principal: CachePrincipal | null, runtime: Runtime): Promise<Response> {
@@ -162,7 +161,7 @@ async function handleTurbo(request: Request, url: URL, principal: CachePrincipal
   if (hash === null) return invalidUriResponse();
   const resolved = resolveTurboNamespace(url, principal);
   if (!resolved.ok) return errorResponse(resolved);
-  const key = `turbo/${hash}`;
+  const key = `${resolved.prefix}/${hash}`;
 
   if (request.method === "HEAD" || request.method === "GET") {
     const read = await runtime.engine.read({ principal, namespace: resolved.namespace, key, includeBody: request.method === "GET" });
@@ -177,18 +176,16 @@ async function handleTurbo(request: Request, url: URL, principal: CachePrincipal
       ...(read.entry.manifestSignature !== undefined ? { "x-cache-manifest-signature": read.entry.manifestSignature } : {}),
     };
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-    const out = new Uint8Array(read.body?.byteLength ?? 0);
-    if (read.body !== undefined) out.set(read.body);
-    return new Response(out.buffer, { status: 200, headers });
+    return new Response(read.body, { status: 200, headers });
   }
   if (request.method === "PUT") {
-    const body = new Uint8Array(await request.arrayBuffer());
     const stored = await runtime.engine.put({
       principal,
       namespace: resolved.namespace,
       key,
       kind: "BuildOutput",
-      body,
+      body: request.body,
+      contentLength: parseOptionalInt(request.headers.get("content-length")),
       declaredSha256: extractDeclaredSha(request),
       durationMs: parseOptionalInt(request.headers.get("x-artifact-duration")),
       tag: request.headers.get("x-artifact-tag") ?? undefined,
@@ -251,17 +248,26 @@ async function handleV1Entries(
 ): Promise<Response> {
   const namespace = resolveV1Namespace(url, request, principal);
   if (namespace === null) return jsonResponse({ ok: false, error: "unauthorized", message: "Namespace or bearer token required." }, 401);
+  const project = request.headers.get("x-cache-project-id");
+  const trustedRun = request.headers.get("x-cache-run-trusted");
+  if (namespace !== SHARED_NAMESPACE && (project !== null || trustedRun !== null)) {
+    if ((principal?.kind !== "run" && principal?.kind !== "org") ||
+        (project !== null && principal.projectId !== project) ||
+        (trustedRun !== null && String(principal.trusted) !== trustedRun)) {
+      return jsonResponse({ ok: false, error: "cache_scope_mismatch", message: "Cache token does not match this run." }, 403);
+    }
+  }
 
   if (request.method === "PUT") {
     const kind = resolveKind(url, request);
     if (kind === null) return jsonResponse({ ok: false, error: "invalid_kind", message: "Unsupported cache entry kind." }, 400);
-    const body = new Uint8Array(await request.arrayBuffer());
     const stored = await runtime.engine.put({
       principal,
       namespace,
       key,
       kind,
-      body,
+      body: request.body,
+      contentLength: parseOptionalInt(request.headers.get("content-length")),
       declaredSha256: extractDeclaredSha(request),
       tag: request.headers.get("x-artifact-tag") ?? undefined,
     });
@@ -294,7 +300,11 @@ async function handleV1Entries(
   }
   if (request.method === "GET" || request.method === "HEAD") {
     const read = await runtime.engine.read({ principal, namespace, key, includeBody: request.method === "GET" });
-    if (!read.ok) return errorResponse(read);
+    if (!read.ok) {
+      const response = errorResponse(read);
+      if (read.code === "not_found" || read.code === "cache_expired") response.headers.set("x-cache-status", "miss");
+      return response;
+    }
     const headers: Record<string, string> = {
       "content-type": "application/octet-stream",
       "content-length": String(read.entry.sizeBytes),
@@ -305,12 +315,11 @@ async function handleV1Entries(
       "x-cache-hits": String(read.entry.hits),
       "x-cache-relied": String(read.entry.relied),
       "x-cache-lent": String(read.entry.lent),
+      ...(read.entry.manifestPayload !== undefined ? { "x-cache-manifest": base64UrlEncode(new TextEncoder().encode(read.entry.manifestPayload)) } : {}),
       ...(read.entry.manifestSignature !== undefined ? { "x-cache-manifest-signature": read.entry.manifestSignature } : {}),
     };
     if (request.method === "HEAD") return new Response(null, { status: 200, headers });
-    const out = new Uint8Array(read.body?.byteLength ?? 0);
-    if (read.body !== undefined) out.set(read.body);
-    return new Response(out.buffer, { status: 200, headers });
+    return new Response(read.body, { status: 200, headers });
   }
   if (request.method === "DELETE") {
     const deleted = await runtime.engine.remove({ principal, namespace, key });
@@ -336,20 +345,16 @@ export async function handleFetch(request: Request, env: CacheGatewayEnv, ctx?: 
     if (principal.kind !== "platform" && principal.kind !== "sweeper") {
       return jsonResponse({ ok: false, error: "forbidden", message: "Only platform or sweeper may trigger cache sweeps." }, 403);
     }
-    const swept = await runtime.engine.sweep(runtime.now());
-    await flushMetering(swept.metering, env, ctx);
-    return jsonResponse(swept);
+    const { metering, ...cleanup } = await runtime.engine.sweep(runtime.now());
+    await flushMetering(metering, env, ctx);
+    return jsonResponse(principal.kind === "platform" ? { ...cleanup, metering } : cleanup);
   }
   const usageMatch = /^\/v1\/usage\/([^/]+)$/.exec(url.pathname);
   if (usageMatch !== null && request.method === "GET") {
     const orgId = safeDecodeUriComponent(usageMatch[1] ?? "");
     if (orgId === null) return invalidUriResponse();
-    if (principal === null) return jsonResponse({ ok: false, error: "unauthorized", message: "Bearer token required." }, 401);
-    if ((principal.kind === "run" || principal.kind === "org") && principal.orgId !== orgId) {
-      return jsonResponse({ ok: false, error: "cross_org_forbidden", message: "Cannot read another organization's cache usage." }, 403);
-    }
-    const summary = await runtime.engine.usageOf(orgId, runtime.now());
-    return jsonResponse({ ok: true, ...summary });
+    const summary = await runtime.engine.usageOf({ orgId, principal });
+    return summary.ok ? jsonResponse(summary, 200, { "cache-control": "private, no-store" }) : errorResponse(summary);
   }
   if (url.pathname.startsWith("/v1/entries/")) {
     const key = safeDecodeUriComponent(url.pathname.slice("/v1/entries/".length));

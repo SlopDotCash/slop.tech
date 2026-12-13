@@ -196,8 +196,7 @@ async function handleCacheEndpoint(
   const hash = request.hash ?? configured?.hash;
   const delegated = request.hash === undefined ? { delegated: "programs.cache" } : {};
   if (!cacheUrl || !hash) {
-    if (mode === "restore") writeJson(res, 200, { ok: true, mode, ...delegated, hit: false });
-    else writeJson(res, cacheUrl ? 400 : 503, { ok: false, error: cacheUrl ? "cache_key_required" : "cache_unavailable" });
+    writeJson(res, cacheUrl ? 400 : 503, { ok: false, error: cacheUrl ? "cache_key_required" : "cache_unavailable" });
     return;
   }
   const expectedSha256 = request.expectedSha256?.toLowerCase() ?? configured?.expectedSha256?.toLowerCase();

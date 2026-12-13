@@ -65,6 +65,15 @@ pure def stepCachedIsNotWrittenAgain(before: Entry, after: Entry): bool =
 
 Looking up an entry's size or existence does not use it. Only a verified
 read of its contents refreshes its lifetime and increments the counters.
+The gateway marks an absent or expired entry with `x-cache-status: miss`
+on a 404 response. Box reports a missing route, broken storage or
+unverifiable bytes as a failure so the caller can distinguish a bad
+configuration from an empty cache. A cache operation needs a configured
+gateway and an explicit key or a matching default. Box reports an
+unavailable gateway or a missing key before it attempts a transfer.
+A missing blob or a size or digest mismatch
+retires only the damaged version, so the next writer can rebuild it
+without disturbing a concurrent replacement.
 
 ```quint
 pure def stepOnlyCachedIsRestored(before: Entry, after: Entry): bool =

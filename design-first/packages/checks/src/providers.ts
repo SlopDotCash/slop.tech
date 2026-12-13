@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { HELPER_BIN, sendS3, type BundleStore, type RepoAt } from "@vc/kit";
-import type { Stage, Trigger } from "../gen/checks.ts";
+import { HELPER_BIN, sendS3, sha256Hex, type BundleStore, type RepoAt } from "@vc/kit";
+import { trustSensitive, type Stage, type Trigger } from "../gen/checks.ts";
 
 export type App =
   | { readonly kind: "files" }
@@ -10,17 +10,20 @@ export interface Pin {
   readonly ref: string;
   readonly sha: string;
   readonly app: App;
+  readonly imageDigest?: string;
   readonly sandbox?: string;
   readonly operation?: string;
   readonly person?: string;
 }
 
-export interface CacheProbe {
-  readonly hit: boolean;
-  readonly trusted: boolean;
+export interface StageReceipt {
+  readonly entry: string;
+  readonly body: string;
+  readonly sha256: string;
 }
 
 export interface KeptStage {
+  readonly sha256: string;
   readonly digest: number;
   readonly bytes: number;
 }
@@ -108,14 +111,13 @@ export function stageCommand(stage: Stage, app: App): string | undefined {
   return `${prepared} && ${stage === "Tests" || stage === "Exploration" ? `${besideAppApi} ${run}` : run}`;
 }
 
-async function sha256(text: string): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-}
-
 /** @throws {never} */
-export async function stageEntry(repo: RepoAt, sha: string, stage: Stage, command: string, trusted: boolean): Promise<string> {
-  const ran = [...(await sha256(command)).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${ran}${trusted ? ".trusted" : ""}.json`;
+export async function stageReceipt(repo: RepoAt, sha: string, stage: Stage, command: string, image: string, trigger: Trigger): Promise<StageReceipt> {
+  const scope = trustSensitive(stage) ? trigger === "Merge" ? "trusted" : "branch" : "shared";
+  const inputs = await sha256Hex(JSON.stringify([repo.org, repo.project, sha, stage, command, image, scope]));
+  const entry = `checks/${encodeURIComponent(repo.org)}/${encodeURIComponent(repo.project)}/${sha}/${stage.toLowerCase()}-${inputs.slice(0, 16)}${scope === "trusted" ? ".trusted" : ""}.json`;
+  const body = JSON.stringify({ version: 1, inputs, scope, passed: true, exitCode: 0 });
+  return { entry, body, sha256: await sha256Hex(body) };
 }
 
 /** @throws {never} */
@@ -265,25 +267,47 @@ export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): Readon
   return files.length === batch.length ? files : undefined;
 }
 
-export async function lookupStage(store: BundleStore, entry: string): Promise<CacheProbe> {
-  if ("storage" in store) {
-    const metadata = (await store.storage.head(entry))?.customMetadata;
-    return { hit: metadata?.passed === "true", trusted: metadata?.trusted === "true" };
+async function matchingBody(stream: ReadableStream<Uint8Array>, receipt: StageReceipt): Promise<boolean> {
+  const reader = stream.getReader();
+  const bytes = new Uint8Array(receipt.body.length);
+  let offset = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return offset === bytes.length && await sha256Hex(bytes) === receipt.sha256;
+    if (offset + chunk.value.byteLength > bytes.length) {
+      await reader.cancel();
+      return false;
+    }
+    bytes.set(chunk.value, offset);
+    offset += chunk.value.byteLength;
   }
-  const response = await sendS3(store, "HEAD", `${store.bucket}/${entry}`);
-  if (response.status === 404) return { hit: false, trusted: false };
-  if (!response.ok) throw new Error(`the stage cache refused a lookup (${response.status})`);
-  return { hit: response.headers.get("x-amz-meta-passed") === "true", trusted: response.headers.get("x-amz-meta-trusted") === "true" };
+}
+
+export async function lookupStage(store: BundleStore, receipt: StageReceipt): Promise<boolean> {
+  const object = "storage" in store
+    ? await store.storage.get(receipt.entry)
+    : await sendS3(store, "GET", `${store.bucket}/${receipt.entry}`);
+  if (object === null) return false;
+  if ("status" in object && object.status !== 200) {
+    await object.body?.cancel();
+    if (object.status === 404) return false;
+    throw new Error(`the stage cache refused a lookup (${object.status})`);
+  }
+  if ("body" in object && object.body instanceof ReadableStream) return matchingBody(object.body, receipt);
+  if ("size" in object && object.size !== receipt.body.length) return false;
+  const bytes = await object.arrayBuffer();
+  return bytes.byteLength === receipt.body.length && await sha256Hex(new Uint8Array(bytes)) === receipt.sha256;
 }
 
 /** @throws {Error} */
-export async function keepStage(store: BundleStore, entry: string, trusted: boolean, body: string): Promise<KeptStage> {
+export async function keepStage(store: BundleStore, receipt: StageReceipt): Promise<KeptStage> {
+  const { entry, body } = receipt;
   if ("storage" in store) {
-    await store.storage.put(entry, body, { customMetadata: { trusted: String(trusted), passed: "true" } });
+    await store.storage.put(entry, body);
   } else {
-    const response = await sendS3(store, "PUT", `${store.bucket}/${entry}`, body, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" });
+    const response = await sendS3(store, "PUT", `${store.bucket}/${entry}`, body, { "content-type": "application/json" });
     if (!response.ok) throw new Error(`the stage cache refused a write (${response.status})`);
   }
-  const hashed = await sha256(body);
-  return { digest: hashed.slice(0, 6).reduce((sum, byte) => sum * 256 + byte, 0), bytes: new TextEncoder().encode(body).byteLength };
+  if (!(await lookupStage(store, receipt))) throw new Error("the stage cache did not retain the accepted receipt");
+  return { sha256: receipt.sha256, digest: Number.parseInt(receipt.sha256.slice(0, 12), 16), bytes: body.length };
 }

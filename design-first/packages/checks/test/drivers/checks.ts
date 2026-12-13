@@ -6,7 +6,7 @@ import type { Host, InstanceKey } from "@vc/kit";
 import { openDatabase, scratchDir } from "@vc/harness";
 import type { Database } from "@vc/harness";
 import { checks } from "../../src/index.ts";
-import type { Event as ChecksEvent, Run } from "../../gen/checks.ts";
+import type { Event as ChecksEvent, CheckRun as Run } from "../../gen/checks.ts";
 import type { Driver, Options } from "../../gen/checks.conformance.ts";
 
 const checksHost = checks.hosts[0] as unknown as Host<Run, ChecksEvent, unknown, Run, void>;

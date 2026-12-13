@@ -8,17 +8,15 @@ import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } fro
 import { Twins, r2TwinSecrets, startTwins } from "@vc/twins"
 import {
   appOf,
-  box,
   checks,
   lookupStage,
   orderedStages,
   stageCommand,
-  stageEntry,
+  stageReceipt,
   stageScripts,
   type ChecksSummary,
 } from "../src/index.ts"
-import { keepStage } from "../src/providers.ts"
-import { parseState, type Run } from "../gen/checks.ts"
+import { parseState, type CheckRun as Run } from "../gen/checks.ts"
 import { builderOf } from "./session.auth.vibe"
 import { driver } from "./drivers/checks.ts"
 
@@ -164,14 +162,14 @@ effect function activeMachines(boatUrl: string, namespace: string) {
   return sandboxes.filter((sandbox) => sandbox.state !== "deleted").map((sandbox) => sandbox.id)
 }
 
-it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out, and one whose code is over 25 MiB fails there with its size, before any merge; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
+it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go, then rebuilds after its receipt expires; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out, and one whose code is over 25 MiB fails there with its size, before any merge; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing (${storyStale})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
       const namespace = `checks-files-${ids.make("RunId")}`
       try ensureTwins(endpoints, namespace)
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
-      const cells = try inCells([checks, billing], { namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const cells = try inCells([checks, cache, billing], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const ref = { kind: "project" as const, org, project }
@@ -244,6 +242,22 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       try same([huge.run.result, huge.nextStage, huge.run.openedIn, huge.found?.stage], ["Failed", "Preview", "ItsTask", "Deploy preview"])
       try check(huge.found?.output.includes("The app's code could not be kept: the app's code is 26 MiB, more than 25 MiB") === true, `a task whose code is over 25 MiB fails, saying so, got ${huge.found?.output}`)
       try same((try activeMachines(endpoints.boat, namespace)).length, 0)
+      const store = bundleStoreOf(secretsFor(namespace), endpoints)
+      if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
+      const bucket = store.store
+      if (!("bucket" in bucket)) return try Effect.die("The checks test keeps receipts in the R2 twin")
+      const sha = try Effect.tryPromise(() => headOf(repos, ref, `refs/heads/${taskBranch("build-1", 0)}`))
+      if (!sha) return try Effect.die("No preview commit for the hand-in")
+      const receipt = try Effect.promise(() => stageReceipt(ref, sha, "Preview", stageCommand("Preview", { kind: "files" }) ?? "", helperImage, "Push"))
+      try Effect.tryPromise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__control/fault`, {
+        namespace, body: { namespace, method: "DELETE", path: new URL(`${bucket.bucket}/${receipt.entry}`).pathname, status: 403, remaining: 1 },
+      }))
+      try cells.advance(14 * 24 * 60 * 60 * 1000)
+      try same([(try cachedEntry(cells, org, receipt.entry)).phase, try Effect.tryPromise(() => lookupStage(bucket, receipt))], ["Expired", true])
+      try handIn(cells, ref, "build-1/task-0-1", "Push")
+      const renewed = (try callReadChecks(cells, org, project, "build-1/task-0-1")).run
+      try same([renewed.result, renewed.reused, (try cachedEntry(cells, org, receipt.entry)).phase], ["Passed", 0, "Cached"])
+      try check(renewed.billed >= 1, "an expired preview runs again even if deleting the old receipt failed")
       try cells.close()
     }
   },
@@ -267,7 +281,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
         private: true,
         scripts: {
           typecheck: "node -e \"process.exit(Object.keys(process.env).some((name) => name.startsWith('GIT_CONFIG')) ? 1 : 0)\"",
-          proofs: "node -e 0",
+          proofs: "echo private-proof-output",
           test: "node slop.test.mts",
           build: "mkdir -p site/out && cp index.html site/out/index.html",
         },
@@ -285,7 +299,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
         "test.p12": "never-export",
       }
       try makeRepo(repos, { org, project })
-      try pushBranch(repos, { org, project }, taskBranch("build-1", 0), files, false)
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 0), files, false, "main")
 
       try handIn(cells, ref, "build-1/task-0-0", "Push")
       const first = (try callReadChecks(cells, org, project, "build-1/task-0-0")).run
@@ -299,13 +313,20 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
 
       const branchSha = try Effect.tryPromise(() => headOf(repos, { org, project }, `refs/heads/${taskBranch("build-1", 0)}`))
       const app = appOf(packageJson)
-      const proofsEntry = try Effect.promise(() => stageEntry({ org, project }, branchSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
-      const elsewhere = try Effect.promise(() => stageEntry({ org, project: ids.make("ProjectId") }, branchSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
-      try same((try Effect.tryPromise(() => lookupStage(store.store, elsewhere))).hit, false)
+      if (!branchSha) return try Effect.die("The branch has no checked commit")
+      const receiptOf = (stage: typeof orderedStages[number], trigger: "Push" | "Merge") => Effect.promise(() => stageReceipt(ref, branchSha, stage, stageCommand(stage, app) ?? "", helperImage, trigger))
+      const proofsEntry = try receiptOf("Proofs", "Push")
+      const elsewhere = try Effect.promise(() => stageReceipt({ org, project: ids.make("ProjectId") }, branchSha, "Proofs", stageCommand("Proofs", app) ?? "", helperImage, "Push"))
+      try same(try Effect.tryPromise(() => lookupStage(store.store, elsewhere)), false)
       const proofsProbe = try Effect.tryPromise(() => lookupStage(store.store, proofsEntry))
-      const proofsKept = try cachedEntry(cells, org, proofsEntry)
-      try same([proofsProbe, proofsKept.phase, proofsKept.writer, proofsKept.kind, proofsKept.gb], [{ hit: true, trusted: false }, "Cached", "Run", "ProofResults", 1])
+      const proofsKept = try cachedEntry(cells, org, proofsEntry.entry)
+      try same([proofsProbe, proofsKept.phase, proofsKept.writer, proofsKept.kind, proofsKept.gb], [true, "Cached", "Run", "ProofResults", 1])
       try check(proofsKept.recorded === proofsKept.digest && proofsKept.digest > 0, "the entry records the hash of what was stored")
+      const bucket = store.store
+      if (!("bucket" in bucket)) return try Effect.die("The checks test keeps receipts in the R2 twin")
+      const stored = (entry: string) => Effect.tryPromise(() => sendS3(bucket, "GET", `${bucket.bucket}/${entry}`).then((response) => response.text()))
+      const proofBody = try stored(proofsEntry.entry)
+      try check(!proofBody.includes("private-proof-output") && !proofBody.includes("pnpm run"), "receipt never contains stage output or commands")
 
       const paid = try creditsOf(cells, org)
       try same(paid.usages.map((line) => [line.kind, line.final, line.pending, line.reserved]), [["Compute", true, false, 0]])
@@ -313,36 +334,36 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       try same((try creditsOf(cells, org)).usages, paid.usages)
       const again = (try callReadChecks(cells, org, project, "build-1/task-0-1")).run
       try same([again.result, again.reused, again.billed, again.reusedUntrusted], ["Passed", 5, 0, true])
-      try same((try cachedEntry(cells, org, proofsEntry)).hits, 1)
+      try same((try cachedEntry(cells, org, proofsEntry.entry)).hits, 1)
 
-      try pushBranch(repos, { org, project }, "main", files, false)
       const mainSha = try Effect.tryPromise(() => headOf(repos, { org, project }, "refs/heads/main"))
-      const planted = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
-      const provedOnMain = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Proofs", stageCommand("Proofs", app) ?? "", true))
-      const typesEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Types", stageCommand("Types", app) ?? "", false))
-      try Effect.tryPromise(() => keepStage(store.store, planted, false, "{}"))
-      try Effect.tryPromise(() => keepStage(store.store, typesEntry, false, "{}"))
+      try same(mainSha, branchSha)
+      const provedOnMain = try receiptOf("Proofs", "Merge")
+      const restore = try receiptOf("Restore", "Push")
+      const tests = try receiptOf("Tests", "Push")
+      const types = try receiptOf("Types", "Push")
+      const forged = (entry: string, body: string) => Effect.tryPromise(() => sendS3(bucket, "PUT", `${bucket.bucket}/${entry}`, body, { "x-amz-meta-passed": "true", "x-amz-meta-trusted": "true" }))
+      try same((try forged(provedOnMain.entry, provedOnMain.body)).status, 200)
+      try same((try forged(restore.entry, try stored(tests.entry))).status, 200)
+      try same((try forged(types.entry, "{}")).status, 200)
       try handIn(cells, ref, "build-1/main-0", "Merge")
       const merged = (try callReadChecks(cells, org, project, "build-1/main-0")).run
       try same([merged.trigger, merged.result, merged.reused, merged.reusedUntrusted], ["Merge", "Passed", 1, false])
-      const rerun = try Effect.tryPromise(() => lookupStage(store.store, planted))
+      try same((try cachedEntry(cells, org, tests.entry)).hits, 2)
+      try same([try stored(restore.entry), try stored(types.entry)], [restore.body, types.body])
+      try same(try stored(proofsEntry.entry), proofBody)
       const proved = try Effect.tryPromise(() => lookupStage(store.store, provedOnMain))
-      try same([rerun, proved, (try cachedEntry(cells, org, provedOnMain)).writer], [{ hit: true, trusted: false }, { hit: true, trusted: true }, "TrustedRun"])
+      try same([proved, (try cachedEntry(cells, org, provedOnMain.entry)).writer], [true, "TrustedRun"])
       const bundleOf = (runKey: string) => Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, runKey)))
       const sourceOf = (runKey: string) => Effect.tryPromise(() => getSource(store.store, runBundle({ org, project }, runKey)))
       const built = try bundleOf("build-1/main-0")
       const builtSource = try sourceOf("build-1/main-0")
-      const bucket = store.store
-      const siteObject = try Effect.tryPromise(() => "bucket" in bucket
-        ? sendS3(bucket, "GET", `${bucket.bucket}/${runBundle({ org, project }, "build-1/main-0")}`).then((response) => response.text())
-        : Promise.reject(new Error("the checks test keeps bundles in the R2 twin")))
+      const siteObject = try stored(runBundle({ org, project }, "build-1/main-0"))
       try check(!siteObject.includes("package.json"), "the site's bundle carries no app code, so a deploy never loads it")
       try same([built?.commit, merged.position], [mainSha, 10])
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
       try same(builtSource?.map((file) => [file.path, atob(file.base64)]), [[".gitattributes", files[".gitattributes"]], ["empty.txt", ""], ["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile], ["slop.test.mts", signsInAndSaves]])
       try same(try Effect.tryPromise(() => getBundle(store.store, `previews/${org}/${project}/code.json`)), undefined)
-      const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? "", false))
-      try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
 
       const paused = "build-1/main-1"
       const preview = "echo building > ../entered && cat ../finish && mkdir -p dist && cp index.html dist/index.html"
@@ -369,8 +390,10 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const stale = try callReadChecks(cells, org, project, paused)
       try same([stale.run.result, stale.run.position, stale.run.cutOff, try bundleOf(paused)], ["Cancelled", 9, true, undefined])
       try check(stale.run.billed > ready.billed, "the interrupted stage counts only the time it ran")
-      const untested = try Effect.promise(() => stageEntry(ref, after ?? "", "Proofs", stageCommand("Proofs", app) ?? "", false))
-      try same((try Effect.tryPromise(() => lookupStage(store.store, untested))).hit, false)
+      const restoreEntry = try Effect.promise(() => stageReceipt(ref, before ?? "", "Restore", stageCommand("Restore", app) ?? "", helperImage, "Merge"))
+      try same((try cachedEntry(cells, org, restoreEntry.entry)).writer, "TrustedRun")
+      const untested = try Effect.promise(() => stageReceipt(ref, after ?? "", "Proofs", stageCommand("Proofs", app) ?? "", helperImage, "Merge"))
+      try same(try Effect.tryPromise(() => lookupStage(store.store, untested)), false)
       try same(try activeMachines(endpoints.boat, namespace), [])
 
       for (const [key, build, reason] of [
@@ -409,7 +432,7 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       const manifest = JSON.stringify({ name: "kayaks", private: true, scripts })
       const files = { "package.json": manifest, "index.html": "<h1>Kayaks</h1>" }
       try makeRepo(repos, ref)
-      try pushBranch(repos, ref, branch, files, false)
+      try pushBranch(repos, ref, branch, files, false, "main")
       try handIn(active, ref, "build-1/task-0-0", "Push")
       const all = try callReadChecks(active, org, project, "build-1/task-0-0")
       try same([all.run.trigger, all.run.result, all.run.position, all.run.reused, all.stages.map((s) => s.status)], ["Push", "Passed", 10, 0, Array(10).fill("passed")])
@@ -433,30 +456,35 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       try same([superseded.result, superseded.position, superseded.billed], ["Cancelled", 1, 0])
       try same((try callReadChecks(active, org, project, legacy)).run, superseded)
       try same(try callReadChecks(active, org, project, "build-1/task-0-0"), all)
+      try handIn(active, ref, "build-1/task-0-4", "Merge")
+      const mismatched = (try callReadChecks(active, org, project, "build-1/task-0-4")).run
+      try same([mismatched.result, mismatched.position, mismatched.billed], ["Cancelled", 0, 0])
 
-      try pushBranch(repos, ref, "main", files, false)
       const sha = try Effect.tryPromise(() => headOf(repos, ref, "refs/heads/main"))
       if (!sha) return try Effect.die("No checkout for the merged branch")
       const app = appOf(manifest)
-      const entryOf = (stage: typeof orderedStages[number], trusted: boolean) => Effect.promise(() => stageEntry(ref, sha, stage, stageCommand(stage, app) ?? "", trusted))
-      for (const stage of orderedStages) {
-        const entry = try entryOf(stage, false)
-        try Effect.tryPromise(() => keepStage(store.store, entry, false, "{}"))
-      }
       try handIn(active, ref, "build-1/main-0", "Merge")
       const merged = (try callReadChecks(active, org, project, "build-1/main-0")).run
       try same([merged.trigger, merged.result, merged.reused, merged.reusedUntrusted], ["Merge", "Passed", 7, false])
       try check(merged.billed >= 3, "main ran its model, proofs and preview")
       for (const stage of ["Model", "Proofs"] as const) {
-        const entry = try entryOf(stage, true)
-        try same(try Effect.tryPromise(() => lookupStage(store.store, entry)), { hit: true, trusted: true })
+        const entry = try Effect.promise(() => stageReceipt(ref, sha, stage, stageCommand(stage, app) ?? "", helperImage, "Merge"))
+        try same(try Effect.tryPromise(() => lookupStage(store.store, entry)), true)
       }
       try handIn(active, ref, "build-1/main-1", "Merge")
       const repeated = try callReadChecks(active, org, project, "build-1/main-1")
       try same([repeated.run.result, repeated.run.reused, repeated.stages[9]?.status], ["Passed", 9, "passed"])
       const rebuilt = try Effect.tryPromise(() => getBundle(store.store, runBundle(ref, "build-1/main-1")))
       try same([rebuilt?.commit, rebuilt?.files.map((file) => [file.path, atob(file.base64)])], [sha, [["index.html", files["index.html"]]]])
+      try startRun(active, ref, "build-1/main-2", "Merge")
+      try (try active.at(ref)).pump
       try active.close()
+      const updated = try inCells([checks, billing], { dir, namespace, webhooks: false, secrets: { ...secretsFor(namespace), BOAT_TASK_IMAGE: "slop-box-replacement" } })
+      try updated.at(ref)
+      try updated.settle()
+      const interrupted = (try callReadChecks(updated, org, project, "build-1/main-2")).run
+      try same([interrupted.result, interrupted.position, interrupted.billed], ["Cancelled", 1, 0])
+      try updated.close()
 
       const cells = try inCells([checks, billing], {
         schedule: "manual",
@@ -498,13 +526,8 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
   },
 )
 
-it.live(`${storyWires} — box.run executes full pipeline and conformance driver validates transitions`, () =>
+it.live(`${storyWires} — a version alone cannot pass checks and the driver accepts a run only through its real events`, () =>
   effect {
-    try same(try box.run(1), "passed")
-    try same(try box.run(42), "passed")
-    try same(try box.run(0), "failed")
-    try same(try box.run(-3), "failed")
-
     try same([checks.emits.length, checks.accepts.length, checks.tools.length, checks.listens.length], [9, 4, 1, 0])
     const declared = appOf(JSON.stringify({ scripts: { test: "vitest run", build: "vite build" } }))
     try same(orderedStages.map((stage) => stageCommand(stage, { kind: "files" }) !== undefined), [false, false, false, false, false, false, false, false, false, true])
@@ -517,6 +540,10 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
     }
     try Effect.tryPromise(async () => {
       await driver.reset()
+      for (const version of [1, 42, 0, -3]) {
+        assert.strictEqual(await driver.receive!("k1", { version }), "refused")
+        assert.strictEqual((await driver.observe("k1") as Run).trigger, "NotArrived")
+      }
       assert.strictEqual(await driver.dispatch("k1", { type: "arrive", trigger: "Merge" }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "skipStage" }), "accepted")
