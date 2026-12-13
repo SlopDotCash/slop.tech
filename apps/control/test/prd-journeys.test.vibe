@@ -8,7 +8,7 @@ import { d1RouteStore, storeProjectPolicy } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { hmacSha256Hex, projects, parseProject } from "@vc/projects"
+import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema } from "@vc/kit"
@@ -3558,14 +3558,26 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(gatewayToken, 200, "gateway write token before takeover")
         const credential = try Schema.decodeUnknownEffect(Schema.Struct({ remote: Schema.String, token: Schema.String }))(gatewayToken.json)
         try check(credential.remote.startsWith("https://slop.tech/git/") && credential.token.startsWith("slopgit."), "A public write token never targets Artifacts directly")
+        const refs = try Effect.try(workspace.sourceRefs)
+        const boxes = observations.created
+        for (const repo of ["tidewater/busy", "tidewater/tagged", "tidewater/unreadable"]) {
+          const refused = try env.authorizeGitHub(owner, org, project, repo)
+          try expectStatus(refused.response, 409, "refuse existing history or an unreadable tag list")
+          if (repo !== "tidewater/unreadable") try same(refused.response.json, { error: mirrorRefusalMessage(repo, "HasHistory") })
+          try expectStatus(try env.stack.fetchControl(refused.callback, { headers }), 409, "failed callback cannot exchange again")
+        }
+        try same(observations.created, boxes)
+        try same(try Effect.try(workspace.sourceRefs), refs)
+        try same(try Effect.try(workspace.mirrorExists), false)
+        const advertise = () => env.stack.fetchControl("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", { headers: { authorization: "Bearer " + credential.token } })
+        try expectStatus(try advertise(), 200, "a refused selection leaves internal writes available")
         const connected = try env.authorizeGitHub(owner, org, project)
         try expectStatus(connected.response, 303, "j13 self-service GitHub takeover")
         try expectStatus(try env.stack.fetchControl(connected.callback, { headers: connected.headers }), 303, "duplicate OAuth callback")
-        try same(observations.oauthExchanges, 2)
+        try same(observations.oauthExchanges, 5)
         try exerciseNativeGitHub(env, org, project, owner, workspace.head, observations)
         try expectStatus(try env.stack.fetchControl(connected.callback, { headers: { authorization: "Bearer session:" + ids.make("PersonId") } }), 409, "OAuth state belongs to the initiating person")
-        const oldWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/info/refs?service=git-receive-pack", { headers: { authorization: "Bearer " + credential.token } })
-        try expectStatus(oldWrite, 409, "takeover rejects a previously issued gateway credential")
+        try expectStatus(try advertise(), 409, "takeover rejects a previously issued gateway credential")
         const mainCommand = "0".repeat(40) + " " + workspace.head + " refs/heads/main\0report-status\n"
         const pkt = (mainCommand.length + 4).toString(16).padStart(4, "0") + mainCommand + "0000"
         const directWrite = try env.stack.fetchControl("/git/" + org + "/" + project + ".git/git-receive-pack", { method: "POST", headers, raw: pkt })
@@ -3726,6 +3738,12 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         const connect = () => env.apiTool("projects_startMirror", session, { org, project, repo }, operation)
         try expectStatus(try env.apiTool("projects_startMirror", session, { org, project, repo, selected: "bad" }), 409, "invalid mirror input")
         try same(try Effect.try(workspace.mirrorExists), false)
+        observations.duringWriteToken = async () => { observations.githubExists = false }
+        try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 409, "a selected repository disappeared during setup")
+        try same(observations.githubCreates, 0)
+        try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 409, "a retry cannot replace the selected repository")
+        try same(observations.githubCreates, 0)
+        observations.githubExists = true
         observations.moveDraft = true
         try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 409, "source branch moved before first sync")
         try same(try Effect.try(workspace.mirrorExists), false)
@@ -3737,6 +3755,7 @@ it.live(`Mirror a verified GitHub merge back to main and refuse divergence (${j1
         try Effect.try(workspace.changeMirror)
         try expectStatus(try connect(), 409, "unrelated tag refuses adoption")
         try Effect.try(workspace.repairMirror)
+        try expectStatus((try env.authorizeGitHub(owner, org, project)).response, 303, "authorize and verify the interrupted copy")
         try expectStatus(try connect(), 200, "verify a previously completed push")
         try expectStatus(try connect(), 200, "repeat the confirmed operation")
         try same(observations.mirrorAttempts, 4)
