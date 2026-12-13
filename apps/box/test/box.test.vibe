@@ -379,7 +379,7 @@ it.live(`Clean up after me: Trial outbound egress allowlist allows registries/Gi
     }))
   })
 
-it.live(`Check every change & Preview every change & Never install twice: real checks.run, hosting.buildPreview, and cache save/restore round-trip with SHA-256 verification (${checkChange}; ${previewChange}; ${neverInstall}; ${keepCacheMine})`, () =>
+it.live(`Check every change & Preview every change & Never install twice: a version alone cannot pass checks or produce a preview, and cache restores verify SHA-256 (${checkChange}; ${previewChange}; ${neverInstall}; ${keepCacheMine})`, () =>
   effect {
     const workspaceDir = makeTempDir("vc-box-prog-ws-")
     const volumesRoot = makeTempDir("vc-box-prog-vol-")
@@ -413,19 +413,16 @@ it.live(`Check every change & Preview every change & Never install twice: real c
             token,
             body: { version: 3 },
           })
-          assert.strictEqual(checkRes.status, 200)
-          assert.strictEqual(checkRes.body.status, "passed")
-          assert.strictEqual(checkRes.body.version, 3)
 
           const previewRes = try httpJson(`${daemon.url}/preview/build`, {
             method: "POST",
             token,
             body: { version: 5 },
           })
-          assert.strictEqual(previewRes.status, 200)
-          assert.strictEqual(previewRes.body.ok, true)
-          assert.strictEqual(typeof previewRes.body.bundle, "string")
-          assert.notStrictEqual(previewRes.body.bundle, "")
+          assert.deepStrictEqual(
+            [checkRes, previewRes].map(({ status, body }) => [status, body.ok, body.status, body.bundle]),
+            [[404, false, undefined, undefined], [404, false, undefined, undefined]],
+          )
 
           const missRes = try httpJson(`${daemon.url}/cache/restore`, {
             method: "POST",

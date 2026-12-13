@@ -15,9 +15,7 @@
     "vibelang-runtime": "catalog:",
     "@vc/kit": "workspace:*",
     "@vc/containers": "workspace:*",
-    "@vc/checks": "workspace:*",
     "@vc/cache": "workspace:*",
-    "@vc/hosting": "workspace:*",
     "@effect/platform-node": "catalog:"
   },
   "devDependencies": {

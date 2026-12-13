@@ -1601,6 +1601,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           try cells.settle()
           for (let attempt = 0; attempt < 3 && observations.disposed < 3; attempt += 1) try cells.advance(5 * 60_000)
           const preview = try readPreview()
+          const previewKey = checksRunKey(previewRef, nextSha)
+          const report = try firstFrame(projectCell.watch("checks", previewKey, releaseOwner(org, person)))
+          const passed = try Schema.decodeUnknownEffect(Schema.Struct({
+            runKey: Schema.String, sha: Schema.String, stages: Schema.Array(Schema.Struct({ status: Schema.Literal("ok") })),
+          }))(report?.rows?.[0])
+          try same([passed.runKey, passed.sha, passed.stages.length], [previewKey, nextSha, 10])
           try same([preview?.state, preview?.sha, preview?.previewUrl.startsWith(`https://${ingress}/_slop/preview/`)], ["Live", nextSha, true])
           if (!preview) return try Effect.die("No preview for the checked thread")
           const response = try serve(preview.previewUrl)
