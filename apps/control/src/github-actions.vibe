@@ -1,7 +1,9 @@
 // spec/checks/index.md, "GitHub Actions checks the selected commit without spending Slop credits"
 import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/checks"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { SourceRevisionSchema, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { projectHistory } from "@vc/projects"
+import { removedSince } from "./policies.vibe"
+import { SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
@@ -34,7 +36,7 @@ import { download, manifestStream } from platform
 
 type Access = { readonly token: string; readonly apiUrl: string }
 type Retry = { readonly retryable: boolean }
-export type ActionsAccess = (source: SourceRevision, binding: ActionsBinding, owner: BuildOwner | undefined, dispatching: boolean) => Access!Retry
+export type ActionsAccess = (source: SourceRevision & { readonly queuedAt?: number }, binding: ActionsBinding, owner: BuildOwner | undefined, dispatching: boolean) => Access!Retry
 const invalid = { retryable: false } as const
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
 const commitSha = SourceRevisionSchema.fields.sha
@@ -130,7 +132,7 @@ async function archiveBytes(response: Response, size: number, checksum: string) 
 }
 
 export function githubActions(dispatch: RevisionTarget, storage: unknown, authorize: ActionsAccess): ExternalChecks {
-  return ({ source, binding, request, pending }) => effect {
+  const runChecks: ExternalChecks["run"] = ({ source, binding, request, pending }) => effect {
     const access = try authorize(source, binding, source.owner, !pending)
     const api = apiFor(access, binding)
     const branch = source.ref.slice("refs/heads/".length)
@@ -196,5 +198,12 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
       if (!saved) throw { retryable: true }
     }
     return { source, evidence, outcome: { kind: "passed" as const, seconds, artifact } }
+  }
+  return {
+    run: runChecks,
+    current: (source) => effect {
+      const history = try projectHistory(source.project as InstanceKey)
+      return !removedSince(history, source.queuedAt ?? 0)
+    },
   }
 }

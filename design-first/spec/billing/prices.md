@@ -21,6 +21,7 @@ on subsequent paid invoices. A paid plan is not itself proof of payment.
 import sizes.* from "../models/sizes"
 type Plan = Free | P20 | Builder | P100 | P200
 pure val plans: List[Plan] = [Free, Builder, P100, P200]
+pure def listedPlan(p: Plan): bool = plans.some(offered => offered == p)
 pure def priceOf(p: Plan): int = if (p == P20) 2000 else if (p == Builder) 2500 else if (p == P100) 10000 else if (p == P200) 20000 else 0
 pure def isPaid(p: Plan): bool = p != Free
 pure def lawOnlyFreeCostsNothing(p: Plan): bool = (priceOf(p) == 0) iff not(isPaid(p))

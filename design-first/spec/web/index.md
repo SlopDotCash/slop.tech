@@ -833,6 +833,7 @@ pure def lawTheCallsBackAreWhatTheNextMonthGives(account: B::Account): bool =
 
 ### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
 
+Only plans on the current price list are available for selection.
 The card of the person's own plan says so and offers nothing. A chosen plan
 goes to the Checkout opened for it, never to an earlier one. Free's card, for
 a person whose paid plan runs and is not already ending, opens the same Cancel
@@ -845,6 +846,7 @@ pure def choiceOn(account: B::Account, signedIn: bool, plan: Pr::Plan): PlanChoi
   if (not(signedIn)) SignInFirst
   else if (account.closed) NoChoice
   else if (plan == account.plan) Yours
+  else if (not(Pr::listedPlan(plan))) NoChoice
   else if (account.subscription == "") (if (Pr::isPaid(plan)) Checkout else NoChoice)
   else if (account.customer == "") NoChoice
   else if (Pr::isPaid(plan)) Portal

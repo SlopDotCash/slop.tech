@@ -40,6 +40,7 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   devices: { method: "GET", subPath: "/v1/sessions/missing" },
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/sending/send", body: {} },
   github: { method: "GET", subPath: "/repos/acme/app" },
+  githubusercontent: { method: "GET", subPath: "/.well-known/jwks" },
   harness: { method: "GET", subPath: "/claude/api/oauth/usage" },
   llm: { method: "GET", subPath: "/openai/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
@@ -154,7 +155,7 @@ async function withAllTwins<A>(run: (endpoints: Readonly<Record<TwinName, string
 }
 
 describe(`Emulator parity and manifest verification (spec/containers/index.md, "Story: Pay only for seconds that work"; spec/billing/index.md, "Story: Know what everything costs")`, () => {
-  it(`registers all 19 services in emulators/manifest.json with zero stale hashes, zero notYet stubs, zero spike duplicates, and passing emulate audit`, () => {
+  it(`registers all 20 services in emulators/manifest.json with zero stale hashes, zero notYet stubs, zero spike duplicates, and passing emulate audit`, () => {
     const manifest = loadManifest(repoRoot);
     const resolved = resolveManifestStatus(repoRoot, manifest);
     const registered = resolved.entries.map((e) => e.service).sort();
@@ -162,7 +163,7 @@ describe(`Emulator parity and manifest verification (spec/containers/index.md, "
 
     expect(resolved.exists).toBe(true);
     expect(registered).toEqual(expected);
-    expect(resolved.summary.total).toBe(19);
+    expect(resolved.summary.total).toBe(20);
     expect(resolved.summary.stale).toBe(0);
 
     for (const entry of resolved.entries) {
@@ -188,7 +189,7 @@ describe(`Emulator parity and manifest verification (spec/containers/index.md, "
     expect(audit.warnings).toEqual([]);
   });
 
-  it(`serves all 19 services over live loopback HTTP with per-namespace FaultArmory and request-log isolation`, async () => {
+  it(`serves all 20 services over live loopback HTTP with per-namespace FaultArmory and request-log isolation`, async () => {
     await withAllTwins(async (endpoints, origin) => {
       const faultClient = createEmulatorControlClient(origin, "parity-fault-ns");
       const cleanClient = createEmulatorControlClient(origin, "parity-clean-ns");
@@ -227,8 +228,8 @@ describe(`Emulator parity and manifest verification (spec/containers/index.md, "
 
       const faultRequests = await faultClient.requests();
       const cleanRequests = await cleanClient.requests();
-      expect(faultRequests.length).toBe(19);
-      expect(cleanRequests.length).toBe(19);
+      expect(faultRequests.length).toBe(20);
+      expect(cleanRequests.length).toBe(20);
       expect(faultRequests.every((r) => r.namespace === "parity-fault-ns")).toBe(true);
       expect(cleanRequests.every((r) => r.namespace === "parity-clean-ns")).toBe(true);
 

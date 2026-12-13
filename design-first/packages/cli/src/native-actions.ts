@@ -17,14 +17,57 @@ export function signNativeReceipt(receipt: typeof GitHubNativeReceipt.Type, priv
   return { payload, signature: sign(null, Buffer.from(payload), key).toString("base64") };
 }
 
+function controlOrigin(operation: Operation, env: NodeJS.ProcessEnv) {
+  const client = URL.parse(operation.client.url);
+  if (!client || client.protocol !== "https:" || client.username || client.password || client.pathname !== "/api/v1/native/client" ||
+      client.origin !== env.SLOP_NATIVE_CONTROL_ORIGIN) throw new Error("Invalid native control authority");
+  return client.origin;
+}
+
 export function workflowOperation(raw: string, env: NodeJS.ProcessEnv) {
-  const operation = Schema.decodeUnknownSync(Schema.fromJsonString(GitHubNativeOperation))(raw);
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(GitHubNativeOperation))(raw);
+  if (decoded._tag === "None") throw new Error("Invalid native workflow operation");
+  const operation = decoded.value;
+  controlOrigin(operation, env);
   if (env.GITHUB_ACTIONS !== "true" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_RUN_ATTEMPT !== "1" ||
       env.GITHUB_REPOSITORY?.toLowerCase() !== operation.binding.githubRepo.toLowerCase() || Number(env.GITHUB_REPOSITORY_ID) !== operation.binding.repositoryId ||
       env.GITHUB_SHA !== operation.workflowSha || (!operation.release && operation.workflowSha !== operation.build.ref) || operation.build.platform !== host ||
-      !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") || env.SLOP_NATIVE_ENVIRONMENT !== operation.binding.environment ||
+      !/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") || !Number.isSafeInteger(Number(env.GITHUB_RUN_ID)) ||
+      env.SLOP_NATIVE_ENVIRONMENT !== operation.binding.environment || !/^[a-f0-9]{40}$/.test(env.SLOP_NATIVE_TOOLS_SHA ?? "") ||
       operation.createdAt > Date.now() + 60_000) throw new Error("GitHub native execution does not match its authority");
   return operation;
+}
+
+export async function checkedWorkflow(operationId: string) {
+  const event = Schema.fromJsonString(Schema.Struct({ inputs: Schema.Struct({ operation: Schema.NonEmptyString }) }));
+  const parsed = Schema.decodeUnknownOption(event)(await readFile(process.env.GITHUB_EVENT_PATH ?? "", "utf8"));
+  if (parsed._tag === "None") throw new Error("Missing GitHub native dispatch input");
+  const operation = workflowOperation(parsed.value.inputs.operation, process.env);
+  if (operation.id !== operationId) throw new Error("Unexpected native workflow operation");
+  const head = await tool("git", ["rev-parse", "--verify", "HEAD"], process.cwd(), AbortSignal.timeout(30_000));
+  if (head.stdout.trim() !== process.env.SLOP_NATIVE_TOOLS_SHA) throw new Error("Publisher tools checkout differs from the configured commit");
+  return operation;
+}
+
+export async function authorizeWorkflow(operation: Operation, stage: "prepare" | "execute", env: NodeJS.ProcessEnv, send: typeof fetch = fetch) {
+  const endpoint = controlOrigin(operation, env) + "/api/v1/native/authorize";
+  const issuer = URL.parse(env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "");
+  const token = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!issuer || issuer.protocol !== "https:" || !issuer.hostname.endsWith(".actions.githubusercontent.com") ||
+      issuer.username || issuer.password || !token) throw new Error("GitHub OIDC is unavailable");
+  issuer.searchParams.set("audience", endpoint + "/" + operation.id + "/" + stage);
+  const response = await send(issuer, {
+    redirect: "error", signal: AbortSignal.timeout(30_000), headers: { authorization: "Bearer " + token },
+  });
+  if (!response.ok) throw new Error("GitHub OIDC token request failed");
+  const jwt = Schema.decodeUnknownOption(Schema.Struct({ value: Schema.NonEmptyString }))(await response.json());
+  if (jwt._tag === "None") throw new Error("Missing GitHub OIDC token");
+  const approved = await send(endpoint, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { authorization: "Bearer " + jwt.value.value, "content-type": "application/json" },
+    body: JSON.stringify({ operation, runId: Number(env.GITHUB_RUN_ID), stage }),
+  });
+  if (approved.status !== 204) throw new Error("Slop did not authorize this native operation");
 }
 
 async function githubArtifact(op: Operation, token: string) {
@@ -62,11 +105,9 @@ async function githubArtifact(op: Operation, token: string) {
   return githubNativeArchive.stream(response, { name: approved.name, size: approved.size, sha256: approved.sha256, url: "" });
 }
 
-export async function executeNativeWorkflow(config: Settings, raw: string) {
-  const op = workflowOperation(raw, process.env);
+export async function executeNativeWorkflow(config: Settings, operationId: string) {
+  const op = await checkedWorkflow(operationId);
   const profile = selectProfile(config, op.build);
-  const source = (await tool("git", ["rev-parse", "HEAD"], process.cwd(), AbortSignal.timeout(30_000))).stdout.trim();
-  if (source !== op.build.ref) throw new Error("Checked-out native source differs");
   const signingKey = process.env.SLOP_NATIVE_RECEIPT_KEY ?? "";
   const runId = Number(process.env.GITHUB_RUN_ID);
   const output = join(config.directory, op.id);
@@ -74,7 +115,10 @@ export async function executeNativeWorkflow(config: Settings, raw: string) {
   const lock = join(output, "execution.json");
   await writeFile(lock, JSON.stringify(op), { flag: "wx", mode: 0o600 });
   const initial = { operation: op, runId, attempt: 1 as const, sequence: 1, issuedAt: Date.now(), artifacts: [], status: "submitted" as const };
-  signNativeReceipt(initial, signingKey);
+  const authorize = async () => {
+    await authorizeWorkflow(op, "execute", process.env);
+    signNativeReceipt(initial, signingKey);
+  };
   let result: typeof GitHubNativeReceipt.Type;
   if (op.release) {
     if (op.build.unsigned || channels[op.release.track] !== op.build.target || !op.release.name.endsWith(packages[op.build.target][1])) throw new Error("Unapproved store package or platform");
@@ -86,16 +130,16 @@ export async function executeNativeWorkflow(config: Settings, raw: string) {
     catch (error) { await rm(path, { force: true }); throw error; }
     const input = { ...op.build, ...op.release, signingSecrets: { BUILD_NUMBER: String(op.build.build) } };
     verifySubmission(input, profile);
+    await authorize();
     const revision = await submit(input, profile, path, AbortSignal.timeout(30 * 60_000), op.release.promote ? { revision: op.release.revision } : undefined);
     result = { ...initial, issuedAt: Date.now(), revision };
   } else {
-    const url = new URL(op.client.url);
-    if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid checked client URL");
-    const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(60_000) });
+    const response = await fetch(op.client.url, { redirect: "error", signal: AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error("Checked client download failed");
     const client = await response.text();
     if (client.length > 56 * 1024 * 1024 || digest(client) !== op.client.sha256) throw new Error("Checked client digest differs");
     const files = Schema.decodeUnknownSync(Schema.fromJsonString(request.fields.files))(client);
+    await authorize();
     const artifacts = await packageClient({ ...op.build, files }, profile, output, AbortSignal.timeout(60 * 60_000));
     result = { ...initial, issuedAt: Date.now(), status: "succeeded", artifacts: artifacts.map((file) => ({ ...file, url: "" })) };
   }

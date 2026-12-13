@@ -272,13 +272,22 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       }
       const otherTask = ids.make("ContainerId")
       try toOther("swarmStartPool", { container: otherTask, goal: "g1", task: 0 })
+      const otherRunning = try sandboxesOf("task", otherOrg)
+      const warming = try sandboxesOf("spare", otherOrg)
+      const ownWarm = try sandboxesOf("spare")
+      try Effect.try(() => assert.deepStrictEqual(
+        [otherRunning.map((s) => s.labels?.container), warming.map((s) => s.labels?.image), ownWarm.length],
+        [[otherTask], [taskImage], 1],
+      ))
       try toOther("projectsStopPool", { stopped: true })
       const ownAfterOther = try sandboxesOf("task")
+      const activeImages = try Effect.forEach(ownAfterOther, (task) => inImage(task.id))
+      const ownSpare = try sandboxesOf("spare")
       const otherAfterStop = try sandboxesOf("task", otherOrg)
       const otherSpares = try sandboxesOf("spare", otherOrg)
       try Effect.try(() => assert.deepStrictEqual(
-        [ownAfterOther.map((s) => s.labels?.container).sort(), otherAfterStop, otherSpares.length],
-        [[firstTask, secondTask].sort(), [], 0],
+        [ownAfterOther.map((s) => s.labels?.container).sort(), activeImages, ownSpare, otherAfterStop, otherSpares],
+        [[firstTask, secondTask].sort(), fromImage, ownWarm, [], []],
       ))
       try fromSwarm("swarmReleasePool", { container: firstTask })
       const settled = try accountNow
@@ -317,8 +326,11 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const poolAfterIdle = try readPool(cells, projectRef, project)
       try Effect.try(() => assert.strictEqual(poolAfterIdle.spares, 0))
       try Effect.tryPromise(() => sendHttp("DELETE", `${cells.endpoints.boat}/saved-snapshots/${taskImage}`, { namespace, headers: { authorization: "Bearer boat_test_key" } }))
+      const priorImageLoss = try accountNow
       const imageless = ids.make("ContainerId")
       try fromSwarm("swarmStartPool", { container: imageless, goal: "g1", task: 3 })
+      const afterImageLoss = try accountNow
+      try Effect.try(() => assert.strictEqual(afterImageLoss.usages.length, priorImageLoss.usages.length))
       const poolWithoutImage = try readPool(cells, projectRef, project)
       const withoutImage = try sandboxesOf("task")
       try Effect.try(() => assert.deepStrictEqual(

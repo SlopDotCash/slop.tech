@@ -1,11 +1,11 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Context, Effect, Layer, Schema } from "effect";
-import type { Endpoints, SourceRevision } from "@vc/kit";
+import type { BuildOwner, Endpoints, SourceRevision } from "@vc/kit";
 import type { Platform } from "../gen/builds.ts";
 import { builtOn, triedOn } from "../gen/builds.ts";
 import { signAscEs256Jwt } from "./crypto.ts";
 import { nativeClient, RunnerError, validRunnerUrl, type NativeArtifact, type NativeJob, type NativePreview, type NativeRelease, type NativeSession, type NativeStream } from "./native.ts";
-import { githubNativeClient, type NativeGitHubAuthority } from "./github-native.ts";
+import { githubNativeClient, type GitHubNativeBinding, type NativeGitHubAuthority } from "./github-native.ts";
 import { githubNativeArchive } from "@repo/native";
 import type { OrgSigningKey } from "./vault.ts";
 
@@ -151,6 +151,9 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
       readonly key?: OrgSigningKey;
       readonly idempotencyKey: string;
       readonly github?: boolean;
+      readonly githubBinding?: GitHubNativeBinding;
+      readonly owner?: BuildOwner;
+      readonly queuedAt?: number;
     }) => tryProvider(async () => {
       const target = runnerTargetOf(input.target);
       const useGitHub = !!await github?.access(input.source.org, input.source.project);
@@ -163,7 +166,11 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
         target, files: input.files, ref: input.source.sha, build: input.build, version: input.version,
         appId: input.appId, unsigned: input.unsigned, clientReference: input.clientReference,
       };
-      if (useGitHub) return external().start({ ...start, files: [] }, input.idempotencyKey, input.source);
+      if (useGitHub) {
+        if (!input.githubBinding || !input.owner || !input.queuedAt) throw new RunnerError(409, "Missing GitHub authorization");
+        return external().start({ ...start, files: [] }, input.idempotencyKey, input.source,
+          { githubBinding: input.githubBinding, owner: input.owner, queuedAt: input.queuedAt });
+      }
       const job = await client(input.target).start({ ...start,
         signingSecrets: input.key?.kind === "azure_artifact_signing" && !input.unsigned ? signingSecrets(input.key) : undefined,
       }, input.idempotencyKey);
@@ -173,13 +180,16 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
     expireRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).expire(id)),
     getRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).job(id)),
     cancelRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).cancel(id)),
-    submitStore: (id: string, input: Omit<NativeRelease, "signingSecrets">, key: OrgSigningKey | undefined, idem: string) =>
-      tryProvider(() => {
-        if (id.startsWith("gha-")) return external().release(id, input, idem);
+    submitStore: (id: string, input: Omit<NativeRelease, "signingSecrets">, key: OrgSigningKey | undefined, idem: string, requester: { readonly owner?: BuildOwner; readonly queuedAt?: number }) =>
+      tryProvider(async () => {
+        if (id.startsWith("gha-")) {
+          if (!requester.owner || !requester.queuedAt) throw new RunnerError(409, "Missing GitHub authorization");
+          return external().release(id, input, idem, { owner: requester.owner, queuedAt: requester.queuedAt });
+        }
         if (!key) throw new RunnerError(400, "Signing identity unavailable");
         return client(key.platform).release(id, { ...input, signingSecrets: key.kind === "azure_artifact_signing" ? {} : signingSecrets(key) }, idem);
       }),
-    storeReceipts: (target: Platform, id: string) => tryProvider(() => execution(target, id).receipts(id)),
+    storeReceipts: (target: Platform, id: string) => tryProvider(async () => execution(target, id).receipts(id)),
     publishDesktopFeed: (jobId: string, input: Parameters<typeof publish>[2]) =>
       tryProvider(() => publish(jobId, execution(input.platform, jobId), input)),
     openDeviceSession: (target: Platform, input: NativePreview, idem: string) => tryProvider(async () => {

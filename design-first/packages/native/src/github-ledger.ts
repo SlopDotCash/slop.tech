@@ -36,15 +36,16 @@ export function githubNativeLedger(db: NativeGitHubDatabase): GitHubNativeLedger
         record.operation.id, record.operation.release?.jobId ?? "", record.operation.release?.track ?? "", record.operation.release?.idempotencyKey ?? "", 1, encode(record));
       return rows.length === 1;
     },
-    async refused(operation) {
+    async refused(record) {
       await ensure();
-      await db.rows("DELETE FROM native_github_operation WHERE id = ? AND body = ? RETURNING id", operation.id, encode({ operation }));
+      await db.rows("DELETE FROM native_github_operation WHERE id = ? AND body = ? RETURNING id", record.operation.id, encode(record));
     },
     async replace(before, after) {
-      if (before.operation.id !== after.operation.id || !sameOperation(before.operation, after.operation)) throw new Error("Native operation is immutable");
+      if (before.aborted || !sameOperation(before.operation, after.operation) || before.owner !== after.owner ||
+          (before.runId !== undefined && before.runId !== after.runId)) throw new Error("Native operation is immutable");
       await ensure();
       const rows = await db.rows<{ id: string }>("UPDATE native_github_operation SET body = ?, active = ? WHERE id = ? AND body = ? RETURNING id",
-        encode(after), after.receipt?.status === "rejected" ? 0 : 1, before.operation.id, encode(before));
+        encode(after), after.aborted || after.receipt?.status === "rejected" ? 0 : 1, before.operation.id, encode(before));
       return rows.length === 1;
     },
     async history(org, project, target, epoch) {

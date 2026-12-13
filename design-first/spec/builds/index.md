@@ -2,11 +2,11 @@
 
 The build a person sees: Create app or Update app turns the design and its
 stories, as they are when the button is pressed, into the app at its
-preview address. A build holds its calls, plans the work in one recorded
+preview address. A build checks access, plans the work in one recorded
 call, hands the work to the [swarm](../swarm/) and shows its progress as a
 short list of steps named after the stories, each waiting, working, being
-tidied up or done. It reaches Preview ready, or ends failed or stopped
-using nothing. The rules and formal models each story needs are written by
+tidied up or done. The build can reach Preview ready, fail or stop.
+Each outcome retains charges for work already performed. The rules and formal models each story needs are written by
 the planning call and checked by [checks](../checks/); a person sees them
 only in Advanced mode.
 Why: [PRD, App builds and progress](../product/prd.md#app-builds-and-progress).
@@ -181,11 +181,11 @@ pure def stepAnUpdateAsksOnlyWhatChanged(before: Builds, via: str, after: Builds
 
 ### Create app estimates 25 credits and Update app 5; every provider operation reserves separately
 
-The build asks billing to hold its calls as it starts. Billing answers yes,
-or no because the plan builds no app, too few calls are left or the account
-is closed; a no ends the build refused, before any model is asked, saying
-which. A yes that comes for a build that is no longer waiting for it, because
-it was stopped, changes nothing here, and the calls it held are given back.
+Billing checks access when the build starts. It refuses a closed account,
+an ineligible plan, exhausted credits or a pending receipt before asking a
+model. A late approval for a stopped build releases the access hold.
+The estimate gives the builder a planning figure. Each provider operation
+reserves its own budget and settles against its own receipt.
 
 ```quint
 pure def workOf(k: Kind): Work = if (k == Create) CreateApp else UpdateApp
@@ -339,8 +339,8 @@ pure val mergedValues = Set(false, true)
 
 A step whose checks failed, whose work no longer merged or whose machine was
 lost is shown as being tidied up, "Nothing for you to do", until its work is
-done again. Repair spends nothing: the build holds its calls once, as it
-starts, and nothing else here holds any.
+done again. Repairs share the build's access approval. Each retry must
+secure a fresh budget before it starts.
 
 ```quint
 pure def stepCallsAreHeldOnlyAsABuildStarts(before: Builds, via: str, after: Builds): bool =
@@ -377,13 +377,13 @@ pure def stepRuleStatesComeFromChecks(before: Builds, via: str, after: Builds): 
 pure val resultValues = Set(Proved, Tested, Failing)
 ```
 
-### A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from
+### A build becomes the app’s current version only after merge, checks and a live preview
 
 The swarm says the work is merged and the checks on the result passed;
 hosting says the preview went live with it, once it is uploaded, naming the
 build whose work it is, so a word about another build changes nothing.
-Either may come first. The
-build then uses the calls it held, and records the version of the design
+Either may come first. The build then releases its access hold and records
+the version of the design
 and the stories it was made from, with each story's rules: those it wrote
 for the stories it was asked to build, and, for each other story still in
 the design, the rules the app was built with before. A failed, stopped or
@@ -433,8 +433,8 @@ pure val closeValues = Set(GoalDone, GoalFailed, GoalStopped)
 Hosting may never say the preview went live: its upload keeps being
 refused, or it is not set up. Once the work is merged and checked,
 slop.tech notes when the build began waiting for its preview; when half an
-hour has passed with no word from hosting, the build ends failed and uses no
-calls, like any failed build. Its work is already merged into the app's
+hour has passed with no word from hosting, the build fails and releases its
+access hold. Provider receipts still settle. Its work is already merged into the app's
 code, so the next build starts from it, and the preview shows it if
 hosting puts that version up later; the published app stays as it was.
 
@@ -644,7 +644,7 @@ pure val eval_witness_sometimesStoppedWhileBuilding = (
 ## Story: Stop a build
 
 > As a person building an app, I want to stop a build I no longer want, so
-> that it changes nothing and costs me nothing.
+> that no further work starts and I pay only for work already performed.
 
 ### Stopping a build before it is finishing, or deleting its project, ends it and settles actual usage
 
@@ -654,8 +654,8 @@ merged: the next build starts from them, and its preview shows them. Once
 its work is merged and checked, or its preview has gone live, the build is
 finishing: its new version is already on its way to the preview, so Stop is
 no longer offered, the build says it is almost done, and it finishes as any
-build does. Deleting the project still ends a finishing build, with no calls
-used: the app goes with the project. Staff suspending the account ends its
+build does. Deleting the project still ends a finishing build and removes
+the app. Work already performed remains billable. Staff suspending the account ends its
 running build the same way, as halted, whatever it was doing, so a build
 still planning never sets its goal running
 ([Identity](../identity/index.md#suspending-an-account-stops-its-work-and-nothing-new-starts-until-it-is-reinstated)).
@@ -722,6 +722,20 @@ dispatch. An explicit GitHub refusal releases only the unchanged reservation
 for retry. Reconcile an uncertain response by the unique operation name
 without dispatching twice. Missing configuration, a suspended connection or conflicting
 evidence must stop work. Slop cannot silently replace the selected runner.
+Only the separate publisher tools checkout runs with the protected environment.
+Each operation records the approving owner in Slop. A GitHub-hosted runner
+on its first attempt must present a fresh GitHub identity token bound to the
+repository, protected environment, workflow commit, run, operation and step.
+Slop grants preparation once and then execution once within 15 minutes.
+Each grant rechecks owner access, project availability, the current checked
+version and client digest, the connection epoch and the protected environment.
+An upload must still match the approved build, run, package and store.
+A confirmed terminal failure before execution rejects that submission and
+permits a fresh approval. Once execution is authorized, an uncertain
+outcome blocks another handoff until the publisher confirms its status.
+If a completed run lost its receipt after execution was authorized, the
+publisher may sign a fresh status with a sequence above one using that
+run’s original operation. A handoff artifact alone cannot confirm a release.
 The workflow receives a short-lived link to the checked client. Slop
 verifies the signed run receipt and exact package digest before a download,
 preview or store approval. GitHub builds and uploads use no Slop credits.
@@ -770,10 +784,10 @@ pure def lawNoCodeBeforeTheFirstBuild(bs: Builds): bool = bs.built < 0 implies n
 
 ### Builds declares its cross-area wires and tools
 
-A build holds its calls on the plan of the person who pressed the button
-as it starts, uses them once its preview is ready, and gives them back when
-it fails, its preview never goes live or it is stopped; a late yes for a
-stopped build is given back too.
+A build holds access on the plan of the person who pressed the button. It
+releases that hold when it finishes, fails or stops, including a late
+approval for a stopped build. Each provider operation reserves and
+settles credits independently.
 The planning call is opened in models before the gateway is asked and
 settled there once recorded. Each planned step becomes a task of the
 build's own goal in the swarm, the goal starts once every step is planned,

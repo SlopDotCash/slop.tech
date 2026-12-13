@@ -31,6 +31,8 @@ export interface OrderPayment {
   readonly idempotencyKey: string
 }
 
+type OrderCheckout = OrderPayment & { readonly back: string; readonly credits: boolean; readonly expiresAt: number }
+
 schema CreditCharge {
   id: string
   amount: number
@@ -103,7 +105,7 @@ export service BillingProviders {
   sendEmail(mail: Mail): void!BillingProviderError
   cancelSubscription(subscription: string): void!BillingProviderError
   endAtPeriodEnd(input: { readonly subscription: string; readonly idempotencyKey: string }): void!BillingProviderError
-  openOrderCheckout(input: OrderPayment & { readonly back: string; readonly expiresAt: number }): Checkout!BillingProviderError
+  openOrderCheckout(input: OrderCheckout): Checkout!BillingProviderError
   chargeRenewal(input: OrderPayment): void!BillingProviderError
   refundPayment(input: { readonly payment: string; readonly idempotencyKey: string }): void!BillingProviderError
   refundSubscription(subscription: string): void!BillingProviderError
@@ -136,13 +138,13 @@ export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
 }
 
-export const paidPlans: ReadonlyArray<PaidPlan> = [...plans.filter(isPaid), "P20"]
-const portalSettings = "slop-plans-1"
+const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
+const portalSettings = "slop-plans-2"
 
 const planNames: Readonly<Record<PaidPlan, string>> = { Builder: "slop.tech Builder $25 a month", P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
 
 export function planOf(product: string | undefined): PaidPlan | undefined {
-  return paidPlans.find((plan) => lookupKeyOf(plan) === product)
+  return product === lookupKeyOf("P20") ? "P20" : paidPlans.find((plan) => lookupKeyOf(plan) === product)
 }
 
 interface Phase {
@@ -166,27 +168,57 @@ function trimmed(url: string): string {
   return url.replace(/\/+$/, "")
 }
 
-function orderFields(input: OrderPayment & { readonly back: string; readonly expiresAt: number }, origin: string) {
+function orderFields(input: OrderCheckout, origin: string) {
   return {
     mode: "payment",
     "payment_method_types[0]": "card",
-    customer: input.customer,
+    customer: input.customer || undefined,
     "line_items[0][quantity]": 1,
     "line_items[0][price_data][currency]": "usd",
     "line_items[0][price_data][unit_amount]": input.amount,
-    "line_items[0][price_data][product_data][name]": `${input.name}, one year`,
-    "payment_intent_data[setup_future_usage]": "off_session",
+    "line_items[0][price_data][product_data][name]": input.credits ? input.name : `${input.name}, one year`,
+    "payment_intent_data[setup_future_usage]": input.credits ? undefined : "off_session",
     "payment_intent_data[metadata][person]": input.person,
     "payment_intent_data[metadata][order]": input.order,
-    billing_address_collection: "required",
-    "phone_number_collection[enabled]": "true",
+    billing_address_collection: input.credits ? undefined : "required",
+    "phone_number_collection[enabled]": input.credits ? undefined : "true",
     client_reference_id: input.person,
     "metadata[person]": input.person,
     "metadata[order]": input.order,
     success_url: `${origin}${input.back}?checkout=done`,
     cancel_url: `${origin}${input.back}`,
-    expires_at: input.expiresAt,
+    expires_at: input.credits ? undefined : input.expiresAt,
   }
+}
+
+function failed(path: string, status: number) {
+  return new BillingProviderError({ message: `stripe ${path} failed (${status})`, retryable: status >= 500 || status === 429 })
+}
+
+effect function creditAdjustment(chargeId: string, intent: string, read: (path: string) => unknown!BillingProviderError): (Adjustment | undefined)!BillingProviderError {
+  const invalid = new BillingProviderError({ message: "Could not verify a Stripe credit adjustment", retryable: true })
+  const raw = try read(`/v1/charges/${encodeURIComponent(chargeId)}`)
+  if (!Schema.is(CreditCharge)(raw) || raw.id !== chargeId || raw.payment_intent !== intent || raw.currency !== "usd" ||
+      !Number.isSafeInteger(raw.amount) || raw.amount < 1 || !Number.isSafeInteger(raw.amount_refunded) ||
+      raw.amount_refunded < 0 || raw.amount_refunded > raw.amount) throw invalid
+  const query = encodeURIComponent(intent)
+  const disputes = try read(`/v1/disputes?payment_intent=${query}&limit=100`)
+  if (!Schema.is(RevenueDisputes)(disputes) || disputes.has_more) throw invalid
+  let reversed = raw.amount_refunded
+  for (const dispute of disputes.data) {
+    if (dispute.payment_intent !== intent || dispute.amount < 0) throw invalid
+    if (dispute.status !== "won" && dispute.status !== "warning_closed" && dispute.status !== "prevented") reversed += dispute.amount
+  }
+  const cents = Math.min(raw.amount, reversed)
+  if (raw.metadata.person && raw.metadata.order) return { person: raw.metadata.person, payment: intent, cents }
+  const payments = try read(`/v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${query}&status=paid&limit=2`)
+  if (!Schema.is(RevenuePayments)(payments) || payments.has_more || payments.data.length > 1) throw invalid
+  const item = payments.data[0]
+  if (!item) return undefined
+  if (item.payment.payment_intent !== intent || item.amount_paid !== raw.amount) throw invalid
+  const invoice = try read(`/v1/invoices/${encodeURIComponent(item.invoice)}`)
+  if (!Schema.is(RevenueInvoice)(invoice) || invoice.status !== "paid" || invoice.amount_paid !== item.amount_paid || invoice.currency !== "usd") throw invalid
+  return { person: invoice.parent.subscription_details.metadata.person, payment: item.invoice, cents }
 }
 
 export function billingProvidersLayer(
@@ -223,10 +255,6 @@ export function billingProvidersLayer(
         }
         const json = response.json catch () => ({})
         return { status: response.status, json }
-      }
-
-      function failed(path: string, status: number) {
-        return new BillingProviderError({ message: `stripe ${path} failed (${status})`, retryable: status >= 500 || status === 429 })
       }
 
       effect function stripe<T>(method: "GET" | "POST", path: string, fields: Readonly<Record<string, string | number | undefined>> = {}, idempotencyKey?: string): T!BillingProviderError {
@@ -334,31 +362,7 @@ export function billingProvidersLayer(
       return {
         planPrice,
         resolveReceipt: (person, account, usage) => recoverCharge(person, account, usage, { secrets, endpoints }),
-        effect creditAdjustment(chargeId, intent) {
-          const invalid = new BillingProviderError({ message: "Could not verify a Stripe credit adjustment", retryable: true })
-          const raw = try stripe<unknown>("GET", `/v1/charges/${encodeURIComponent(chargeId)}`)
-          if (!Schema.is(CreditCharge)(raw) || raw.id !== chargeId || raw.payment_intent !== intent || raw.currency !== "usd" ||
-              !Number.isSafeInteger(raw.amount) || raw.amount < 1 || !Number.isSafeInteger(raw.amount_refunded) ||
-              raw.amount_refunded < 0 || raw.amount_refunded > raw.amount) throw invalid
-          const query = encodeURIComponent(intent)
-          const disputes = try stripe<unknown>("GET", `/v1/disputes?payment_intent=${query}&limit=100`)
-          if (!Schema.is(RevenueDisputes)(disputes) || disputes.has_more) throw invalid
-          let reversed = raw.amount_refunded
-          for (const dispute of disputes.data) {
-            if (dispute.payment_intent !== intent || dispute.amount < 0) throw invalid
-            if (dispute.status !== "won" && dispute.status !== "warning_closed" && dispute.status !== "prevented") reversed += dispute.amount
-          }
-          const cents = Math.min(raw.amount, reversed)
-          if (raw.metadata.person && raw.metadata.order) return { person: raw.metadata.person, payment: intent, cents }
-          const payments = try stripe<unknown>("GET", `/v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${query}&status=paid&limit=2`)
-          if (!Schema.is(RevenuePayments)(payments) || payments.has_more || payments.data.length > 1) throw invalid
-          const item = payments.data[0]
-          if (!item) return undefined
-          if (item.payment.payment_intent !== intent || item.amount_paid !== raw.amount) throw invalid
-          const invoice = try stripe<unknown>("GET", `/v1/invoices/${encodeURIComponent(item.invoice)}`)
-          if (!Schema.is(RevenueInvoice)(invoice) || invoice.status !== "paid" || invoice.amount_paid !== item.amount_paid || invoice.currency !== "usd") throw invalid
-          return { person: invoice.parent.subscription_details.metadata.person, payment: item.invoice, cents }
-        },
+        creditAdjustment: (chargeId, intent) => creditAdjustment(chargeId, intent, (path) => stripe<unknown>("GET", path)),
         effect closeCheckout(session) {
           const status = try checkoutStatus(session)
           if (status === "complete") return false
@@ -405,10 +409,13 @@ export function billingProvidersLayer(
           try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)
         },
         effect openOrderCheckout(input) {
-          const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly url: string; readonly metadata?: { readonly order?: string } }> }>("GET", `/v1/checkout/sessions?${new URLSearchParams({ customer: input.customer, status: "open", limit: "100" })}`)
-          const open = listed.data?.find((each) => each.metadata?.order === input.order)
-          if (open !== undefined) return { session: open.id, url: open.url }
-          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", orderFields(input, origin), `${input.idempotencyKey}-${input.expiresAt}`)
+          if (!input.credits) {
+            const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly url: string; readonly metadata?: { readonly order?: string; readonly person?: string } }> }>("GET", `/v1/checkout/sessions?${new URLSearchParams({ customer: input.customer, status: "open", limit: "100" })}`)
+            const open = listed.data?.find((each) => each.metadata?.order === input.order && each.metadata.person === input.person)
+            if (open !== undefined) return { session: open.id, url: open.url }
+          }
+          const key = input.credits ? input.idempotencyKey : `${input.idempotencyKey}-${input.expiresAt}`
+          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", orderFields(input, origin), key)
           return { session: session.id, url: session.url }
         },
         effect chargeRenewal(input) {

@@ -172,6 +172,9 @@ request, runner configuration, workflow, main SHA and source revision.
 The artifact must match the digest reported by GitHub. Revocation, an
 invalid report or an unavailable runner never causes a paid fallback.
 GitHub runs neither restore nor populate Slop's stage cache.
+Use the time of the original request when rechecking project access at
+dispatch and before accepting a result. Deleting and restoring a project
+cannot revive the old request or make its artifact eligible to ship.
 
 ```quint
 pure def alwaysExternalRunsAreFree(r: Run): bool =

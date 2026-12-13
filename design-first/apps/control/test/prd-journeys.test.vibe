@@ -31,7 +31,7 @@ module node {
   import { tmpdir } from "node:os"
   import { join } from "node:path"
   import { fileURLToPath } from "node:url"
-  import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+  import { startWorkerHttpServer, type StackExecutionContext, type WorkerFetchHandler } from "@vc/harness"
   import { handleDispatch, type DispatchEnv } from "@vc/dispatch"
   import { sendS3 } from "@vc/kit"
   import { r2TwinKeys } from "@vc/twins"
@@ -49,7 +49,7 @@ module node {
   export interface BeforeAsk { run: (() => Promise<unknown>) | undefined; skip?: number; readonly asked?: Array<string> }
 
   /** @throws {never} */
-  export function makeGatewayProxy(twin: string, before: BeforeAsk): WorkerFetchHandler {
+  export function makeGatewayProxy(twin: string, before: BeforeAsk, namespace?: string): WorkerFetchHandler {
     return async (request) => {
       const url = new URL(request.url)
       const run = before.run
@@ -63,15 +63,24 @@ module node {
       }
       const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer()
       if (body !== undefined && url.pathname.endsWith("/chat/completions")) before.asked?.push(new TextDecoder().decode(body))
-      return fetch(`${twin}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body })
+      const headers = new Headers(request.headers)
+      if (namespace) headers.set("x-vibestack-namespace", namespace)
+      return fetch(`${twin}${url.pathname}${url.search}`, { method: request.method, headers, body })
     }
   }
 
-  export async function publishedImage(boatUrl: string, key: string, root: URL): Promise<string> {
+  export async function publishedImage(boatUrl: string, key: string, root: URL, namespace: string): Promise<string> {
     const out: Array<string> = []
     const rootDir = fileURLToPath(root)
-    await runCli({ argv: ["box", "image", "--url", boatUrl, "--key", key, "--json"], commands, rootDir, cwd: rootDir, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
-    return (JSON.parse(out.join("")) as { readonly data?: { readonly image?: string } }).data?.image ?? ""
+    const proxy = await startWorkerHttpServer(makeGatewayProxy(boatUrl.replace(/\/+$/, ""), { run: undefined }, namespace))
+    try {
+      const code = await runCli({ argv: ["box", "image", "--url", proxy.url, "--key", key, "--json"], commands, rootDir, cwd: rootDir, io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
+      const image = (JSON.parse(out.join("")) as { readonly data?: { readonly image?: string } }).data?.image
+      if (code !== 0 || !image) throw new Error("The task helper image could not be published")
+      return image
+    } finally {
+      await proxy.close()
+    }
   }
 
   /** @throws {never} */
@@ -242,8 +251,8 @@ effect function openFullStack(tag: string, runner = false) {
   const cacheWorker = makeCacheWorker({ r2Url: endpoints.r2, bucket: cacheBucket, namespace })
   const runnerServer = runner ? try promise(() => startWorkerHttpServer(controlProxy)) : undefined
   const runSecret = "e2e-run-secret"
-  const taskImage = runner ? try promise(() => publishedImage(endpoints.boat, "boat_twin_e2e_key", new URL("../../..", import.meta.url))) : "slop-box-bare"
-  if (!runner) try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/images`, { body: { name: taskImage } }))
+  const taskImage = runner ? try promise(() => publishedImage(endpoints.boat, "boat_twin_e2e_key", new URL("../../..", import.meta.url), namespace)) : "slop-box-bare"
+  if (!runner) try Effect.tryPromise(() => sendHttp("POST", `${endpoints.boat}/__twin/images`, { namespace, body: { name: taskImage } }))
 
   const secrets: Readonly<Record<string, string>> = {
     BOAT_API_KEY: "boat_twin_e2e_key",
@@ -1493,6 +1502,33 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try env.stack.cells.settle()
       const adjusted = try account()
       try same([adjusted.account.used, adjusted.account.granted, adjusted.account.held], [again.account.used, again.account.granted - 15_000_000, again.account.held])
+      const order = ids.make("IdemKey")
+      const buyer = ids.make("PersonId")
+      const neighbor = ids.make("PersonId")
+      effect function topUp(person: PersonId) {
+        try env.signUp(person)
+        try expectStatus(try env.apiTool("billing_startCheckout", `session:${person}`, { person, plan: "P20" }), 409, "retired plan")
+        try expectStatus(try env.apiTool("billing_topUp", `session:${person}`, { person, order }), 200, "top-up")
+        try env.stack.cells.settle()
+        const before = try valueOf<AccountView>(env, `session:${person}`, "billing_readAccount", { person })
+        const opening = before.account.orders.find((item) => item.id === order)
+        try same([before.credits, before.account.customer, before.account.subscription], [10, "", ""])
+        return opening?.checkout ?? ""
+      }
+      const checkout = try topUp(buyer)
+      const separate = try topUp(neighbor)
+      try check(checkout !== "" && separate !== "" && checkout !== separate, "different buyers have separate checkouts for the same order key")
+      try same((try pay(checkout))[0], 303)
+      const bought = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      const untouched = try valueOf<AccountView>(env, `session:${neighbor}`, "billing_readAccount", { person: neighbor })
+      try same([bought.credits, bought.account.plan, untouched.credits], [47.5, "Free", 10])
+      const payment = bought.account.orders.find((item) => item.id === order)?.payment
+      try check(!!payment, "top-up must record its payment")
+      const refunded = try env.stack.fetchTwin("stripe", "/v1/refunds", { method: "POST", raw: `payment_intent=${payment}&amount=500`, headers: stripeKey })
+      try expectStatus(refunded, 200, "partial credit refund")
+      try env.stack.deliverAll()
+      try env.stack.cells.settle()
+      try same((try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })).credits, 40)
       try env.stack.close()
     }
   },
@@ -1533,7 +1569,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const nextOrg = try env.signUp(next)
       effect function subscribe(person: PersonId) {
         const session = `session:${person}`
-        try expectStatus(try env.apiTool("billing_startCheckout", session, { person, plan: "P20" }), 200, "j13 billing_startCheckout")
+        try expectStatus(try env.apiTool("billing_startCheckout", session, { person, plan: "Builder" }), 200, "j13 billing_startCheckout")
         try env.stack.cells.settle()
         const read = try env.apiTool("billing_readAccount", session, { person })
         const checkout = (read.json.value as { readonly account: { readonly checkout: string } }).account.checkout
@@ -1545,7 +1581,7 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       const stripeKey = { "content-type": "application/x-www-form-urlencoded", authorization: "Bearer sk_test_twin" }
       const late = ids.make("PersonId")
       const lateOrg = try env.signUp(late)
-      try expectStatus(try env.apiTool("billing_startCheckout", `session:${late}`, { person: late, plan: "P20" }), 200, "j13 late billing_startCheckout")
+      try expectStatus(try env.apiTool("billing_startCheckout", `session:${late}`, { person: late, plan: "Builder" }), 200, "j13 late billing_startCheckout")
       try env.stack.cells.settle()
       const lateCheckout = ((try env.apiTool("billing_readAccount", `session:${late}`, { person: late })).json.value as { readonly account: Account }).account
       try expectStatus(try env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: `checkout/sessions/${lateCheckout.session}`, status: 404, times: 1 } }), 200, "j13 the late Checkout is not found while the account closes")
@@ -1655,12 +1691,12 @@ it.live(`Journey 13: Leaving slop.tech — a deleted project comes back within 3
       try same(madeUpRefused, [409, 409])
       try same([refusedCancel, cancelTaken], [[[{ sub: paidAccount?.subscription, refund: false }], "active"], [[], "canceled"]])
       try same([lateSubs.map((sub) => sub.status), lateRefunds, lateAccount?.owed, lateAccount?.plan, lateAccount?.subscription], [["canceled"], [true], [], "Free", ""])
-      try same([monthsOf(owner), monthsOf(late)], [[[0, "Free", 0], [1, "P20", 2000]], [[0, "Free", 0]]])
+      try same([monthsOf(owner), monthsOf(late)], [[[0, "Free", 0], [1, "Builder", 2500]], [[0, "Free", 0]]])
       try same([loggedRuns.length, runsAtPurge.length, purgedRuns.length], [1, 1, 0])
       try same([staffLogs.status, staffLogs.json.runs, ownerLogs.status], [200, [{ task: 0, attempt: 0, run: "lse_exit", exec: [], egress: [] }], 403])
       try same(
         [paidAccount?.plan, closedAccount?.closed, closedAccount?.plan, closedAccount?.subscription, closedAccount?.lapsedAt, closedAccount?.period, closedAccount?.periodEnds, closedClock?.events, closedClock?.next, reminders.json.messages.length, ended.json.messages.length],
-        ["P20", true, "Free", "", -1, paidAccount?.period, paidAccount?.periodEnds, [], undefined, 0, 0],
+        ["Builder", true, "Free", "", -1, paidAccount?.period, paidAccount?.periodEnds, [], undefined, 0, 0],
       )
       try env.stack.close()
     }
@@ -1726,12 +1762,12 @@ it.live(`Connect or buy a domain (spec/hosting/domains.md, "Story: Use a domain 
       const declineNextCharge = () => env.stack.fetchTwin("stripe", "/__twin/fail", { method: "POST", body: { route: "payment_intents", status: 402, code: "generic_decline", times: 1 } })
 
       const onFree = try env.apiTool("hosting_connectDomain", session, { ...at, host: "free.example" })
-      try tool("billing_startCheckout", { person: owner, plan: "P20" })
+      try tool("billing_startCheckout", { person: owner, plan: "Builder" })
       try pay((try account()).checkout)
       const paid = try account()
       try reopenLegacyAccount(env, owner)
       const restored = try account()
-      try same([restored.plan, restored.subscription, restored.customer, restored.periodEnds], ["P20", paid.subscription, paid.customer, paid.periodEnds])
+      try same([restored.plan, restored.subscription, restored.customer, restored.periodEnds], ["Builder", paid.subscription, paid.customer, paid.periodEnds])
       try expectStatus(try env.apiTool("projects_create", session, { ...at, origin: "Prompted", name: "Shopfront", prompt: "A shop front" }), 200, "domains projects_create")
       const projRef: CellRef = { kind: "project", org, project }
       try builtFromMain(env, at, "main-1", "<h1>Shopfront</h1>")

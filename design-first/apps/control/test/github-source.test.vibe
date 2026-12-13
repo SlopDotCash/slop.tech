@@ -1,15 +1,24 @@
 // spec/projects/index.md, "Story: Use GitHub as the source of truth"
 import { it } from "@effect/vitest"
-import type { CellRef, Command } from "@vc/kit"
-import { inCells, scratchDir } from "@vc/harness"
+import type { CellRef, Command, InstanceKey } from "@vc/kit"
+import { putBundle, runBundle } from "@vc/kit"
+import { identity } from "@vc/identity"
+import { hosting } from "@vc/hosting"
+import { billing } from "@vc/billing"
+import { welcome } from "../src/edge.auth.vibe"
+import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { projects } from "@vc/projects"
 import { org, project, owner, stubAreas, stubCredentials } from "./stub.vibe"
 import { d1PermitStore, policiesFor, serveLocal, twinClock } from "../src/index.ts"
-import { DEFAULT_NAMESPACE, startTwins, Twins } from "@vc/twins"
+import { DEFAULT_NAMESPACE, r2TwinKeys, r2TwinSecrets, startTwins, Twins } from "@vc/twins"
 import { memoryD1 } from "./d1.ts"
 
 module node {
   import assert from "node:assert/strict"
+  import { commands, runCli } from "@repo/cli"
+  import { GitHubNativeOperation } from "@vc/kit"
+  import { Schema } from "effect"
+  import { vi } from "vitest"
   import { execFile, execFileSync } from "node:child_process"
   import { promisify } from "node:util"
   import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs"
@@ -46,9 +55,74 @@ module node {
   }
 
   type Handler = (request: Request) => Promise<Response>
+  export function createRepository(handler: Handler, org: string, project: string, owner: string) {
+    return handler(new Request(origin + "/api/v1/tools/projects_create", { method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer session:" + owner, "idempotency-key": "native-create" },
+      body: JSON.stringify({ org, project, origin: "Named", name: "Installer" }),
+    }))
+  }
+
+  async function nativeWorkflow(source: GitHubSource, at: RepoAt, owner: string, sha: string, issuer: string, handler: Handler, seed: (route: string, payload: unknown) => Promise<void>) {
+    const binding = await source.binding(at)
+    assert.ok(binding)
+    const admin = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.NonEmptyString }))(await source.request(await source.assertion(), "/app/installations/77/access_tokens", "POST", {
+      repository_ids: [binding.repository], permissions: { administration: "write" },
+    }))
+    const protect = (enabled: boolean) => source.request(admin.token, "/repos/owner/repo/environments/release", "PUT", { reviewers: enabled ? [{ type: "User", id: 11 }] : [] })
+    await protect(true)
+    const post = (path: string, body: unknown, token: string) => {
+      const content = JSON.stringify(body)
+      return handler(new Request(origin + "/api/v1/native" + path, { method: "POST", body: content, headers: {
+        "content-type": "application/json", "content-length": String(Buffer.byteLength(content)), authorization: "Bearer " + token, "idempotency-key": "checked-native",
+      } }))
+    }
+    const response = await post("", { ...at, version: 1, action: "build", appId: "tech.slop.release", target: "android", runner: "github" }, "session:" + owner)
+    const result = await response.text()
+    assert.equal(response.status, 200, result)
+    const job = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ job: Schema.Struct({ id: Schema.String, billedSeconds: Schema.Literal(0) }) })))(result).job
+    const row = await source.db.prepare("SELECT body FROM native_github_operation WHERE id = ?").bind(job.id).first<string>("body")
+    const { operation, runId } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ operation: GitHubNativeOperation, runId: Schema.Int })))(row)
+    assert.equal(operation.build.ref, sha)
+    await seed("workflow-run", { id: runId, run_attempt: 1, status: "in_progress" })
+    const now = Math.floor(Date.now() / 1000)
+    const token = async (stage: string) => {
+      const payload = { iss: "https://token.actions.githubusercontent.com", aud: origin + "/api/v1/native/authorize/" + job.id + "/" + stage,
+        jti: crypto.randomUUID(), nbf: now - 60, iat: now - 1, exp: now + 299,
+        repository: target.repo, repository_owner_id: "65", repository_id: String(binding.repository), repository_visibility: "private",
+        sub: "repo:owner/repo:environment:release", environment: "release", event_name: "workflow_dispatch",
+        runner_environment: "github-hosted", run_id: String(runId), run_attempt: "1", ref: "refs/heads/main", ref_type: "branch",
+        sha, workflow_sha: sha, workflow_ref: "owner/repo/.github/workflows/slop-native.yml@refs/heads/main" }
+      return (await fetch(issuer + "/__control/issue", { method: "POST", body: JSON.stringify({ payload, header: {} }), headers: { "content-type": "application/json" } })).text()
+    }
+    const prepare = await token("prepare")
+    const execute = await token("execute")
+    const fetcher = globalThis.fetch
+    const redirect = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
+      fetcher(url === "https://token.actions.githubusercontent.com/.well-known/jwks" ? issuer + "/.well-known/jwks" : url, init))
+    try {
+      const check = (stage: string, jwt: string, value = operation) => post("/authorize", { stage, runId, operation: value }, jwt)
+      assert.equal((await check("prepare", "unsigned")).status, 403)
+      assert.equal((await check("execute", execute)).status, 403)
+      assert.equal((await check("prepare", prepare, { ...operation, build: { ...operation.build, unsigned: true } })).status, 403)
+      assert.equal((await check("prepare", prepare)).status, 204)
+      assert.equal((await check("prepare", prepare)).status, 403)
+      assert.equal((await handler(new Request(operation.client.url))).status, 200)
+      assert.equal((await handler(new Request(operation.client.url))).status, 403)
+      await protect(false)
+      assert.equal((await check("execute", execute)).status, 403)
+      await protect(true)
+      assert.equal((await check("execute", prepare)).status, 403)
+      assert.equal((await check("execute", execute)).status, 204)
+      assert.equal((await check("execute", execute)).status, 403)
+    } finally {
+      redirect.mockRestore()
+    }
+  }
+
   export async function exercise(
     source: GitHubSource, at: RepoAt, owner: string, api: string, store: RepoStore,
     handler: Handler, restarted: Handler, publicKey: string, namespace: string, now: number, delivered: ReadonlyArray<unknown>,
+    issuer: string, ready: (sha: string) => Promise<Handler>,
   ) {
     const directory = mkdtempSync(join(tmpdir(), "slop-loopback-"))
     try {
@@ -81,13 +155,19 @@ module node {
       }
       mkdirSync(join(directory, ".github", "workflows"), { recursive: true })
       writeFileSync(join(directory, ".github", "workflows", target.workflow), "name: Verify\non: workflow_dispatch\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n")
+      writeFileSync(join(directory, "package.json"), "{}")
+      mkdirSync(join(directory, ".slop", "native"), { recursive: true })
+      writeFileSync(join(directory, ".slop", "native", "publisher.json"), JSON.stringify({ environment: "release", publisherKey: Buffer.alloc(32, 15).toString("base64") }))
+      const code = await runCli({ argv: ["github-actions", "--directory", directory, "--json"], commands, rootDir: directory, cwd: directory, io: { writeOut: () => undefined, writeErr: () => undefined } })
+      assert.equal(code, 0)
       const first = await commit("Add verified workflow")
-      const permissions = { contents: "write", actions: "write", workflows: "write", metadata: "read" }
+      const permissions = { administration: "write", contents: "write", actions: "write", workflows: "write", metadata: "read" }
       await seed("app", { id: 123, slug: "slop-tech", public_key: publicKey,
         installations: [{ id: 77, account: "owner", repository_selection: "selected", repositories: ["repo"], permissions }] })
       await seed("oauth", { client_id: "client", client_secret: "secret", redirect_uri: origin + "/api/v1/source/callback", login: "owner", installations: [77] })
       await seed("repo", { owner: "owner", name: "repo" })
       await seed("workflow", { owner: "owner", repo: "repo", path: ".github/workflows/" + target.workflow })
+      await seed("workflow", { owner: "owner", repo: "repo", path: ".github/workflows/slop-native.yml", inputs: ["target", "operation"], required: ["target", "operation"] })
       const login = await fetch(await source.begin(at, "owner", target), { redirect: "manual" })
       assert.equal(login.status, 302)
       const query = new URL(login.headers.get("location")!).searchParams
@@ -173,6 +253,7 @@ module node {
       assert.equal((await source.actions(at, true)).runs.length, 1)
       assert.equal((await notify(latest.head)).status, 200)
       assert.equal((await source.actions(at)).runs.length, 1)
+      await nativeWorkflow(source, at, owner, latest.head, issuer, await ready(latest.head), seed)
       await seed("installation", { id: 77, app_id: 123, repository_selection: "selected", repositories: [], permissions })
       await assert.rejects(source.sync(at), /422|403|404/)
       assert.equal((await notify(latest.head)).status, 409)
@@ -189,10 +270,10 @@ module node {
     }
   }
 }
-import { exercise, sources, secret } from node
+import { createRepository, exercise, sources, secret } from node
 
-it.live('Migrate an internal project and check its GitHub revision through both live loopback services (spec/projects/index.md, "Story: Use GitHub as the source of truth")', () => effect {
-  provide startTwins(["github", "artifacts", "clock"]) {
+it.live('Migrate an internal project and check its GitHub revision through both live loopback services (spec/projects/index.md, "Story: Use GitHub as the source of truth"; spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', () => effect {
+  provide startTwins(["github", "artifacts", "clock", "githubusercontent", "r2", "cloudflare"]) {
     const { endpoints } = try Twins
     const areas = [...stubAreas, projects]
     const cells = try inCells(areas, { policy: policiesFor("20"), dir: scratchDir() })
@@ -220,7 +301,39 @@ it.live('Migrate an internal project and check its GitHub revision through both 
     })
     const handler = try serve(provider.source)
     const restarted = try serve(provider.restarted)
+    const namespace = DEFAULT_NAMESPACE
+    const routes = try promise(() => sendHttp("POST", endpoints.cloudflare + "/client/v4/accounts/acc_1/storage/kv/namespaces", {
+      namespace, headers: { authorization: "Bearer cf_twin_token" }, body: { title: "DispatchRoutes" },
+    }))
+    const id = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Struct({ id: Schema.String }) }))(routes.json)
+    try promise(() => sendHttp("POST", endpoints.r2 + "/__control/buckets", { namespace, body: { account: store.accountId, name: "slop-cache" } }))
+    const secrets = { ...r2TwinSecrets, R2_CACHE_BUCKET: "slop-cache", ARTIFACTS_NAMESPACE: store.namespace, ARTIFACTS_API_TOKEN: store.token,
+      CLOUDFLARE_API_TOKEN: "cf_twin_token", CLOUDFLARE_ACCOUNT_ID: store.accountId, CLOUDFLARE_ZONE_ID: "zone_slop",
+      CLOUDFLARE_DISPATCH_NAMESPACE: "slop-apps", CLOUDFLARE_ROUTES_NAMESPACE: id.result.id, TWIN_NAMESPACE: namespace }
+    const delivery = [identity, billing, projects, hosting]
+    const release = try inCells(delivery, { policy: policiesFor("20"), dir: scratchDir(), secrets, namespace, webhooks: false })
+    const commands = { command: (ref: CellRef, cmd: Command) => effect { return try (try release.at(ref)).command(cmd) } }
+    try welcome(commands, clock, owner)
+    try release.settle()
+    const app = try serveLocal(delivery, { at: release.at, settle: release.settle(), credentials: stubCredentials, clock,
+      source: provider.source, providerInputs: { endpoints, secrets } })
+    const ready = (commit: string) => effect {
+      const create = try promise(() => createRepository(app, org, project, owner))
+      if (create.status !== 200) return try Effect.die("Could not create release project: " + create.status)
+      try release.settle()
+      const key = "" as InstanceKey
+      const ref = { kind: "project", org, project } as const
+      const runKey = "main-native"
+      try promise(async () => await putBundle({ bucket: endpoints.r2 + "/slop-cache", keys: r2TwinKeys, namespace }, runBundle(at, runKey), {
+        commit, files: [{ path: "index.html", base64: btoa("<h1>Approved</h1>") }],
+      }))
+      try (try release.at(ref)).command({ kind: "signal", signal: { id: "native-main", from: ref, to: ref, key,
+        body: { kind: "wire", wire: "checksPassMainHosting", msg: { runKey, billed: 0, reused: 0 } },
+        cause: { cell: ref, area: "checks", key, seq: 1 } } })
+      try release.settle()
+      return app
+    }
     const now = try clock.now
-    try promise(() => exercise(provider.source, at, owner, endpoints.github, store, handler, restarted, provider.publicKey, DEFAULT_NAMESPACE, now, delivered))
+    try promise(() => exercise(provider.source, at, owner, endpoints.github, store, handler, restarted, provider.publicKey, DEFAULT_NAMESPACE, now, delivered, endpoints.githubusercontent, (sha) => Effect.runPromise(ready(sha))))
   }
 }, 90_000)

@@ -1390,9 +1390,16 @@ and manifest before using a preview. A newer commit supersedes a pending run.
 For native distribution use a release environment with required reviewers.
 Keep provider credentials and the Ed25519 signing key in GitHub's protected
 environment. Enter only the environment name and public verification key
-in Slop. Pin the tools repository and full commit in
-`SLOP_NATIVE_TOOLS_REPOSITORY` and `SLOP_NATIVE_TOOLS_SHA`.
-The workflow token must be able to read the tools checkout.
+in Slop. Restrict the protected environment to reviewed workflows on main.
+Protect changes to the workflow and environment variables with publisher
+review. Set `SLOP_NATIVE_CONTROL_ORIGIN` to Control’s HTTPS origin, exactly
+matching `VC_ORIGIN` without a trailing slash. In the protected environment
+pin a separate publisher-controlled repository as `SLOP_NATIVE_TOOLS_REPOSITORY`
+and its full 40-character commit SHA as `SLOP_NATIVE_TOOLS_SHA`. That checkout
+contains the Slop CLI and trusted native templates. For private tools, give
+`SLOP_NATIVE_TOOLS_TOKEN` read-only contents access to just that repository.
+The workflow checks out only the pinned tools and installs their locked
+dependencies with lifecycle scripts disabled.
 
 1. Keep an Ed25519 private key in PEM format in the protected environment's
    `SLOP_NATIVE_RECEIPT_KEY` secret. The public key in Settings is the raw
@@ -1400,16 +1407,16 @@ The workflow token must be able to read the tools checkout.
    separate from the Apple, Google, Microsoft and Snap credentials.
 2. Put the JSON array of [publisher profiles](#native-packaging-and-release-operations)
    in `SLOP_NATIVE_CONFIG`, one per org, project, application ID and target.
-   Each `template` can be absolute or relative to the source checkout.
+   Use a relative `template` path inside the publisher tools checkout.
    The workflow supplies a fresh host configuration and output directory.
    Only paid Slop device hosts need the preview device setting.
-3. Commit `.slop/native/provision.sh` with the project. GitHub runs Bash
-   from the source root with one argument, the target. Have the script stop
-   on failures, load only the matching profile, fetch its trusted shell at
-   a pinned revision, restore locked dependencies and put its tools on
-   `GITHUB_PATH`. Use temporary files with private permissions for keys and
-   certificates. Keep credentials out of logs and artifacts. Review the
-   provisioner and project commit before granting environment approval.
+3. Commit `.slop/native/provision.sh` in the publisher tools repository.
+   GitHub runs Bash from the tools root with one argument, the target.
+   Stop on failure, load only the matching profile, restore locked
+   dependencies and put its tools on `GITHUB_PATH`. Use private temporary
+   files for keys and certificates. Keep credentials out of logs and
+   artifacts. Review the pinned tools, workflow and project commit before
+   granting environment approval.
 4. Follow the [target table](#native-packaging-and-release-operations) for
    signing settings, shell files and store credentials. On Mac prepare the
    Keychain, Xcode and Fastlane for `ios`, and the Tauri signing, notarization
@@ -1418,9 +1425,15 @@ The workflow token must be able to read the tools checkout.
    Snapcraft and SquashFS for `linux`. On Windows provision Tauri, Windows
    SDK signing tools and authenticated Partner Center CLI for `windows`.
    The runner stages the verified client into the shell itself.
-5. Review promptly. The private checked-client link expires 15 minutes
-   after issuance. If approval, queuing or preparation takes too long,
-   start a fresh build. A rerun cannot sign an earlier approval.
+5. Keep `id-token: write` enabled on the GitHub-hosted job. It sends a fresh
+   [GitHub OIDC token](https://docs.github.com/en/actions/reference/security/oidc)
+   to `POST /api/v1/native/authorize` before provisioning and again before
+   signing or submitting. Each permission works once for the approved run.
+   Slop rechecks the project, membership, connection, environment and run
+   each time. Review promptly. Both permissions expire 15 minutes after
+   dispatch preparation. The checked-client link also lasts 15 minutes.
+   If approval or queuing takes too long, verify any pending store status
+   before requesting a fresh operation. A rerun cannot reuse an approval.
 
 Approval covers the immutable artifact, source, app, version and store track.
 Revoking access, changing the connection or receiving contradictory evidence
@@ -1428,7 +1441,11 @@ blocks submission. Review the run and reauthorize before retrying.
 
 A store upload remains submitted until confirmed by the publisher. From
 the signed GitHub receipt artifact, decode the `payload` JSON and preserve
-the operation, run and attempt. After checking the provider, increase
+the operation, run and attempt. If the job failed after gaining permission
+to submit and the signed receipt never arrived, retrieve `native-handoff.json`
+from that run’s private `native-handoff-` artifact and use it as the starting
+point for `status.json`. The handoff file alone never proves submission.
+Confirm the exact package and track with the provider, then increase
 `sequence`, use the current Unix time in milliseconds for `issuedAt`, and
 set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
 revision for promotion. With the receipt key available on the matching

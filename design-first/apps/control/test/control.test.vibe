@@ -351,7 +351,7 @@ it.live('Lost provider receipts keep the reservation until the original charge c
       try wallet.authorize({ person: owner, operation: interrupted, kind: "Compute", reserveUnits: 2_000_000 })
       try cells.advance(61_000)
       const absent = try read
-      const sandbox = try promise(() => makeOneOff(boat, { name: "interrupted", ttlSeconds: 600, labels: { role: "check", billingOperation: interrupted, billingPerson: owner } }))
+      const sandbox = try Effect.tryPromise(() => makeOneOff(boat, { name: "interrupted", ttlSeconds: 600, labels: { role: "check", billingOperation: interrupted, billingPerson: owner } }))
       try cells.advance(61_000)
       const running = try read
       const request = (method: string, path: string) => promise(() => sendHttp<{ running: boolean }>(method, boat.url + "/sandboxes/" + sandbox + path, { namespace: boat.namespace, headers: { authorization: "Bearer " + boat.apiKey } }))

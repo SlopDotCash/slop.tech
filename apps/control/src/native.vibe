@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Build for every screen"
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
-import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
+import { buildsVault, buildsWithSource, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, WorkflowAuthorization, hmacSha256Hex, sha256Hex, timingSafeEqualHex, type NativeGitHubAuthority, type NativeStorage } from "@vc/builds"
 import { checkedSource } from "@vc/hosting"
 import { CellStore, ids, SourceRevisionSchema, type CellRef, type Command, type InstanceKey, type OrgId, type ProviderInputsShape } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
@@ -10,7 +10,8 @@ import { interactiveWork, WalletStatus, wholeOrg } from "./policies.vibe"
 import { checkedFiles } from "./revision-work.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import type { GitEdgeConfig } from "./git.platform.ts"
-import { githubConnectionApi, projectOf } from "./source.vibe"
+import { verifyNativeWorkflow } from "./native-oidc.vibe"
+import { currentProjectWork, githubConnectionApi, projectOf } from "./source.vibe"
 
 module platform {
   import { createCipheriv, createDecipheriv, createPrivateKey } from "node:crypto"
@@ -56,7 +57,9 @@ export effect function loadSigningIdentity(storage: unknown, cell: CellRef, comm
   if (sealed) buildsVault.storeOrgKey(cell.org, requested.target, sealed)
 }
 
+const authorizationPath = "/api/v1/native/authorize"
 const clientPath = "/api/v1/native/client"
+const sameBinding = Schema.toEquivalence(GitHubNativeBinding)
 const lifetimeMs = 15 * 60 * 1000
 const checkedMain = Schema.Struct({
   ...SourceRevisionSchema.fields, ref: Schema.Literal("refs/heads/main"), scriptName: Schema.NonEmptyString,
@@ -123,9 +126,26 @@ export function nativeAuthority(storage: unknown, inputs: ProviderInputsShape, c
     return payload
   }
   const authority = { ledger, authorize, client }
-  const receive = (id: string, envelope: unknown) =>
-    githubNativeClient(authority, githubNativeArchive, inputs.endpoints.github.replace(/\/+$/, "") || undefined).acceptReceipt(id, envelope)
-  return { ...authority, download, receive }
+  const workflow = () => githubNativeClient(authority, githubNativeArchive, inputs.endpoints.github.replace(/\/+$/, "") || undefined)
+  const receive = (id: string, envelope: unknown) => workflow().acceptReceipt(id, envelope)
+  const redeem = async (token: string, body: unknown) => {
+    const request = Schema.decodeUnknownSync(WorkflowAuthorization)(body, { onExcessProperty: "error" })
+    const { operation, runId, stage } = request
+    const { binding, build } = operation
+    const cell = projectOf(build)
+    if (!cell || !origin || URL.parse(operation.client.url)?.origin !== origin) return false
+    if (!(await verifyNativeWorkflow(token, {
+      audience: origin + authorizationPath + "/" + operation.id + "/" + stage,
+      repository: binding.githubRepo, repositoryId: binding.repositoryId, workflowSha: operation.workflowSha,
+      runId, environment: binding.environment,
+    }, fetch))) return false
+    return workflow().authorizeWorkflow(request, async (approval) => {
+      const current = await Effect.runPromise(currentProjectWork(cells, cell, approval))
+      const selected = Schema.decodeUnknownOption(GitHubNativeBinding)(current?.metadata)
+      return !!current?.mirrored && Option.isSome(selected) && sameBinding(selected.value, binding)
+    })
+  }
+  return { ...authority, download, receive, redeem }
 }
 
 export async function writeNativeDownload(storage: unknown, path: string, content: Parameters<NativeStorage["write"]>[1], mime: string) {
@@ -150,7 +170,7 @@ export async function writeNativeDownload(storage: unknown, path: string, conten
   }
 }
 
-export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read">, github?: NativeGitHubAuthority) {
+export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cells: Pick<Cells.Shape, "read" | "membershipCeiling">, github?: NativeGitHubAuthority) {
   const origin = inputs.secrets.VC_ORIGIN?.replace(/\/$/, "") ?? ""
   const available = inputs.endpoints.runners && inputs.secrets.RUNNERS_API_TOKEN && isBucket(storage)
   const active = (org: OrgId) => effect {
@@ -164,16 +184,21 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
       project,
     )
     if (!external) return false
-    if (!github || Option.isNone(Schema.decodeUnknownOption(Schema.fromJsonString(GitHubNativeBinding))(external.body))) return undefined
-    return true
+    return github ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(GitHubNativeBinding))(external.body)) : undefined
   }
   return buildsWithSource({
     usage: inputs.usage,
     github,
     externalSigning,
-    admit: (org, project, action) => effect {
+    admit: (org, project, action, request) => effect {
       const access = try Effect.exit(effect {
-        if (action !== "device" && github && (try Effect.tryPromise(() => github.authorize(org, project)))) return try active(org)
+        if (cells.membershipCeiling && (!request.owner || !request.queuedAt)) return false
+        const state = try currentProjectWork(cells, { kind: "project", org, project }, request)
+        if (!state) return false
+        if (action !== "device") {
+          if (!!state.githubCI !== !!request.github) return false
+          if (request.github) return !!github && !!(try Effect.tryPromise(() => github.authorize(org, project))) && (try active(org))
+        }
         if (action === "continue" && !(try active(org))) return false
         return (try interactiveWork(cells, org, project, "infrastructure")) === "ready"
       })
@@ -192,8 +217,11 @@ export function nativeBuilds(storage: unknown, inputs: ProviderInputsShape, cell
     storage: {
       origin: origin + "/api/v1/downloads",
       write: async (path, content, mime) => {
-        const org = ids.parse("OrgId", path.split("/")[0])
-        if (!org || !await Effect.runPromise(active(org))) throw new Error("Workspace unavailable")
+        const [workspace, app] = path.split("/")
+        const org = ids.parse("OrgId", workspace)
+        const project = ids.parse("ProjectId", app)
+        if (!org || !project || !await Effect.runPromise(active(org)) ||
+            await Effect.runPromise(projectPhase(cells.read, org, project)) !== "Active") throw new Error("Workspace unavailable")
         await writeNativeDownload(storage, path, content, mime)
       },
     },
@@ -206,10 +234,16 @@ export effect function publicDownload(storage: unknown, read: Cells.Shape["read"
   const request = try HttpServerRequest.HttpServerRequest
   const url = URL.parse(request.originalUrl) ?? Option.getOrUndefined(HttpServerRequest.toURL(request))
   const status = /^\/api\/v1\/native\/receipts\/(gha-[a-f0-9]{64})$/.exec(url?.pathname ?? "")
-  if (status) {
+  if (status || url?.pathname === authorizationPath) {
     const size = Number(request.headers["content-length"])
     if (!authority || request.method !== "POST" || !Number.isSafeInteger(size) || size < 1 || size > 65_536) return HttpServerResponse.empty({ status: 400 })
     const envelope = request.json catch () => undefined
+    if (!status) {
+      const token = request.headers.authorization?.match(/^Bearer ([\w.-]+)$/)?.[1]
+      if (!token) return HttpServerResponse.empty({ status: 403 })
+      const granted = Effect.tryPromise(() => authority.redeem(token, envelope)) catch () => false
+      return HttpServerResponse.empty({ status: granted ? 204 : 403, headers: { "cache-control": "no-store" } })
+    }
     const accepted = Effect.tryPromise(() => authority.receive(status[1], envelope)) catch () => undefined
     return HttpServerResponse.empty({ status: accepted ? 204 : 403 })
   }

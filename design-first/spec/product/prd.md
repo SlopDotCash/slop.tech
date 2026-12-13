@@ -1190,12 +1190,17 @@ install `.github/workflows/slop-native.yml`. Add `--check` to verify its
 contents. Commit it on main alongside `.slop/native/publisher.json`, a JSON
 object with `environment` (the protected environment name) and `publisherKey`
 (the public verification key). Enable required reviewers in that environment
-and set `SLOP_NATIVE_TOOLS_REPOSITORY` to the trusted tools repository and
-`SLOP_NATIVE_TOOLS_SHA` to a reviewed 40-character commit. Open
+and set its `SLOP_NATIVE_TOOLS_REPOSITORY` variable to a separate trusted
+publisher repository containing the pinned Studio CLI. Set
+`SLOP_NATIVE_TOOLS_SHA` to its reviewed 40-character commit and
+`SLOP_NATIVE_CONTROL_ORIGIN` to the HTTPS origin of Control without a trailing
+slash. Allow the workflow to request GitHub identity tokens. Open
 **Publish to stores** and confirm that **GitHub Actions** is shown. An unavailable GitHub
 workflow cannot fall back to a paid build.
 
-The workflow token must be able to read the tools checkout.
+For private tools, put a read-only token scoped to the publisher repository in
+the environment secret `SLOP_NATIVE_TOOLS_TOKEN`. The signing job checks out
+only these tools. It never runs scripts from the app repository.
 
 1. Keep an Ed25519 private key in PEM format in the protected environment's
    `SLOP_NATIVE_RECEIPT_KEY` secret. The public key in `publisher.json` is the raw
@@ -1203,11 +1208,11 @@ The workflow token must be able to read the tools checkout.
    separate from the Apple, Google, Microsoft and Snap credentials.
 2. Put the JSON array of [publisher profiles](#native-packaging-and-release-operations)
    in `SLOP_NATIVE_CONFIG`, one per org, project, application ID and target.
-   Each `template` can be absolute or relative to the source checkout.
+   Each `template` must be a relative path within the publisher checkout.
    The workflow supplies a fresh host configuration and output directory.
    Only paid Slop device hosts need the preview device setting.
-3. Commit `.slop/native/provision.sh` with the project. GitHub runs Bash
-   from the source root with one argument, the target. Have the script stop
+3. Commit `.slop/native/provision.sh` in the publisher repository. GitHub runs Bash
+   from the publisher checkout with one argument, the target. Have the script stop
    on failures, load only the matching profile, fetch its trusted shell at
    a pinned revision, restore locked dependencies and put its tools on
    `GITHUB_PATH`. Use temporary files with private permissions for keys and
@@ -1222,7 +1227,12 @@ The workflow token must be able to read the tools checkout.
    SDK signing tools and authenticated Partner Center CLI for `windows`.
    The runner stages the verified client into the shell itself.
 5. Review promptly. The private checked-client link expires 15 minutes
-   after issuance. If approval, queuing or preparation takes too long,
+   after issuance. Slop verifies the owner, the active project, the checked
+   build, the GitHub connection and the protected environment before
+   preparation and again immediately before signing or submitting. Each
+   step requires its own GitHub OIDC token and can be approved only once
+   on the original GitHub-hosted run.
+   If approval, queuing or preparation takes too long,
    start a fresh build. A rerun cannot sign an earlier approval.
 
 Approval covers the immutable artifact, source, app, version and store track.
@@ -1231,7 +1241,11 @@ blocks submission. Review the run and reauthorize before retrying.
 
 A store upload remains submitted until confirmed by the publisher. From
 the signed GitHub receipt artifact, decode the `payload` JSON and preserve
-the operation, run and attempt. After checking the provider, increase
+the operation, run and attempt. If the run ended after authorization but
+lost its receipt, download `native-handoff.json` from its private
+`native-handoff-` artifact. This preserves the exact operation for
+reconciliation. Verify the outcome in the publisher account before signing
+any update. A handoff file alone cannot prove submission. Increase
 `sequence`, use the current Unix time in milliseconds for `issuedAt`, and
 set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
 revision for promotion. With the receipt key available on the matching

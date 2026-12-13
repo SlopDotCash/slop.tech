@@ -373,8 +373,10 @@ schema MoveTo { at: number }
 schema FailNext { route: string; times: number; status: number }
 const ClockMove = Schema.Union([Advance, MoveTo])
 
+type TwinEndpoints = Endpoints & { readonly githubusercontent: string }
+
 export service Twins {
-  readonly endpoints: Endpoints
+  readonly endpoints: TwinEndpoints
   webhookTo(twin: string, url: string, namespace?: string): void!!
 }
 
@@ -699,10 +701,10 @@ effect function answer(state: State, request: HttpServerRequest.HttpServerReques
   }
 }
 
-function endpointsAt(base: string): Endpoints {
-  const at = (name: keyof Endpoints) => `${base}/${name}`
+function endpointsAt(base: string): TwinEndpoints {
+  const at = (name: keyof TwinEndpoints) => `${base}/${name}`
   return {
-    stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"), github: at("github"),
+    stripe: at("stripe"), boat: at("boat"), artifacts: at("artifacts"), github: at("github"), githubusercontent: at("githubusercontent"),
     cloudflare: at("cloudflare"),
     oauth: at("oauth"), clock: at("clock"),
     email: at("email"), llm: at("llm"), turnstile: at("turnstile"), r2: at("r2"),

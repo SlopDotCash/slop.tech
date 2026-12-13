@@ -691,7 +691,6 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const forgottenKept = try promise(() => mem.db.prepare("SELECT trace, size, whose, opened_at, data_json FROM lists_calls WHERE call_id = 'call_deleted'").all())
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_cached", trace: "t6", phase: "Answered", size: "Normal", whose: owner, origin: "Turn", attempts: 1, buyerCostMicro: 570_000, input: 1_000_000, output: 0, cached: 900_000, openedAt: now, ended: now + 10, kept: true, seq: 1 }))
     try promise(() => lists.project({ kind: "calls", op: "upsert", orgId: org, projectId: project, callId: "call_lastmonth", trace: "t3", phase: "Answered", size: "High", whose: owner, origin: "Turn", attempts: 1, buyerCostMicro: 5_000_000, input: 1_000_000, output: 0, cached: 0, openedAt: now + 2000, ended: now + 2010, kept: true, seq: 1 }))
-    try promise(() => lists.project({ kind: "orphans", op: "upsert", orphanId: "orp_1", resourceKind: "worker", resourceRef: "preview-stale-1", orgId: org, status: "detected", detectedAt: now, seq: 1, updatedAt: now }))
 
     const handler = try serveLocal(stubAreas, {
       at: cells.at,
@@ -1404,7 +1403,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       try env.status("identity_acceptInvite", bob, { org: ours, key: bob }),
     ]
 
-    const checkout = try env.status("billing_startCheckout", ada, { person: ada, plan: "P20" })
+    const checkout = try env.status("billing_startCheckout", ada, { person: ada, plan: "Builder" })
     const url = (try env.accountOf(ada))?.checkout ?? ""
     const paid = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
@@ -1575,7 +1574,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const beaMailedOnce = try sharedMails(env.mail(bea))
     const beaOnFree = [try env.status("design_readDocument", bea, at), try env.status("design_comment", bea, comment), try env.status("chat_send", bea, send)]
     const namedOnFree = [try granteesAs(ada), (try granteesAs(bea))[0], (try granteesAs(dan))[0]]
-    try env.status("billing_startCheckout", bea, { person: bea, plan: "P20" })
+    try env.status("billing_startCheckout", bea, { person: bea, plan: "Builder" })
     const paid = try env.stack.http.post((try env.accountOf(bea))?.checkout ?? "", undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
     const beaOnAPlan = [paid.status < 400, (try env.accountOf(bea))?.plan, try env.status("chat_send", bea, send)]
@@ -1792,7 +1791,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
         403,
         403,
       ])
-      assert.deepStrictEqual(beaOnAPlan, [true, "P20", 200])
+      assert.deepStrictEqual(beaOnAPlan, [true, "Builder", 200])
       assert.deepStrictEqual([teamMade, teamInvited, notYetIn], [200, 200, [403, [200, []]]])
       assert.deepStrictEqual([joined, calIn, adaSeesHerTeamShare], [[200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]], [200, [[project, adaName, "Owner"]]]])
       assert.deepStrictEqual(named, [200, [

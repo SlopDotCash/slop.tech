@@ -2,7 +2,21 @@ import type { Controls, Twin } from "./twin.vibe"
 import { type Json, base64, bodyBytes, bodyJson, deliver, discard, fromBase64, header, hmacHex, iso, lifetimeOf, origin, parseJson, query, randomToken, reply, run, sameText, scratchDir, segments, sha256Hex, utf8 } from "./boat.vibe"
 
 module node {
-  import { createPublicKey, verify } from "node:crypto"
+  import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto"
+  import { Buffer } from "node:buffer"
+
+  export function workflowIssuer() {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+    const kid = "actions-key"
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+    return {
+      keys: [{ ...publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" }],
+      issue(payload: unknown, header: object) {
+        const message = encode({ typ: "JWT", alg: "RS256", kid, ...header }) + "." + encode(payload)
+        return message + "." + sign("sha256", Buffer.from(message), privateKey).toString("base64url")
+      },
+    }
+  }
   import { crc32 } from "node:zlib"
 
   /** @throws {never} */
@@ -121,7 +135,26 @@ module node {
     return { status, headers, body: new Uint8Array(buf.subarray(split + sepLen)) }
   }
 }
-import { decodeJwt, parseCgi, rsaPublicKey, verifiedRs256, zipFiles } from node
+import { decodeJwt, parseCgi, rsaPublicKey, verifiedRs256, workflowIssuer, zipFiles } from node
+
+const IssueToken = Schema.Struct({ payload: Schema.Unknown, header: Schema.Record(Schema.String, Schema.Unknown) })
+export const githubusercontent: Twin = {
+  name: "githubusercontent",
+  start: () => effect {
+    const issuer = try Effect.orDie(Effect.try(() => workflowIssuer()))
+    return {
+      answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
+        if (request.method !== "GET" || path !== "/.well-known/jwks") return HttpServerResponse.empty({ status: 404 })
+        return try HttpServerResponse.json({ keys: issuer.keys })
+      },
+      control: (request: HttpServerRequest.HttpServerRequest, action: string) => effect {
+        if (request.method !== "POST" || action !== "issue") return HttpServerResponse.empty({ status: 404 })
+        const data = try Schema.decodeUnknownEffect(IssueToken)(try request.json)
+        return HttpServerResponse.text(try Effect.try(() => issuer.issue(data.payload, data.header)))
+      },
+    }
+  },
+}
 
 export const githubWebhookSecret = "whsec_github_twin"
 

@@ -1290,13 +1290,6 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     const sub = w.find(id, "subscription")
     return sub === undefined ? try w.missing("subscription", id) : try subs.cancelSubscription(sub)
   }
-  if (route === "GET invoice_payments") {
-    const intent = metadata(input.payment).payment_intent
-    const matches = w.allOf("invoice").filter((invoice) => invoice.status === "paid" && invoice.payment_intent === intent)
-    return try reply(list(matches.map((invoice) => ({
-      invoice: invoice.id, amount_paid: invoice.amount_paid, status: "paid", payment: { type: "payment_intent", payment_intent: intent },
-    })), "/v1/invoice_payments"))
-  }
   if (route === "GET invoices") {
     const custFilter = text(input.customer)
     const subFilter = text(input.subscription)
@@ -1305,7 +1298,11 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
   }
   if (route === "GET invoice_payments") {
     const invoiceFilter = text(input.invoice)
-    const paid = w.allOf("invoice").filter((inv) => (invoiceFilter === undefined || inv.id === invoiceFilter) && typeof inv.payment_intent === "string")
+    const intent = metadata(input.payment).payment_intent
+    const status = text(input.status)
+    const paid = w.allOf("invoice").filter((inv) => typeof inv.payment_intent === "string" &&
+      (invoiceFilter === undefined || inv.id === invoiceFilter) && (intent === undefined || inv.payment_intent === intent) &&
+      (status === undefined || (inv.status === "paid" ? "paid" : "open") === status))
     return try reply(list(paid.map((inv) => ({ id: `inpay_${inv.id.slice(3)}`, object: "invoice_payment", invoice: inv.id, amount_paid: inv.amount_paid, currency: inv.currency, is_default: true, livemode: false, status: inv.status === "paid" ? "paid" : "open", payment: { type: "payment_intent", payment_intent: inv.payment_intent } })), "/v1/invoice_payments"))
   }
   if (route === "GET subscription_schedules/:id") {

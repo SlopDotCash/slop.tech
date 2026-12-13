@@ -57,6 +57,24 @@ the unique operation name without another dispatch or paid fallback. Changing
 an authority epoch, repository, installation, workflow, environment or publisher
 key invalidates prior authority. A re-run attempt is not the approved run.
 
+The protected workflow checks out only a separate publisher tools repository
+at its pinned commit. Provisioning and packaging use the trusted scripts and
+templates there. The project supplies only the verified client. Before
+provisioning and again before signing or submitting, a fresh GitHub OIDC
+token proves the exact private repository, workflow, protected environment,
+run and stage. Each stage consumes one permission in order, within fifteen
+minutes of creating the operation. The project must still be active, the
+original builder’s membership current and the run in progress. A canceled,
+replayed or changed operation cannot obtain permission. The server requires
+execution authorization before accepting the first signed receipt.
+A verified failed or canceled run that never received execution permission
+releases the destination for a fresh approval. Its original operation ID
+remains spent. Failure after permission leaves the submission unconfirmed
+until publisher evidence resolves it. For a completed but interrupted run,
+the protected publisher can reconcile an independently verified store status
+using the saved handoff, exact operation and run, and a fresh signed receipt
+with sequence greater than one. The handoff alone proves no store outcome.
+
 The default runner retains its existing organization signing vault. GitHub
 runs receive only the checked client download and digest; Slop vault secrets
 are never leased to them. Publisher-controlled profiles provision native
@@ -326,6 +344,12 @@ plan charge was declined. Pausing and resuming are billing's step, never a
 member's here, as
 [nothing starts for a stopped project](../containers/index.md#nothing-starts-for-a-stopped-project).
 While they stay paused no paid Slop build starts and no device session opens.
+Every queued build, device session, desktop publication and store submission
+keeps its original request time and the builder's membership at approval.
+Resuming a paused build cannot renew its authority. Removing the project or
+ending the builder's membership invalidates earlier approvals even if the
+project is restored or the same person joins again. A late receipt can
+settle prior work but cannot authorize a new operation.
 An authorized GitHub build costs no Slop credits and can start independently
 of that pause. For paid operations, in place
 of Try on iPhone, Try on Android, Try on Mac, Try on PC and Try again, the

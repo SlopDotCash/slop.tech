@@ -6,9 +6,11 @@ import { sourceBinding } from "./github.platform.ts"
 import { nativeGitHub } from "./native-github.platform.ts"
 import { Schemas as BillingSchemas } from "@vc/billing"
 import { nativeEngine, nativeQuoteMatches, type NativeEngine } from "@vc/builds"
-import { cellName, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
+import { cellName, ownerOfSpace, GitHubNativeOperation, type CellRef, type Acting, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
+import { parseState as identity } from "../gen/identity.effect.vibe"
+import { verifyNativeWorkflow } from "./native-oidc.vibe"
 
 const live = Schema.Struct({
   preview: Schema.Int, live: Schema.Int, previewDown: Schema.String, publishedDown: Schema.String,
@@ -28,10 +30,56 @@ effect function externalRunner() {
   return undefined
 }
 
+effect function checkedVersion(cells: Cells.Shape, cell: Extract<CellRef, { kind: "project" }>, owner: Acting) {
+  const space = try cells.read(cell, "projects", cell.project as unknown as InstanceKey, owner)
+  if (!Schema.is(Active)(space?.state)) return undefined
+  const frame = try cells.read(cell, "hosting", "" as InstanceKey, owner)
+  const app = Schema.decodeUnknownOption(live)(frame?.state)
+  if (Option.isNone(app) || app.value.gone) return undefined
+  return !app.value.paused && !app.value.withdrawn && app.value.previewDown === "" && app.value.publishedDown === "" &&
+    app.value.preview === app.value.live ? app.value.live : 0
+}
+
+effect function currentApproval(cells: Cells.Shape, person: string, operation: GitHubNativeOperation) {
+  const { build } = operation
+  const org = ids.parse("OrgId", build.org)
+  const project = ids.parse("ProjectId", build.project)
+  if (!org || !project || ownerOfSpace(org) !== person || build.unsigned) return false
+  const frame = try cells.read({ kind: "org", org }, "identity", person as InstanceKey, edgeViewer)
+  const account = identity(frame?.state)
+  if (!account || account.space !== "Own" || account.watched !== "Owner" || account.phase !== "Active" ||
+      !account.hasAccount || account.accountDeleted || account.suspended) return false
+  return (try checkedVersion(cells, { kind: "project", org, project }, edgeViewer)) === build.build
+}
+
+const workflowRequest = Schema.Struct({
+  operation: GitHubNativeOperation, runId: Schema.Int.check(Schema.isGreaterThan(0)), stage: Schema.Literals(["prepare", "execute"]),
+})
+
+export effect function nativeWorkflowApproval(token: string, raw: unknown) {
+  const request = Schema.decodeUnknownOption(workflowRequest)(raw, { onExcessProperty: "error" })
+  const runner = try externalRunner()
+  if (Option.isNone(request) || !runner) return forbidden()
+  const { operation, runId, stage } = request.value
+  const { binding } = operation
+  if (URL.parse(operation.client.url)?.origin !== runner.origin) return forbidden()
+  const valid = Effect.tryPromise(() => verifyNativeWorkflow(token, {
+    audience: runner.origin + "/api/v1/native/authorize/" + operation.id + "/" + stage,
+    repository: binding.githubRepo, repositoryId: binding.repositoryId, workflowSha: operation.workflowSha,
+    runId, environment: binding.environment,
+  })) catch () => false
+  if (!valid) return forbidden()
+  const cells = try Cells
+  const accepted = Effect.tryPromise(() => runner.authorizeWorkflow(request.value, async (person) =>
+    await runner.checked(operation) && await Effect.runPromise(currentApproval(cells, person, operation)))) catch () => false
+  return accepted ? HttpServerResponse.empty({ status: 204, headers }) : forbidden()
+}
+
 export effect function nativeClientDownload(url: URL) {
   const runner = try externalRunner()
   if (!runner) return forbidden()
-  const body = Effect.tryPromise(() => runner.download(url)) catch () => undefined
+  const cells = try Cells
+  const body = Effect.tryPromise(() => runner.download(url, (person, operation) => Effect.runPromise(currentApproval(cells, person, operation)))) catch () => undefined
   if (!body) return forbidden()
   return HttpServerResponse.text(body, { headers: { ...headers, "content-type": "application/json" } })
 }
@@ -100,13 +148,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   const permitted = () => effect {
     const owner = acting(evidence, cell, "write", "hosting") catch () => undefined
     if (!owner || owner.role !== "Owner" || !permits(owner, "Build", "write")) return undefined
-    const space = try cells.read(cell, "projects", project as unknown as InstanceKey, owner)
-    if (!Schema.is(Active)(space?.state)) return undefined
-    const frame = try cells.read(cell, "hosting", "" as InstanceKey, owner)
-    const app = Schema.decodeUnknownOption(live)(frame?.state)
-    if (Option.isNone(app) || app.value.gone) return undefined
-    return !app.value.paused && !app.value.withdrawn && app.value.previewDown === "" && app.value.publishedDown === "" &&
-      app.value.preview === app.value.live ? app.value.live : 0
+    return try checkedVersion(cells, cell, owner)
   }
   const current = try permitted()
   const reading = input.action === "runner" || input.action === "history" || input.action === "refresh" || input.action === "stop"
@@ -145,7 +187,8 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if ("jobId" in input && input.jobId.startsWith("gha-") !== (runner === "github")) return stale()
   const github = runner === "github" ? try externalRunner() : undefined
   const hostClient = Effect.try(() => nativeHost(dependencies, host)) catch () => undefined
-  if (runner === "github" && !github) return githubFailure()
+  const requester = { person, epoch: connected?.epoch ?? "" }
+  if (runner === "github" && (!github || !requester.epoch)) return githubFailure()
   if (input.action === "runner") return HttpServerResponse.jsonUnsafe({ runner, jobs: [] }, { headers })
   const client = github ?? hostClient
   if (!client) return unavailable()
@@ -173,7 +216,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
       : nativeKey({ person, clientReference, action: "build", retry: prior?.id ?? "" })
     const build = { org, project, target, platform: host, clientReference, files: bundle.files, ref, build: version, appId, version: releaseVersion, unsigned: false }
     if (github) {
-      const started = Effect.tryPromise(() => github.start(build, key, { org, project, id: String(version), sha: ref, ref: "refs/heads/main" })) catch () => undefined
+      const started = Effect.tryPromise(() => github.start(build, key, { org, project, id: String(version), sha: ref, ref: "refs/heads/main" }, requester)) catch () => undefined
       return started && belongs(started) ? HttpServerResponse.jsonUnsafe({ job: started }, { headers }) : githubFailure()
     }
     if (!hostClient || !pay) return unavailable()
@@ -188,7 +231,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if (!job || !belongs(job) || job.appId !== appId || job.build !== version || job.ref !== input.ref) return stale()
   if (input.action === "retry") return job.status === "cancelled" || job.status === "failed" ? try start(job) : stale()
   if (input.action === "refresh") {
-    const receipts = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+    const receipts = Effect.tryPromise(async () => await client.receipts(job.id)) catch () => undefined
     if (!receipts || !receipts.every((r) => tracks.some((item) => item === r.track))) return unavailable()
     return HttpServerResponse.jsonUnsafe({ job: visible(job), receipts }, { headers })
   }
@@ -230,7 +273,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     ? JSON.stringify([job.clientReference, track, file.sha256, ...(rejected ? [rejected] : [])])
     : nativeKey({ person, clientReference: job.clientReference, action: "submit", jobId: job.id, checksum: file.sha256, track, rejected: rejected ?? "" })
   if (rejected) {
-    const history = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+    const history = Effect.tryPromise(async () => await client.receipts(job.id)) catch () => undefined
     const previous = history?.find((item) => item.track === track)
     if (!previous || (try permitted()) !== version) return stale()
     if (previous.status !== "rejected" || previous.id !== rejected) {
@@ -243,7 +286,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   const approval = { clientReference: job.clientReference, name: file.name, sha256: file.sha256, track, appId, version: releaseVersion }
   let submitted: string
   if (github) {
-    const receipt = Effect.tryPromise(() => github.release(job.id, approval, operation)) catch () => undefined
+    const receipt = Effect.tryPromise(() => github.release(job.id, approval, operation, requester)) catch () => undefined
     if (!receipt) return githubFailure()
     submitted = receipt.id
   } else {
@@ -252,7 +295,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
     if (paid.kind !== "accepted") return runnerFailure(paid.kind)
     submitted = paid.value.id
   }
-  const receipts = Effect.tryPromise(() => client.receipts(job.id)) catch () => undefined
+  const receipts = Effect.tryPromise(async () => await client.receipts(job.id)) catch () => undefined
   if (!receipts?.some((r) => r.track === track && r.id === submitted)) {
     return fail("Submission unconfirmed. Check build history and your publisher account before trying again.", 502)
   }

@@ -3,7 +3,21 @@ import type { Controls, Twin } from "./twin.vibe"
 import { type Json, base64, bodyBytes, bodyJson, deliver, discard, fromBase64, header, hmacHex, iso, lifetimeOf, origin, parseJson, query, randomToken, reply, run, sameText, scratchDir, segments, sha256Hex, utf8 } from "./boat.vibe"
 
 module node {
-  import { createPublicKey, verify } from "node:crypto"
+  import { createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto"
+  import { Buffer } from "node:buffer"
+
+  export function workflowIssuer() {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+    const kid = "actions-key"
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
+    return {
+      keys: [{ ...publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "RS256" }],
+      issue(payload: unknown, header: object) {
+        const message = encode({ typ: "JWT", alg: "RS256", kid, ...header }) + "." + encode(payload)
+        return message + "." + sign("sha256", Buffer.from(message), privateKey).toString("base64url")
+      },
+    }
+  }
   import { crc32 } from "node:zlib"
 
   /** @throws {never} */
@@ -122,7 +136,26 @@ module node {
     return { status, headers, body: new Uint8Array(buf.subarray(split + sepLen)) }
   }
 }
-import { decodeJwt, parseCgi, rsaPublicKey, verifiedRs256, zipFiles } from node
+import { decodeJwt, parseCgi, rsaPublicKey, verifiedRs256, workflowIssuer, zipFiles } from node
+
+const IssueToken = Schema.Struct({ payload: Schema.Unknown, header: Schema.Record(Schema.String, Schema.Unknown) })
+export const githubusercontent: Twin = {
+  name: "githubusercontent",
+  start: () => effect {
+    const issuer = try Effect.orDie(Effect.try(() => workflowIssuer()))
+    return {
+      answer: (request: HttpServerRequest.HttpServerRequest, path: string) => effect {
+        if (request.method !== "GET" || path !== "/.well-known/jwks") return HttpServerResponse.empty({ status: 404 })
+        return try HttpServerResponse.json({ keys: issuer.keys })
+      },
+      control: (request: HttpServerRequest.HttpServerRequest, action: string) => effect {
+        if (request.method !== "POST" || action !== "issue") return HttpServerResponse.empty({ status: 404 })
+        const data = try Schema.decodeUnknownEffect(IssueToken)(try request.json)
+        return HttpServerResponse.text(try Effect.try(() => issuer.issue(data.payload, data.header)))
+      },
+    }
+  },
+}
 
 export const githubWebhookSecret = "whsec_github_twin"
 
@@ -173,7 +206,17 @@ interface AccessToken {
   revoked: boolean
 }
 
+interface DeploymentEnvironment {
+  readonly id: number
+  readonly name: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly reviewers: ReadonlyArray<{ readonly id: number; readonly type: "User" | "Team" }>
+  readonly preventSelfReview: boolean
+}
+
 interface Repo {
+  readonly environments: Map<string, DeploymentEnvironment>
   readonly id: number
   readonly dirId: string
   readonly owner: Account
@@ -279,7 +322,7 @@ interface GithubState {
   readonly oauthClients: Map<string, OAuthClient>
   readonly oauthCodes: Map<string, { readonly client: OAuthClient; readonly expiresAt: number }>
   readonly userTokens: Map<string, UserToken>
-  readonly counters: { app: number; installation: number; account: number; repo: number; workflow: number; run: number; artifact: number }
+  readonly counters: { app: number; installation: number; account: number; repo: number; environment: number; workflow: number; run: number; artifact: number }
   readonly globalRateOverride: {
     limit: number | undefined
     secondaryRemaining: number
@@ -635,6 +678,7 @@ effect function createBareRepo(
     }
   }
   const repo: Repo = {
+    environments: new Map(),
     id: ++state.counters.repo,
     dirId,
     owner,
@@ -952,6 +996,20 @@ effect function handleActions(state: GithubState, request: HttpServerRequest.Htt
   return try ghError(404, "Not Found", bucket)
 }
 
+function environmentView(base: string, repo: Repo, environment: DeploymentEnvironment) {
+  const { id, name, reviewers, preventSelfReview } = environment
+  const root = base + "/github/repos/" + repo.owner.login + "/" + repo.name
+  return {
+    id, node_id: "ENV_" + id, name, url: root + "/environments/" + encodeURIComponent(name),
+    created_at: iso(environment.createdAt), updated_at: iso(environment.updatedAt),
+    protection_rules: reviewers.length ? [{
+      id, node_id: "PR_" + id, type: "required_reviewers", prevent_self_review: preventSelfReview,
+      reviewers: reviewers.map(({ type, id }) => ({ type, reviewer: { id } })),
+    }] : [],
+    deployment_branch_policy: null,
+  }
+}
+
 effect function handleRepoRoutes(
   state: GithubState,
   request: HttpServerRequest.HttpServerRequest,
@@ -971,6 +1029,38 @@ effect function handleRepoRoutes(
   if (!canReachRepo(auth, repo.owner.login, repo.name)) return try ghError(404, "Not Found", bucket)
 
   if (rest.length === 0 && method === "GET") return try ghReply(repoView(base, repo), 200, bucket)
+
+  if (rest[0] === "environments" && (method === "GET" || method === "PUT")) {
+    const writing = method === "PUT"
+    if (!hasPermission(auth.token, writing ? "administration" : "actions", writing ? "write" : "read")) {
+      return try ghError(403, "Resource not accessible by integration", bucket)
+    }
+    if (!writing && rest.length === 1) {
+      const entries = [...repo.environments.values()]
+      return try ghReply({
+        total_count: entries.length, environments: pageItems(request, entries).map((entry) => environmentView(base, repo, entry)),
+      }, 200, bucket)
+    }
+    const name = rest[1]
+    if (!name || name.length > 255 || rest.length !== 2) return try ghError(404, "Not Found", bucket)
+    const existing = repo.environments.get(name.toLowerCase())
+    if (!writing) return existing ? try ghReply(environmentView(base, repo, existing), 200, bucket) : try ghError(404, "Not Found", bucket)
+    const input = try bodyJson(request)
+    const selected = input.reviewers ?? []
+    if (!Array.isArray(selected) || selected.length > 6) return try ghError(422, "Invalid reviewers", bucket)
+    const reviewers: Array<{ id: number; type: "User" | "Team" }> = []
+    for (const user of selected) {
+      if (!isObjectRecord(user) || (user.type !== "User" && user.type !== "Team") ||
+          typeof user.id !== "number" || !Number.isSafeInteger(user.id) || user.id <= 0) return try ghError(422, "Invalid reviewer", bucket)
+      reviewers.push({ type: user.type, id: user.id })
+    }
+    const environment = {
+      name, id: existing?.id ?? ++state.counters.environment, createdAt: existing?.createdAt ?? now, updatedAt: now,
+      reviewers, preventSelfReview: input.prevent_self_review === true,
+    }
+    repo.environments.set(name.toLowerCase(), environment)
+    return try ghReply(environmentView(base, repo, environment), 200, bucket)
+  }
 
   if (rest[0] === "compare" && rest.length === 2 && method === "GET") {
     if (!hasPermission(auth.token, "contents", "read")) return try ghError(403, "Resource not accessible by integration", bucket)
@@ -1509,7 +1599,7 @@ effect function githubRunning(controls: Controls) {
     oauthClients: new Map(),
     oauthCodes: new Map(),
     userTokens: new Map(),
-    counters: { app: 1000, installation: 5000, account: 9000, repo: 10000, workflow: 50000, run: 60000, artifact: 70000 },
+    counters: { app: 1000, installation: 5000, account: 9000, repo: 10000, environment: 15000, workflow: 50000, run: 60000, artifact: 70000 },
     globalRateOverride: { limit: undefined, secondaryRemaining: 0, secondaryStatus: 429, secondaryRetryAfter: 60 },
   }
   return {

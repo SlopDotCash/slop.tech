@@ -14,7 +14,7 @@ import { digest } from "./edge.web.ts"
 import { GitEdge } from "./git.vibe"
 import { mintBuildRepoRead, mintDirectRepoToken, pushId, type GitEdgeConfig } from "./git.platform.ts"
 import { parsePersonId } from "./lists.vibe"
-import { WalletStatus, wholeOrg, projectAdmission } from "./policies.vibe"
+import { ProjectHistory, removedSince, WalletStatus, wholeOrg, projectAdmission } from "./policies.vibe"
 import { matchesWorkflow, type ActionsAccess } from "./github-actions.vibe"
 import { transferRef } from "./git-transfer.vibe"
 import { bootstrapRevisionSandbox, revisionEnvironment, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
@@ -281,15 +281,9 @@ export function actionsAccess(config: ProviderInputsShape, cells: WorkCells, git
     const cell = projectOf(source)
     if (!cell) throw { retryable: false }
     const authorized = effect {
-      const state = try readProject(cells.read, cell)
+      const state = try currentProjectWork(cells, cell, { owner, queuedAt: source.queuedAt })
       if (!state?.githubCI || state.workflowId !== binding.workflowId || state.repo !== binding.repo ||
           state.authority?.epoch !== binding.epoch) return false
-      if (owner) {
-        const person = parsePersonId(owner.person)
-        if (!person) return false
-        const member = try membership(cells, cell.org, person)
-        if (!member || !builds(member.role) || member.owner?.tenure !== owner.tenure) return false
-      }
       const current = try Effect.option(api.resolve(cell, binding.epoch))
       return Option.isSome(current) && current.value?.repository === binding.repositoryId &&
         String(current.value.installation) === binding.installationId
@@ -329,7 +323,23 @@ effect function readProject(read: Cells.Shape["read"], cell: Project) {
   const state = Schema.decodeUnknownOption(ProjectState)(frame?.state)
   if (Option.isNone(state)) return undefined
   const metadata = frame?.rows?.find(Schema.is(Meta))
-  return { ...state.value, repo: metadata?.githubRepo, githubCI: metadata?.githubCI, workflowId: metadata?.workflowId, authority: metadata?.mirrorAuthority, original: frame?.state }
+  return {
+    ...state.value, metadata, history: frame?.rows?.find(Schema.is(ProjectHistory)), repo: metadata?.githubRepo,
+    githubCI: metadata?.githubCI, workflowId: metadata?.workflowId, authority: metadata?.mirrorAuthority, original: frame?.state,
+  }
+}
+
+export effect function currentProjectWork(cells: WorkCells, cell: Project, request: { readonly owner?: BuildOwner; readonly queuedAt?: number }) {
+  const project = try readProject(cells.read, cell)
+  if (!project?.history || removedSince(project.history, request.queuedAt ?? 0)) return undefined
+  const owner = request.owner
+  if (owner) {
+    const person = parsePersonId(owner.person)
+    if (!person) return undefined
+    const member = try membership(cells, cell.org, person)
+    if (!member || !builds(member.role) || member.owner?.tenure !== owner.tenure) return undefined
+  }
+  return project
 }
 
 effect function mirrorProof(cell: Project, repo: string, person: string, epoch: string, owner?: BuildOwner) {

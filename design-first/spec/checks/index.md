@@ -3,8 +3,12 @@
 One internal run of the checks on one hand-in of a task's branch or one merge to
 main, in ten stages in a fixed order. Each stage runs what the app
 declares for it. A stage the app declares nothing for is skipped.
-Run times are whole seconds. Real Boat usage settles against the project's
-credit budget. When a project binds a GitHub workflow,
+The run records whole seconds for stages that ran. The first uncached
+stage reserves a shared Boat machine against the project's credit budget.
+The run keeps the payer and reservation with the checked commit across
+stages and restarts. The provider's cumulative receipt settles that machine
+once, including setup and cleanup. A run served entirely from cache
+starts no machine and reserves no credits. When a project binds a GitHub workflow,
 the [source service](../projects/index.md#external-workflow-evidence-belongs-to-the-bound-repository-workflow-and-exact-sha)
 handles repository pushes before this runner. A GitHub result cannot pass an
 internal stage or trigger internal preview or release approval.

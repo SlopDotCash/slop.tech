@@ -3,7 +3,7 @@ import { serveTwins } from "./server.vibe";
 import { stripe } from "./stripe.vibe";
 import { boat } from "./boat.vibe";
 import { artifacts } from "./artifacts.vibe";
-import { github } from "./github.vibe";
+import { github, githubusercontent } from "./github.vibe";
 import { cloudflare } from "./cloudflare.vibe";
 import { oauth } from "./oauth.vibe";
 import { clock } from "./clock.vibe";
@@ -16,13 +16,13 @@ import { runners } from "./runners.vibe";
 import { dns } from "./dns.vibe";
 
 export const twins = {
-  stripe, boat, artifacts, github, cloudflare,
+  stripe, boat, artifacts, github, githubusercontent, cloudflare,
   oauth, clock,
   email, llm, turnstile, r2, registrar, runners, dns,
 } satisfies Record<string, Twin>;
 export type TwinName = keyof typeof twins;
 export const twinNames: ReadonlyArray<TwinName> = [
-  "stripe", "boat", "artifacts", "github", "cloudflare",
+  "stripe", "boat", "artifacts", "github", "githubusercontent", "cloudflare",
   "oauth", "clock",
   "email", "llm", "turnstile", "r2", "registrar", "runners", "dns",
 ];

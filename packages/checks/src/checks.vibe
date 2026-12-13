@@ -150,9 +150,12 @@ const ActionsJob = Schema.Struct({
   started: Schema.Int,
   pending: Schema.optional(Pending),
 })
-export type ExternalChecks = (
-  input: Omit<typeof ActionsJob.Type, "binding"> & { readonly binding: ActionsBinding },
-) => (typeof Pending.Type | typeof VerifiedChecks.Type)!{ readonly retryable: boolean }
+export interface ExternalChecks {
+  readonly current: (source: typeof QueuedRevision.Type) => boolean!!CellStore
+  readonly run: (
+    input: Omit<typeof ActionsJob.Type, "binding"> & { readonly binding: ActionsBinding },
+  ) => (typeof Pending.Type | typeof VerifiedChecks.Type)!{ readonly retryable: boolean }
+}
 
 effect function actionsBinding(project: string) {
   const [row] = (try CellStore).rows<{ readonly body: string }>(
@@ -737,14 +740,14 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
       const binding = try actionsBinding(source.project)
       return {
         kind: "run" as const,
-        input: { source, binding: binding ?? null, started: now, request: ids.make("RunId") },
+        input: { source: { ...source, queuedAt: source.queuedAt ?? now }, binding: binding ?? null, started: now, request: ids.make("RunId") },
       }
     },
     perform: (_key, _accepted, _idem, context) => effect {
       const job = try (Schema.decodeUnknownEffect(ActionsJob)(context.input) |> Effect.mapError(%, () => ({ retryable: false })))
       const active = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ result: Schema.Literal("Running") }))(try context.currentState))
       if (!active || !actions || !job.binding || context.now - job.started >= 60 * 60 * 1000) return { events: [], result: null }
-      const attempt = try Effect.result(actions({ ...job, binding: job.binding }))
+      const attempt = try Effect.result(actions.run({ ...job, binding: job.binding }))
       if (Result.isFailure(attempt)) {
         if (attempt.failure.retryable && !context.lastAttempt) throw attempt.failure
         return { events: [], result: null }
@@ -764,7 +767,7 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
         return { kind: "accepted" as const, events: [beginReport(report), ...finishReport(report)], detail: report }
       }
       const refused = () => finish({ kind: "failed", seconds: [], failedSeconds: 0 })
-      if (!binding || !job.binding || !sameBinding(job.binding, binding)) return refused()
+      if (!binding || !job.binding || !sameBinding(job.binding, binding) || !actions || !(try actions.current(job.source))) return refused()
       const pending = Option.getOrUndefined(Schema.decodeUnknownOption(Pending)(result))
       const receipt = pending ?? job.pending
       if (!receipt || (job.pending && (receipt.runId !== job.pending.runId || receipt.mainSha !== job.pending.mainSha))) return refused()

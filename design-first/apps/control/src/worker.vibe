@@ -11,7 +11,7 @@ import { absoluteUrl, digest, webHeaders } from "./edge.web.ts"
 import { keepHelperLog, proxyCompletion, readCall, readTrace, readModelPrices } from "./gateway.vibe"
 import { handleGitSmartHttp } from "./git.vibe"
 import { sourceCallback, sourceRequest, sourceWebhook, syncSource } from "./source.vibe"
-import { nativeDelivery, nativeClientDownload, nativeStoreStatus } from "./native.vibe"
+import { nativeDelivery, nativeClientDownload, nativeStoreStatus, nativeWorkflowApproval } from "./native.vibe"
 import { pageCard, reportPage } from "./page.auth.vibe"
 import { previewTicket } from "./preview.auth.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
@@ -457,6 +457,15 @@ export const routes: ReadonlyArray<Route> = [
     const evidence = try signedIn(edge)
     if (evidence?.kind !== "session") return unauthorized()
     return try sourceCallback(evidence, edge.url)
+  } },
+  { method: "POST", under: "api", path: /^\/v1\/native\/authorize$/, answer: (edge) => effect {
+    const size = Number(edge.request.headers["content-length"])
+    const token = edge.request.headers.authorization
+    if (!token?.startsWith("Bearer ")) return unauthorized()
+    if (!edge.request.headers["content-type"]?.startsWith("application/json") || !Number.isSafeInteger(size) || size < 1 || size > 65536) {
+      return json({ error: "Invalid native authorization request" }, 400)
+    }
+    return try nativeWorkflowApproval(token.slice(7), try body(edge))
   } },
   { method: "GET", under: "api", path: /^\/v1\/native\/client$/, answer: (edge) => nativeClientDownload(edge.url) },
   { method: "POST", under: "api", path: /^\/v1\/native\/receipts\/(gha-[a-f0-9]{64})$/, answer: (edge, match) => effect {

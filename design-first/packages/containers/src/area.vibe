@@ -314,6 +314,7 @@ effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: bo
     if ((try meterSandbox(boat, spare, true)) !== "closed") throw { retryable: false }
     if (!reusable) try boat.deleteSandbox(spare.id)
   }
+  if (!reusable && !(try boat.imageReady)) throw { retryable: false, reason: "The task image is unavailable" }
   const usage = spare && reusable ? try boat.getUsage(spare.id) : undefined
   if (usage?.running) throw { retryable: false }
   try startPaidMachine({ allocation: `task:${held.container}/${held.goal}/${held.task}` }, TASK_TTL_SECONDS, (billing) => effect {
@@ -448,9 +449,9 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       const pool = try currentPool(key, accepted)
       if (!poolGen.active(pool) || pool.stopped || pool.spares > 0 || pool.warmed !== accepted.warmed ||
           pool.held.some((task) => !poolGen.holds(accepted, task.container))) return []
-      try (try Permits).take("boatStart")
       const boat = try BoatProvider
-      if (!boat.taskImage) return []
+      if (!(try boat.imageReady)) return []
+      try (try Permits).take("boatStart")
       const name = spareAllocation(cell, pool)
       const { sandbox: spare } = try startPaidMachine({ allocation: name }, gen.idleLimit, (billing) => boat.createTaskSandbox({
         name,

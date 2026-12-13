@@ -2,7 +2,7 @@
 
 One conversation per project, kept for the project's life: every message,
 who sent it, what the reply said and what it used. A send is a turn: it
-holds its calls, asks the design helper once, and either lands as one
+checks access, reserves each helper attempt, and either lands as one
 version of the design or changes nothing and retains actual provider charges.
 Why: [PRD, Workspace and chat](../product/prd.md#workspace-and-chat).
 
@@ -15,9 +15,8 @@ Why: [PRD, Workspace and chat](../product/prd.md#workspace-and-chat).
 A send carries its words, the comments it takes from the composer, the size
 it was sent at and why it was sent: a message, a story saved as a send
 ("Save and update design"), or a story saved earlier that the design has not
-caught up with ("Update design"). The sender's calls are held on their own
-plan before the helper is asked; billing answers yes, or no because the plan
-does not send at that size, too few calls are left or the account is closed. The helper's answer is
+caught up with ("Update design"). Billing checks the sender's plan, available
+credits and unsettled receipts before the helper is asked. The helper's answer is
 a change the [design](../design/) takes whole as one version or refuses
 whole. The helper names a screen it keeps unchanged by its id and name
 alone, and the chat gives the design that screen's page as it was shown, so
@@ -36,7 +35,7 @@ the calls it opened, the reply so far, the screens and stories it touched,
 and why it failed. The conversation also knows which calls were opened and
 are not recorded yet.
 Nothing runs at first. The person sends; projects sends the prompt a project
-was made from; billing answers whether the calls are held; the design says
+was made from; billing answers whether the sender has access; the design says
 which version a turn landed as; and the helper is the chat's own work that
 asks the model.
 
@@ -144,13 +143,12 @@ pure def stepTheConversationIsKept(before: Conversation, after: Conversation): b
   (after.done == before.done or after.done == before.done.append(after.done.nthOr(before.done.length(), noTurn)))
 ```
 
-### A send holds its calls before the helper is asked, and is refused at once when billing says no
+### Billing checks the sender’s access before the helper is asked
 
-The helper is asked only once billing has held the calls. A no, because the
-plan does not send at that size, too few calls are left or the account is
-closed, ends the turn before any model is asked, saying which; the next send starts. A yes that comes for a
-turn that is no longer waiting for it, because it was stopped, changes
-nothing here, and the calls it held are given back.
+A plan that excludes the chosen model, a closed account, exhausted credits
+or a pending receipt ends the turn with the reason before any model is
+asked. The next send can then start. A late approval for a stopped turn
+releases its access hold without sending a provider request.
 
 ```quint
 pure def canDecide(c: Conversation, turn: int, granted: bool, refusal: Why, by: Sender): bool =
@@ -240,9 +238,10 @@ that design has, every id that design has is kept or named as removed, and
 no id is kept twice; otherwise it drops ids. A change that goes past the
 send's scope is out of scope, and a story edit whose story is not saved as
 the person wrote it, or a story edit or update whose change still marks
-its story behind the design, is not as written. For a refused answer the helper asks
-once more, saying what was wrong, at no further cost; if that answer is
-refused too, the turn fails with why and retains actual provider charges. A send is repaired
+its story behind the design, is not as written. For a refused answer the
+helper reserves credits for one repair and asks again, saying what went
+wrong. If that answer is refused too, the turn fails with an explanation
+and retains actual provider charges. A send is repaired
 only once its first call was opened, and a waiting send has not been asked
 yet, so it has had no repair.
 
@@ -419,7 +418,7 @@ pure val eval_witness_sometimesOvertaken = (
 
 > As a person designing an app, I want to stop a send that is running and
 > cancel one that is waiting, so that a change I no longer want never lands
-> and costs me nothing.
+> and I pay only for work already performed.
 
 ### A waiting send can be cancelled until it starts
 
@@ -441,8 +440,8 @@ pure val eval_witness_sometimesCancelled = (
 
 ### Stopping a send before its change lands leaves the project as it was and settles actual provider usage
 
-A send can be stopped while its calls are being held or while the helper
-writes; once the change has gone to the design it lands or fails on its own.
+A send can be stopped during approval or while the helper writes.
+Once the design receives the change, it lands or fails on its own.
 
 ```quint
 pure def canStop(c: Conversation, turn: int, by: Sender): bool =
@@ -533,9 +532,9 @@ pure def sometimesOutOfCalls(c: Conversation): bool = c.done.some(t => t.phase =
 
 ### Chat declares its cross-area wires and tools
 
-A turn holds its calls on the sender's plan when it starts, and once it has
-ended uses them if it landed, or gives them back; a late yes for a stopped
-turn is given back too. Each call the helper makes is opened in models
+A turn acquires access on the sender's plan when it starts. Completion
+or cancellation releases that hold, including a late approval. Each paid
+attempt settles independently against the provider's usage receipt. Each call the helper makes is opened in models
 before the gateway is asked, and settled there once it is recorded. An answer goes to the design as the turn's change, and the
 same turn is then marked refused there, which the design ignores when the
 change landed; the design answers with the version either way. Sending,

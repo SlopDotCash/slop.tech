@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "6cab1f3c9ba6c4007ae62204841caec7ae48cb2c0154fbfc39f2fb15f22577fa",
+      "contractHash": "e4adb6dab1fb6dfe30186e1c33ddc69900362d1db9955ca133dc31b21af5e396",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -82,8 +82,21 @@
         "packages/twins/src/github.vibe"
       ],
       "status": "unverified",
-      "contractHash": "143a93491689fc32735842a01d42ae74a6dd906e2188b68ddf5b5d775a5a80c9",
+      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
       "notes": "GitHub App and OAuth installation access, smart Git HTTP backed by bare repositories, history comparisons, atomic Git refs, signed webhooks, Actions dispatch and ZIP artifact downloads at /github. Verified offline against the source service. No live GitHub capture."
+    },
+    {
+      "service": "githubusercontent",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUBUSERCONTENT_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/actions/reference/security/oidc",
+      "files": [
+        "packages/twins/src/github.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
+      "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
     },
     {
       "service": "llm",

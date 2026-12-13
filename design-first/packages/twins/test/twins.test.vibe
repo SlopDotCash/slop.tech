@@ -1018,7 +1018,7 @@ it.live(`Clean up after me: namespaces isolate clock, state, request logs and Fa
     const beta = try Effect.try(() => createEmulatorControlClient(origin, "ns-beta"))
     const stripeAuth = { authorization: "Bearer sk_test_ns_isolation" }
 
-    try same([...twinNames].sort(), Object.keys(unwiredEndpoints).sort())
+    try same([...twinNames].sort(), [...Object.keys(unwiredEndpoints), "githubusercontent"].sort())
 
     const movedAlpha = try promise(() => http("POST", `${origin}/__control/clock`, {
       headers: { [NAMESPACE_HEADER]: "ns-alpha" },

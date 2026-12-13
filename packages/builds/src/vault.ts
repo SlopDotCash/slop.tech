@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Story: Build for every screen"
 import { Schema } from "effect";
-import type { OrgId, ProjectId, SqlDriver, SourceRevision } from "@vc/kit";
+import type { BuildOwner, OrgId, ProjectId, SqlDriver, SourceRevision } from "@vc/kit";
 import type { Platform, ReleaseTrack, StoreTarget } from "../gen/builds.ts";
 import type { NativeJob, NativeReceipt } from "./native.ts";
 
@@ -137,6 +137,7 @@ export interface TargetMetadata {
   activeRef?: string;
   activeVersion?: string;
   waitingSource?: SourceRevision & { readonly scriptName: string };
+  waitingApproval?: { readonly owner?: BuildOwner; readonly queuedAt: number; readonly github?: boolean };
   candidate?: NativeJob;
   receipts?: Submission[];
   streamUrl?: string;

@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option } from "effect";
-import { BoatRefused, boatUsage, Clock, ProviderInputs } from "@vc/kit";
+import { BoatRefused, boatOf, boatUsage, imageOf, Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import { taskLaunch, type TaskStart } from "./box.ts";
 
@@ -95,6 +95,7 @@ export interface ExecCommandInput {
 
 export interface BoatProviderShape {
   readonly taskImage: string;
+  readonly imageReady: Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly createTaskSandbox: (input: Omit<CreateSandboxInput, "type" | "from">) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean; readonly reason?: string }>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
@@ -288,6 +289,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const apiKey = secrets.BOAT_API_KEY ?? "";
   const controlOrigin = trimSlash(secrets.VC_ORIGIN ?? "");
   const runSecret = (secrets.AUTH_SECRET ?? "").trim();
+  const boat = boatOf(secrets, baseUrl);
   const taskImage = (secrets.BOAT_TASK_IMAGE ?? "").trim();
   const network = machineNetwork(controlOrigin);
   const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
@@ -350,6 +352,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
 
   const shape: BoatProviderShape = {
     taskImage,
+    imageReady: !boat || !taskImage ? Effect.succeed(false) : Effect.tryPromise({
+      try: async () => (await imageOf(boat, taskImage)) === "ready",
+      catch: (error) => error instanceof BoatRefused ? error : { retryable: true },
+    }),
     createSandbox,
 
     createTaskSandbox: (input) =>

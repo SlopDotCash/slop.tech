@@ -1148,7 +1148,7 @@ it.live(`Pay only for seconds that work: namespaces isolate clock, state, reques
     const beta = try Effect.try(() => createEmulatorControlClient(origin, "ns-beta"))
     const stripeAuth = { authorization: "Bearer sk_test_ns_isolation" }
 
-    try same(twinNames.length, 19)
+    try same(twinNames.length, 20)
 
     const movedAlpha = try promise(() => http("POST", `${origin}/__control/clock`, {
       headers: { [NAMESPACE_HEADER]: "ns-alpha" },

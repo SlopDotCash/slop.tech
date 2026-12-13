@@ -107,8 +107,9 @@ pure def holdAt(a: Account, hold: str): Hold = a.holds.select(h => h.id == hold)
 
 ### A person starts their first paid plan on Stripe's Checkout
 
-Only a person without a subscription starts one, and only for a paid plan,
-naming the page they came from, the project they were in or none. The
+Only a person without a subscription starts one, and only for a paid plan
+on the current price list. Existing P20 subscriptions can still renew.
+The person names the project they came from or leaves it blank. The
 platform then opens a Checkout for that plan that returns to that page, or
 to Plan and billing, and keeps its session and address for the person's
 browser. Starting another first closes the one still open, and opens none if
@@ -120,7 +121,7 @@ Checkout.
 
 ```quint
 pure def canStartCheckout(a: Account, plan: Plan, back: str, by: Party): bool =
-  by == Person and isPaid(plan) and a.subscription == "" and not(a.closed)
+  by == Person and listedPlan(plan) and isPaid(plan) and a.subscription == "" and not(a.closed)
 pure def startCheckout(a: Account, plan: Plan, back: str, by: Party): Account = { ...a, asked: plan, back: back, checkout: "" }
 
 pure def canOpened(a: Account, session: str, url: str, replacing: str, plan: Plan, by: Party): bool =
@@ -1071,8 +1072,10 @@ pure val toolSettleUsage: T::Tool = {
 
 ### A top-up buys 37.5 credits for $25 through the existing Stripe checkout
 
-Only its verified paid payment grants credits; returning to the site does
-not. The top-up is separate from domain orders and never provisions a domain.
+Only Stripe's confirmation of payment grants credits. A person on Free can
+pay without an existing Stripe customer. The checkout belongs to that
+person and order, collects no domain registration details and saves no
+card for renewal. A top-up never provisions a domain.
 
 ```quint
 pure val toolTopUp: T::Tool = {

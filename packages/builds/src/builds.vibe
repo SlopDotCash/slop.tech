@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import {
-  CellStore, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
+  BuildOwnerSchema, BuildRequester, CellStore, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
   type SendIn, type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError, type UsageSink,
 } from "@vc/kit"
 import {
@@ -48,7 +48,7 @@ const [
 ] = instances.Tool
 import { BuildsProviders, buildsProvidersLayer, devicePlatformOf, runnerTargetOf, type NativeServices } from "./providers.ts"
 import { buildsVault, configureBuildsWebhookSecrets, KeyKind, validCredential, sealSigningKey, leaseSigningKey, type OrgSigningKey, type SigningVault, type TargetMetadata } from "./vault.ts"
-import { GitHubNativeOperation } from "@repo/native"
+import { GitHubNativeBinding, GitHubNativeOperation } from "@repo/native"
 import { NativeJob, NativeReceipt, NativeSession, NativeArtifact, NativeTrack, nativeArtifact } from "./native.ts"
 import { buildsWebhooks } from "./webhooks.ts"
 
@@ -87,7 +87,9 @@ schema OpenDeviceInput {
 }
 
 schema StopDeviceInput { org: string; project: string; key?: string; session?: string }
-schema DeviceRequest { source: string; job?: string; artifact?: NativeArtifact; url?: string }
+const NativeApproval = Schema.Struct({ owner: Schema.optional(BuildOwnerSchema), queuedAt: Schema.Number, github: Schema.optional(Schema.Boolean) })
+type NativeApproval = typeof NativeApproval.Type
+schema DeviceRequest { approval?: NativeApproval; source: string; job?: string; artifact?: NativeArtifact; url?: string }
 const DeviceUrl = Schema.optional(Schema.NullOr(Schema.String))
 class FinishedDevice extends Schema.Class<FinishedDevice>("FinishedDevice")({
   id: Schema.String,
@@ -149,9 +151,14 @@ schema BillingPauseMsg {
   paused: boolean
 }
 
-schema RunnerLaunch { source: string; started: number; revision: CheckedRevision; appId: string; version: Version; sealed?: string; job?: string; cancel?: boolean; github?: boolean }
+const RunnerLaunch = Schema.Struct({
+  approval: Schema.optional(NativeApproval), githubBinding: Schema.optional(GitHubNativeBinding), source: Schema.String,
+  started: Schema.Number, revision: CheckedRevision, appId: Schema.String, version: Version, sealed: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String), cancel: Schema.optional(Schema.Boolean), github: Schema.optional(Schema.Boolean),
+})
+type RunnerLaunch = typeof RunnerLaunch.Type
 schema HaltedRunner { halted: true; job?: string }
-schema ReleaseRequest { source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
+schema ReleaseRequest { approval?: NativeApproval; source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
 schema Published { artifactKey: string; downloadUrl: string; feedUrl: string }
 schema ProviderFailure { failure: string }
 const NoSubmission = Schema.Struct({ absent: Schema.Literal(true), failure: Schema.String })
@@ -363,8 +370,8 @@ function approval(meta: TargetMetadata, input: SubmitForReviewInput | PublishDow
 
 export interface NativeBuildConfig extends NativeServices {
   readonly usage?: UsageSink
-  readonly externalSigning?: (project: ProjectId) => (boolean | undefined)!!CellStore
-  readonly admit?: (org: OrgId, project: ProjectId, action: "start" | "continue" | "device") => boolean!!
+  readonly externalSigning?: (project: ProjectId) => (GitHubNativeBinding | false | undefined)!!CellStore
+  readonly admit?: (org: OrgId, project: ProjectId, action: "start" | "continue" | "device", approval: NativeApproval) => boolean!!
   readonly checked: (org: OrgId, project: ProjectId) => (typeof CheckedRevision.Type | undefined)!!CellStore
   readonly vault: SigningVault
   readonly saveOrgKey?: (org: OrgId, platform: Platform, sealed: string) => Promise<void>
@@ -384,8 +391,8 @@ effect function externalSigning(config: NativeBuildConfig | undefined, org: OrgI
   }
   const github = config?.github
   if (!github) return false
-  return !!(try Effect.tryPromise({ try: () => github.authorize(org, project),
-    catch: () => ({ kind: "NotAnInput" as const, issues: "GitHub native authority unavailable" }) }))
+  return (try Effect.tryPromise({ try: () => github.authorize(org, project),
+    catch: () => ({ kind: "NotAnInput" as const, issues: "GitHub native authority unavailable" }) }))?.binding ?? false
 }
 
 effect function currentSource(meta: TargetMetadata, config?: NativeBuildConfig) {
@@ -397,8 +404,14 @@ effect function currentSource(meta: TargetMetadata, config?: NativeBuildConfig) 
 
 type BuildsJob = Job<Event, StoreTarget, BuildsProviders>
 
-function admitted(config: NativeBuildConfig | undefined, cell: Extract<CellRef, { kind: "project" }>, action: "start" | "continue" | "device") {
-  return config?.admit?.(cell.org, cell.project, action) ?? Effect.succeed(true)
+function requestedBy(detail: unknown, queuedAt: number, github: boolean): NativeApproval {
+  const requester = Option.getOrUndefined(Schema.decodeUnknownOption(BuildRequester)(detail))
+  return { owner: requester?.owner, queuedAt, github }
+}
+
+function admitted(config: NativeBuildConfig | undefined, cell: Extract<CellRef, { kind: "project" }>, action: "start" | "continue" | "device", approval: NativeApproval | undefined) {
+  if (!config?.admit) return Effect.succeed(true)
+  return approval ? config.admit(cell.org, cell.project, action, approval) : Effect.succeed(false)
 }
 
 effect function runnerUsage(config: NativeBuildConfig | undefined, cell: CellRef, key: InstanceKey, platform: Platform, job: NativeJob) {
@@ -444,7 +457,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
       name: "launchRunner",
       when: (accepted, event) =>
         event.type === "askToBuild" || event.type === "startBuild" || (event.type === "setPaused" && !accepted.paused && accepted.build === "Building"),
-      prepare: ({ cell, key, accepted, before, event, detail }) => effect {
+      prepare: ({ cell, key, accepted, before, event, detail, now }) => effect {
         if (cell.kind !== "project" || (event.type !== "askToBuild" && accepted.started === (try orDie(decodeState(before))).started)) return { kind: "skip" as const }
         const store = try CellStore
         const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
@@ -452,14 +465,17 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         const revision = event.type === "setPaused" ? meta.waitingSource : try currentSource(meta, config)
         const version = request?.version ?? meta.activeVersion
         const appId = applicationId(meta)
-        const github = try externalSigning(config, cell.org, cell.project)
+        const binding = try externalSigning(config, cell.org, cell.project)
+        const github = !!binding
         if ((accepted.engine === "GitHubNative") !== github || !appId || !revision || revision.ref !== "refs/heads/main" || revision.org !== cell.org || revision.project !== cell.project ||
             revision.sha !== (request?.revision ?? meta.activeRef) || !version || (!github && !accepted.unsigned && !meta.sealed)) {
           throw { kind: "NotAnInput", issues: "Choose the current checked revision and supply the app identifier and signing key" } satisfies ToolError
         }
         meta.activeRef = revision.sha
         meta.activeVersion = version
+        const approval = event.type === "setPaused" ? meta.waitingApproval : requestedBy(detail, now, github)
         meta.waitingSource = event.type === "askToBuild" ? revision : undefined
+        meta.waitingApproval = event.type === "askToBuild" ? approval : undefined
         if (event.type === "askToBuild") {
           buildsVault.persistTarget(store, meta)
           return { kind: "skip" as const }
@@ -468,7 +484,7 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         meta.lastState = accepted
         meta.failure = undefined
         buildsVault.persistTarget(store, meta)
-        const input: RunnerLaunch = { source: cellName(cell), started: accepted.started, revision, appId, version: meta.activeVersion, sealed: github ? undefined : meta.sealed, github }
+        const input: RunnerLaunch = { approval, githubBinding: binding || undefined, source: cellName(cell), started: accepted.started, revision, appId, version: meta.activeVersion, sealed: github ? undefined : meta.sealed, github }
         return { kind: "run" as const, input }
       },
       perform: (key, accepted, idem, { cell, input, currentState, lastAttempt }) => effect {
@@ -482,18 +498,18 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         const providers = try BuildsProviders
         const task = effect {
           if (launch.job) {
-            if (!(try admitted(config, cell, "continue"))) return { halted: true }
+            if (!(try admitted(config, cell, "continue", launch.approval))) return { halted: true }
             return try providers.getRunnerJob(accepted.platform, launch.job)
           }
           const files = launch.github ? [] : try providers.checkedFiles(launch.revision)
-          if (!(try admitted(config, cell, "start")) || !currentLaunch(try orDie(decodeState(try currentState)), launch)) return { halted: true }
+          if (!(try admitted(config, cell, "start", launch.approval)) || !currentLaunch(try orDie(decodeState(try currentState)), launch)) return { halted: true }
           const job = try providers.submitRunnerJob({
-            target: accepted.platform, source: launch.revision, files,
+            target: accepted.platform, source: launch.revision, files, ...launch.approval, githubBinding: launch.githubBinding,
             clientReference: JSON.stringify({ source: launch.source, key }), appId: launch.appId,
             version: launch.version, build: launch.started, unsigned: accepted.unsigned,
             key: launch.github ? undefined : leaseSigningKey(vault, cell.org, accepted.platform, launch.sealed), idempotencyKey: idem, github: launch.github,
           })
-          return (try admitted(config, cell, "continue")) ? job : { halted: true, job: job.id }
+          return (try admitted(config, cell, "continue", launch.approval)) ? job : { halted: true, job: job.id }
         }
         const result = task catch effect (err) => {
           if (err.retryable && !lastAttempt) throw err
@@ -608,7 +624,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
     {
       name: "submitStore",
       when: (_accepted, event) => event.type === "requestSubmission",
-      prepare: ({ cell, key, accepted }) => effect {
+      prepare: ({ cell, key, accepted, detail, now }) => effect {
         if (cell.kind !== "project") throw { kind: "Rejected", event: "requestSubmission" } satisfies ToolError
         const store = try CellStore
         const meta = buildsVault.hydrateTarget(store, cell.org, cell.project, key)
@@ -622,7 +638,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         meta.failure = undefined
         meta.releaseTrack = accepted.requestedTrack
         buildsVault.persistTarget(store, meta)
-        const input: ReleaseRequest = { source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion, sealed: job.id.startsWith("gha-") ? undefined : meta.sealed }
+        const input: ReleaseRequest = { approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion, sealed: job.id.startsWith("gha-") ? undefined : meta.sealed }
         return { kind: "run" as const, input }
       },
       perform: (key, accepted, idem, { cell, input, currentState }) => effect {
@@ -632,13 +648,13 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
             current.submissions !== accepted.submissions + (current.sending ? 0 : 1) ||
             (!current.sending && current.submission !== "Submitted" && current.submission !== "InReview")) return []
         const providers = try BuildsProviders
-        if ((request.sealed || (request.jobId.startsWith("gha-") && !request.receipt)) && (try admitted(config, cell, "continue"))) {
+        if ((request.sealed || (request.jobId.startsWith("gha-") && !request.receipt)) && (try admitted(config, cell, "continue", request.approval))) {
           const leased = request.jobId.startsWith("gha-") ? undefined : leaseSigningKey(config?.vault, cell.org, accepted.platform, request.sealed)
           if (!leased && !request.jobId.startsWith("gha-")) return { result: { absent: true, failure: "Signing key unavailable." }, events: [] }
           const sent = providers.submitStore(request.jobId, {
             name: request.file.name, sha256: request.file.sha256, version: request.version,
             appId: request.appId, clientReference: JSON.stringify({ source: request.source, key }), track: accepted.requestedTrack,
-          }, leased, idem) catch () => undefined
+          }, leased, idem, request.approval ?? {}) catch () => undefined
           if (sent) return { result: sent, events: [] }
         }
         const rows = providers.storeReceipts(accepted.platform, request.jobId) catch () => undefined
@@ -675,20 +691,20 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
     {
       name: "publishDesktop",
       when: (_accepted, event) => event.type === "sendDownload",
-      prepare: ({ cell, key }) => effect {
+      prepare: ({ cell, key, detail, now }) => effect {
         if (cell.kind !== "project") throw { kind: "Rejected", event: "sendDownload" } satisfies ToolError
         const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
         const job = meta.candidate
         const file = job && nativeArtifact(job, "preview")
         const appId = applicationId(meta)
         if (!job || !file || !appId || !meta.latestBuildVersion) throw { kind: "Rejected", event: "sendDownload" } satisfies ToolError
-        const input: ReleaseRequest = { source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion }
+        const input: ReleaseRequest = { approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion }
         return { kind: "run" as const, input }
       },
       perform: (_key, accepted, _idem, { cell, input, lastAttempt }) => effect {
         if (cell.kind !== "project") return []
         const request = try orDie(Schema.decodeUnknownEffect(ReleaseRequest)(input))
-        if (request.source !== cellName(cell) || !(try admitted(config, cell, "continue"))) {
+        if (request.source !== cellName(cell) || !(try admitted(config, cell, "continue", request.approval))) {
           return { events: [], result: { failure: "Download publication stopped because the workspace is inactive." } }
         }
         const providers = try BuildsProviders
@@ -729,18 +745,18 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
   {
     name: "launchDevice",
     when: (_accepted, event) => event.type === "openDevice",
-    prepare: ({ cell, key, accepted }) => effect {
+    prepare: ({ cell, key, accepted, detail, now }) => effect {
       if (cell.kind !== "project") throw { kind: "Rejected", event: "openDevice" } satisfies ToolError
       const meta = buildsVault.hydrateTarget(try CellStore, cell.org, cell.project, key)
       const target = try deviceSource(accepted, meta, accepted.platform)
-      const input = { source: cellName(cell), ...target }
+      const input = { approval: requestedBy(detail, now, false), source: cellName(cell), ...target }
       return { kind: "run" as const, input }
     },
     perform: (key, accepted, idem, { cell, input, lastAttempt }) => effect {
       const request = Schema.decodeUnknownOption(DeviceRequest)(input)
       const unavailable = [{ type: "deviceReady" as const, ready: false }]
       if (Option.isNone(request) || cell.kind !== "project" || request.value.source !== cellName(cell) ||
-          !(try admitted(config, cell, "device"))) return unavailable
+          !(try admitted(config, cell, "device", request.value.approval))) return unavailable
       const { source, job, artifact, url } = request.value
       const providers = try BuildsProviders
       const target = runnerTargetOf(accepted.platform)
@@ -752,7 +768,7 @@ const deviceJobs = (config?: NativeBuildConfig): ReadonlyArray<BuildsJob> => [
         if (err.retryable && !lastAttempt) throw err
         return undefined
       }
-      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: try admitted(config, cell, "device") }], result: live }
+      return live === undefined ? unavailable : { events: [{ type: "deviceReady" as const, ready: try admitted(config, cell, "device", request.value.approval) }], result: live }
     },
     complete: (key, input, result) => effect {
       const request = try orDie(Schema.decodeUnknownEffect(DeviceRequest)(input))
@@ -842,7 +858,7 @@ effect function selectNativeEngine(config: NativeBuildConfig | undefined, input:
   const current = try readBuildsState(key)
   if (current.engine !== engine) try send(key, { type: "useNativeEngine", engine } satisfies Event, "Staff")
   if (github && current.added && !current.hasKey && !current.unsigned) try send(key, { type: "addKey" } satisfies Event, actorFrom(acting))
-  return github
+  return !!github
 }
 
 const nativeToolDefinitions = {
@@ -1007,7 +1023,7 @@ function buildTools(config?: NativeBuildConfig) {
         run: (acting, input, send) => effect {
           const k = keyOf(input.key)
           try selectNativeEngine(config, input, send, acting)
-          const stepped = try send(k, { type: "startBuild" } satisfies Event, actorFrom(acting), input)
+          const stepped = try send(k, { type: "startBuild" } satisfies Event, actorFrom(acting), { ...input, owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1016,7 +1032,7 @@ function buildTools(config?: NativeBuildConfig) {
         run: (acting, input, send) => effect {
           const k = keyOf(input.key)
           const github = try selectNativeEngine(config, input, send, acting)
-          const stepped = try send(k, { type: github ? "startBuild" : "askToBuild" } satisfies Event, actorFrom(acting), input)
+          const stepped = try send(k, { type: github ? "startBuild" : "askToBuild" } satisfies Event, actorFrom(acting), { ...input, owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1034,7 +1050,7 @@ function buildTools(config?: NativeBuildConfig) {
           const k = keyOf(input.key)
           const meta = try targetMeta(input)
           if (!approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current store file." } satisfies ToolError
-          const stepped = try send(k, { type: "requestSubmission", track: input.track, number: input.build } satisfies Event, actorFrom(acting))
+          const stepped = try send(k, { type: "requestSubmission", track: input.track, number: input.build } satisfies Event, actorFrom(acting), { owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1044,7 +1060,7 @@ function buildTools(config?: NativeBuildConfig) {
           const k = keyOf(input.key)
           const meta = try targetMeta(input)
           if (!input.listed || !approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current installer." } satisfies ToolError
-          const stepped = try send(k, { type: "sendDownload", listed: input.listed, number: input.build } satisfies Event, actorFrom(acting))
+          const stepped = try send(k, { type: "sendDownload", listed: input.listed, number: input.build } satisfies Event, actorFrom(acting), { owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1056,7 +1072,7 @@ function buildTools(config?: NativeBuildConfig) {
           const choices = { browser: "Web", ios: "Ios", android: "Android", desktop: "MacOs" } as const
           const target = input.target ?? (current.added || !input.device ? current.platform : choices[input.device])
           if (input.device && input.device !== devicePlatformOf(target)) throw { kind: "NotAnInput", issues: "Device does not match the target" } satisfies ToolError
-          const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting))
+          const stepped = try send(k, { type: "openDevice", target } satisfies Event, actorFrom(acting), { owner: acting.owner })
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },

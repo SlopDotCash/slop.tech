@@ -29,10 +29,10 @@ export const developer = fixed("per_", 5) as PersonId
 export const notesKey = "notes" as InstanceKey
 const jotsKey = "jots" as InstanceKey
 
-export async function publishGitHubFixture(storage: unknown, archive: Response, sha256: string | undefined, size: number) {
+export async function publishGitHubFixture(storage: unknown, address: { org: OrgId; project: ProjectId }, archive: Response, sha256: string | undefined, size: number) {
   const file = Schema.decodeUnknownSync(NativeArtifact)({ name: "studio.msi", sha256, size, url: "" })
   const stream = await githubNativeArchive.stream(archive, file)
-  await writeNativeDownload(storage, `${org}/${project}/windows/${file.sha256}/${file.name}`, stream, "application/octet-stream")
+  await writeNativeDownload(storage, `${address.org}/${address.project}/windows/${file.sha256}/${file.name}`, stream, "application/octet-stream")
 }
 
 const wholeKey = "" as InstanceKey

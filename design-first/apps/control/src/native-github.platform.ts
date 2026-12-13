@@ -1,7 +1,7 @@
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
 import { Schema } from "effect"
 import {
-  nativeDigest as hash, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, getBundle, versionBundle, type bundleStoreOf, ids,
+  nativeDigest as hash, githubNativeArchive, githubNativeClient, githubNativeLedger, GitHubNativeBinding, type GitHubNativeOperation, getBundle, versionBundle, type bundleStoreOf, ids,
   type NativeGitHubAuthority, type NativeJob,
 } from "@vc/kit"
 import { type GitHubSource, SourceRefused, type ProjectSource } from "./github.platform.ts"
@@ -27,7 +27,7 @@ export function nativeGitHub(github: GitHubSource, storage: ReturnType<typeof bu
   })
   const authorize: NativeGitHubAuthority["authorize"] = async (org, project) => {
     const current = await github.binding({ org, project })
-    if (!current?.active || current.suspended || !current.workflow || !current.workflow_id || current.branch !== "main") return refused()
+    if (!current?.active || !current.epoch || current.suspended || !current.workflow || !current.workflow_id || current.branch !== "main") return refused()
     const service = URL.parse(setup.origin)
     if (!service || service.protocol !== "https:" || service.origin !== setup.origin) return refused()
     const access = await github.issueAccess(current, true)
@@ -50,13 +50,11 @@ export function nativeGitHub(github: GitHubSource, storage: ReturnType<typeof bu
     if (!environment.protection_rules.some((rule) => rule.type === "required_reviewers")) return refused()
     const target = Schema.decodeUnknownSync(workflow)(manifest)
     const now = await github.binding({ org, project })
-    if (!now?.active || now.suspended || now.installation !== current.installation || now.repository !== current.repository) return refused()
-    const row = await db.prepare("INSERT INTO github_native_epochs (org,project,epoch) VALUES (?,?,?) ON CONFLICT(org,project) DO UPDATE SET project=excluded.project RETURNING epoch")
-      .bind(org, project, crypto.randomUUID()).first<{ epoch: string }>()
-    if (!row || (current.epoch && current.epoch !== row.epoch)) return refused()
+    if (!now?.active || now.suspended || now.epoch !== current.epoch || now.installation !== current.installation ||
+        now.repository !== current.repository || now.repo !== current.repo || now.workflow_id !== current.workflow_id) return refused()
     const binding = Schema.decodeUnknownSync(GitHubNativeBinding)({
       githubCI: true, githubRepo: current.repo, repositoryId: current.repository, installationId: String(current.installation),
-      nativeWorkflowId: target.id, mirrorAuthority: { epoch: row.epoch }, ...signing,
+      nativeWorkflowId: target.id, mirrorAuthority: { epoch: current.epoch }, ...signing,
     })
     return { binding, token: access.token, expiresAt: Date.parse(access.expires_at) }
   }
@@ -83,16 +81,33 @@ export function nativeGitHub(github: GitHubSource, storage: ReturnType<typeof bu
     return { sha256, url: setup.origin + "/api/v1/native/client?ticket=" + ticket }
   }
   const runner = githubNativeClient({ authorize, client, ledger }, githubNativeArchive, setup.api)
-  const download = async (url: URL) => {
+  const checked = async (operation: GitHubNativeOperation) => {
+    const { build, binding, client } = operation
+    const digest = await hash(await files(build, build.build, build.ref))
+    const now = await github.binding(build)
+    return digest === client.sha256 && now?.active === 1 && !now.suspended && now.epoch === binding.mirrorAuthority.epoch &&
+      now.branch === "main" && now.repo === binding.githubRepo && now.repository === binding.repositoryId &&
+      String(now.installation) === binding.installationId && !!now.workflow_id
+  }
+  const download = async (url: URL, current: (person: string, operation: GitHubNativeOperation) => Promise<boolean>) => {
     const ticket = url.searchParams.get("ticket")
     if (!ticket || ticket.length !== 36 || url.origin !== setup.origin || url.pathname !== "/api/v1/native/client") return refused()
     const found = await db.prepare("SELECT org,project,build,sha,digest,binding FROM native_clients WHERE ticket = ? AND expires > unixepoch()")
       .bind(await hash(ticket)).first()
     const row = Schema.decodeUnknownSync(grant)(found)
+    const active = await db.prepare("SELECT id FROM native_github_operation WHERE track = '' AND json_extract(body,'$.operation.client.url') = ?")
+      .bind(url.href).first<string>("id")
+    const record = active && await ledger.read(active)
+    if (!record || record.authorized !== "prepare" || !record.owner || record.expired || record.receipt) return refused()
+    const { build, client } = record.operation
+    if (build.org !== row.org || build.project !== row.project || build.build !== row.build || build.ref !== row.sha || client.sha256 !== row.digest) return refused()
     const access = await authorize(row.org, row.project)
     if (JSON.stringify(access?.binding) !== row.binding) return refused()
     const body = await files(row, row.build, row.sha)
-    if (await hash(body) !== row.digest) return refused()
+    if (await hash(body) !== row.digest || !await current(record.owner, record.operation)) return refused()
+    const consumed = await db.prepare("DELETE FROM native_clients WHERE ticket = ? AND expires > unixepoch() RETURNING ticket")
+      .bind(await hash(ticket)).first<string>("ticket")
+    if (!consumed) return refused()
     return body
   }
   const history = async (org: string, project: string, target: NativeJob["target"]) => {
@@ -101,5 +116,5 @@ export function nativeGitHub(github: GitHubSource, storage: ReturnType<typeof bu
     const jobs = await ledger.history(org, project, target, access.binding.mirrorAuthority.epoch)
     return Promise.all(jobs.map((id) => runner.job(id)))
   }
-  return { ...runner, download, history }
+  return { ...runner, checked, download, history, origin: setup.origin }
 }
