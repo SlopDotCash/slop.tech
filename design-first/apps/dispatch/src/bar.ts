@@ -57,17 +57,62 @@ function barHtml(card: PageCard, report: string): string {
   ].join("")
 }
 
-export async function withBar(response: Response, origin: string, host: string, card?: PageCard): Promise<Response> {
-  const bar = barHtml(card ?? { app: "", maker: "", address: host }, reportUrl(origin, host))
-  const html = await response.text()
-  let end = html.length
-  for (const closing of html.matchAll(/<\/body[\t\n\f\r ]*>/gi)) end = closing.index
-  const body = `${html.slice(0, end)}${bar}${html.slice(end)}`
+const closingBytes = 1024
+
+/** @throws {TypeError} */
+export function withBar(response: Response, origin: string, host: string, card?: PageCard) {
+  const bar = new TextEncoder().encode(barHtml(card ?? { app: "", maker: "", address: host }, reportUrl(origin, host)))
+  const reader = response.body?.getReader()
+  const egress = Promise.withResolvers<number>()
+  let sent = 0
+  let tail = new Uint8Array()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const send = (chunk: Uint8Array) => {
+        if (chunk.length === 0) return
+        controller.enqueue(chunk)
+        sent += chunk.length
+      }
+      try {
+        const before = sent
+        while (sent === before) {
+          const next = await reader?.read()
+          if (next === undefined || next.done) {
+            let end = tail.length
+            for (const closing of String.fromCharCode(...tail).matchAll(/<\/body[\t\n\f\r ]*>/gi)) end = closing.index
+            send(tail.subarray(0, end))
+            send(bar)
+            send(tail.subarray(end))
+            controller.close()
+            egress.resolve(sent)
+            return
+          }
+          const chunk = next.value
+          const fromChunk = Math.max(0, chunk.length - closingBytes)
+          const fromTail = Math.max(0, tail.length + chunk.length - closingBytes)
+          const kept = tail.subarray(fromTail)
+          const pending = new Uint8Array(kept.length + chunk.length - fromChunk)
+          pending.set(kept)
+          pending.set(chunk.subarray(fromChunk), kept.length)
+          send(tail.subarray(0, fromTail))
+          send(chunk.subarray(0, fromChunk))
+          tail = pending
+        }
+      } catch (cause) {
+        egress.resolve(sent)
+        controller.error(cause)
+      }
+    },
+    cancel(reason) {
+      egress.resolve(sent)
+      return reader?.cancel(reason)
+    },
+  })
   const headers = new Headers(response.headers)
   for (const header of [
     "content-length", "content-encoding", "etag", "last-modified", "content-md5", "digest", "content-digest",
     "repr-digest", "content-range", "accept-ranges", "expires", "age", "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control",
   ]) headers.delete(header)
   headers.set("cache-control", "private, no-store")
-  return new Response(body, { status: response.status, statusText: response.statusText, headers })
+  return { response: new Response(body, { status: response.status, statusText: response.statusText, headers }), readEgress: () => egress.promise }
 }

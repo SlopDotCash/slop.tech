@@ -43,7 +43,7 @@ effect function pageResponse(response: WebResponse, env: DispatchEnv, host: stri
   const origin = controlFromEnv(env)
   const lookup = Effect.tryPromise((signal) => cardOf(controlFetcherFromEnv(env), origin, host, part, signal))
   const card = Effect.timeout(lookup, "1 second") catch () => undefined
-  return try tryPromise(() => withBar(response, origin, host, card))
+  return try Effect.try(() => withBar(response, origin, host, card))
 }
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
@@ -75,12 +75,12 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const result = (effect {
     const served = hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded)))
     const part = resolved.kind === "serve" ? "published" : resolved.audience === "Anyone" ? "preview" : undefined
-    const response = barred(request, served) ? try pageResponse(served, env, parsed.host, part) : served
-    return { response, failed: false as const, logMessage: undefined as string | undefined }
+    const output = barred(request, served) ? try pageResponse(served, env, parsed.host, part) : { response: served, readEgress: undefined }
+    return { ...output, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)
     const failedResponse = refusalResponse(request, { status: failure.status, code: failure.code, title: failure.title, detail: failure.detail })
-    return { response: failedResponse, failed: true as const, logMessage: failure.logMessage }
+    return { response: failedResponse, readEgress: undefined, failed: true as const, logMessage: failure.logMessage }
   }
 
   flushTelemetry(meteringSinkFromEnv(env), ctx, resolved, {
@@ -92,7 +92,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     durationMs: Math.max(0, clockNow(env) - startedAt),
     websocket,
     outcome: result.failed || result.response.status >= 500 ? "error" : "ok",
-    readEgress: prepareEgressMeasure(result.response, method, result.failed ? false : websocket),
+    readEgress: result.readEgress ?? prepareEgressMeasure(result.response, method, result.failed ? false : websocket),
     ...(result.logMessage !== undefined ? { message: result.logMessage } : {}),
   })
   return result.response
