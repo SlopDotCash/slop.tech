@@ -15,7 +15,9 @@ function staffAllowlistFrom(raw: string | undefined): ReadonlySet<string> {
   return new Set(raw.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry) => entry.includes("@") ? entry.toLowerCase() : entry))
 }
 
-export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
+type WaitUntil = (work: Promise<void>) => void
+
+export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil): AuthWorkerBundle {
   const reviewLinks = d1ReviewLinks(deps.db, deps.routes)
   const staffAudit = d1StaffAudit(deps.db)
   const passkeyStepUps = d1PasskeyStepUps(deps.db)
@@ -28,13 +30,12 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
   let origin = configuredOrigin ?? "http://localhost:8787"
   let authPromise: Promise<Auth> | undefined = undefined
 
-  const getAuth = (seenOrigin?: string) => {
+  const initialize = (seenOrigin?: string) => {
     if (authSecret === "") {
       return Promise.reject(new AuthMisconfigured({ cause: "AUTH_SECRET is required" }))
     }
-    if (authPromise !== undefined) return authPromise
     if (configuredOrigin === undefined && seenOrigin !== undefined) origin = seenOrigin
-    authPromise = Effect.runPromise(
+    return Effect.runPromise(
       makeAuth({
         database: deps.db as never,
         origin,
@@ -46,14 +47,20 @@ export function productionAuthBundle(deps: AuthWorkerDeps): AuthWorkerBundle {
         organizationBootstrap: bootstrap,
       }),
     ).then(async (instance) => {
+      await instance.$context
       await ensureAuthSchema(instance, deps.db)
       await ensurePasskeyStepUpsTable(deps.db)
       await bootstrap?.initialize()
       return instance
-    }).catch((err: unknown) => {
+    })
+  }
+
+  const getAuth = (seenOrigin?: string) => {
+    authPromise ??= initialize(seenOrigin).catch((err: unknown) => {
       authPromise = undefined
       return Promise.reject(err)
     })
+    waitUntil?.(authPromise.then(() => undefined, () => undefined))
     return authPromise
   }
 
@@ -132,6 +139,6 @@ export function managedAreas(areas: ReadonlyArray<AreaModule<string>>) {
   })
 }
 
-export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>) {
-  return controlWorker(managedAreas(areas), nobody, productionAuthBundle)
+export function productionControlWorker(areas: ReadonlyArray<AreaModule<string>>, waitUntil?: WaitUntil) {
+  return controlWorker(managedAreas(areas), nobody, (deps) => productionAuthBundle(deps, waitUntil))
 }

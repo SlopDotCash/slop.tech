@@ -446,7 +446,7 @@ const JOURNEYS = [
     at("answer in Telegram"); await demo("phone"); await see("Telegram"); await press("Full refund up to 48 hours", dialog()); await toast("Sent to Deposit and refund rules");
     if (await dialog().getByText("Prorate by days of notice").count()) throw new Error("the question still waits");
   }],
-  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach }) => {
+  ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach, open, offlinePicker }) => {
     at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base credits", "Markup", "Credits used", "Machines", "37.50 credits", "GitHub Actions costs 0 credits to Slop");
     if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
     await press("Other amount");
@@ -454,6 +454,12 @@ const JOURNEYS = [
     await see("37.50 credits added after payment", "50% bonus");
     await press("Cancel", dialog());
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 credits");
+    at("the spending cap also locks the Projects model picker");
+    const chooseModel = await offlinePicker();
+    await open("projects");
+    const prompt = page.locator("#projects-prompt");
+    const picker = page.locator(".projects-start").getByRole("button", { name: /^Model quality,/ });
+    if (!await prompt.isDisabled() || !await picker.evaluate((button) => button.matches(":disabled"))) throw new Error("the paused project form still accepts input");
     at("a thread pauses at the cap"); await project("harbor"); await thread("t1"); await see("Paused at the cap");
     at("raise it with a passkey");
     const raise = page.getByRole("button", { name: /^Raise to [\d,.]+ credits$/ }).filter({ visible: true }).first();
@@ -467,6 +473,10 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500)) throw new Error("top-up did not grant the 50% credit bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("choose a model again when the project form resumes");
+    await open("projects");
+    await chooseModel("Normal", "High");
+    if (!await prompt.isEnabled() || await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("the funded project form did not accept a model change");
     at("a midterm builder cannot generate before payment");
     const ana = async (from, to) => {
       await nav("team");
@@ -584,7 +594,7 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity", "Workspace plan", "Trial", "Plan charges", "Usage paid from wallet", "$0.00"); await press("Close support view");
@@ -597,6 +607,25 @@ const JOURNEYS = [
     at("check the other organization’s record"); await press("Open kite.dev read-only"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization"); await press("Close support view");
     at("suspend my organization"); await tap('[data-name="suspend-org"][data-arg="tidewater"]'); await passkey(); await toast("Suspended Tidewater Studio");
     at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
+    at("switch people before confirming a staff action");
+    await tap('[data-name="suspend-org"][data-arg="tidewater"]');
+    await expect('.dialog [data-act="passkey"]');
+    const visits = () => page.evaluate(() => VC.state.audit.filter((entry) => entry.channel === "staff").length);
+    const before = await visits();
+    for (const person of ["Priya Raman", "Ana Souza"]) {
+      await demo("view-as");
+      await toast("Viewing as " + person);
+      await route("projects");
+      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended)) throw new Error("the previous person's staff action survived the switch");
+      await tap(await has('.avatar-menu [data-act="menu"]') ? '.avatar-menu [data-act="menu"]' : '[data-act="toggle-rail"]');
+      if (await has('[data-go="admin"]')) throw new Error(person + " inherited staff access");
+      await page.keyboard.press("Escape");
+      await open("admin/org/tidewater");
+      await route("projects");
+      if (await visits() !== before) throw new Error("a rejected staff link recorded a support visit");
+    }
+    await demo("view-as");
+    await toast("Viewing as Mara Okafor");
     at("see both staff actions in the organization record"); await nav("team"); await press("Activity"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization");
     if (await page.locator(".team-entry").filter({ hasText: /Slop staff (suspended|reinstated) the organization/ }).count() !== 2) throw new Error("staff actions from another organization appeared here");
     at("a fourth builder changes the directory and support count without a new plan charge");
@@ -622,6 +651,10 @@ const JOURNEYS = [
     await northlight();
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
+    at("a signed-out staff link requires sign-in");
+    await avatar("Sign out");
+    await open("admin/org/kite-dev");
+    await route("signin?mode=in");
   }],
   ["Explore projects without signing in", null, async ({ page, at }) => {
     const mime = { jpg: "image/jpeg", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2", mp4: "video/mp4", pack: "application/octet-stream", html: "text/html" };

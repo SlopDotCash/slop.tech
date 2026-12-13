@@ -70,6 +70,8 @@ const VC_PROJECT_DRAFT = (prompt = "", attachments = [], tier = "Normal") => ({
   name: "", prompt, attachments: [...attachments], tier, attachmentError: "", start: "browser", from: "prompt", repo: null,
 });
 
+const VC_MARA = { name: "Mara Okafor", email: "mara@tidewater.example", staff: true };
+
 const VC_SEED = {
   ui: {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
@@ -81,7 +83,7 @@ const VC_SEED = {
     connect: {},
   },
 
-  me: { name: "Mara Okafor", email: "mara@tidewater.example", signedIn: true, staff: true },
+  me: { ...VC_MARA, signedIn: true },
   org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder" },
 
   vendors: VC_VENDORS,
@@ -452,7 +454,7 @@ const VC_SEED = {
   ],
 
   team: [
-    { name: "Mara Okafor", email: "mara@tidewater.example", role: "Owner", seat: "mara", lastMin: 0 },
+    { ...VC_MARA, role: "Owner", seat: "mara", lastMin: 0 },
     { name: "Jonas Lind", email: "jonas@tidewater.example", role: "Admin", seat: "jonas", lastMin: 55 },
     { name: "Priya Raman", email: "priya@tidewater.example", role: "Developer", seat: "priya", lastMin: 1300 },
     { name: "Ana Souza", email: "ana@tidewater.example", role: "Billing", lastMin: 7000 },
@@ -983,7 +985,7 @@ const VC_DERIVE = (o) => {
   const own = {
     org: { name: "Mara Okafor", slug: "mara-okafor", plan: "Trial" },
     projects: [tide], deleted: [], here: tide.id, records: {}, inbox: [], notices: [], ...VC.personal(s),
-    team: [{ name: s.me.name, email: s.me.email, role: "Owner", seat: "mara-trial", lastMin: 0 }],
+    team: [{ ...VC_MARA, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
     billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
       planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 },

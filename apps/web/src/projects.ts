@@ -5,7 +5,7 @@ import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
 import { attempt, type Outcome } from "./run.ts"
 import type { AppRuntime } from "./shell/watches.ts"
-import { callTool } from "./transport.vibe"
+import { callTool, launchTool } from "./transport.vibe"
 
 export type CreateSource = "prompt" | "github"
 export type ProjectOrigin = "Prompted" | "Named" | "Imported"
@@ -101,7 +101,7 @@ export async function createProjectAndThread(
   if (draftOwner() !== request.person) return changed
   if (launch.kind !== "ok") return { ok: false, message: launch.error ?? "Could not save this project submission. Try again." }
   const { project, createId, startId, key } = launch.value
-  const created = await attempt(runtime, callTool("projects_create", { ...fields, project }, createId))
+  const created = await attempt(runtime, launchTool(request.person, "projects_create", { ...fields, project }, createId))
   if (draftOwner() !== request.person) return changed
   const failure = replyFailureMessage(created, "Could not start the project. Try again.")
   if (created.kind !== "ok" || created.value.kind !== "done") return { ok: false, message: failure ?? "Project creation is still unconfirmed." }
@@ -110,7 +110,7 @@ export async function createProjectAndThread(
   let threadError: string | undefined
   if (trimmedPrompt || attachments.length > 0) {
     const payload = attachments.map(toAttachmentInput)
-    const started = await attempt(runtime, callTool("chat_startThread", {
+    const started = await attempt(runtime, launchTool(request.person, "chat_startThread", {
       org: request.org,
       project,
       thread: rootThreadId(project),

@@ -6,12 +6,14 @@ import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
+  draftOwner,
   loadHomeDraft,
   saveHomeDraft,
+  submittedDraft,
 } from "../../attachments.ts"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { type Kept, navigate } from "../../location.ts"
+import { type Kept, navigate, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -68,7 +70,12 @@ function FirstOrganization({ runtime, viewer, kept, onCreated }: FirstOrganizati
     setError(undefined)
     const first = viewer.orgs.length === 0
     if (first) navigate("/start?step=project", { replace: true, kept })
+    const stillHere = trackVisit()
     const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
+    if (!stillHere() || draftOwner() !== viewer.id) {
+      setBusy(false)
+      return
+    }
     if (outcome.kind === "failed") {
       setBusy(false)
       setError(outcome.error?.reason ?? "Could not create your organization.")
@@ -312,7 +319,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const handleOrgCreated = async (org: OrgLink) => {
     setJustCreated(true)
     setShowAgent(false)
-    if (Boolean(promptText?.trim()) || attachments.length > 0) {
+    if ((prompt.trim() || attachments.length) && submittedDraft({ person: viewer.id, prompt, tier, attachments })) {
       await launchFromPrompt(org)
     }
   }

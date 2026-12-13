@@ -416,7 +416,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
+  const may = (place) => (place === "admin" ? state.me.signedIn && state.me.staff === true : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -476,7 +476,7 @@ const VC = (() => {
 
   const accountItems = () => [
     { label: "Your account", go: "prefs" },
-    state.me.staff && { label: "Staff console", go: "admin" },
+    may("admin") && { label: "Staff console", go: "admin" },
     { label: "Sign out", act: "account-sign-out" },
   ].filter(Boolean);
 
@@ -630,6 +630,7 @@ const VC = (() => {
     containers: () => "settings/machines",
     cache: () => "settings/machines",
     repo: () => "settings/code",
+    admin: () => state.me.signedIn ? null : "signin?mode=in",
     signin: (r) => (state.me.signedIn && !r.params.code && !r.params.device && !r.params.invite ? "projects" : null),
   };
   const route = () => {
@@ -751,8 +752,8 @@ const VC = (() => {
     return null;
   };
   const enter = () => {
-    const lost = missing(route());
     const shut = barred(route());
+    const lost = !shut && missing(route());
     if (lost) { history.replaceState(null, "", "#projects"); toast(`${lost} not found`); }
     else if (shut) { history.replaceState(null, "", "#projects"); toast(`${shut} is not open to your role`); }
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
@@ -817,13 +818,15 @@ const VC = (() => {
     state.ui.newProject.from = el.dataset.from || "prompt";
     state.ui.dialog = "new-project";
   });
-  const clearDrafts = () => Object.assign(state.ui, {
+  const clearViewer = () => Object.assign(state.ui, {
     prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
+    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
+    adminOrg: null, adminFind: "", supportActivity: null,
   });
   const signOut = (to = "signin?mode=in") => {
-    clearDrafts();
-    Object.assign(state.ui, { signinMode: "in", menu: null, rail: false, joinKey: null, keyDraft: "" });
+    clearViewer();
+    Object.assign(state.ui, { signinMode: "in", joinKey: null, keyDraft: "" });
     state.me.signedIn = false;
     go(to);
   };
@@ -1249,7 +1252,7 @@ const VC = (() => {
   return {
     get state() { return state; },
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, clearDrafts, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),

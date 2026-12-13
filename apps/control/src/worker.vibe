@@ -664,6 +664,8 @@ effect function stopReviewerNotices(edge: Edge) {
 
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
+  const expected = edge.request.headers["x-slop-person"]
+  if (expected !== undefined && ((evidence?.kind !== "session" && evidence?.kind !== "access") || evidence.person !== expected)) return unauthorized(edge.url)
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   if (evidence === undefined && !name.startsWith("review_")) return unauthorized(edge.url)

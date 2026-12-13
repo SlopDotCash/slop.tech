@@ -125,6 +125,11 @@ function subscribe(listener: () => void) {
 
 const snapshot = () => (here ??= read())
 
+export function trackVisit() {
+  const entry = snapshot()
+  return () => entry === snapshot()
+}
+
 export function useHere(): Here {
   const current = useSyncExternalStore(subscribe, snapshot)
   const kept = typeof current.kept === "function" ? current.kept() : current.kept

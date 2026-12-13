@@ -248,7 +248,7 @@
         "769666b30840"
       ],
       "## Story: Sign in and stay signed in": [
-        "f55bc17f3e79"
+        "b97b3321f94d"
       ],
       "Story: Sign in and stay signed in / The first sign-in by GitHub, Google or an emailed link makes the account, and every later one signs in to it": [
         "bcf893d12d16",
@@ -1289,7 +1289,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "0e3122eed607"
+        "2e0ec75a2401"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "8f369178fbbe",
@@ -3013,7 +3013,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "5d00607caa47"
+        "a1902ca63539"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

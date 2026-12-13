@@ -79,7 +79,7 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
         requests: Schema.Array(Schema.Struct({ path: Schema.String, headers: Schema.Record(Schema.String, Schema.String) })),
       }))(capture.json)
       const quotes = log.requests.filter((request) => request.path.startsWith("/llm/api/markets/"))
-      assert.deepStrictEqual(quotes.map(({ path }) => path).sort(), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"])
+      assert.deepStrictEqual(quotes.map(({ path }) => path), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"])
       for (const { headers } of quotes) {
         assert.isEmpty(["authorization", "cookie", "x-api-key", "b3", "traceparent"].filter((name) => name in headers))
       }

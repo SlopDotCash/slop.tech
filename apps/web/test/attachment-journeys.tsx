@@ -88,6 +88,7 @@ interface FakeServerOptions {
 export function attachmentJourneys(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
     let isSignedIn = options.signedIn ?? true
+    let sessionPerson = options.person ?? "mara"
     const goalRunning = options.goalRunning ?? false
     const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
     const accepted = new Map<string, string>()
@@ -164,7 +165,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
       if (path === "/auth/get-session") {
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
-        const session = jsonResponse({ user: { id: options.person ?? "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
+        const session = jsonResponse({ user: { id: sessionPerson, name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
         return options.sessionReady?.then(() => session) ?? session
       }
       if (path === "/auth/sign-out" && init?.method === "POST") {
@@ -180,7 +181,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         const bodyText = typeof init?.body === "string" ? init.body : "{}"
         const parsed: unknown = JSON.parse(bodyText)
         const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
-        const idem = new Headers(init?.headers).get("idempotency-key")
+        const headers = new Headers(init?.headers)
+        const expected = headers.get("x-slop-person")
+        if (expected !== null && (!isSignedIn || expected !== sessionPerson)) return jsonResponse({ error: "unauthorized" }, 401)
+        const idem = headers.get("idempotency-key")
         if (init?.method !== "POST" || !ids.parse("IdemKey", idem) || webRequest?.(init.method, tool, parsed) === false) return jsonResponse({}, 400)
         toolCalls.push({ tool, input: record, idem })
         if (options.pendingLaunch?.tool === tool) return options.pendingLaunch.reply
@@ -231,6 +235,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     return {
       fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
+      switchPerson: (person: string) => { sessionPerson = person },
       toolCalls,
       accepted,
       refuse,
@@ -651,6 +656,28 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const nextId = ids.parse("ProjectId", next.input.project) ?? assert.fail("No created project")
     await second.lands(`/${orgId}/${nextId}/chat`)
     await second.close()
+
+    const created = Promise.withResolvers<Response>()
+    const switched = mountApp("/start?step=project", { pendingLaunch: { tool: "projects_create", reply: created.promise } })
+    await switched.shows("Start your first project")
+    setTextarea(field(), "Personal journal")
+    selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
+    await switched.shows("notes.txt")
+    clickButton("Start project")
+    await vi.waitFor(() => assert.isTrue(switched.server.toolCalls.some(({ tool }) => tool === "projects_create")))
+    switched.server.switchPerson("teammate")
+    await act(async () => {
+      created.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 1 }))
+      await created.promise
+    })
+    await vi.waitFor(() => assert.strictEqual(loadHomeDraft().person, "teammate"))
+    assert.isFalse(switched.server.toolCalls.some(({ tool }) => tool === "chat_startThread"))
+    assert.strictEqual(window.location.pathname, "/start")
+    assert.strictEqual(loadHomeDraft().prompt, "")
+    assert.isEmpty(loadHomeDraft().attachments)
+    assert.notInclude(switched.text(), "notes.txt")
+    assert.notInclude(switched.text(), "Personal journal")
+    await switched.close()
 
     for (const tool of ["projects_create", "chat_startThread"] as const) {
       const pending = Promise.withResolvers<Response>()

@@ -14,6 +14,10 @@ what their account holds. Why:
 On screen this is the sign-in page, with Sign in with passkey, GitHub,
 Google and Email me a link, and Your account › Sign-in › Signed in, which lists
 each device with Sign out, and Sign out other devices once there are two.
+Leaving a page during the first session check does not interrupt sign-in for
+another page. Concurrent requests share initialization and a later request
+can retry after a failed start.
+
 An agent on a computer signs in by a device code instead
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
 

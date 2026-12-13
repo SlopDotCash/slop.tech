@@ -40,6 +40,12 @@ current prompt, files and model together. A late reply cannot erase a change
 of model. Signing out or confirming a different account removes the previous
 account's drafts and files. A pending launch cannot send another request,
 open a project or restore the previous person's brief after that change.
+When another tab changes the signed-in account, project creation and the
+first message each require the original person’s session. Neither request
+can act on behalf of the new account, even in the same organization.
+If I leave organization setup or change my saved brief before setup
+finishes, my organization can still be created. My earlier brief must
+not overwrite the new one or launch a project automatically.
 Opening the workspace or submitting the brief resolves the first available
 organization, setup or recovery.
 

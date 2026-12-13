@@ -59,7 +59,8 @@ class Studio extends HTMLElement {
   }
   private renderModel() {
     const below = this.getAttribute("side") === "bottom"
-    this.root?.render(<ModelPickerView side={below ? "bottom" : "top"} align={below ? "end" : "start"} tier={this.value} quotes="offline" onChange={(tier) => {
+    const disabled = this.closest("fieldset:disabled") !== null
+    this.root?.render(<ModelPickerView side={below ? "bottom" : "top"} align={below ? "end" : "start"} tier={this.value} disabled={disabled} quotes="offline" onChange={(tier) => {
       this.setAttribute("value", tier)
       this.dispatchEvent(new Event("input", { bubbles: true }))
       this.renderModel()

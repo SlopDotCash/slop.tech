@@ -135,8 +135,10 @@
   VC.on("demo-view-as", () => {
     const s = VC.state;
     const m = nextView(s);
-    VC.clearDrafts();
-    Object.assign(s.me, { name: m.name, email: m.email });
+    if (!m || !s.me.signedIn) return;
+    VC.clearViewer();
+    Object.assign(s.me, { name: m.name, email: m.email, staff: m.staff === true });
+    if (VC.route().name === "admin" && !VC.may("admin")) VC.go("projects");
     VC.toast(`Viewing as ${m.name}, ${m.role}`);
   });
   VC.on("demo-invite", () => {

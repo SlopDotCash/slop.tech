@@ -83,9 +83,16 @@ export function Popover({ open, defaultOpen = false, onOpenChange, children }: P
     onOpenChange?.(next);
   };
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || event.defaultPrevented || event.key !== "Escape") return;
+    event.preventDefault();
+    setOpen(false);
+    triggerRef.current?.focus();
+  };
+
   return (
     <PopoverContext value={{ open: isOpen, setOpen, contentId, containerRef, triggerRef }}>
-      <div ref={containerRef} className="relative inline-flex">
+      <div ref={containerRef} onKeyDown={handleKeyDown} className="relative inline-flex">
         {children}
       </div>
     </PopoverContext>
@@ -139,12 +146,11 @@ export function PopoverClose({ asChild = false, onClick, ...props }: PopoverClos
 export function PopoverContent({
   align = "start",
   side = "bottom",
-  onKeyDown,
   className,
   children,
   ...props
 }: PopoverContentProps) {
-  const { open, setOpen, contentId, containerRef, triggerRef } = usePopoverContext();
+  const { open, setOpen, contentId, containerRef } = usePopoverContext();
 
   if (!open) return null;
 
@@ -161,23 +167,12 @@ export function PopoverContent({
     };
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    onKeyDown?.(event);
-    if (event.defaultPrevented) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setOpen(false);
-      triggerRef.current?.focus();
-    }
-  };
-
   return (
     <div
       ref={bindDismiss}
       id={contentId}
       role="dialog"
       tabIndex={-1}
-      onKeyDown={handleKeyDown}
       className={cn(
         "absolute z-50 min-w-56 rounded-lg border border-border bg-popover p-4 text-popover-foreground shadow-md outline-none",
         alignClasses[align],
