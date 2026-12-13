@@ -171,6 +171,11 @@ jobs:
       - run: pnpm check --frozen
       - run: pnpm lint
       - run: pnpm all build
+      - name: Verify the committed design-first prototype
+        run: |
+          git ls-files --error-unmatch prototype/index.html prototype/artifact.html
+          pnpm exec node prototype/build.mjs
+          git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
       - run: pnpm test:deploy
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.workspace.outputs.cache-hit != 'true'
