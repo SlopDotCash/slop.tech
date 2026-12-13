@@ -523,6 +523,13 @@ it.live(`Check every change & Preview every change & Never install twice: real c
             const branchProof = utf8ToBase64("feature proof")
             const save = (body: unknown) => httpJson(`${feature.url}/cache/save`, { method: "POST", token: branch, body })
             const restore = (body: unknown) => httpJson(`${feature.url}/cache/restore`, { method: "POST", token: branch, body })
+            const mainFirst = { ...proof, hash: "model/main-first" }
+            const firstWrite = try httpJson(`${daemon.url}/cache/save`, { method: "POST", token, body: { ...mainFirst, payloadBase64 } })
+            const firstRead = try restore(mainFirst)
+            assert.deepStrictEqual([firstWrite.status, firstRead.body.trusted, firstRead.body.payloadBase64], [200, true, payloadBase64])
+            cacheGw.corruptNextGet("unsigned")
+            const unverified = try restore(mainFirst)
+            assert.deepStrictEqual([unverified.status, unverified.body.payloadBase64], [502, undefined])
             const branchPut = try save({ ...proof, payloadBase64: branchProof })
             assert.strictEqual(branchPut.status, 200)
             const required = { ...proof, requireTrusted: true }

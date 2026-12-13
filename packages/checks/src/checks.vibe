@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
-import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
+import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
   acceptContainersReportRevisionChecks,
@@ -53,8 +53,9 @@ interface StageBox {
 }
 
 export service ChecksRunner {
-  checkCache(input: StageInput): CacheProbe!ChecksRunnerError
-  executeStage(runKey: string, input: StageInput, trigger: Trigger, box: StageBox): (StageExecution | undefined)!ChecksRunnerError
+  checkCache(input: StageInput, now: Instant): CacheProbe!ChecksRunnerError
+  recordPass(input: StageInput, trusted: boolean, now: Instant): boolean!!
+  executeStage(runKey: string, input: StageInput, box: StageBox): (StageExecution | undefined)!ChecksRunnerError
 }
 
 export interface StageStatus {
@@ -538,12 +539,13 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const maxAttempts = localBoat ? 60 : 45
   const pollDelay = localBoat ? "25 millis" : "1 second"
   return {
-    checkCache: (input) =>
+    checkCache: (input, now) =>
       Effect.tryPromise({
-        try: () => lookupStageCache(config, input),
+        try: () => lookupStageCache(config, input, now),
         catch: (cause) => new ChecksRunnerError({ retryable: true, message: String(cause) }),
       }),
-    executeStage: (runKey, input, trigger, box) =>
+    recordPass: (input, trusted, now) => Effect.tryPromise(() => storeStageCache(config, input, trusted, now)) |> Effect.orElseSucceed(%, () => false),
+    executeStage: (runKey, input, box) =>
       effect {
         const { org, project, stage } = input
         if (config.boatUrl.trim() === "") {
@@ -559,7 +561,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
           Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
           throw new ChecksRunnerError({ retryable: error.retryable, message: "Unable to record this check's container." })
         }
-        const outcome = try ensuring(effect {
+        return try ensuring(effect {
           let ready = created.ready
           for (let attempt = 0; attempt < maxAttempts && !ready; attempt++) {
             if (!(try box.current)) return undefined
@@ -580,8 +582,6 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
           if (meter) try Effect.ignore(meter.close(created.id))
           else Effect.tryPromise(() => stopBoatSandbox(config, created.id)) catch () => undefined
         })
-        if (outcome?.passed && input.sha && (try box.current)) Effect.tryPromise(() => storeStageCache(config, input, trigger)) catch () => false
-        return outcome
       },
   }
 }
@@ -620,9 +620,10 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
         return state?.result === "Running" && state.position === accepted.position && state.trigger === accepted.trigger
       }
       if (!(try current)) return []
-      const cached = input.sha ? (runner.checkCache(input) catch () => undefined) : undefined
+      const cached = input.sha ? (runner.checkCache(input, context.now) catch () => undefined) : undefined
       if (input.sha && !(try current)) return []
       if (cached?.hit && canReuseStage(accepted, cached.trusted)) {
+        if (cached.usedAt !== context.now) try runner.recordPass(input, cached.trusted, context.now)
         return {
           events: [{ type: "reuseStage" as const, trustedResult: cached.trusted }],
           result: { ...meta, stage, cached: true, secs: 0, log: "Reused from cache" },
@@ -640,12 +641,13 @@ const runStageJob: Job<ChecksEvent, Run, ChecksRunner> = {
         }
       }
       const started = try Clock.monotonicTimeNanos
-      const outcome = runner.executeStage(key, input, accepted.trigger, { idempotencyKey: idem, meter: boatMeter, current }) catch effect (err) => {
+      const outcome = runner.executeStage(key, input, { idempotencyKey: idem, meter: boatMeter, current }) catch effect (err) => {
         if (err.retryable && !context.lastAttempt) throw { retryable: true }
         const seconds = accepted.position === 0 ? 0 : try elapsedSeconds(started)
         return { passed: false, seconds, output: "The check container could not start." }
       }
       if (!outcome || !(try current)) return []
+      if (outcome.passed && input.sha) try runner.recordPass(input, accepted.trigger === "Merge", context.now)
       const { seconds } = outcome
       const event: ChecksEvent = seconds === 0
         ? { type: "reportRevisionChecks", seconds, restored: false }

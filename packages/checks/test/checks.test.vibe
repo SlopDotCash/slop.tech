@@ -15,6 +15,8 @@ import {
   orderedStages,
   parseThreadNumber,
   type ChecksDetailRow,
+  type ChecksProviderConfig,
+  type StageInput,
   type ChecksSummary,
 } from "../src/index.ts"
 import type { Run } from "../gen/checks.ts"
@@ -172,13 +174,17 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
           try same(storageClaims, 0)
           return try callReadChecks(cells, org, project, key)
         }
+        const lookup = (options: ChecksProviderConfig, input: StageInput) => effect {
+          const now = try cells.clock.now
+          return try Effect.tryPromise(() => lookupStageCache(options, input, now))
+        }
         const empty = try checkRevision("no-checkout")
         try same([empty.run.result, empty.run.position, empty.run.reused], ["Failed", 0, 0])
         try scriptBoatCommands(namespace, orderedStages.length)
         const cold = try checkRevision("feat-1")
         try same([cold.run.result, cold.run.reused], ["Passed", 0])
         for (const stage of orderedStages) {
-          const probe = try Effect.tryPromise(() => lookupStageCache(config, { ...source, stage }))
+          const probe = try lookup(config, { ...source, stage })
           try check(probe.hit && !probe.trusted, `push should store an untrusted ${stage} receipt`)
         }
         const pushSummary = try checkRevision("feat-2")
@@ -194,16 +200,23 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
         try same(mergeSummary.run.reused, 8)
         try same(mergeSummary.run.reusedUntrusted, false)
         try check(mergeSummary.run.billed >= 2, `Model and Proofs must run fresh on main, billed=${mergeSummary.run.billed}`)
-        const trustedModel = try Effect.tryPromise(() => lookupStageCache(config, model))
-        const trustedProofs = try Effect.tryPromise(() => lookupStageCache(config, { ...source, stage: "Proofs" }))
+        const trustedModel = try lookup(config, model)
+        const trustedProofs = try lookup(config, { ...source, stage: "Proofs" })
         try check(trustedModel.hit && trustedModel.trusted, "main run should promote Model cache to trusted")
         try check(trustedProofs.hit && trustedProofs.trusted, "main run should promote Proofs cache to trusted")
         const trusted = try checkRevision("main")
         try same([trusted.run.result, trusted.run.reused, trusted.run.billed], ["Passed", 10, 0])
 
-        const otherOrg = try Effect.tryPromise(() => lookupStageCache(config, { ...model, org: ids.make("OrgId") }))
-        const changedCommand = try Effect.tryPromise(() => lookupStageCache({ ...config, stageCommands: { Model: "pnpm check" } }, model))
-        const noKey = try Effect.tryPromise(() => lookupStageCache({ ...config, r2Token: "" }, model))
+        const day = 86_400_000
+        for (let interval = 0; interval < 3; interval++) {
+          try cells.advance(11 * day)
+          const refreshed = try checkRevision("main")
+          try same([refreshed.run.result, refreshed.run.reused, refreshed.run.billed], ["Passed", 10, 0])
+        }
+
+        const otherOrg = try lookup(config, { ...model, org: ids.make("OrgId") })
+        const changedCommand = try lookup({ ...config, stageCommands: { Model: "pnpm check" } }, model)
+        const noKey = try lookup({ ...config, r2Token: "" }, model)
         try same([otherOrg.hit, changedCommand.hit, noKey.hit], [false, false, false])
 
         const url = `${endpoints.r2}/${bucket}/${cacheObjectKey(model)}`
@@ -230,6 +243,9 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
         const changed = try checkRevision("main", "c".repeat(40))
         try same([changed.run.result, changed.run.reused], ["Passed", 0])
         try check(changed.run.billed >= 10, "command output cannot waive container charges")
+        try cells.advance(30 * day)
+        const expired = try lookup(config, model)
+        try same(expired.hit, false)
       }, cells.close())
     }
   },

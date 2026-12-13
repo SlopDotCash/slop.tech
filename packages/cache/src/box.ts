@@ -106,7 +106,7 @@ async function verifiedRestore(
     manifest.sha256 === sha256 && manifest.sizeBytes === sizeBytes;
 }
 
-function restore(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
+function readEntry(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
   return Effect.tryPromise({
     try: async (signal): Promise<RestoreResult> => {
       const entry = entryOf(config);
@@ -132,6 +132,12 @@ function restore(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
     },
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   });
+}
+
+function restore(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> {
+  const read = readEntry(config);
+  if (config.kind !== "ProofResults" || config.trustedRun || config.requireTrusted || !config.trustedPublicKey) return read;
+  return Effect.flatMap(read, (entry) => entry.hit ? Effect.succeed(entry) : readEntry({ ...config, requireTrusted: true }));
 }
 
 function save(config: BoxCacheConfig, payload: Uint8Array): Effect.Effect<CacheReceipt, Error> {

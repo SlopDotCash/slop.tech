@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { fingerprint, SourceRevisionSchema, threadNumberOf, type OrgId, type ProjectId } from "@vc/kit";
+import { fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
 import { Schema } from "effect";
-import type { Stage, Trigger } from "../gen/checks.ts";
+import type { Stage } from "../gen/checks.ts";
 
 export interface ChecksProviderConfig {
   readonly boatUrl: string;
@@ -25,7 +25,7 @@ export interface StageInput {
 
 export type CacheProbe =
   | { readonly hit: false; readonly trusted: false }
-  | { readonly hit: true; readonly trusted: boolean };
+  | { readonly hit: true; readonly trusted: boolean; readonly usedAt: number };
 
 export interface StageExecution {
   readonly passed: boolean;
@@ -142,7 +142,7 @@ function stageReceipt(config: ChecksProviderConfig, input: StageInput, trusted: 
   };
 }
 
-export async function lookupStageCache(config: ChecksProviderConfig, input: StageInput): Promise<CacheProbe> {
+export async function lookupStageCache(config: ChecksProviderConfig, input: StageInput, now: Instant): Promise<CacheProbe> {
   for (const trusted of [true, false]) {
     const receipt = stageReceipt(config, input, trusted);
     if (!receipt) return miss;
@@ -155,20 +155,18 @@ export async function lookupStageCache(config: ChecksProviderConfig, input: Stag
     const body = new Uint8Array(await response.arrayBuffer());
     if (body.length !== receiptBytes) return miss;
     const at = new DataView(body.buffer).getFloat64(0);
-    const age = Date.now() - at;
+    const age = now - at;
     const days = input.stage === "Proofs" || input.stage === "Model" ? 30 : 14;
     if (!Number.isSafeInteger(at) || age < 0 || age >= days * day) continue;
     const valid = await crypto.subtle.verify("HMAC", await receipt.signingKey(), body.subarray(8), receipt.message(at));
-    return valid ? { hit: true, trusted } : miss;
+    return valid ? { hit: true, trusted, usedAt: at } : miss;
   }
   return miss;
 }
 
-export async function storeStageCache(config: ChecksProviderConfig, input: StageInput, trigger: Trigger): Promise<boolean> {
-  if (trigger !== "Push" && trigger !== "Merge") return false;
-  const receipt = stageReceipt(config, input, trigger === "Merge");
+export async function storeStageCache(config: ChecksProviderConfig, input: StageInput, trusted: boolean, at: Instant): Promise<boolean> {
+  const receipt = stageReceipt(config, input, trusted);
   if (!receipt) return false;
-  const at = Date.now();
   const signature = await crypto.subtle.sign("HMAC", await receipt.signingKey(), receipt.message(at));
   const body = new Uint8Array(receiptBytes);
   new DataView(body.buffer).setFloat64(0, at);
