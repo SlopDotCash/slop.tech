@@ -521,10 +521,13 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
-    at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity"); await press("Close support view");
+    at("open read-only"); await press("Open kite.dev read-only"); await see("Support view · read-only for kite.dev", "Recent activity", "Workspace plan", "Trial", "Plan charges", "Usage paid from wallet", "$0.00"); await press("Close support view");
+    at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "Spend by project is unavailable.", "Organization activity");
+    if (await page.locator('[aria-label="Recent activity"]').filter({ hasText: /Deployed|Harbor Booking|Mara Okafor/ }).count()) throw new Error("support included private activity details");
+    await press("Close support view");
     at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
     at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite-dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
     at("reinstate it"); await tap('[data-act="restore-org"][data-slug="kite-dev"]'); await toast("Reinstated kite.dev");
@@ -533,7 +536,27 @@ const JOURNEYS = [
     at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
     at("see both staff actions in the organization record"); await nav("team"); await press("Activity"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization");
     if (await page.locator(".team-entry").filter({ hasText: /Slop staff (suspended|reinstated) the organization/ }).count() !== 2) throw new Error("staff actions from another organization appeared here");
+    at("a fourth builder changes the directory and support count without a new plan charge");
+    await press("Members");
+    await tap('[aria-label="Ana Souza, Billing"]');
+    await tap('[data-act="set-role"][data-role="Developer"]');
     await avatar("Staff console");
+    await expect('tr:has-text("Tidewater Studio") td:text-is("4"), .admin-cards > div:has-text("Tidewater Studio") span:text-is("Builders 4")', "directory has the old builder count");
+    await press("Open Tidewater Studio read-only");
+    await expect('.list > div:has(span:text-is("Builders")):text-is("4")', "support has the old builder count");
+    await see("$75.00");
+    await press("Close support view");
+    const northlight = async () => {
+      await press("Open Northlight Labs read-only");
+      await see("$175.00", "$149.20", "$324.20");
+      await press("Close support view");
+    };
+    at("another organization's charges stay the same when staff switch to a trial");
+    await northlight();
+    await reach('[data-act="open-dialog"][data-name="orgs"]');
+    await press("Mara Okafor", dialog());
+    await avatar("Staff console");
+    await northlight();
     at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
   }],

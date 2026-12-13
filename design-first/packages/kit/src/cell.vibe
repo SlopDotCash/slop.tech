@@ -731,9 +731,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   function changed(touched: Run["touched"]) {
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
-      all.set(wakeKey(area, key), { area, key })
-      if (!sharesState(area)) continue
-      for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
+      const watching = watchers.get(area)
+      if (!watching) continue
+      if (sharesState(area)) {
+        for (const other of watching.keys()) all.set(wakeKey(area, other), { area, key: other })
+      } else if (watching.has(key)) all.set(wakeKey(area, key), { area, key })
     }
     return all.values()
   }

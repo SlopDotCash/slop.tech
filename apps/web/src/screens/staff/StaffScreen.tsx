@@ -31,7 +31,7 @@ import type { Self } from "../../shell/Account.tsx"
 import { PersonShell } from "../../shell/Shell.tsx"
 import { to, useStaffAccess } from "../../shell/where.ts"
 import { NotFound, PublicLayout } from "../public/PublicLayout.tsx"
-import { pageSize, type SupportSummary, type Visit } from "./directory.vibe"
+import { pageSize, supportProjectLimit, type SupportSummary, type Visit } from "./directory.vibe"
 
 const sections = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]] as const
 const amount = (cents?: number) => cents === undefined ? "Unavailable" : usd(cents)
@@ -46,23 +46,27 @@ function Summary({ summary }: { readonly summary: SupportSummary }) {
         <CardTitle>{summary.name}</CardTitle>
         <Badge variant={summary.suspended ? "warning" : "neutral"} className="w-fit">{suspensionStatus(summary.suspended)}</Badge>
         <dl className="grid grid-cols-2 gap-2 text-sm tabular-nums">
-          <dt className="text-muted-foreground">Plan</dt><dd>{summary.plan ?? "Unavailable"}</dd>
+          <dt className="text-muted-foreground">Workspace plan</dt><dd>{summary.plan ?? "Unavailable"}</dd>
           <dt className="text-muted-foreground">Builders</dt><dd>{summary.builders}</dd>
-          <dt className="text-muted-foreground">Machines awake</dt><dd>{summary.machinesAwake ?? "Unavailable"}</dd>
+          <dt className="text-muted-foreground">Machines awake</dt><dd>Unavailable</dd>
+          <dt className="text-muted-foreground">Plan charges</dt><dd>{amount(summary.planChargedCents)}</dd>
+          <dt className="text-muted-foreground">Usage paid from wallet</dt><dd>{amount(summary.cashSpentCents)}</dd>
           <dt className="text-muted-foreground">Paid this month</dt><dd>{amount(summary.billCents)}</dd>
         </dl>
       </Card>
       <Card className="gap-3">
-        <CardTitle>Project spend</CardTitle>
+        <CardTitle>Projects</CardTitle>
         {summary.projects.length === 0 ? <p className="text-sm text-muted-foreground">No projects</p> : (
-          <dl className="flex flex-col gap-2 text-sm">
-            {summary.projects.map((project) => (
-              <div key={project.id} className="flex justify-between gap-3">
-                <dt className="break-words">{project.name}</dt>
-                <dd className="tabular-nums">{amount(project.spendCents)}</dd>
-              </div>
-            ))}
-          </dl>
+          <>
+            <p className="text-sm text-muted-foreground">
+              {summary.projectsTruncated !== false && summary.projects.length === supportProjectLimit ?
+                `Showing the ${supportProjectLimit} most recently updated projects. ` : null}
+              Spend by project is unavailable.
+            </p>
+            <ul aria-label="Projects" className="flex max-h-64 flex-col gap-2 overflow-y-auto text-sm">
+              {summary.projects.map((project) => <li key={project.id} className="wrap-anywhere">{project.name}</li>)}
+            </ul>
+          </>
         )}
       </Card>
       <Card className="gap-3">

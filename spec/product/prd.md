@@ -184,7 +184,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   edges. Reduced motion shows the assembled app. Sign in becomes Open
   workspace when the session is confirmed. The homepage never waits for
   sign-in or loads organizations in the background. A visitor can type
-  and attach files while the check runs. Starting a project or opening
+  and attach files while the check runs. If a private brief was saved before
+  the check, only its verified owner can restore it or keep the new one.
+  Recovering a failed first message checks the revision of the saved brief
+  before returning its text and attachments. Starting a project or opening
   the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
@@ -999,6 +1002,12 @@ current suspension status. It says “Status unavailable” when the state is
 unknown. Owners and Admins see one entry in Team › Activity for each
 suspension and reinstatement, including in the exported record. The
 entry identifies Slop staff without disclosing an individual staff login.
+The support view shows the workspace plan separately from suspension.
+It does not establish whether any particular builder has access. The
+monthly total separates plan fees from usage paid out of the wallet.
+The view lists up to 200 current projects, most recently updated first,
+and says when more exist. The five most recent prior events show safe
+activity descriptions and times without member names or deployment details.
 Machine counts and spend by project still need a source. The console
 shows unavailable values until those measurements exist. Key changes,
 cleanup controls and suspension controls remain in the prototype

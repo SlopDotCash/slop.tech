@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment } from "./attachments.ts"
+import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment, submittedDraft } from "./attachments.ts"
 import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
 
 export interface SentTurn {
@@ -22,8 +22,10 @@ export interface Here {
   readonly kept: Kept
 }
 
+type Entry = Omit<Here, "kept"> & { readonly kept: Kept | (() => Kept) }
+
 const listeners = new Set<() => void>()
-let here: Here | undefined
+let here: Entry | undefined
 
 const sentTurnOf = (value: unknown): SentTurn | undefined => {
   if (typeof value !== "object" || value === null) return undefined
@@ -38,13 +40,16 @@ const keptOf = (state: unknown): Kept => {
   if (typeof state !== "object" || state === null) return {}
   const record = state as Record<string, unknown>
   const person = typeof record.person === "string" ? record.person : undefined
+  if (person && person !== draftOwner()) return {}
   const prompt = typeof record.prompt === "string" ? record.prompt : undefined
   const attachments = Array.isArray(record.attachments) ? record.attachments.filter(isPromptAttachment) : undefined
   const sentTurn = sentTurnOf(record.sentTurn)
   const threadError = typeof record.threadError === "string" && record.threadError.trim() !== "" ? record.threadError : undefined
   const ids = record.draftFileIds
-  if (Array.isArray(ids) && ids.length) {
+  if ("draftFileIds" in record || "draftRevision" in record) {
+    if (!Array.isArray(ids) || !ids.length) return {}
     const stored = loadHomeDraft()
+    if (record.draftRevision !== stored.revision || person !== stored.person) return {}
     if (ids.length !== stored.attachments.length || !stored.attachments.every((file, i) => file.id === ids[i])) return {}
     return { ...stored, threadError }
   }
@@ -57,7 +62,7 @@ const keptOf = (state: unknown): Kept => {
   }
 }
 
-function read(): Here {
+function read(): Entry {
   const to = canonical(window.location)
   if (to !== undefined) window.history.replaceState(window.history.state, "", to)
   const { pathname, search, hash } = window.location
@@ -66,10 +71,11 @@ function read(): Here {
     window.history.replaceState(null, "", route.pattern)
     return { href: route.pattern, hash, route, kept: {} }
   }
-  return { href: `${pathname}${search}${hash}`, hash, route, kept: keptOf(window.history.state) }
+  const state: unknown = window.history.state
+  return { href: `${pathname}${search}${hash}`, hash, route, kept: () => keptOf(state) }
 }
 
-function publish(next: Here) {
+function publish(next: Entry) {
   here = next
   for (const listener of [...listeners]) listener()
 }
@@ -81,11 +87,17 @@ export function settle(facts: AliasFacts) {
   if (to !== undefined) navigate(to, { replace: true, kept: keptOf(window.history.state) })
 }
 
+function historyState(kept: Kept) {
+  if (kept.sentTurn?.attachments.length) return {}
+  if (!kept.attachments?.length) return kept
+  const draft = submittedDraft({ person: kept.person, prompt: kept.prompt ?? "", attachments: kept.attachments })
+  if (!draft) return {}
+  return { draftFileIds: draft.attachments.map((file) => file.id), draftRevision: draft.revision, threadError: kept.threadError, person: kept.person }
+}
+
 export function navigate(to: string, options: { readonly replace?: boolean; readonly kept?: Kept } = {}) {
   const kept: Kept = options.kept ? { ...options.kept, person: draftOwner() } : {}
-  const state = kept.attachments?.length
-    ? { draftFileIds: kept.attachments.map((file) => file.id), threadError: kept.threadError, person: kept.person }
-    : kept.sentTurn?.attachments.length ? {} : kept
+  const state = historyState(kept)
   const fallback = "prompt" in state && state.prompt !== undefined ? { prompt: state.prompt, person: kept.person } : {}
   try {
     if (options.replace) window.history.replaceState(state, "", to)
@@ -110,5 +122,6 @@ const snapshot = () => (here ??= read())
 
 export function useHere(): Here {
   const current = useSyncExternalStore(subscribe, snapshot)
-  return current.kept.person && current.kept.person !== draftOwner() ? { ...current, kept: {} } : current
+  const kept = typeof current.kept === "function" ? current.kept() : current.kept
+  return { ...current, kept: kept.person && kept.person !== draftOwner() ? {} : kept }
 }
