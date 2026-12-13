@@ -152,13 +152,14 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
           continue
         }
 
+        if (!response.ok) controller.abort()
         if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
           try Queue.fail(queue, { kind: "Forbidden" as const })
           break
         }
 
-        const reader = Effect.try(() => openBodyReader(response)) catch () => undefined
-        if (!response.ok || reader === undefined) {
+        const reader = Effect.try(() => response.ok ? openBodyReader(response) : undefined) catch () => undefined
+        if (reader === undefined) {
           if (closed) break
           attempt += 1
           setConnectionState("reconnecting")

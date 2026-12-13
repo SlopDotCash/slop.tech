@@ -100,6 +100,14 @@ Start is open, update the available actions. An unreadable membership
 never causes a brief to be submitted to a later workspace. Belonging to
 many organizations cannot block a launch. Memberships are considered in
 workspace order even when their checks return in a different order.
+Close a failed connection before retrying, even if the server leaves
+its error response open. When checks run in groups, each gets its full response time once
+it starts. Waiting for an earlier group cannot use up that time.
+If I leave to explore an example while Slop checks my memberships,
+release those connections and keep my brief. Returning does not launch
+it. Starting again checks my current access before sending anything.
+If the first sign-in check fails, starting my draft checks again. If
+sign-in succeeds but access is unavailable, keep the brief visible for retry.
 
 Home, sign-in and Start restore the current person’s whole draft. An old
 browser history entry cannot replace the text, attach newer files to an

@@ -757,7 +757,9 @@ type WorkspaceChoice =
 
 export function workspaceChoices(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build"): Stream.Stream<WorkspaceChoice, never, Transport> {
   if (!orgs.length) return Stream.make({ kind: "closed" as const, members: [] })
-  const deadline = Stream.concat(Stream.make(false), Stream.fromEffect(Effect.as(Effect.sleep(membershipWait), true)))
+  const deadline = rotatesMemberships(orgs)
+    ? Stream.make(false)
+    : Stream.concat(Stream.make(false), Stream.fromEffect(Effect.as(Effect.sleep(membershipWait), true)))
   return Stream.zipLatestWith(recoveryFrames(person, orgs), deadline, (frames, expired) => {
     let unavailable = false
     let billing: OrgId | undefined

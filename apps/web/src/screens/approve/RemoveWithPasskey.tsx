@@ -5,7 +5,7 @@ import { Schema } from "effect"
 import { useId, useState } from "react"
 import { firstOpenWorkspace } from "../../frames.vibe"
 import { forgetSeededProject } from "../../lists.vibe"
-import { navigate } from "../../location.ts"
+import { navigate, readWorkspace, trackVisit } from "../../location.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, refreshViewer, registerPasskey, signOut, verifyStepUp } from "../../session.vibe"
@@ -36,26 +36,28 @@ export function RemoveWithPasskey({ where, name, active, target }: {
   const [confirmation, setConfirmation] = useState("")
   const confirmed = !close || (name.length > 0 && confirmation === name)
 
-  const afterClosure = async (address: string) => {
+  const afterClosure = async (stillHere: () => boolean) => {
+    if (!stillHere()) return
     const go = (path: string) => {
-      if (window.location.href === address) navigate(path, { replace: true })
+      if (stillHere()) navigate(path, { replace: true })
     }
-    const refreshed = await attempt(where.runtime, refreshViewer())
+    const refreshed = await readWorkspace(where.runtime, refreshViewer(), where.viewer.id)
+    if (refreshed.kind === "left") return
     if (refreshed.kind === "failed") return go(href("/account/closed"))
     const viewer = refreshed.value
     if (!viewer) return go("/signin?mode=in")
-    if (viewer.id !== where.viewer.id || window.location.href !== address) return
+    if (viewer.id !== where.viewer.id || !stillHere()) return
     const others = viewer.orgs.map(({ id }) => id).filter((id) => id !== org)
-    const next = await attempt(where.runtime, firstOpenWorkspace(viewer.id, others, "open"))
+    const next = await readWorkspace(where.runtime, firstOpenWorkspace(viewer.id, others, "open"), viewer.id)
+    if (next.kind === "left" || !stillHere()) return
     if (next.kind === "failed" || next.value.kind === "unavailable") return go(href("/account/closed"))
     if (next.value.kind === "open") return go(to.org(next.value.org))
-    if (window.location.href !== address) return
     const left = await attempt(where.runtime, signOut(viewer.id))
     go(left.kind === "ok" ? "/signin?mode=in" : href("/account/closed"))
   }
 
   const submit = async (action: Removal) => {
-    const address = window.location.href
+    const stillHere = trackVisit()
     if (action.kind === "enroll") {
       const result = await attempt(where.runtime, registerPasskey(where.viewer.id))
       if (result.kind === "ok") setStep({ ...action, kind: "assert" })
@@ -74,9 +76,9 @@ export function RemoveWithPasskey({ where, name, active, target }: {
     if (result.kind === "ok") {
       const reply = result.value
       if (action.kind === "assert" && reply.kind === "done" && deleted(reply.value)) {
-        if (close) return afterClosure(address)
-        if (window.location.href !== address) return
+        if (close) return afterClosure(stillHere)
         forgetSeededProject(where.org, target.project)
+        if (!stillHere()) return
         navigate(to.org(where.org), { replace: true })
         toast({ title: `Moved ${name} to Deleted`, variant: "success" })
         return

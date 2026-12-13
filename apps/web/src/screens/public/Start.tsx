@@ -15,7 +15,7 @@ import { firstOpenWorkspace, rotatesMemberships, workspaceChoices } from "../../
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { Link } from "../../Link.tsx"
-import { type Kept, navigate, trackVisit } from "../../location.ts"
+import { type Kept, navigate, readWorkspace, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
@@ -290,8 +290,8 @@ export function Start({ runtime, viewer, destination }: StartProps) {
     setError(undefined)
     const stillHere = trackVisit()
     if (rotatesMemberships(orgIds)) {
-      const fresh = await attempt(runtime, firstOpenWorkspace(viewer.id, orgIds, "build"))
-      if (!stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt: text, tier, attachments })) {
+      const fresh = await readWorkspace(runtime, firstOpenWorkspace(viewer.id, orgIds, "build"), viewer.id)
+      if (fresh.kind === "left" || !stillHere() || draftOwner() !== viewer.id || !submittedDraft({ person: viewer.id, prompt: text, tier, attachments })) {
         setStarting(false)
         return
       }
@@ -336,7 +336,7 @@ export function Start({ runtime, viewer, destination }: StartProps) {
     if (draft.busy || (!prompt.trim() && !attachments.length)) return
     const stillHere = trackVisit()
     setStarting(true)
-    const checked = await attempt(runtime, firstOpenWorkspace(viewer.id, [org.id], "build"))
+    const checked = await readWorkspace(runtime, firstOpenWorkspace(viewer.id, [org.id], "build"), viewer.id)
     setStarting(false)
     if (!stillHere() || draftOwner() !== viewer.id || checked.kind !== "ok" || checked.value.kind !== "open") return
     if (submittedDraft({ person: viewer.id, prompt, tier, attachments })) await launchFromPrompt(org)

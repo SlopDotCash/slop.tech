@@ -13,7 +13,7 @@ import {
 import { verifySignInDraft } from "../../drafts.vibe"
 import { draftDestination } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
-import { navigate } from "../../location.ts"
+import { navigate, readWorkspace } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
@@ -76,8 +76,13 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
     saveHomeDraft({ person, prompt: text, tier, attachments })
     setStarting(true)
     setAttachError(undefined)
-    const destination = await attempt(runtime, draftDestination(person))
+    retryIdentity?.()
+    const destination = await readWorkspace(runtime, draftDestination(person), person)
     if (!fieldRef.current) return
+    if (destination.kind === "left") {
+      setStarting(false)
+      return
+    }
     if (destination.kind === "failed") {
       setStarting(false)
       setAttachError(destination.error?.reason ?? "Could not check your session. Try again.")

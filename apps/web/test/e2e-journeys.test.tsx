@@ -8,6 +8,7 @@ import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, mostSubscriptions, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { DetachedWindowAPI } from "happy-dom"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
@@ -32,8 +33,11 @@ type Role = "Owner" | "Admin" | "Developer" | "Billing"
 
 interface LoopbackOptions {
   readonly interruptFirstBuild?: boolean
+  readonly failFirstSession?: boolean
+  readonly stallFirstWatchError?: boolean
   readonly anotherWorkspace?: boolean
   readonly billingOrgs?: ReadonlyArray<Required<OrgLink>>
+  readonly membershipReady?: (subscriptions: ReadonlyArray<string>) => Promise<void>
   readonly role?: Role
   readonly staff?: boolean
   readonly signedIn?: boolean
@@ -130,6 +134,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff === true
   let signedIn = options.signedIn ?? true
+  let failSession = options.failFirstSession
+  let stallWatch = options.stallFirstWatchError
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
   const organizationId = organization?.id ?? "tidewater"
   const harbor = options.sharedComments || options.workspaceApproval ? reviewedProject : "harbor"
@@ -470,6 +476,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, result.status, { stopped: result.stopped })
       }
       if (path === "/auth/get-session") {
+        if (failSession) {
+          failSession = false
+          return writeJson(req, res, 503, {})
+        }
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
         const user = options.firstOrg === undefined
           ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
@@ -770,6 +780,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!allowed.size) return writeJson(req, res, 403, { error: "forbidden" })
         watchers.set(res, allowed)
         res.once("close", () => watchers.delete(res))
+        if (stallWatch) {
+          stallWatch = false
+          res.writeHead(503, corsHeaders(req))
+          res.flushHeaders()
+          return
+        }
         res.writeHead(200, {
           ...corsHeaders(req),
           "content-type": "text/event-stream",
@@ -777,6 +793,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           connection: "keep-alive",
         })
         res.flushHeaders()
+        if (options.membershipReady && requested.every((sub) => sub.endsWith("/identity/mara"))) {
+          await options.membershipReady(requested)
+          if (res.destroyed) return
+        }
         for (const sub of requested.reverse()) {
           if (!allowed.has(sub)) res.write(`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`)
           else if (!list(sub)) {
@@ -1251,6 +1271,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
       },
     }),
     makeHttpLists({ baseUrl: srv.baseUrl }),
+    options.membershipReady ? TestClock.layer() : Layer.empty,
   )
   const runtime = ManagedRuntime.make(layer)
   navigate(to, { replace: true })
@@ -1954,9 +1975,10 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const billingOrgs = Array.from({ length: 39 }, (_, i) => ({ id: ids.make("OrgId"), name: `Dock ${i + 1}`, slug: `dock-${i + 1}` }))
   const fleet = "Schedule daily ferry runs"
   saveHomeDraft({ prompt: fleet, attachments: [] })
-  const many = await mountLoopback("/start", { checkoutOrg: org, billingOrgs })
+  const many = await mountLoopback("/start", { checkoutOrg: org, billingOrgs, stallFirstWatchError: true })
   await many.shows("Start in Tidewater Studio")
   assert.isBelow(many.srv.watchConnections().length, 6)
+  await vi.waitFor(() => assert.lengthOf(many.srv.watchConnections().flat(), billingOrgs.length + 1))
   const changeMember = ({ id, name }: OrgLink, role?: Role) =>
     act(() => many.srv.publish(`org:${id}/identity/mara`, role ? { ...active, name, role } : {}))
   changeMember(billingOrgs[32])
@@ -1979,6 +2001,49 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await many.shows("Open workspace")
   await vi.waitFor(() => assert.deepStrictEqual(many.srv.watchConnections(), []))
   await many.close()
+
+  const early = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<void>()
+  cleanups.push(() => {
+    early.resolve()
+    late.resolve()
+  })
+  const queuedPrompt = "Plan the ferry maintenance schedule"
+  const queued = await mountLoopback("/", {
+    checkoutOrg: org,
+    failFirstSession: true,
+    billingOrgs: Array.from({ length: 3 * mostSubscriptions }, (_, i) => ({ id: ids.make("OrgId"), name: `Port ${i}`, slug: `port-${i}` })),
+    membershipReady: (subscriptions) => subscriptions.includes(`org:${org}/identity/mara`) ? late.promise : early.promise,
+  })
+  await queued.shows("We couldn’t check your sign-in.")
+  setInput(document.querySelector<HTMLTextAreaElement>("#app-brief") ?? assert.fail("no home prompt"), queuedPrompt)
+  const startQueued = async () => {
+    await clickButton("Start")
+    await vi.waitFor(() => assert.deepStrictEqual(queued.srv.watchConnections().map((group) => group.length), Array(3).fill(mostSubscriptions)))
+  }
+  await startQueued()
+  await queued.runtime.runPromise(TestClock.adjust(11000))
+  await queued.shows("Could not check your organizations. Try again.")
+  await vi.waitFor(() => assert.deepStrictEqual(queued.srv.watchConnections(), []))
+  assert.isEmpty(queued.srv.toolCalls)
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#app-brief")?.value, queuedPrompt)
+  await queued.shows("Open workspace")
+  await startQueued()
+  act(() => navigate("/examples"))
+  await vi.waitFor(() => assert.deepStrictEqual(queued.srv.watchConnections(), []))
+  assert.isEmpty(queued.srv.toolCalls)
+  act(() => navigate("/"))
+  await queued.shows("Open workspace")
+  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#app-brief")?.value, queuedPrompt)
+  await startQueued()
+  await queued.runtime.runPromise(TestClock.adjust(6000))
+  early.resolve()
+  await vi.waitFor(() => assert.deepStrictEqual(queued.srv.watchConnections(), [[`org:${org}/identity/mara`]]))
+  await queued.runtime.runPromise(TestClock.adjust(6000))
+  assert.isEmpty(queued.srv.toolCalls)
+  late.resolve()
+  await verifyLaunch(queued, org, queuedPrompt)
+  await queued.close()
 
   const payer = await mountLoopback("/", { checkoutOrg: org, role: "Billing" })
   await payer.shows("Open workspace")
