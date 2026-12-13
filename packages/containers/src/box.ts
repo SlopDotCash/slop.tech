@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect";
-import { ids, taskBranch } from "@vc/kit";
+import { HELPER_BIN, ids, taskBranch } from "@vc/kit";
 import type { ContainerId, LeaseId, OrgId, ProjectId } from "@vc/kit";
 
 const encoder = new TextEncoder();
@@ -112,7 +112,7 @@ export async function taskLaunch(start: TaskStart, controlUrl: string, secret: s
     secret,
   );
   return {
-    command: `if ${taskRunning}; then exit 0; fi; echo $$ > ${taskPidFile}; exec ${taskProgram}`,
+    command: `export PATH="${HELPER_BIN}:$PATH"; if ${taskRunning}; then exit 0; fi; echo $$ > ${taskPidFile}; exec ${taskProgram}`,
     env: {
       VC_CONTROL_URL: controlUrl,
       VC_RUN_TOKEN: runToken,

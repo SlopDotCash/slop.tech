@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { mintRunToken, type RunTokenClaims } from "@vc/containers";
 import {
@@ -257,11 +257,6 @@ export function httpNdjson(
     },
     catch: (err) => (err instanceof Error ? err : new Error(String(err))),
   });
-}
-
-/** @throws {never} */
-export function boxPath(): string {
-  return `${resolve(import.meta.dirname, "../bin")}:${process.env.PATH ?? ""}`;
 }
 
 export interface ClonedBranch {

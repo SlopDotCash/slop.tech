@@ -24,9 +24,9 @@
         "packages/twins/src/boat.vibe"
       ],
       "status": "verified",
-      "contractHash": "9cc304494824cd5b19014c01caf59f7c93843aa45a57ad08ee22c5a1be9e2fbc",
+      "contractHash": "23ea79725a89a6f96087df3b28000d8c424a8bb155af508f9b11795812f734ac",
       "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat).",
-      "verifiedAt": "2026-12-11T21:20:14.261Z",
+      "verifiedAt": "2026-12-13T01:02:27.512Z",
       "verifiedEndpoints": [
         "GET /api/v1/sandboxes"
       ],
