@@ -406,7 +406,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.close()
   }, timeout)
 
-  it(`A large prompt survives sign-in and a reload with exact bytes, and unavailable files block creation until removed (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
+  it(`Keep large files through sign-in and block missing files (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
     const body = "\ufeff" + "draft".repeat(1_250_000)
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
@@ -455,6 +455,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const files = submission.input.attachments as ReadonlyArray<Record<string, unknown>>
     assert.strictEqual(files.length, 1)
     assert.strictEqual(files[0]?.content, body)
+    await start.lands(`/${orgId}/${String(submission.input.project)}/chat`)
+    assert.isEmpty(loadHomeDraft().attachments)
     await start.close()
 
     const setup = mountApp("/start?step=project", { signedIn: true })
@@ -471,7 +473,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(switched.input.tier, "High")
     assert.strictEqual(switched.input.prompt, "Start a reading journal")
     assert.deepStrictEqual((switched.input.attachments as ReadonlyArray<Record<string, unknown>>).map((file) => file.name), ["spec.md"])
-    await vi.waitFor(() => assert.isEmpty(loadHomeDraft().attachments))
+    await setup.lands(`/${orgId}/${String(switched.input.project)}/chat`)
+    assert.isEmpty(loadHomeDraft().attachments)
     await setup.close()
 
     saveHomeDraft({ prompt: "Build a storefront", attachments: [{ id: "missing", name: "missing.txt", mimeType: "text/plain", bytes: 30, kind: "Text" }] })
