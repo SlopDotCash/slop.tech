@@ -1015,7 +1015,7 @@
           </div>
           <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>
         </section>
-        <slop-studio view="build" data-inspection="${esc(JSON.stringify([s.me.email, s.here, r.id]))}"></slop-studio>
+        <slop-studio view="build" data-inspection="${esc(JSON.stringify([s.me.email, s.org.slug, s.here, r.thread, r.id, VC.may("preview"), VC.may("build")]))}"></slop-studio>
       </div></div>`;
     },
   });
@@ -1036,6 +1036,7 @@
       ? { state: "Live", displayUrl: env.url, url: view.preview(VC.mock(s, s.design.versions[0].n)) }
       : { state: run.state === "run" ? "Building" : run.state === "fail" ? "Failed" : "None" };
     const mark = t && ready(s).includes(t) && VC.may("build") && preview.state === "Live" ? (label) => {
+      if (!view.isConnected || buildRun(s) !== run || !ready(s).includes(t) || !VC.may("build") || !VC.may("preview")) return;
       VC.chatDraft(s, t.id).draft.mark = { run: run.id, label };
       VC.go(`chat/${t.id}`);
     } : undefined;

@@ -327,13 +327,24 @@ const JOURNEYS = [
     await page.locator("#chat-input-files").setInputFiles({ name: "berths.txt", mimeType: "text/plain", buffer: Buffer.from("16m") });
     await expect(files);
     at("mark a spot in the daily report preview");
-    const markReport = async () => {
+    const markReport = async (refresh = false) => {
       await open("build/t4");
       await page.getByRole("tab", { name: "Preview" }).click();
       await page.evaluate(() => VC.render());
       await press("Mark a spot");
       await page.evaluate(() => VC.render());
-      await tap('[aria-label="Place a mark on the preview"]', [0.25, 0.4]);
+      const target = '[aria-label="Place a mark on the preview"]';
+      if (refresh) {
+        const picker = page.locator(target);
+        await picker.scrollIntoViewIfNeeded();
+        const bounds = await picker.boundingBox();
+        if (!bounds) throw new Error("missing preview picker");
+        await page.mouse.move(bounds.x + bounds.width / 4, bounds.y + bounds.height * 0.4);
+        await page.mouse.down();
+        await page.evaluate(() => VC.render());
+        await page.mouse.up();
+        await page.locator('[data-act="remove-mark"]').waitFor();
+      } else await tap(target, [0.25, 0.4]);
       await route("chat/t4");
       await expect('[data-act="remove-mark"]');
     };
@@ -343,7 +354,7 @@ const JOURNEYS = [
     await chooseModel("Normal", "High");
     await press("Remove mark");
     if ((await page.locator("#chat-input").inputValue()) !== report) throw new Error("removing the mark lost the report draft");
-    await markReport();
+    await markReport(true);
     at("return to the unsent berth draft");
     await thread("t1");
     if ((await page.locator("#chat-input").inputValue()) !== berth || await has('[data-act="remove-mark"]')) throw new Error("the berth draft was lost or gained a mark");

@@ -54,7 +54,6 @@ class Studio extends HTMLElement {
   private root?: Root
   private objectUrl?: string
   private scene?: string
-  private retaining = false
   get value() {
     return this.getAttribute("value") === "High" ? "High" : "Normal"
   }
@@ -76,7 +75,6 @@ class Studio extends HTMLElement {
     return this.objectUrl
   }
   connectedCallback() {
-    if (this.retaining) return
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: "open" })
     shadow.adoptedStyleSheets = [shared]
     this.root = createRoot(shadow)
@@ -106,21 +104,7 @@ class Studio extends HTMLElement {
   set inspection(data: ReturnType<typeof inspect>) {
     this.root?.render(<Inspector data={data} />)
   }
-  repaint(root: HTMLElement, markup: string) {
-    this.retaining = true
-    try {
-      root.innerHTML = markup
-      const next = root.querySelector<Studio>(inspection)
-      if (next && this.dataset.inspection === next.dataset.inspection) next.replaceWith(this)
-    } finally {
-      this.retaining = false
-      if (!this.isConnected) this.dispose()
-    }
-  }
   disconnectedCallback() {
-    if (!this.retaining) this.dispose()
-  }
-  private dispose() {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
     this.root?.unmount()
     this.root = undefined
@@ -131,8 +115,35 @@ customElements.define("slop-studio", Studio)
 
 const inspection = "slop-studio[data-inspection]"
 
+function keepPanel(root: HTMLElement, current: Element, next: Element): boolean {
+  const parent = current.parentElement
+  const incoming = next.parentNode
+  if (!parent || !incoming || current.tagName !== next.tagName) return false
+  if (parent === root) {
+    if (next.parentElement) return false
+  } else if (!next.parentElement || !keepPanel(root, parent, next.parentElement)) return false
+  for (const name of current.getAttributeNames()) if (!next.hasAttribute(name)) current.removeAttribute(name)
+  for (const { name, value } of Array.from(next.attributes)) {
+    if (current.getAttribute(name) !== value) current.setAttribute(name, value)
+  }
+  const siblings = Array.from(incoming.childNodes)
+  const index = siblings.indexOf(next)
+  while (current.previousSibling) current.previousSibling.remove()
+  while (current.nextSibling) current.nextSibling.remove()
+  current.before(...siblings.slice(0, index))
+  current.after(...siblings.slice(index + 1))
+  return true
+}
+
 export function paint(root: HTMLElement, markup: string) {
   const previous = root.querySelector<Studio>(inspection)
-  if (previous) previous.repaint(root, markup)
-  else root.innerHTML = markup
+  if (!previous) {
+    root.innerHTML = markup
+    return
+  }
+  const template = document.createElement("template")
+  template.innerHTML = markup
+  const next = template.content.querySelector<Studio>(inspection)
+  if (next && previous.dataset.inspection === next.dataset.inspection && keepPanel(root, previous, next)) return
+  root.replaceChildren(template.content)
 }
