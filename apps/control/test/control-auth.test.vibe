@@ -1992,12 +1992,47 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const beforeExpiry = 60_000
     try cells.advance(22 * day + day / 2 - beforeExpiry)
     try trash(1)
+    const projectWatch = () => promise(() => openSse(handler,
+      `${base}/api/v1/watch?sub=${encodeURIComponent(`${cellName(projectRef)}/projects/${project}`)}`,
+      { authorization: `Bearer session:${owner}` },
+    ))
+    const openProject = try projectWatch()
+    const visible = try promise(() => openProject.next())
+    try Effect.try(() => {
+      assert.strictEqual(visible?.[0], "frame")
+      assert.include(JSON.stringify(visible?.[1]), rename.newName)
+    })
     const atPurge = try watchDeleted(owner)
     try cells.advance(beforeExpiry)
     try trash(0)
     const purged = try promise(() => atPurge.next())
     try promise(() => atPurge.close())
     try Effect.try(() => assert.strictEqual(purged?.[0], "list_invalidated"))
+    const closed = try promise(() => openProject.next())
+    try promise(() => openProject.close())
+    try cells.crash(projectRef)
+    const noLonger = try projectWatch()
+    try promise(() => noLonger.close())
+    const staleCreate = try editProject("create", original)
+    const staleRename = try editProject("rename", rename)
+    const oldGrant = try promise(() => httpCall(handler, `${base}/api/v1/git/repo-token`, {
+      method: "POST", headers: { authorization: `Bearer session:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ org, project }),
+    }))
+    try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project,
+      name: rename.newName, slug: "native", status: "Active", seq: 1000, updatedAt: now }))
+    try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project,
+      eventId: "late", eventKind: "projects_rename", summary: rename.newName, actor: owner, occurredAt: now }))
+    const lateList = try readList()
+    const history = try readList("activity")
+    const retained = try promise(() => mem.db.prepare("SELECT summary, data_json FROM lists_activity WHERE org_id = ? AND project_id = ?").bind(org, project).all())
+    try Effect.try(() => {
+      assert.deepStrictEqual([closed?.[0], noLonger.status, staleCreate.status, staleRename.status, oldGrant.status], ["forbidden", 403, 403, 403, 403])
+      assert.deepStrictEqual((lateList.body as { items: unknown[] }).items, [])
+      assert.notInclude(JSON.stringify([staleCreate.body, staleRename.body, history.body]), original.name)
+      assert.notInclude(JSON.stringify([staleCreate.body, staleRename.body, history.body]), rename.newName)
+      assert.isTrue(retained.results.every((row) => row.summary === "" && row.data_json === "{}"))
+    })
     try trash(0)
     const lateRestore = try editProject("restore", {}, `session:${owner}`, "past-retention")
     try Effect.try(() => assert.strictEqual(lateRestore.status, 409))

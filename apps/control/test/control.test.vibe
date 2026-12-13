@@ -1,6 +1,7 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Remove someone completely"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/system/index.md, "Story: Pay once for what was used"
 import { assert, it } from "@effect/vitest"
 import { cellName } from "@vc/kit"
+import { projects } from "@vc/projects"
 import type { CellRef } from "@vc/kit"
 import { inCells, openDatabase, scratchDir } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -279,7 +280,7 @@ it.live(`Remove someone completely: a member removed while watching gets no fram
 it.live(`Work as a team: a managed roster only narrows Control's existing permissions, and revocation stops a live watch (spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Remove someone completely")`, () => effect {
   provide startTwins(["clock"]) {
     let ceiling: MembershipCeiling = { kind: "unmanaged" }
-    const { handler } = try served(stubAreas, (_, person) => succeed(person === member ? ceiling : { kind: "member", role: "Owner", tenure: "other", revision: 1 }))
+    const { handler } = try served([...stubAreas, projects], (_, person) => succeed(person === member ? ceiling : { kind: "member", role: "Owner", tenure: "other", revision: 1 }))
     const cookie = `session:${member}`
     const build = (as: string, text: string) => ask(handler, "/api/v1/tools/notes_add", { as, body: note(text) })
     const checkout = () => ask(handler, "/api/v1/tools/billing_checkout", { as: cookie, body: { org } })

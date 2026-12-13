@@ -3,6 +3,7 @@ import { graceHours } from "@vc/billing"
 import { decodeRouteRecord, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { CellStore, cellName, ids } from "@vc/kit"
 import { parseProject, projectHistory } from "@vc/projects"
+import { purgeProjectFiles } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
 import { registerThread, type ListsStore } from "./lists.vibe"
@@ -177,8 +178,6 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
   }
 }
 
-schema ProjectPhase { phase: string }
-
 function validSource(cause: LogPosition, target: CellRef, area = "billing") {
   return cause.area === area && cause.cell.kind === "org" && target.kind === "project" &&
     cause.cell.org === target.org && cause.key === "" && Number.isSafeInteger(cause.seq) && cause.seq > 0
@@ -207,10 +206,11 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
     prepare: ({ cell, key, accepted }) => effect {
       if (cell.kind !== "project" || String(key) !== cell.project) return { kind: "skip" as const }
       const store = try CellStore
-      const active = Option.getOrUndefined(Schema.decodeUnknownOption(ProjectPhase)(accepted))?.phase === "Active"
+      const phase = parseProject(accepted)?.phase
+      const active = phase === "Active"
       const [changed] = store.rows(`INSERT INTO row(area, kind, id, body) VALUES ('dispatch', 'projectPolicy', '', ?)
         ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, JSON.stringify(active))
-      return changed ? { kind: "run" as const, input: active } : { kind: "skip" as const }
+      return changed || phase === "Purged" ? { kind: "run" as const, input: active } : { kind: "skip" as const }
     },
     perform: (_key, _accepted, idem, { cell, input, lastAttempt }) => effect {
       if (cell.kind !== "project" || typeof input !== "boolean") throw { retryable: false }
@@ -242,17 +242,21 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
 // spec/chat/index.md, "Suspending the organization or deleting the project closes its working and waiting threads, and reinstating or restoring it starts nothing"; spec/chat/index.md, "Only the person turns the project's mirror to GitHub on or off"
 const haltChat = "projectsHaltChat"
 const mirrorChat = "projectsMirrorChat"
-const threadWires = new Set([haltChat, mirrorChat])
+const purgeChat = "projectsPurgeChat"
+const threadWires = new Set([haltChat, mirrorChat, purgeChat])
 const threadPage = 32
 const activity = ["startThread", "chatStartThread", "steer", "answer", "rebase", "continueThread", "requestMerge", "startGoal", "addToGoal"] as const
 const registerActivity = Schema.is(Schema.Struct({ type: Schema.Literals(activity) }))
 const deletedHalt = Schema.is(Schema.Struct({ type: Schema.Literal("halt"), why: Schema.Literal("Deleted") }))
+const draft = Schema.is(Schema.Struct({ type: Schema.Literals(["attachFile", "setMode"]) }))
+const unstarted = Schema.is(Schema.Struct({ stage: Schema.Literal("Unstarted") }))
 schema ChatPolicy { mirrored: boolean }
 schema ProjectEvent { type: string }
-const ThreadDecision = Schema.Union([
+const MutableThreadDecision = Schema.Union([
   Schema.Struct({ wire: Schema.Literal(haltChat), removedAt: Schema.Int, activitySeq: Schema.optional(Schema.Int) }),
   Schema.Struct({ wire: Schema.Literal(mirrorChat), on: Schema.Boolean }),
 ])
+const ThreadDecision = Schema.Union([MutableThreadDecision, Schema.Struct({ wire: Schema.Literal(purgeChat) })])
 const ThreadPage = Schema.Struct({ decision: ThreadDecision, seq: Schema.Int, after: Schema.String, retry: Schema.optional(Schema.Array(Schema.String)) })
 schema ThreadDelivery { after?: string; failed: ReadonlyArray<string> }
 type ThreadCell = Extract<CellRef, { kind: "thread" }>
@@ -260,12 +264,12 @@ type ThreadCell = Extract<CellRef, { kind: "thread" }>
 effect function deliverThread(courier: CourierShape, to: ThreadCell, seq: number, decision: typeof ThreadDecision.Type) {
   const from = { kind: "project" as const, org: to.org, project: to.project }
   const turn = decision.wire === haltChat && decision.activitySeq !== undefined ? `:${decision.activitySeq}` : ""
-  const reply = courier.deliver({
+  const reply = Effect.timeout(courier.deliver({
     id: `${cellName(from)}:${decision.wire}:${seq}:${to.thread}${turn}`,
     from, to, key: to.thread as unknown as InstanceKey,
     cause: { cell: from, area: "projects", key: from.project as unknown as InstanceKey, seq },
     body: { kind: "wire", wire: decision.wire, msg: decision },
-  }) catch () => undefined
+  }), "5 seconds") catch () => undefined
   return reply !== undefined && reply.kind !== "refused"
 }
 
@@ -273,22 +277,21 @@ function publishToThreads(area: AreaModule<string>, lists: ListsStore, courier: 
   const events = new Set(area.emits.filter((rule) => threadWires.has(rule.wire.name)).flatMap((rule) => rule.wire.after))
   return {
     name: "project_thread_policy",
+    keepsTrying: true,
     when: (_accepted, event) => Schema.is(ProjectEvent)(event) && events.has(event.type),
     prepare: ({ cell, key, accepted, now }) => effect {
       const state = parseProject(accepted)
       if (!state || cell.kind !== "project" || String(key) !== cell.project) return { kind: "skip" as const }
       const [source] = (try CellStore).rows<{ readonly seq: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM log WHERE area = 'projects' AND key = ?", key)
-      const decision = state.phase === "Deleted" ? { wire: haltChat, removedAt: now } as const : { wire: mirrorChat, on: state.mirrored } as const
+      const decision: typeof ThreadDecision.Type = state.phase === "Purged" ? { wire: purgeChat }
+        : state.phase === "Deleted" ? { wire: haltChat, removedAt: now } : { wire: mirrorChat, on: state.mirrored }
       return { kind: "run" as const, input: { decision, seq: source.seq, after: "" } satisfies typeof ThreadPage.Type }
     },
-    perform: (_key, _state, _idem, { cell, input, lastAttempt }) => effect {
+    perform: (_key, _state, _idem, { cell, input }) => effect {
       const page = Option.getOrUndefined(Schema.decodeUnknownOption(ThreadPage)(input))
       if (cell.kind !== "project" || !page) throw { retryable: false }
       const rows = page.retry ?? (Effect.tryPromise(() => lists.threadIds(cell.org, cell.project, page.after, threadPage)) catch () => undefined)
-      if (!rows) {
-        if (!lastAttempt) throw { retryable: true }
-        return { events: [], result: undefined }
-      }
+      if (!rows) throw { retryable: true }
       const failed: string[] = []
       for (const raw of rows) {
         const thread = ids.parse("ThreadId", raw)
@@ -331,9 +334,9 @@ function latestActivity(store: SqlDriver, key: InstanceKey) {
 function chatPolicy(area: AreaModule<string>): AreaModule<string> {
   return {
     ...area,
-    accepts: area.accepts.map((rule) => !threadWires.has(rule.wire.name) ? rule : {
-      ...rule, decode: ThreadDecision,
-      event: (decision: typeof ThreadDecision.Type, cause, key, target) => effect {
+    accepts: area.accepts.map((rule) => rule.wire.name !== haltChat && rule.wire.name !== mirrorChat ? rule : {
+      ...rule, decode: MutableThreadDecision,
+      event: (decision: typeof MutableThreadDecision.Type, cause, key, target) => effect {
         const from = cause.cell
         if (decision.wire !== rule.wire.name || cause.area !== "projects" || from.kind !== "project" ||
             String(cause.key) !== from.project || target.kind !== "thread" || String(key) !== target.thread ||
@@ -358,10 +361,10 @@ function chatPolicy(area: AreaModule<string>): AreaModule<string> {
 export function threadPolicyHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore, store: SqlDriver, read: Cells.Shape["read"], courier: CourierShape) {
   const register: Job<unknown, unknown> = {
     name: "register_project_thread",
-    when: (_state, event) => registerActivity(event) || deletedHalt(event),
+    when: (state, event) => registerActivity(event) || deletedHalt(event) || (unstarted(state) && draft(event)),
     prepare: ({ cell, key, event }) => effect {
       if (cell.kind !== "thread" || String(key) !== cell.thread) return { kind: "skip" as const }
-      if (deletedHalt(event)) return { kind: "run" as const, input: "refresh" }
+      if (deletedHalt(event) || draft(event)) return { kind: "run" as const, input: "refresh" }
       const [next] = store.rows<{ readonly seq: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM log WHERE area = 'chat' AND key = ?", key)
       return { kind: "run" as const, input: next.seq }
     },
@@ -371,12 +374,15 @@ export function threadPolicyHosts(hosts: AreaModule<string>["hosts"], lists: Lis
       if (input !== "refresh" && turn?.seq !== input) return []
       const registered = try Effect.exit(registerThread(lists, store, cell, now))
       if (Exit.isFailure(registered) && !lastAttempt) throw { retryable: true }
-      if (!turn) return { events: [], result: Exit.isFailure(registered) }
       const project = { kind: "project" as const, org: cell.org, project: cell.project }
       const loaded = try Effect.exit(read(project, "projects", project.project as unknown as InstanceKey, edgeViewer))
       const frame = Exit.isSuccess(loaded) ? loaded.value : undefined
       const state = parseProject(frame?.state)
       if (state?.phase === "Absent") return []
+      if (state?.phase === "Purged" && frame && frame.seq > 0) {
+        return { events: [], result: !(try deliverThread(courier, cell, frame.seq, { wire: purgeChat })) }
+      }
+      if (!turn) return { events: [], result: Exit.isFailure(registered) || !state }
       const meta = frame?.rows?.find(Schema.is(ProjectHistory))
       let pending = Exit.isFailure(registered) || !state || !frame || !meta
       if (frame && state && frame.seq > 0) {
@@ -412,15 +418,20 @@ function currentCheck(rule: CheckReceiver): CheckReceiver {
 
 schema HostingState { paused: boolean; stopped: boolean }
 
-export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike, courier: CourierShape, lists?: ListsStore): ReadonlyArray<AreaModule<string>> {
+export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown): ReadonlyArray<AreaModule<string>> {
   return areas.map((area) => {
     if (area.name === "chat" && lists) return chatPolicy(area)
     if (area.name === "projects") return {
       ...area,
       emits: lists ? area.emits.filter((rule) => !threadWires.has(rule.wire.name)) : area.emits,
       hosts: area.hosts.map((host) => host.cell === "project"
-        ? { ...host, jobs: [...host.jobs, publishProjectPolicy(db), ...(lists ? [publishToThreads(area, lists, courier)] : [])] } : host),
-      accepts: area.accepts.map((rule) => !fundingWires.has(rule.wire.name) ? rule : {
+        ? { ...host, jobs: [
+          ...host.jobs,
+          ...(db ? [publishProjectPolicy(db)] : []),
+          ...(lists ? [publishToThreads(area, lists, courier)] : []),
+          ...(storage ? [purgeProjectFiles(storage)] : []),
+        ] } : host),
+      accepts: area.accepts.map((rule) => !db || !fundingWires.has(rule.wire.name) ? rule : {
         ...rule, decode: Funding,
         event: (msg: Funding, cause, key, target) => effect {
           if (!validSource(cause, target) || target.kind !== "project" || String(key) !== target.project) return []
@@ -428,6 +439,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
         },
       }),
     }
+    if (!db) return area
     if (area.name === "builds") return {
       ...area,
       accepts: area.accepts.map((rule) => !nativeWires.has(rule.wire.name) ? rule : {
