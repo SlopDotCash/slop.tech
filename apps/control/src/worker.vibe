@@ -517,6 +517,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     }
   }
   const generation = name === "prd_sendToAgent" || name === "review_sendToAgent" || name === "swarm_retryTask"
+    || name === "swarm_steerTask" || name === "swarm_rebase"
   const device = name === "builds_openDevice"
   if (generation || device || (mode === "write" && name.startsWith("chat_"))) {
     const project = projectOf(at.cell)

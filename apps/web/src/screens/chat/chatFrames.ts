@@ -103,6 +103,7 @@ export const TurnSchema = Schema.Struct({
 export const ThreadSchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
+  workerGoal: Schema.optional(Schema.String),
   state: ThreadStateSchema,
   need: Schema.optional(ThreadNeedSchema),
   mode: Schema.optional(Schema.Literals(["plan", "build"])),
@@ -165,6 +166,22 @@ export function remainingWork(requirements?: string) {
 }
 
 export type Thread = Schema.Schema.Type<typeof ThreadSchema>
+
+// spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
+export function workerTask(thread: Thread) {
+  if (thread.workerGoal === undefined) return undefined
+  const target = { goal: thread.workerGoal, thread: thread.id }
+  switch (thread.state) {
+    case "working": return { ...target, which: "Working" } as const
+    case "waiting": return thread.need === "Retry" ? { ...target, which: "Stuck" } as const : undefined
+    case "review": return {
+      ...target,
+      which: thread.conflict ? "Conflicted" : thread.checksFailed ? "ChecksFailed" : thread.checksPassed ? "Passed" : "Unchecked",
+    } as const
+    case "done":
+    case "unstarted": return undefined
+  }
+}
 
 export const planReady = (thread: Thread): boolean =>
   !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
@@ -494,6 +511,7 @@ export const deriveBuildSteps = (
     detail: preview.displayUrl,
   }
 
+  if (active.workerGoal !== undefined) return [{ ...codeStep, label: "Worker task" }, checksStep, previewStep]
   const recorded = active.buildState?.steps.filter((step) => step.id !== "checks" && step.id !== "preview")
   return [...(recorded?.length ? recorded : [provisionStep, containerStep, codeStep]), checksStep, previewStep]
 }
@@ -532,6 +550,7 @@ export const mergeSidebarThreads = (
     byId.set(row.id, {
       id: row.id,
       title: row.title,
+      workerGoal: row.workerGoal,
       state: row.state,
       ...(row.need !== undefined ? { need: row.need } : {}),
       ...(row.mode !== undefined ? { mode: row.mode === "Plan" ? "plan" : "build" } : {}),

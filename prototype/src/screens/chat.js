@@ -116,7 +116,12 @@
   const thread = (s, id) => chat(s).threads.find((t) => t.id === id);
   const open = (t) => t.state === "working" || t.state === "waiting";
   const merged = (t) => t.state === "done" && /^Merged/.test(t.summary);
-  const planned = (c, t) => c.messages.root.some((m) => m.plan && m.plan.includes(t.id));
+  const planned = (c, t) => c.goal?.threads.includes(t.id);
+  const externalWorkers = "External workers may still be running.";
+  const schedulingStopped = `Scheduling stopped. ${externalWorkers}`;
+  const activeWorker = (c, t) => planned(c, t) && t.state === "working" && !t.stopped && !t.retry;
+  const workerNotice = (c, t) => VC.may("build") && activeWorker(c, t)
+    ? '<span class="small quiet">External workers may keep running after you stop or close this task.</span>' : "";
   const stamp = (c, id, m) => {
     const t = m.from === "agent" && !m.vendor && c.threads.find((x) => x.id === id);
     return t ? { ...m, vendor: VC.account(t.account).vendor } : m;
@@ -314,6 +319,7 @@
   };
 
   const stopAgent = (s, c, p, t) => {
+    const message = activeWorker(c, t) ? schedulingStopped : `Stopped the agent on ${t.title}`;
     const waits = t.state === "waiting";
     if (!waits) answered(s, p, t, ["question", "switch", "handoff"]);
     c.activity.filter((x) => x.thread === t.id && x.build).forEach((x) => stopBuild(s, x.build));
@@ -322,6 +328,7 @@
     Object.assign(t, { state: waits ? "waiting" : "working", stopped: true, stoppedBy: s.me.email });
     say(c, t.id, { from: "system", stoppedBy: s.me.email });
     sync(p);
+    VC.toast(message);
   };
 
   const mainEnv = (s, c, p) => {
@@ -392,7 +399,8 @@
     delete g.checking;
     const t = (room(c, p) ? startThread : queueThread)(s, { tier: g.tier ?? "Normal", title: `Fix ${at ? STAGE[at[0]].toLowerCase() : "the check"} on ${v}`, messages: [{ from: "agent", text: `Started. ${at ? `${STAGE[at[0]]} failed on ${v}${at[3] ? `: ${at[3]}` : ""}.` : ""}` }] });
     if (!t) return;
-    g.total += 1;
+    g.threads = [...g.threads, t.id];
+    g.total = g.threads.length;
     say(c, "root", { from: "agent", text: `A check failed on ${v}. Added a fix to the goal.`, plan: [t.id] });
   };
 
@@ -516,8 +524,11 @@
     }
     const plan = made.map((t) => t.id);
     const adding = add && goalOpen(c);
-    if (adding) { c.goal.total += made.length; delete c.goal.checking; }
-    else c.goal = { text, tier, done: 0, total: made.length };
+    if (adding) {
+      c.goal.threads = [...c.goal.threads, ...plan];
+      c.goal.total = c.goal.threads.length;
+      delete c.goal.checking;
+    } else c.goal = { text, tier, done: 0, total: plan.length, threads: plan };
     const on = a ? `on ${a.label}${a.id === first.id ? "" : `, because ${why}`}` : "";
     const pieces = waits === made.length && made.length === 1 ? `Waits for a free place${on ? `, then starts ${on}` : ""}` : waits === made.length ? `${made.length} pieces of work wait for a free place` : waits ? `${made.length - waits} started, ${waits} wait${waits === 1 ? "s" : ""} for a free place` : made.length > 1 ? `${made.length} pieces of work, all started` : !a ? "Every account is at its limit. That starts when one resets" : `Started ${on}`;
     say(c, "root", { from: "agent", text: `${adding ? "Added to the goal. " : ""}${pieces}.`, plan });
@@ -759,6 +770,7 @@
         ${busy ? `<button type="button" class="btn ghost sm chat-run-wide" data-act="running-open" data-id="${t.id}" aria-label="Running, open details">${ui.dot("run", "running")}<span>Running</span></button>` : ""}
         ${open(t) && !t.left && !t.stopped && !t.retry && !resetting(s, t) && VC.may("build") ? ui.stop("stop-thread", { data: { id: t.id }, label: `Stop ${t.title}` }) : ""}
         ${ui.menu(`thread-${t.id}`, { kind: "btn ghost icon", button: ui.icon("more"), label: "More", items })}</div>
+      ${workerNotice(chat(s), t)}
       <div class="row small quiet"><span>${t.left ? "No agent · waiting for a builder" : `${esc(VC.harness(a))} · ${esc(placeOf(s, a))}`}</span>${away && !t.left ? asleep(s, a) ? `<span class="row tight tone-warn">${ui.dot("wait", "asleep")}<span>asleep <span class="num" data-tick="asleep-${machine.id}">${slept(machine)}</span></span></span>` : `<span class="row tight quiet">${ui.dot("wait", "not responding")}<span>not responding</span></span>` : ""}${busy ? `<button type="button" class="btn ghost sm chat-run-narrow" data-act="running-open" data-id="${t.id}" aria-label="Running, open details">${ui.dot("run", "running")}<span>Running</span></button>` : ""}</div>`;
   };
 
@@ -1353,15 +1365,15 @@
     const t = thread(s, el.dataset.id);
     if (!t || !VC.may("build") || !open(t) || t.left || t.stopped || t.retry) return;
     stopAgent(s, chat(s), VC.project(), t);
-    VC.toast(`Stopped the agent on ${t.title}`);
   });
   VC.on("close-thread", (el) => {
     if (!VC.may("build")) return;
     const s = VC.state;
     const t = thread(s, el.dataset.id);
+    const message = activeWorker(chat(s), t) ? `Task dropped. ${externalWorkers}` : `Closed ${t.title}`;
     stopThread(s, chat(s), VC.project(), t, "Closed without merging");
     progress(s, chat(s), VC.project(), t);
-    VC.toast(`Closed ${t.title}`);
+    VC.toast(message);
   });
 
   VC.dialog("stop-goal", {
@@ -1372,7 +1384,7 @@
       const names = c.threads.filter((t) => open(t) && planned(c, t)).map((t) => t.title);
       const next = s.ui.dialogArg != null && (c.messages.root[Number(s.ui.dialogArg)] || {}).choose;
       const text = `${!names.length ? "Nothing in this goal is running. Its ready threads stay ready." : names.length === 1 ? `Stops ${names[0]}. Its work is kept.` : `Stops ${names.length} threads: ${names.join(", ")}. Their work is kept.`}${next ? ` Then this starts: ${goalText(next)}.` : ""}`;
-      return ui.consequence({ text, button: "Stop the goal", act: "stop-goal", data: next ? { at: s.ui.dialogArg } : {} });
+      return ui.consequence({ text: `${text} External workers may keep running after you stop scheduling.`, button: "Stop the goal", act: "stop-goal", data: next ? { at: s.ui.dialogArg } : {} });
     },
   });
   VC.on("stop-goal", (el) => {
@@ -1384,9 +1396,8 @@
     stopped.forEach((t) => stopThread(s, c, VC.project(), t));
     c.goal = null;
     s.ui.dialog = null;
-    const text = `Goal stopped. ${ui.plural(stopped.length, "thread")} stopped, branches kept.`;
-    say(c, "root", text);
-    VC.toast(text);
+    say(c, "root", `Goal stopped scheduling new tasks. All branches kept. ${externalWorkers}`);
+    VC.toast(schedulingStopped);
     if (m?.choose && build(s, m.choose, { tier: m.tier })) m.choose = null;
   });
 
@@ -1550,7 +1561,6 @@
     if (!x.parent) {
       const t = thread(s, x.thread);
       stopAgent(s, c, VC.project(), t);
-      VC.toast(`Stopped the agent on ${t.title}`);
       return;
     }
     if (x.run) VC.act("runs-cancel", { id: x.run });
@@ -1699,6 +1709,7 @@
         const kids = c.activity.filter((k) => k.parent === x.id && (k.state === "run" || k.state === "wait"));
         return `<section class="card running-card" id="running-${t.id}"${s.ui.runningFor === t.id ? ' aria-current="true"' : ""} aria-label="${esc(t.title)}">
           <div class="row"><button type="button" class="plain grow clip" data-act="open-thread" data-id="${t.id}"><strong>${esc(t.title)}</strong></button>${VC.may("build") ? ui.stop("stop-activity", { data: { id: x.id }, label: `Stop ${t.title}` }) : ""}</div>
+          ${workerNotice(c, t)}
           <span class="small quiet">${esc(VC.harness(a))} · ${esc(placeOf(s, a))} · <span class="num" data-tick="running-${x.id}">${mins(x.secs)}</span>${money && t.costCents >= 0.5 ? ` · ${ui.cents(t.costCents)}` : ""}</span>
           ${kids.length || tries(t) ? `<div class="running-kids">${kids.map((k) => kid(t, k)).join("")}${tries(t)}</div>` : ""}</section>`;
       };

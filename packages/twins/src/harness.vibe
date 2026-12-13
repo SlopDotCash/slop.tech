@@ -123,6 +123,7 @@ interface HarnessWorld {
   readonly agents: Map<string, Agent>
   readonly grokAgents: Map<string, GrokCloudAgent>
   readonly handoffs: Map<string, VendorHandoff>
+  readonly codexRequests: Map<string, { readonly input: Json; readonly handoff: VendorHandoff }>
 }
 
 schema Step {
@@ -519,6 +520,13 @@ effect function handleGrokCloud(world: HarnessWorld, request: HttpServerRequest.
 effect function handleVendorHandoff(world: HarnessWorld, request: HttpServerRequest.HttpServerRequest, vendor: "codex" | "antigravity", defaultAgentId: string) {
   const input = try bodyJson(request)
   const agentId = typeof input.agent === "string" ? input.agent : defaultAgentId
+  const now = try world.controls.now
+  const key = vendor === "codex" ? header(request, "idempotency-key") : undefined
+  const prior = key === undefined ? undefined : world.codexRequests.get(key)
+  if (prior) {
+    if (prior.handoff.agentId !== agentId || !Equal.equals(prior.input, input)) return try reply({ error: "idempotency_key_conflict" }, 409)
+    return try reply(prior.handoff, 201)
+  }
   const agent = agentOf(world, agentId, vendor)
   if (vendor === "antigravity") {
     const tier = (typeof input.planTier === "string" ? input.planTier : agent.planTier).toLowerCase()
@@ -528,7 +536,6 @@ effect function handleVendorHandoff(world: HarnessWorld, request: HttpServerRequ
   }
   const repository = typeof input.repository === "string" ? input.repository : agent.repository?.remote ?? "https://github.com/acme/app"
   const branch = typeof input.branch === "string" ? input.branch : "main"
-  const now = try world.controls.now
   const id = vendor === "codex" ? `codex_cloud_${randomToken(8)}` : `agy_remote_${randomToken(8)}`
   const baseCommitSha = typeof input.commitSha === "string" ? input.commitSha : sha256Hex(`${id}:base`).slice(0, 40)
   const uncommittedFiles = stringListOf(input.uncommittedFiles)
@@ -543,6 +550,7 @@ effect function handleVendorHandoff(world: HarnessWorld, request: HttpServerRequ
     syncState: { synced: true, repository, branch, baseCommitSha, headCommitSha, uncommittedFiles, note: typeof input.note === "string" ? input.note : "", handedAt: iso(now) },
   }
   world.handoffs.set(id, record)
+  if (key !== undefined) world.codexRequests.set(key, { input, handoff: record })
   return try reply(record, 201)
 }
 
@@ -641,7 +649,7 @@ effect function handleHarnessAnswer(world: HarnessWorld, request: HttpServerRequ
 export const harness: Twin = {
   name: "harness",
   start: (controls: Controls) => effect {
-    const world: HarnessWorld = { controls, agents: new Map(), grokAgents: new Map(), handoffs: new Map() }
+    const world: HarnessWorld = { controls, agents: new Map(), grokAgents: new Map(), handoffs: new Map(), codexRequests: new Map() }
     return {
       answer: (request, path) => handleHarnessAnswer(world, request, path),
       control: (request, action) => handleHarnessControl(world, request, action),

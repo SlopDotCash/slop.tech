@@ -179,6 +179,10 @@ pure val eval_witness_canStartGoal =
 
 ### The project chat or the person starts a thread, never an agent, and it starts working with one agent
 
+For a task accepted by a swarm worker, show the accepted handoff in its
+own thread. The assigned worker is the one agent already doing the work.
+Opening this thread must not send the task to another coordinator.
+
 The person starts one in the web app or through their own agent's connector,
 and the project chat only in Build; starting one from push, Telegram or email
 is [Later](../product/prd.md#later).
@@ -205,6 +209,59 @@ pure def startThread(t: Thread, by: Actor): Thread =
 pure def canChatStartThread(t: Thread, by: Actor): bool =
   by == ProjectChat and t.stage == Unstarted and mayStartWork(t) and t.room and projectChatMayStart(t) and not(t.setAside)
 pure def chatStartThread(t: Thread, by: Actor): Thread = startThread(t, by)
+```
+
+### A swarm thread follows the latest worker report for its own task
+
+Only the project chat reports work already accepted by a swarm worker.
+Each report belongs to one project, goal, thread, task and branch. The
+thread shows the latest report in the goal's order, even if it arrives
+before the first acknowledgment. An older or repeated report changes
+nothing. Reporting progress never starts a second agent or orders a model
+response. A stopped, dropped or merged task closes the thread permanently.
+While a replacement worker is starting, the task stays in Working with
+zero agents. It asks for a retry only when the replacement also failed.
+Only a worker waiting for a retry can resume through a worker report.
+Questions and approvals still require the person's answer.
+Review and checks refer to the exact revision on the thread's branch.
+A worker report cannot merge a paused or mirrored thread. Merging a
+reviewed branch through Chat reports the reviewed revision and the
+confirmed commit on main to the task's own goal.
+I use the existing thread controls to retry, send a new instruction on
+a reviewed change, rebase a conflict, drop a task or stop its goal.
+The task stays on its branch and I can send text instructions during
+review. A conflict on the reviewed revision goes back to the same goal.
+When the goal stops, a task in review or waiting for a retry becomes
+an ordinary thread. I can keep working on it. Later worker reports
+cannot take it back. Only the final merge or closing the thread without
+merging counts toward its original goal. A release during a pending
+merge leaves the merge and the submitted revision intact. If the merge
+fails, I can continue on the independent thread.
+When planning or dispatch fails before the first worker accepts the task,
+show its reserved thread waiting for a retry, with no agent running.
+
+```quint
+type WorkerReport = WorkerWorking | WorkerRetrying | WorkerWaiting | WorkerReview | WorkerPassed | WorkerChecksFailed | WorkerConflicted | WorkerStopped | WorkerMerged | WorkerDropped | WorkerReleaseDuringMerge
+
+pure def canSyncWorker(t: Thread, report: WorkerReport, by: Actor): bool =
+  by == ProjectChat and t.stage != Done and (t.merging == (report == WorkerReleaseDuringMerge)) and not(t.setAside) and
+    (not(t.cantMerge) or t.stage == Review) and
+    (t.stage != Unstarted or projectChatMayStart(t)) and
+    (report != WorkerMerged or (not(t.paused) and not(t.mirrored))) and
+    (t.stage != Waiting or t.need == Retry) and
+    ((report != WorkerWorking and report != WorkerRetrying) or
+      (t.room and hasAStarter(t) and mayStartWork(t) and not(t.stopped)))
+pure def syncWorker(t: Thread, report: WorkerReport, by: Actor): Thread =
+  val closed = report == WorkerStopped or report == WorkerMerged or report == WorkerDropped
+  val active = report == WorkerWorking or report == WorkerRetrying
+  val waiting = report == WorkerWaiting
+  if (report == WorkerReleaseDuringMerge) t else
+  { ...t, stage: if (closed) Done else if (active) Working else if (waiting) Waiting else Review,
+    need: if (waiting) Retry else NoNeed, restarted: waiting or report == WorkerRetrying, stopped: report == WorkerStopped,
+    agents: if (report == WorkerWorking) 1 else 0, subagents: 0, commands: 0,
+    checksPassed: report == WorkerPassed, checksFailed: report == WorkerChecksFailed,
+    cantMerge: report == WorkerConflicted, merged: report == WorkerMerged,
+    draftAttachments: if (closed) 0 else t.draftAttachments, draftBytes: if (closed) 0 else t.draftBytes }
 ```
 
 ### A thread goes to work only while its project has a free place under its parallel limit
@@ -630,11 +687,14 @@ pure def lawPlanApprovalStartsOnlyTheReviewedBuild(t: Thread, by: Actor, reviewe
 The person closes it, or VibeCloud does when the organization is suspended
 or the project deleted
 ([above](#suspending-the-organization-or-deleting-the-project-closes-its-working-and-waiting-threads-and-reinstating-or-restoring-it-starts-nothing)).
+On a swarm task the project chat can also report the person's decision to
+retry or close the task after its worker stopped twice.
 
 ```quint
 pure def stepOnlyThePersonEndsWaiting(before: Thread, via: str, after: Thread): bool =
   (before.stage == Waiting and after.stage != Waiting) implies
-    (via == "answer" or via == "discard" or via == "halt")
+    (via == "answer" or via == "discard" or via == "halt" or
+      (via == "syncWorker" and before.need == Retry))
 ```
 
 ### A thread waits on the person exactly when it has a question, needs an approval or waits to try again
@@ -731,14 +791,17 @@ again be put back once, as soon as its project has a free place under its
 parallel limit; until then it stays ready for review, marked Checks failed,
 as a task of a goal does
 ([Goals and swarm](../swarm/index.md#failing-checks-send-a-task-ready-for-review-back-to-running-when-a-place-is-free-and-are-not-a-failure)).
+A swarm retry holds a place while its replacement worker starts. Count
+the agent only after the worker accepts the task.
 
 ```quint
-pure def stepFailingChecksPutAnAgentToWork(before: Thread, after: Thread): bool =
+pure def stepFailingChecksPutAnAgentToWork(before: Thread, via: str, after: Thread): bool =
   (after.failures > before.failures implies
     (before.stage == Review and not(after.checksPassed) and
       (if (before.room) (after.stage == Working and after.agents == 1)
        else (after.stage == Review and after.checksFailed)))) and
-  ((before.checksFailed and after.stage == Working) implies after.agents == 1)
+  ((before.checksFailed and after.stage == Working) implies
+    (after.agents == 1 or (via == "syncWorker" and after.restarted and after.agents == 0)))
 ```
 
 ### An automatic repair uses the builder who submitted the failed revision and stops after three attempts
@@ -934,12 +997,14 @@ count, and it is handed in and checked again like any other change. The
 rebase puts an agent to work, so the person can ask for it only while the
 project has a free place and is not paused, and while the thread has a
 starter or a builder has continued it. Steering or closing a marked thread works as for
-any other; only the rebase clears the mark.
+any other; only the rebase clears the mark. For a swarm task the latest
+report can reflect a conflict or an already rebased branch even when a
+newer report arrived before the intervening one.
 
 ```quint
-pure def canConflictWithMain(t: Thread, by: Actor): bool = canMergeThread(t, by)
+pure def canConflictWithMain(t: Thread, by: Actor): bool = by == Person and canMergeThread(t, Person)
 pure def conflictWithMain(t: Thread, by: Actor): Thread = { ...t, merging: false, cantMerge: true }
-pure def canAutoConflictWithMain(t: Thread, by: Actor): bool = canAutoMergeThread(t, by)
+pure def canAutoConflictWithMain(t: Thread, by: Actor): bool = by == ProjectChat and canAutoMergeThread(t, ProjectChat)
 pure def autoConflictWithMain(t: Thread, by: Actor): Thread = { ...t, cantMerge: true }
 
 pure def canRebase(t: Thread, by: Actor): bool =
@@ -950,8 +1015,10 @@ pure def rebase(t: Thread, by: Actor): Thread =
 
 pure def stepCantMergeOnlyByAConflictUntilRebased(before: Thread, via: str, after: Thread): bool =
   ((after.cantMerge and not(before.cantMerge)) implies
-    ((via == "conflictWithMain" or via == "autoConflictWithMain") and after.stage == Review and not(after.merged))) and
-  ((before.cantMerge and not(after.cantMerge)) implies (via == "rebase" and after.stage == Working))
+    ((via == "conflictWithMain" or via == "autoConflictWithMain" or via == "syncWorker") and
+      after.stage == Review and not(after.merged))) and
+  ((before.cantMerge and not(after.cantMerge)) implies
+    ((via == "rebase" and after.stage == Working) or (via == "syncWorker" and before.stage == Review)))
 
 pure def alwaysCantMergeIsNeverMerged(t: Thread): bool = t.cantMerge implies not(t.merged)
 
@@ -1300,10 +1367,37 @@ pure val acceptChecksResultChat: W::Wire = {
   after: Set("runStage", "reuseStage", "failStage", "openInThread"), to: "chat",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
+pure val emitChatConflictSwarm: W::Wire = {
+  name: "chatConflictSwarm", side: W::Emit, from: "chat",
+  after: Set("conflictWithMain"), to: "swarm",
+  does: "conflictWithMain", as: "Person", onRefused: W::Drop, machine: reflected
+}
+pure val emitChatDiscardSwarm: W::Wire = {
+  name: "chatDiscardSwarm", side: W::Emit, from: "chat",
+  after: Set("discard"), to: "swarm",
+  does: "dropTask", as: "Person", onRefused: W::Drop, machine: reflected
+}
+pure val emitChatReleasedMergeSwarm: W::Wire = {
+  name: "chatReleasedMergeSwarm", side: W::Emit, from: "chat",
+  after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "swarm",
+  does: "recordReleasedMerge", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val emitChatMergeSwarm: W::Wire = {
+  name: "chatMergeSwarm", side: W::Emit, from: "chat",
+  after: Set("mergeThread"), to: "swarm",
+  does: "mergeTask", as: "Person", onRefused: W::Drop, machine: reflected
+}
 pure val acceptSwarmDispatchChat: W::Wire = {
   name: "swarmDispatchChat", side: W::Accept, from: "swarm",
-  after: Set("dispatch"), to: "chat",
+  after: Set("confirmHandoff"), to: "chat",
   does: "chatStartThread", as: "ProjectChat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptSwarmTaskChat: W::Wire = {
+  name: "swarmTaskChat", side: W::Accept, from: "swarm",
+  after: Set("confirmHandoff", "handIn", "failTask", "retryTask", "dropTask", "mergeTask", "autoMergeTask",
+    "steerTask", "rebase", "reopen", "passTask", "failChecks", "conflictWithMain", "autoConflictWithMain",
+    "deferDispatch", "stopGoal", "setSuspended"), to: "chat",
+  does: "syncWorker", as: "ProjectChat", onRefused: W::Drop, machine: reflected
 }
 pure val acceptSwarmFinishChat: W::Wire = {
   name: "swarmFinishChat", side: W::Accept, from: "swarm",

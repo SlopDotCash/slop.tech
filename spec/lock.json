@@ -1325,9 +1325,14 @@
         "5502b6bcf49c"
       ],
       "Story: Talk to one chat per project / The project chat or the person starts a thread, never an agent, and it starts working with one agent": [
-        "afd8f0b98db9",
+        "8d4fc68ffecb",
         "e0605a4b04aa",
         "87747c9c7c26"
+      ],
+      "Story: Talk to one chat per project / A swarm thread follows the latest worker report for its own task": [
+        "031668eba7ac",
+        "affaeef6715e",
+        "5428a025df54"
       ],
       "Story: Talk to one chat per project / A thread goes to work only while its project has a free place under its parallel limit": [
         "f99449432cda",
@@ -1431,8 +1436,8 @@
         "9f88d7c05a31"
       ],
       "Story: Decide what waits on me / A waiting thread leaves waiting only by the person's answer or by being closed": [
-        "b2def286fbf0",
-        "a51c332663bb",
+        "aa72ff715c00",
+        "7218d165ca9d",
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / A thread waits on the person exactly when it has a question, needs an approval or waits to try again": [
@@ -1456,8 +1461,8 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "3836bcc5d8f6",
-        "9aa3c5a2554e",
+        "9ae77e4ff3aa",
+        "7a1bffde8740",
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
@@ -1510,8 +1515,8 @@
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / A thread whose merge conflicts with main stays ready for review, marked Can't merge, until its agent rebases it on request": [
-        "5512c4a02342",
-        "1c075cb68acc",
+        "acd695eea303",
+        "64f560b38b58",
         "96f67d788367"
       ],
       "Story: Decide what waits on me / A thread is merged without the person only from review, with auto-merge on, checks passed and no mirror to GitHub": [
@@ -1572,7 +1577,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "e05a7ba7ac38",
+        "0d96b9bca9a3",
         "678a048cc563"
       ]
     },
@@ -1720,7 +1725,12 @@
         "e2f946665576",
         "6ac522fb3517"
       ],
-      "Story: Stop paying for stale runs / Nothing happens to a passed or cancelled run": [
+      "Story: Stop paying for stale runs / A late task hand-in can retrieve its own completed checks": [
+        "4e454a91f968",
+        "0b5f74f6cd50",
+        "6ac522fb3517"
+      ],
+      "Story: Stop paying for stale runs / Nothing changes a passed or cancelled run": [
         "b072a16fcf22",
         "58b3b6807860",
         "e89b23702dea"
@@ -1754,8 +1764,8 @@
         "a3364d028444"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
-        "5c55f0a139f4",
-        "54b8efd539b7",
+        "64858a42b679",
+        "4e3ddd6119c3",
         "678a048cc563"
       ]
     },
@@ -2109,7 +2119,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "cbb532fee0aa"
+        "16370424d8db"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
@@ -3329,7 +3339,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "84306c6be1a8"
+        "9a2612908fbf"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
@@ -3338,7 +3348,7 @@
       ],
       "Story: Give a goal and let it run / Planning splits a goal that had no tasks into tasks, at least one of which can start at once": [
         "a7514a2028c6",
-        "1b417c5cf0be",
+        "52dbc562d55f",
         "e10f95d3f79e"
       ],
       "Story: Give a goal and let it run / A failed task is retried once, then waits on me until I send it back for another try": [
@@ -3359,7 +3369,7 @@
       "Story: Give a goal and let it run / I merge a task that is ready for review; the chat only with auto-merge on, the task's checks passed and no mirror to GitHub": [
         "eb8a9f9f194c",
         "7f6a70283f26",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Give a goal and let it run / Only I turn the project's mirror to GitHub on or off": [
         "066a5b42b778",
@@ -3369,27 +3379,27 @@
       "Story: Give a goal and let it run / In a project mirrored to GitHub I merge a task on its pull request there, and the chat merges nothing": [
         "e1a58f0b455a",
         "fda4b6c40c3e",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Give a goal and let it run / A task whose merge conflicts with main stays ready for review, marked Can't merge, until I have it rebased": [
         "51e210123761",
         "6227d15126e2",
-        "6aefbf70317f"
+        "99fd456ea8b1"
       ],
       "Story: Give a goal and let it run / Merging a task, or my dropping one that has started and is not stopped, releases the tasks that depended on it": [
-        "06444b0b6c5a",
-        "232d3f76e65f",
+        "644c5e49fc46",
+        "20976d10bbe9",
         "2708f1ce8b53"
       ],
       "Story: Give a goal and let it run / A place freed by dropping a running task goes to a ready one": [
         "e3b0c44298fc",
         "156c1029f0fc",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Give a goal and let it run / I can steer a task that is ready for review back to running when a place is free": [
         "0919d2359a5a",
         "7b758c51b00f",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Give a goal and let it run / A goal is done only when no task is left and the checks pass on the result": [
         "e3b0c44298fc",
@@ -3414,12 +3424,12 @@
       "Story: Give a goal and let it run / A goal can finish with one task merged and another dropped": [
         "e3b0c44298fc",
         "d48940655ef1",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Give a goal and let it run / A goal whose tasks depend on one another can finish, the chat merging what auto-merge allows": [
         "e3b0c44298fc",
         "90c8b785ee1f",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "## Story: Work in parallel, always": [
         "f6ca6c843daf"
@@ -3449,6 +3459,11 @@
         "7fd03cdd0c6b",
         "e10f95d3f79e"
       ],
+      "Story: Work in parallel, always / The project chat reports a worker handoff for an active task": [
+        "03669d45cc82",
+        "65367b53b816",
+        "e10f95d3f79e"
+      ],
       "Story: Work in parallel, always / A queued start that loses generation access waits for the person": [
         "d5ad0bb1bc24",
         "5f7fab224b8f",
@@ -3472,12 +3487,12 @@
       "Story: Work in parallel, always / I can merge a task while the project is paused at its cap": [
         "e3b0c44298fc",
         "70a714dbb5a4",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "Story: Work in parallel, always / I stop a goal, and its running tasks stop and keep their branches": [
-        "6d33e0b2fb98",
-        "a43b954fbd7b",
-        "e10f95d3f79e"
+        "e7d0e14e2317",
+        "1f84b980dcdc",
+        "99fd456ea8b1"
       ],
       "Story: Work in parallel, always / Suspending the organization stops its running goal, and reinstating it restarts nothing": [
         "4722a17a473a",
@@ -3512,14 +3527,14 @@
       "Story: Work in parallel, always / I can still merge a finished task after stopping its goal": [
         "e3b0c44298fc",
         "c472dd60a0cc",
-        "70d6ac23ad31"
+        "0874ec478e95"
       ],
       "## Story: Wire and tool bindings for goals and swarm": [
         "023400b64558"
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "e390e4387b53",
+        "955f511773bc",
         "678a048cc563"
       ]
     },

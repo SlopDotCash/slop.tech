@@ -805,7 +805,7 @@ export interface ThreadListProjection {
 
 export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
-schema ThreadMetadata { title?: string; starter?: string }
+schema ThreadMetadata { title?: string; starter?: string; workerGoal?: string }
 schema ThreadStatus { stage: string; need: string; mode: string; agents: number }
 schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: string }
 
@@ -1096,7 +1096,7 @@ export effect function registerThread(lists: ListsStore, store: SqlDriver, ref: 
     ...state,
     seq: row.seq,
     updatedAt: now,
-    data: { ...build },
+    data: { ...build, ...(meta?.workerGoal !== undefined && { workerGoal: meta.workerGoal, harness: "Swarm worker" }) },
   }))
 }
 

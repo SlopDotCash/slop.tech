@@ -135,7 +135,7 @@
         "packages/twins/src/harness.vibe"
       ],
       "status": "unverified",
-      "contractHash": "fcf7aedb3ebed02861558f5944853ab131eecee98409645e9f72d8cefc88e266",
+      "contractHash": "d484f6dbee854cb6a980237e2b49756737e3fe245111be30d4599f382f4b5948",
       "notes": "Coding agent harness emulator covering device-code auth, Streamable HTTP MCP pairing, git push, and usage limits (mounted at /harness)."
     },
     {

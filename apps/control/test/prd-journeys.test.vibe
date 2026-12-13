@@ -24,7 +24,7 @@ import { membershipCeiling, organizationBootstrap } from "../src/organization.au
 import { attachmentReader, projectFiles, stageAttachments } from "../src/attachments.vibe"
 import { nativeAuthority, nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
-import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
+import { d1ListsStore, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { drainSurplus, surplusTables } from "../src/surplus-meter.vibe"
 import { memoryD1 } from "./d1.ts"
 import { pilotFixture } from "./registrar.fixture.vibe"
@@ -38,7 +38,7 @@ import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revisio
 import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
-import { productionAreas, restorePolicy, restoreProjectPolicy } from "../src/revision.policy.vibe"
+import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
@@ -214,7 +214,7 @@ const j4Cite = `spec/prd/index.md, "Story: Edit the PRD and keep the specs in st
 const j5Cite = `spec/handoff/index.md, "Story: Start on my computer, continue in the browser"`
 const releaseActivityCite = `spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"`
 const j6Cite = `spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; ${releaseActivityCite}`
-const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
+const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"; spec/checks/index.md, "Story: Check every change"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
 const j10Cite = `spec/builds/index.md, "Story: Build for every screen"`
@@ -260,7 +260,7 @@ function askIdFrom(body: unknown): string {
 
 effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: {
   readonly org: string; readonly project: string; readonly key: string; readonly membershipCeiling?: Local["membershipCeiling"]
-}, lists?: Local["lists"]) {
+}, lists?: Local["lists"], checks?: typeof leasedChecks) {
   const { endpoints } = try Twins
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
@@ -270,9 +270,13 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     checkedFiles: async () => [{ path: "index.html", base64: "PGgxPkFwcDwvaDE+" }],
     vault: signingVault("a0".repeat(32)),
   })
-  const areas = defaultAreas.map((area) => area.name === "builds" ? native : registry && area.name === "billing"
+  let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
+  let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
+  const courier: CourierShape = { deliver: (signal) => deliver(signal) }
+  const modules = defaultAreas.map((area) => area.name === "builds" ? native : area.name === "checks" && checks ? checks : registry && area.name === "billing"
     ? billingWithRegistrar("registrar" in registry ? registry.registrar : sandboxRegistrar(registry.db, accountId, "cf_twin_token", { endpoint: endpoints.cloudflare, namespace }))
     : area)
+  const areas = productionAreas(modules, undefined, courier, lists)
   const zoneId = "zone_vibecloud"
   const dispatchNamespace = "vibecloud-apps"
   const cacheBucket = "vibecloud-cache"
@@ -346,12 +350,21 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     dir,
     namespace,
     policy: policiesFor("20"),
-    bindHosts: (ref, db, hosts) => lists && ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
+    bindHosts: (ref, db, hosts) => lists && ref.kind === "thread"
+      ? threadPolicyHosts(hosts, lists, db, (...args) => read(...args), courier)
+      : lists && ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
+    afterPump: lists ? (ref, db, now) => projectAfterPump(lists, db, ref, now) : undefined,
     control: controlProxy,
     dispatch: dispatchWorker,
     cache: cacheWorker,
     secrets,
   })
+  read = (cell, area, key, viewer) => effect {
+    return try firstFrame((try stack.cells.at(cell)).watch(area, key, viewer))
+  }
+  deliver = (signal) => effect {
+    return try (try stack.cells.at(signal.to)).command({ kind: "signal", signal })
+  }
   clockNowFn = stack.clockNow
   flags.deployedAt = stack.clockNow()
 
@@ -1269,7 +1282,7 @@ effect function shareCheckedPreview(
   }
 }
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; ${releaseActivityCite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; ${releaseActivityCite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/swarm/index.md, "Suspending the organization stops its running goal, and reinstating it restarts nothing"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -1321,7 +1334,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
         let read: Cells.Shape["read"] = () => Effect.succeed(undefined)
         const builds = nativeBuilds(bucket, { endpoints, secrets: { ...secrets, VC_ORIGIN: "https://slop.tech" } }, { read: (...args) => read(...args) })
         const reviews = hostedReview(control, stage === "production" ? "https://slop.tech" : "https://staging.slop.tech")
-        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, reviews]
+        const swarm = swarmWithAdmission(generationAdmission({ read: (...args) => read(...args) }))
+        const group = [leasedChecks, leasedContainers(work), billing, identity, hosting, builds, projects, reviews, swarm]
         let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
         const active = productionAreas(group, routes, { deliver: (signal) => deliver(signal) }, undefined, undefined,
           { dispatch, domains: stage === "production" ? domains : undefined })
@@ -1355,6 +1369,31 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             publication: Schema.String, customDomainsAvailable: Schema.Boolean, release: Schema.optional(Schema.Unknown),
           }))(firstRead.value)
           try same(beforePush, { publication: stage === "production" ? "platformAndCustom" : "platform", customDomainsAvailable: false })
+          const staffSession = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
+          const staffAction = (action: "suspend" | "reinstate", key = "") => effect {
+            try staffSession.tool(`identity_${action}`, { org, key }, ids.make("IdemKey"))
+            try cells.settle()
+          }
+          const planGoal = (cell: CellRuntime, goal: string) => cell.command({
+            kind: "outside", type: "swarm.plan", key: goal as InstanceKey, id: ids.make("IdemKey"),
+            body: { person, tasks: 1, startable: 1, limit: 1 },
+          })
+          const goalState = (cell: typeof projectRef, goal: string) => effect {
+            const frame = try firstFrame(session.watch(cell, "swarm", goal as InstanceKey))
+            return try Schema.decodeUnknownEffect(Schema.Struct({ phase: Schema.String, suspended: Schema.Boolean }))(frame?.state)
+          }
+          const stopped = { phase: "Stopped", suspended: true }
+          const reinstated = { phase: "Stopped", suspended: false }
+          const running = { phase: "Running", suspended: false }
+          if (stage === "production") {
+            try planGoal(projectCell, "setup")
+            try staffAction("suspend")
+            try same(try goalState(projectRef, "setup"), stopped)
+            try staffAction("reinstate")
+            try same(try goalState(projectRef, "setup"), reinstated)
+            try planGoal(projectCell, "after-setup")
+            try same(try goalState(projectRef, "after-setup"), running)
+          }
           const id = "verified-push"
           const push = {
             kind: "outside" as const, type: "repo.pushed", id,
@@ -1685,11 +1724,6 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try remover.tool(tool, input, deleteKey)
             try cells.settle()
           }
-          const staffSession = cells.transport({ ...releaseOwner(org, ids.make("PersonId")), role: "Staff" })
-          const staffAction = (action: "suspend" | "reinstate", key = "") => effect {
-            try staffSession.tool(`identity_${action}`, { org, key }, ids.make("IdemKey"))
-            try cells.settle()
-          }
           if (stage === "production") {
             const statuses = () => effect { return [(try serve(url)).status, (try serve(preview.previewUrl)).status] }
             const stopTime = () => routesDb.rows<{ stop_at: number }>("SELECT stop_at FROM dispatch_org_policy WHERE org_id = ?", org)[0]?.stop_at
@@ -1800,15 +1834,36 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             }
             try session.tool("projects_create", { org, project: draft, origin: "Named", name: "Draft" }, ids.make("IdemKey"))
             try cells.settle()
-            if (stage === "production") try staffAction("suspend")
-            try same(try stateOf(projectRef), { funded: true, serving: true })
             const delayed: Signal[] = []
             const forward = deliver
+            let offline = stage === "production"
             deliver = (signal) => effect {
               if (signal.to.kind === "project" && signal.to.project === draft && signal.body.kind === "wire" &&
-                  (signal.body.wire === "billingEmptyWalletProjects" || signal.body.wire === "billingPauseChecks")) delayed.push(signal)
+                  (signal.body.wire === "billingEmptyWalletProjects" || signal.body.wire === "billingPauseChecks" || signal.body.wire === "identitySuspendSwarm")) {
+                delayed.push(signal)
+                if (offline && signal.body.wire === "identitySuspendSwarm") throw { kind: "Unreachable" as const }
+              }
               return try forward(signal)
             }
+            if (stage === "production") {
+              try planGoal(projectCell, "release")
+              try planGoal(draftCell, "")
+              try planGoal(draftCell, "parallel")
+              try staffAction("suspend")
+              try same([try goalState(projectRef, "release"), try goalState(draftRef, "")], [stopped, running])
+              offline = false
+              try staffAction("reinstate")
+              try same([try goalState(projectRef, "release"), try goalState(draftRef, ""), try goalState(draftRef, "parallel")], [reinstated, reinstated, reinstated])
+              try planGoal(draftCell, "recovered")
+              for (const signal of delayed) try forward({ ...signal, id: `replay:${signal.id}` })
+              try same(try goalState(draftRef, "recovered"), running)
+              try staffAction("suspend")
+              try same([try goalState(projectRef, "release"), try goalState(draftRef, ""), try goalState(draftRef, "parallel")], [stopped, stopped, stopped])
+              try same(try goalState(draftRef, "recovered"), stopped)
+              try planGoal(draftCell, "later")
+              try same((try goalState(draftRef, "later")).phase, "Draft")
+            }
+            try same(try stateOf(projectRef), { funded: true, serving: true })
             const interrupted = "7".repeat(40)
             if (stage === "staging") {
               try pushDraft(interrupted)
@@ -1836,19 +1891,28 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             try cells.advance(2 * minuteMs)
             try same(try hostingStatus(), ["live", 200])
             if (stage === "production") {
+              try confirmRemoval("projects_remove", { org, project: draft })
               try staffAction("reinstate")
               try same(try hostingStatus(), ["live", 200])
+              try same(try goalState(projectRef, "release"), reinstated)
+              try same(try goalState(draftRef, "parallel"), stopped)
+              try session.tool("projects_restore", { org, project: draft }, ids.make("IdemKey"))
+              try cells.settle()
+              try same(try goalState(draftRef, "parallel"), reinstated)
+              try planGoal(draftCell, "later")
             }
             try same(try browserAvailable("WebApp"), true)
             const restored = try serve(url)
             try same([restored.headers.get("x-slop-revision"), try Effect.promise(() => restored.text())], [sha, served.text])
             const resumed = "8".repeat(40)
             try pushDraft(resumed)
-            try check(delayed.length >= 2, "a project without production receives wallet and check changes")
+            try check(delayed.some((s) => s.body.kind === "wire" && s.body.wire === "billingEmptyWalletProjects") &&
+              delayed.some((s) => s.body.kind === "wire" && s.body.wire === "billingPauseChecks"), "a project without production receives wallet and check changes")
             for (const signal of delayed) try forward({ ...signal, id: `late:${signal.id}` })
             try same([try stateOf(projectRef), try stateOf(draftRef)], [{ funded: true, serving: true }, { funded: true, serving: false }])
             try same(try draftCheck(resumed), { result: "Running", pausedGrace: false, billed: 0, cutOff: false })
             if (stage === "production") {
+              try same(try goalState(draftRef, "later"), { phase: "Running", suspended: false })
               const domain = "store.customer.example"
               const provider = () => Effect.tryPromise(() => checkCustomHostname(zone, domain))
               const linked = () => routesDb.rows("SELECT project_id FROM dispatch_domain_alias WHERE hostname = ?", domain)
@@ -2812,37 +2876,186 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
   }),
 )
 
-it.live(`Journey 7: Swarm multi-task parallel goal — DAG plan, parallel tasks, single auto-retry, check-failure re-queue, and merge-all-ready (${j7Cite})`, () =>
+it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted workers in Chat, retry one and stop the goal (${j7Cite})`, () =>
   effect {
     provide fullTwinLayer() {
-      const env = try openFullStack("j7")
+      const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
+      const env = try openFullStack("j7", undefined, undefined, d1ListsStore(registry.db), leasedChecks)
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const thread = ids.make("ThreadId")
       const owner = ids.make("PersonId")
       try env.seatMember(org, owner, "Owner")
       try expectStatus(try env.apiTool("projects_create", `session:${owner}`, { org, project, origin: "Named", name: "Journey 7" }), 200, "j7 project")
       const projRef: CellRef = { kind: "project", org, project }
       const projRt = try env.stack.cells.at(projRef)
 
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { tasks: 3, startable: 2, limit: 8 } })
-      try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: {} })
-      try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-f1", body: { attempt: "First" } })
-      try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-h1", body: { attempt: "Second" } })
+      const text = "Build a calendar and an availability picker independently, then connect them."
+      const script = try Effect.tryPromise(() => sendHttp("POST", env.endpoints.llm + "/__twin/script", {
+        body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text } },
+      }))
+      try expectStatus(script, 200, "j7 plan response")
+      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { person: owner, tasks: 3, startable: 2, limit: 8 } })
       try env.stack.cells.settle()
+      try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: { person: owner } })
+      try env.stack.cells.settle()
+
+      const workers = () => effect {
+        const response = try Effect.tryPromise(() => sendHttp("GET", env.stack.urls.twins + "/__control/state"))
+        const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
+          state: Schema.Struct({ twins: Schema.Struct({ harness: Schema.Struct({
+            handoffs: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, branch: Schema.String, prompt: Schema.String })),
+          }) }) }),
+        }))(response.json)
+        return snapshot.state.twins.harness.handoffs
+      }
+      const accepted = try workers()
+      try same(accepted.length, 2)
+      try same(new Set(accepted.map(({ id }) => id)).size, 2)
+      const threads = () => effect {
+        const response = try env.stack.fetchControl(`/api/v1/lists/threads?org=${org}&project=${project}`, {
+          headers: { authorization: `Bearer session:${owner}` },
+        })
+        try expectStatus(response, 200, "j7 list project threads")
+        const page = try Schema.decodeUnknownEffect(Schema.Struct({
+          items: Schema.Array(Schema.Struct({ thread_id: Schema.String, stage: Schema.String })),
+        }))(response.json)
+        return page.items.map((row) => [row.thread_id, row.stage] as const).sort(([a], [b]) => a.localeCompare(b))
+      }
+      const readTask = (thread: string) => effect {
+        const response = try env.apiTool("chat_readThread", `session:${owner}`, { org, project, thread })
+        try expectStatus(response, 200, "j7 open worker chat")
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          group: Schema.String, running: Schema.Struct({ agents: Schema.Int }), workerGoal: Schema.optional(Schema.String),
+          state: Schema.Struct({ need: Schema.String, checksPassed: Schema.Boolean }),
+          buildState: Schema.Struct({
+            branch: Schema.String, phase: Schema.String, sha: Schema.optional(Schema.String),
+            threadSha: Schema.optional(Schema.String), runKey: Schema.optional(Schema.String),
+          }),
+          messages: Schema.Array(Schema.Struct({ role: Schema.Literal("system"), kind: Schema.String, text: Schema.String })),
+        }))(response.json.value)
+      }
+      const linked = (try threads()).map(([id]) => id)
+      try same([linked.length, new Set(linked).size], [2, 2])
+      const branches = linked.map((id) => `thread/${id}`).sort()
+      try same(accepted.map(({ branch }) => branch).sort(), branches)
+      const byTask = new Map<string, { thread: string; receipt: string }>()
+      for (const id of linked) {
+        const thread = ids.parse("ThreadId", id)
+        if (!thread) return try Effect.die("A swarm worker needs an addressable chat")
+        const chat = try readTask(thread)
+        const branch = `thread/${thread}`
+        try same([chat.group, chat.running.agents, chat.buildState.branch], ["Working", 1, branch])
+        const worker = accepted.find((entry) => entry.branch === branch)
+        if (!worker) return try Effect.die("No worker for this chat branch")
+        const task = [`${project}-t1`, `${project}-t2`].find((name) => worker.prompt.includes(name))
+        if (!task || !worker.prompt.includes(text)) return try Effect.die("Worker needs its own task and the paid plan")
+        try same(chat.messages.map(({ kind }) => kind), ["ack"])
+        try check(chat.messages.some((message) => message.text.includes(task) && message.text.includes(branch)), "chat acknowledges its own worker and branch")
+        byTask.set(task, { thread, receipt: worker.id })
+      }
+      const first = byTask.get(`${project}-t1`)
+      const sibling = byTask.get(`${project}-t2`)
+      if (!first || !sibling) return try Effect.die("Two different tasks need separate threads")
+      const stages = (one: string, two: string) => linked.map((id) => [id, id === first.thread ? one : two])
+      try same(try threads(), stages("Working", "Working"))
+      const branch = `thread/${first.thread}`
+      const ref = `refs/heads/${branch}`
+      const sha = "7".repeat(40)
+      const source = try Schema.decodeUnknownEffect(SourceRevisionSchema)({ id: pushId({ org, project }, ref, sha), org, project, ref, sha })
+      const runKey = checksRunKey(ref, sha)
+      const checked = () => effect {
+        const frame = try firstFrame(projRt.watch("checks", runKey, releaseOwner(org, owner)))
+        if (!frame) return try Effect.die("Missing checks for the worker's revision")
+        try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Passed"), billed: Schema.Literal(20) }))(frame.state)
+        return frame
+      }
+      const retryFault = try Effect.tryPromise(() => sendHttp("POST", env.stack.urls.twins + "/__control/fault", {
+        body: { method: "POST", path: "/harness/codex/v1/handoff", status: 503, count: 1 },
+      }))
+      try expectStatus(retryFault, 200, "j7 defer accepting the retry")
+      const failed = { attempt: "First", ...first }
+      try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-f1", body: failed })
+      try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-before-retry", body: { attempt: "Second", ...first, source } })
+      try env.stack.cells.settle()
+      try same(try workers(), accepted)
+      const pending = try readTask(first.thread)
+      try same([pending.group, pending.state.need, pending.running.agents, pending.buildState.phase], ["Working", "NoNeed", 0, "idle"])
+      try same(try threads(), stages("Working", "Working"))
+      try env.stack.cells.advance(2_000)
+      try env.stack.cells.settle()
+      const retried = try workers()
+      try same(retried.map((worker) => worker.branch).sort(), [branch, ...branches].sort())
+      const next = retried.find((worker) => worker.branch === branch && worker.id !== first.receipt)
+      if (!next) return try Effect.die("Expected a fresh receipt for the retry")
+      try same(try threads(), stages("Working", "Working"))
+      const resumed = try readTask(first.thread)
+      try same([resumed.group, resumed.running.agents, resumed.buildState.branch, resumed.messages.filter((m) => m.kind === "ack").length], ["Working", 1, branch, 1])
+      try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-old-receipt", body: { attempt: "Second", ...first } })
+      try projRt.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread: first.thread, via: "edge" } })
+      const box = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
+      try projRt.command({ kind: "signal", signal: {
+        id: "j7-checked", from: box, to: projRef, key: runKey,
+        cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
+        body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+          source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "calendar", etag: "checked" } },
+        } },
+      } })
+      try env.stack.cells.settle()
+      const beforeHandIn = try checked()
+      try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-h1", body: { attempt: "Second", thread: first.thread, receipt: next.id, source } })
+      try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-late-f1", body: failed })
+      try env.stack.cells.settle()
+      try same(try checked(), { ...beforeHandIn, seq: beforeHandIn.seq + 1 })
+      const reviewed = try readTask(first.thread)
+      try same([reviewed.group, reviewed.running.agents, reviewed.state.checksPassed], ["Ready for review", 0, true])
+      try same([reviewed.buildState.branch, reviewed.buildState.sha, reviewed.buildState.threadSha, reviewed.buildState.runKey], [branch, sha, sha, runKey])
+      try same(try threads(), stages("Review", "Working"))
+      try same(try workers(), retried)
+      const log = try Effect.tryPromise(() => sendHttp("GET", env.endpoints.llm + "/__twin/messages"))
+      const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)
+      try same(calls.messages.length, 1)
+      try same(env.stack.cells.usageReadings().filter((reading) => reading.kind === "surplus").length, 1)
 
       const auto = try env.apiTool("swarm_setAutoMerge", `session:${owner}`, { org, project, goal: "", allowed: true })
       try expectStatus(auto, 200, "j7 swarm_setAutoMerge")
-      const goalRead = try env.apiTool("swarm_readGoal", `session:${owner}`, { org, project, goal: "" })
-      try expectStatus(goalRead, 200, "j7 swarm_readGoal")
-      const gSnap = goalRead.json.value as { readonly totalTasks: number; readonly state: { readonly autoMerge: boolean } }
+      const readGoal = () => effect {
+        const goal = try env.apiTool("swarm_readGoal", `session:${owner}`, { org, project, goal: "" })
+        try expectStatus(goal, 200, "j7 swarm_readGoal")
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          totalTasks: Schema.Int, state: Schema.Struct({
+            phase: Schema.String, autoMerge: Schema.Boolean, running: Schema.Int, review: Schema.Int, blocked: Schema.Int,
+            ready: Schema.Int, dropped: Schema.Int, stopped: Schema.Int,
+          }),
+        }))(goal.json.value)
+      }
+      const gSnap = try readGoal()
       try same(gSnap.totalTasks, 3)
       try same(gSnap.state.autoMerge, true)
+      try same([gSnap.state.running, gSnap.state.review, gSnap.state.blocked], [1, 1, 1])
 
+      const thread = ids.make("ThreadId")
       try expectStatus(try env.apiTool("chat_setMode", `session:${owner}`, { org, project, thread, mode: "Build" }), 200, "j7 chat_setMode")
-      try expectStatus(try env.apiTool("chat_startThread", `session:${owner}`, { org, project, thread, prompt: "Implement task 1" }), 200, "j7 chat_startThread")
+      try expectStatus(try env.apiTool("chat_startThread", `session:${owner}`, { org, project, thread, prompt: "Update the project footer" }), 200, "j7 independent chat_startThread")
       try expectStatus(try env.apiTool("chat_setAutoMerge", `session:${owner}`, { org, project, thread, allowed: true }), 200, "j7 chat_setAutoMerge")
       try expectStatus(try env.apiTool("swarm_stopGoal", `session:${owner}`, { org, project, goal: "" }), 200, "j7 swarm_stopGoal")
+      try env.stack.cells.settle()
+      const stopped = try readTask(sibling.thread)
+      try same([stopped.group, stopped.running.agents, stopped.buildState.phase, stopped.buildState.branch], ["Done", 0, "done", `thread/${sibling.thread}`])
+      try same((try threads()).filter(([id]) => id !== thread), stages("Review", "Done"))
+      const { workerGoal, ...independent } = reviewed
+      try same(workerGoal, "")
+      try same(try readTask(first.thread), independent)
+      const discard = ids.make("IdemKey")
+      for (const key of [discard, discard]) {
+        try expectStatus(try env.apiTool("chat_discard", `session:${owner}`, { org, project, thread: first.thread }, key), 200, "j7 close released thread")
+        try env.stack.cells.settle()
+        try same(try readGoal(), {
+          totalTasks: 3,
+          state: { phase: "Stopped", autoMerge: true, running: 0, review: 0, blocked: 0, ready: 1, dropped: 1, stopped: 1 },
+        })
+      }
+      try same((try threads()).filter(([id]) => id !== thread), stages("Done", "Done"))
+      try same(try workers(), retried)
       try env.stack.close()
     }
   },

@@ -80,6 +80,7 @@ async function startRealShapeServer() {
   const generation = { org: orgId, person: personId, kind: "trial" }
   const containerId = ids.make("ContainerId")
   const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
+  const steerReplies: unknown[] = []
   const watchRequests: Array<string> = []
   const historyRequests: Array<Record<string, unknown>> = []
   const watchers = new Map<string, Set<ServerResponse>>()
@@ -199,8 +200,13 @@ async function startRealShapeServer() {
       const input = await readJsonBody(req)
       if (!webRequest(req.method, tool, input)) return writeJson(req, res, 400, {})
       const message = ["chat_setMode", "chat_startThread", "chat_steer", "chat_answer", "chat_addToGoal", "chat_attachFile", "chat_clearAttachments"]
-      if (message.includes(tool) && req.headers["x-slop-person"] !== personId) return writeJson(req, res, 403, {})
+      if ((message.includes(tool) || tool.startsWith("swarm_")) && req.headers["x-slop-person"] !== personId) return writeJson(req, res, 403, {})
       toolCalls.push({ tool, input })
+      if (tool.startsWith("swarm_")) {
+        if (tool === "swarm_steerTask" && steerReplies.length) return writeJson(req, res, 200, steerReplies.shift())
+        const phase = tool === "swarm_stopGoal" ? "Stopped" : "Running"
+        return writeJson(req, res, 200, { kind: "done", value: { state: { phase } }, seq: ++seq })
+      }
       if (tool === "projects_exportProject") {
         const value = { sha: input.selected, digest: "b".repeat(64), size: 1024, expires: Date.now() + 600_000, filename: "todo.tar.gz", href: "/api/v1/git/archive?grant=todo" }
         return writeJson(req, res, 200, { kind: "done", value, seq: ++seq })
@@ -303,7 +309,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, generation, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, watchRequests, historyRequests, publish, invalidateList, close }
+  return { orgId, personId, generation, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -778,7 +784,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.strictEqual(connectionState(), "connected")
 })
 
-it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
+it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -1100,5 +1106,56 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     assert.isUndefined(answer.resumeBuild)
     assert.strictEqual(composer.value, "")
   })
+  const worker = { org: srv.orgId, project: projectId, thread: ids.make("ThreadId"), goal: "" }
+  const taskSub = `thread:${worker.org}/${worker.project}/${worker.thread}/chat/${worker.thread}`
+  const task = (stage: string, fields: Record<string, unknown> = {}, files: readonly unknown[] = []) =>
+    act(() => srv.publish(taskSub, { ...running, agents: 0, stage, ...fields }, [{
+      kind: "chat_meta", title: "Team filter", workerGoal: worker.goal, turns: [], draftAttachments: files,
+    }]))
+  const actions = srv.toolCalls.length
+  task("Working", { restarted: true })
+  act(() => navigate(`/${worker.org}/${worker.project}/chat/${worker.thread}`))
+  await page.shows("Drop task")
+  unavailable()
+  assert.isNull(document.querySelector('[aria-label="Message coordinator"]'))
+  task("Waiting", { need: "Retry" })
+  await clickButton("Retry build")
+  task("Review", { cantMerge: true })
+  await clickButton("Rebase")
+  task("Review", { checksPassed: true }, [file])
+  await page.shows(file.name)
+  const request = document.querySelector<HTMLTextAreaElement>('[aria-label="Message coordinator"]') ?? assert.fail("No worker composer")
+  const changes = "Group tasks by team"
+  setInput(request, changes)
+  assert.isTrue(request.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
+  assert.isNull(document.querySelector('input[aria-label="Add files"]'))
+  assert.isNull(document.querySelector("#chat-auto-merge"))
+  const clearFile = document.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${file.name}"]`) ?? assert.fail("Missing worker draft")
+  act(() => clearFile.click())
+  await waitForUi(() => assert.isFalse(clearFile.isConnected))
+  task("Review", { checksPassed: true })
+  srv.steerReplies.push({ kind: "refused", why: { kind: "NoLease" } }, { kind: "done", value: {}, seq: 1 })
+  for (const remaining of [1, 0]) {
+    await clickButton("Send changes")
+    await waitForUi(() => {
+      assert.lengthOf(srv.steerReplies, remaining)
+      assert.isFalse(request.disabled)
+      assert.strictEqual(request.value, changes)
+    })
+  }
+  await clickButton("Send changes")
+  await waitForUi(() => assert.strictEqual(request.value, ""))
+  task("Working", { restarted: true })
+  await waitForUi(() => assert.isFalse(request.isConnected))
+  await clickButton("Drop task")
+  await clickButton("Stop goal")
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(actions), [
+    { tool: "swarm_retryTask", input: worker },
+    { tool: "swarm_rebase", input: worker },
+    { tool: "chat_clearAttachments", input: { org: worker.org, project: projectId, thread: worker.thread, keepIds: [], expectedIds: [file.id] } },
+    ...Array.from({ length: 3 }, () => ({ tool: "swarm_steerTask", input: { ...worker, which: "Passed", message: changes } })),
+    { tool: "swarm_dropTask", input: { ...worker, which: "Working" } },
+    { tool: "swarm_stopGoal", input: { org: worker.org, project: projectId, goal: worker.goal } },
+  ]))
   assert.strictEqual(connectionState(), "connected")
 })

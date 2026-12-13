@@ -251,7 +251,7 @@ it.live(`${storyStale} — push reuses untrusted cache while main merge requires
   },
 )
 
-it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
+it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks" — another push starts a fresh run on that branch and a late result cannot replace it`, () =>
   effect {
     provide twinsLayer {
       const dir = scratchDir()
@@ -336,6 +336,22 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.trigger, "NotArrived")
         const stoppedKey = checksRunKey(next.ref, next.sha)
         const watch = (key: InstanceKey) => runtime.watch("checks", key, builderOf(org, "Developer"))
+        const frame = (source: typeof first) => effect {
+          const [snapshot] = try (watch(checksRunKey(source.ref, source.sha)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+          if (!snapshot) return try Effect.die("Missing check result")
+          return snapshot
+        }
+        const review = (source: typeof first, seq: number, task?: string) => {
+          const runKey = checksRunKey(source.ref, source.sha)
+          return runtime.command({
+            kind: "signal",
+            signal: {
+              id: `review-${seq}`, from: ref, to: ref, key: runKey,
+              cause: { cell: ref, area: "swarm", key: "" as InstanceKey, seq },
+              body: { kind: "wire", wire: "swarmReviewChecks", msg: { ...(task && { thread: task }), source, runKey } },
+            },
+          })
+        }
         try scoped(effect {
           const latest = try Stream.toPull(watch("" as InstanceKey))
           const [running] = try latest
@@ -359,19 +375,21 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.result, "Cancelled")
         const checking = try callReadChecks(cells, org, project, thread)
         try same([checking.run.trigger, checking.run.position, checking.run.result], ["Push", 0, "Running"])
-        try runtime.command({
+        const pass = (source: typeof first, seq: number) => runtime.command({
           kind: "signal",
           signal: {
-            id: "checked-thread", from: boxRef, to: ref, key: checksRunKey(current.ref, current.sha),
+            id: `checked-${seq}`, from: boxRef, to: ref, key: checksRunKey(source.ref, source.sha),
             body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
-              source: current, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
+              source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
             } },
-            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq: 2 },
+            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq },
           },
         })
+        try pass(current, 2)
         try cells.settle()
         try handIn(merged, 8)
         try push(merged)
+        try cells.settle()
         try result(merged)
         const checked = try callReadChecks(cells, org, project, thread)
         const main = try callReadChecks(cells, org, project, "main")
@@ -381,9 +399,36 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
         try check(!JSON.stringify(frames).includes(editor.tenure), "membership stays out of public check frames")
+        const passed = try frame(current)
+        try review(current, 1, ids.make("ThreadId"))
+        try review({ ...current, id: prior.id }, 2, thread)
+        try same(try frame(current), passed)
+        try review(current, 3, thread)
+        const replayed = { ...passed, seq: passed.seq + 1 }
+        try same(try frame(current), replayed)
+        const failedMain = try frame(merged)
+        try review(merged, 4, thread)
+        try review(current, 5)
+        try same([try frame(merged), try frame(current)], [failedMain, replayed])
+        try review(merged, 6)
+        const replayedMain = { ...failedMain, seq: failedMain.seq + 1 }
+        try same(try frame(merged), replayedMain)
+        const published = commit("8", true)
+        try handIn(published, 9)
+        try cells.settle()
+        const runningMain = try frame(published)
+        try review(published, 7)
+        try same(try frame(published), runningMain)
+        try pass(published, 3)
+        try cells.settle()
+        const passedMain = try frame(published)
+        try same((try callReadChecks(cells, org, project, "main")).run.result, "Passed")
+        try review(merged, 8)
+        try review(published, 9)
+        try same([try frame(merged), try frame(published)], [replayedMain, { ...passedMain, seq: passedMain.seq + 1 }])
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
         const issued = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ runKey: Schema.String, owner: BuildOwnerSchema })))(requests)
-        for (const source of [first, other, next, prior, current, merged]) {
+        for (const source of [first, other, next, prior, current, merged, published]) {
           const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
         }
@@ -394,11 +439,15 @@ it.live(`${storyCheck}; ${storyStale} — another push starts a fresh run on tha
         database.close()
         try same(stops, [{ key: stoppedKey, seq: 2, saved: 2, source: "identity" }])
         const external = commit("7")
-        try handIn(external, 9, { githubCI: false })
+        try handIn(external, 10, { githubCI: false })
         try cells.settle()
         try cells.settle()
         const refused = try callReadChecks(cells, org, project, thread)
         try same([refused.run.external, refused.run.result, refused.run.billed], [true, "Failed", 0])
+        const failed = try frame(external)
+        try review(current, 10, thread)
+        try review(external, 11, thread)
+        try same([try frame(current), try frame(external)], [replayed, { ...failed, seq: failed.seq + 1 }])
         const lease = cells.inFlight().filter(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision")
         try same(lease.length, requests.length)
       }, cells.close())
@@ -632,7 +681,7 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
 it.live(`${storyWires} — record complete runs and refuse invalid stage reports through the conformance driver`, () =>
   effect {
     try same(checks.emits.length, 7)
-    try same(checks.accepts.length, 6)
+    try same(checks.accepts.length, 7)
     try same(checks.tools.length, 1)
 
     for (const stage of orderedStages) {
