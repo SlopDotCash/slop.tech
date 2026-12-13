@@ -117,7 +117,7 @@ export interface MetadataStore {
   get(namespace: string, key: string): Promise<CacheEntryRecord | null>;
   put(record: CacheEntryRecord): Promise<void>;
   delete(namespace: string, key: string): Promise<boolean>;
-  listNamespace(namespace: string): Promise<readonly CacheEntryRecord[]>;
+  listNamespace(namespace: string, projectId?: string): Promise<readonly CacheEntryRecord[]>;
   listAll(): Promise<readonly CacheEntryRecord[]>;
   recordEvent(event: ArtifactEventRecord): Promise<void>;
   listEvents(orgId?: string): Promise<readonly ArtifactEventRecord[]>;

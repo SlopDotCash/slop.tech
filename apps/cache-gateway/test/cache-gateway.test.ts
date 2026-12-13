@@ -174,6 +174,36 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(sibling.status).toBe(403);
     const sweeper = await mintCacheToken(AUTH_SECRET, { kind: "sweeper" });
+    const peer = { authorization: `Bearer ${orgARun2}` };
+    expect((await fx.call("/v1/entries/peer?kind=Browsers", { method: "PUT", headers: peer, body: "peer" })).status).toBe(201);
+    const usage = (token: string) => fx.call("/v1/usage/org-a?projectId=proj-1", {
+      headers: { authorization: `Bearer ${token}`, "x-cache-project-id": "proj-1" },
+    });
+    expect((await fx.call("/v1/usage/org-a")).status).toBe(401);
+    expect((await usage(orgBRun)).status).toBe(403);
+    expect((await usage(sweeper)).status).toBe(403);
+    const cleanup = await fx.call("/v1/sweep", { method: "POST", headers: { authorization: `Bearer ${sweeper}` } });
+    expect(cleanup.status).toBe(200);
+    expect(await cleanup.json()).toEqual({
+      ok: true, sweptAtMs: fx.nowMs(), expiredCount: 0, expiredBytes: 0, evictedCount: 0, evictedBytes: 0,
+    });
+    const byProject = { "proj-1": enc.encode("org-a-node-modules").length + enc.encode("same-content").length, "proj-2": 4 };
+    expect(fx.emittedMetering).toMatchObject([{ orgId: "org-a", byProject }]);
+    const orgToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a" });
+    for (const token of [orgToken, platformToken]) {
+      expect(await (await usage(token)).json()).toMatchObject({
+        ok: true, orgId: "org-a", entryCount: 3, bytesUsed: byProject["proj-1"] + 4,
+        byProject, recentMetering: fx.emittedMetering, billedGb: 1,
+      });
+    }
+    for (const token of [orgARun2, siblingToken]) {
+      const response = await usage(token);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        ok: true, orgId: "org-a", projectId: "proj-2", entryCount: 1, bytesUsed: 4, byKind: { Browsers: { count: 1, bytes: 4 } },
+      });
+    }
     for (const token of [platformToken, sweeper]) {
       const headers = { authorization: `Bearer ${token}` };
       for (const method of ["GET", "HEAD"]) {
@@ -341,6 +371,15 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await fx.call("/v1/entries/entry-a", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(200);
     expect((await fx.call("/v1/entries/entry-c", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(200);
     expect((await fx.call("/v1/entries/shared-big?namespace=shared", { method: "HEAD" })).status).toBe(200);
+
+    const sibling = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-2" });
+    const replaced = await fx.call("/v1/entries/sibling", {
+      method: "PUT", headers: { authorization: `Bearer ${sibling}` }, body: new Uint8Array(100),
+    });
+    expect(replaced.status).toBe(201);
+    expect(await replaced.json()).toMatchObject({ evictedKeys: [], evictedBytes: 0 });
+    expect(await (await fx.call("/v1/usage/org-a", { headers: { authorization: `Bearer ${runToken}` } })).json())
+      .toEqual({ ok: true, orgId: "org-a", projectId: "proj-1", entryCount: 0, bytesUsed: 0, byKind: {} });
   });
 
   it(`expires outputs and installed packages at 14d for every writer, proofs at 30d, and allows re-caching (spec/cache/index.md, "Build outputs and installed packages are kept 14 days unused, everything else 30")`, async () => {
@@ -703,10 +742,17 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(badEntry.status).toBe(400);
 
-    const noExpPayload = Buffer.from(JSON.stringify({ kind: "platform" }), "utf8").toString("base64url");
     const hmacKey = await crypto.subtle.importKey("raw", enc.encode(AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const rawSig = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, enc.encode(`vcc1.${noExpPayload}`)));
-    const noExpToken = `vcc1.${noExpPayload}.${Buffer.from(rawSig).toString("base64url")}`;
+    const signed = async (claims: unknown) => {
+      const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
+      const signature = await crypto.subtle.sign("HMAC", hmacKey, enc.encode(`vcc1.${payload}`));
+      return `vcc1.${payload}.${Buffer.from(signature).toString("base64url")}`;
+    };
+    const noExpToken = await signed({ kind: "platform" });
+    for (const projectId of [null, 7, " "]) {
+      const token = await signed({ kind: "org", orgId: "org-a", projectId, exp: fx.nowMs() + 60_000 });
+      expect((await fx.call("/v1/usage/org-a", { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);
+    }
 
     const noExpRes = await fx.call("/v1/sweep", {
       method: "POST",

@@ -86,6 +86,29 @@ pure def sometimesRestoredNotRebuilt(e: Entry): bool = e.writes == 1 and e.hits 
 > project's own runs, so that no other project's run sees its outputs or
 > plants results among them.
 
+### A project can measure only its own private cache
+
+The signed token determines which entries count toward a usage report.
+A run or a project-scoped organization token sees only its project's current
+entry count and bytes, including the breakdown by kind. Its upload receipt
+also limits evicted keys and bytes to that project. Trust on main does
+not widen that scope. An organization-wide token can read the
+organization's totals, quota, billing estimates and metering history.
+The platform can read those reports for any organization. The sweeper
+receives cleanup counts without usage reports or metering history.
+
+```quint
+type UsageReader = ProjectToken | OrganizationToken | PlatformToken | SweeperToken
+pure def maySeeCacheBill(reader: UsageReader, sameOrg: bool): bool =
+  reader == PlatformToken or (reader == OrganizationToken and sameOrg)
+pure def countsForUsage(reader: UsageReader, sameOrg: bool, ownProject: bool): bool =
+  maySeeCacheBill(reader, sameOrg) or (reader == ProjectToken and sameOrg and ownProject)
+pure def lawProjectUsageIsPrivate(sameOrg: bool, ownProject: bool): bool =
+  (countsForUsage(ProjectToken, sameOrg, ownProject) iff (sameOrg and ownProject)) and
+  not(maySeeCacheBill(ProjectToken, sameOrg)) and
+  not(countsForUsage(SweeperToken, sameOrg, ownProject))
+```
+
 ### VibeCloud itself writes only public packages and toolchains, and the project's own runs write every kind
 
 The package store holds public packages. Any run of the project caches
