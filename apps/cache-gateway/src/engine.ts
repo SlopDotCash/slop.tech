@@ -52,6 +52,7 @@ export type EngineErrorCode =
   | "empty_body"
   | "entry_exceeds_quota"
   | "not_found"
+  | "entry_changed"
   | "cache_expired"
   | "integrity_check_failed"
   | "invalid_manifest_signature"
@@ -424,21 +425,26 @@ async function readEntry(cfg: ResolvedEngineConfig, input: ReadInput): Promise<R
   }
   if (!input.includeBody) {
     const head = await cfg.blobStore.head(record.r2Key);
-    if (head === null) return fail(404, "not_found", "Stored cache blob is missing.");
-    if (head.size !== record.sizeBytes) return fail(422, "integrity_check_failed", "Stored cache blob size does not match the recorded size.");
+    if (head === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
+    if (head.size !== record.sizeBytes) return retireDamaged(cfg, record, "Stored cache blob size does not match the recorded size.");
     const current = await cfg.metadataIndex.get(ns.namespace, input.key);
-    if (current?.r2Key !== record.r2Key) return fail(404, "not_found", "The cache entry changed during the probe.");
+    if (current?.r2Key !== record.r2Key) return fail(404, "entry_changed", "The cache entry changed during the probe.");
     return { ok: true, entry: record };
   }
   const blob = await cfg.blobStore.get(record.r2Key);
-  if (blob === null) return fail(404, "not_found", "Stored cache blob is missing.");
+  if (blob === null) return retireDamaged(cfg, record, "Stored cache blob is missing.");
   const actualSha256 = await sha256Hex(blob.body);
   if (actualSha256 !== record.sha256) {
-    return fail(422, "integrity_check_failed", `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
+    return retireDamaged(cfg, record, `Stored blob SHA-256 ${actualSha256} does not match recorded ${record.sha256}.`);
   }
   const updated = await cfg.metadataIndex.touch(record, { at: nowMs, isLent: ns.kind === "shared", isRelied });
-  if (updated === null) return fail(404, "not_found", "The cache entry changed during the restore.");
+  if (updated === null) return fail(404, "entry_changed", "The cache entry changed during the restore.");
   return { ok: true, entry: updated, body: blob.body };
+}
+
+async function retireDamaged(cfg: ResolvedEngineConfig, record: CacheEntryRecord, message: string): Promise<EngineFailure> {
+  await purgeEntry(cfg, record);
+  return fail(422, "integrity_check_failed", message);
 }
 
 async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promise<DeleteResult | EngineFailure> {

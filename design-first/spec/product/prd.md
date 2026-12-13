@@ -877,7 +877,7 @@ money. The table says what each need runs on and where it stands today.
 | Model calls | One gateway client in the `models` package, to surplusintelligence.ai's `/v1/chat/completions`, always streamed | Built: every call is recorded with its trace, usage, input and output |
 | A build | A build record in `builds`, over the existing `swarm` and `checks` machines | Built: one planner call per build, then helpers in sandboxes, then the checks |
 | Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run, made from the same image, whose tests and click-through run under `vc-box app-api`, a local `/_slop/` | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; no task or check machine is made without the image |
-| Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
+| Build cache | Checks verify each R2 receipt against a successful stage recorded by the project. The Box daemon uses the signed cache gateway when configured. The task image runs checks through Control. | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
 | An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link asked for with a browser-worked puzzle instead of a captcha, makers through slop.tech's preview pass, each pass and puzzle taken once, erased by the purge; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
@@ -1128,6 +1128,14 @@ buyer key, `SURPLUS_API_KEY`, separately. Use `GATEWAY_CHAT_KEY` or
 Use `VC_ENDPOINTS` as an encoded JSON object for the remaining services.
 The deploy step redacts the values and pins keyed services to their
 production endpoints.
+
+Set the stage's separate `SLOP_CACHE_CONFIG` JSON object for CacheGateway.
+Give it an independent `AUTH_SECRET` for cache tokens, an Ed25519 private
+key as `TRUSTED_SIGNING_KEY` and its public key as `TRUSTED_VERIFY_KEY`
+using PEM strings or encoded JWK strings. The deploy validates the pair
+before creating resources. Keep the cache credentials out of Control,
+Dispatch and task containers. A Box daemon needs only its scoped cache
+token and the public verification key to restore a trusted proof.
 
 Set `PREVIEW_DOMAIN` to a dedicated domain for tenant apps, such as
 `apps.example.net`. Use a different host for Control, such as

@@ -4,6 +4,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer;
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
@@ -104,6 +105,7 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
   if (typeof rec.exp !== "number" || !Number.isFinite(rec.exp) || nowMs >= rec.exp) return null;
   if (rec.kind === "platform") return { kind: "platform", actor: "Platform" };
   if (rec.kind === "sweeper") return { kind: "sweeper", actor: "Sweeper" };
+  if (rec.projectId !== undefined && (typeof rec.projectId !== "string" || !rec.projectId.trim())) return null;
   if (rec.kind === "run") {
     if (typeof rec.orgId !== "string" || typeof rec.projectId !== "string") return null;
     const trusted = rec.trusted === true;
@@ -112,13 +114,14 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
   if (rec.kind === "org") {
     if (typeof rec.orgId !== "string") return null;
     const trusted = rec.trusted === true;
-    const projectId = typeof rec.projectId === "string" ? rec.projectId : undefined;
+    const projectId = rec.projectId;
     return { kind: "org", orgId: rec.orgId, ...(projectId !== undefined ? { projectId } : {}), trusted, actor: trusted ? "TrustedRun" : "Run" };
   }
   return null;
 }
 
 interface Ed25519Jwk {
+  readonly alg?: string;
   readonly kty?: string;
   readonly crv?: string;
   readonly x?: string;
@@ -159,7 +162,8 @@ async function importEd25519PrivateKey(raw: string): Promise<CryptoKey> {
   const trimmed = raw.trim();
   if (trimmed.startsWith("{")) {
     const jwk = JSON.parse(trimmed) as Ed25519Jwk;
-    return crypto.subtle.importKey("jwk", jwk, { name: "Ed25519" }, false, ["sign"]);
+    const key = jwk.alg === "Ed25519" ? { ...jwk, alg: undefined } : jwk;
+    return crypto.subtle.importKey("jwk", key, { name: "Ed25519" }, false, ["sign"]);
   }
   return crypto.subtle.importKey("pkcs8", toArrayBuffer(pemToBytes(trimmed)), { name: "Ed25519" }, false, ["sign"]);
 }

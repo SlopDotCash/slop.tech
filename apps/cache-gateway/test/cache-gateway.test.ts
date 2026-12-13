@@ -64,6 +64,14 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const goodSha = await sha256Hex(payload);
     const badSha = "0".repeat(64);
 
+    for (const method of ["GET", "HEAD"]) {
+      const init = { method, headers: { authorization: `Bearer ${runToken}` } };
+      const miss = await fx.call("/v1/entries/build-1", init);
+      expect([miss.status, miss.headers.get("x-cache-status")]).toEqual([404, "miss"]);
+      const wrongRoute = await fx.call("/v1/unknown/build-1", init);
+      expect([wrongRoute.status, wrongRoute.headers.get("x-cache-status")]).toEqual([404, null]);
+    }
+
     const malformed = await fx.call("/v1/entries/build-1?kind=BuildOutput", {
       method: "PUT",
       headers: { authorization: `Bearer ${runToken}`, "x-content-sha256": "not-hex" },
@@ -102,17 +110,20 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await fetched.text()).toBe("compiled-bundle-v1");
     expect(fetched.headers.get("x-cache-hits")).toBe("1");
 
-    const uploaded = await fx.metadataIndex.get("org:org-a", "build-1");
-    if (uploaded === null) throw new Error("Missing uploaded cache record");
-    fx.blobStore.rawMap.set(uploaded.r2Key, { body: enc.encode("corrupted-bytes!!!") });
-    const corrupted = await fx.call("/v1/entries/build-1", {
-      method: "GET",
-      headers: { authorization: `Bearer ${runToken}` },
-    });
-    expect(corrupted.status).toBe(422);
-    expect(((await corrupted.json()) as { error: string }).error).toBe("integrity_check_failed");
-    fx.blobStore.rawMap.set(uploaded.r2Key, { body: payload.slice(1) });
-    expect((await fx.call("/v1/entries/build-1", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(422);
+    const headers = { authorization: `Bearer ${runToken}` };
+    for (const method of ["GET", "HEAD"]) {
+      for (const missing of [false, true]) {
+        const uploaded = await fx.metadataIndex.get("org:org-a", "build-1");
+        if (uploaded === null) throw new Error("Missing uploaded cache record");
+        if (missing) fx.blobStore.rawMap.delete(uploaded.r2Key);
+        else fx.blobStore.rawMap.set(uploaded.r2Key, { body: method === "GET" ? new Uint8Array(payload.length) : payload.slice(1) });
+        const broken = await fx.call("/v1/entries/build-1", { method, headers });
+        expect([broken.status, broken.headers.get("x-cache-status")]).toEqual([422, null]);
+        if (method === "GET") expect(await broken.json()).toMatchObject({ error: "integrity_check_failed" });
+        expect((await fx.call("/v1/entries/build-1", { method: "PUT", headers, body: payload })).status).toBe(201);
+        expect(await (await fx.call("/v1/entries/build-1", { headers })).text()).toBe("compiled-bundle-v1");
+      }
+    }
   });
 
   it(`enforces org and project namespace isolation while sharing platform-written packages and toolchains (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {
@@ -429,7 +440,8 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
 
     fx.advanceMs(DAY_MS);
     expect((await fx.call("/v1/entries/branch-out", { method: "GET", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(404);
-    expect((await fx.call("/v1/entries/InstalledPackages", { method: "GET", headers })).status).toBe(404);
+    const expired = await fx.call("/v1/entries/InstalledPackages", { method: "GET", headers });
+    expect([expired.status, expired.headers.get("x-cache-status")]).toEqual([404, "miss"]);
     expect((await fx.call("/v1/entries/main-out", { method: "HEAD", headers })).status).toBe(404);
     fx.advanceMs(13 * DAY_MS);
     expect((await fx.call("/v1/entries/branch-out", { method: "GET", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(404);
@@ -710,8 +722,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     } finally {
       resume.resolve();
     }
-    expect((await delayed).status).toBe(404);
-    expect((await delayedProbe).status).toBe(404);
+    for (const stale of [await delayed, await delayedProbe]) {
+      expect([stale.status, stale.headers.get("x-cache-status")]).toEqual([404, null]);
+    }
     expect(await (await call("same", "GET")).text()).toBe("new value");
     expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(1);
     const more = await Promise.all(["next", "last"].map((key) => call(key, "PUT", "1234567")));

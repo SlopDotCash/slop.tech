@@ -1,4 +1,5 @@
 // spec/cache/index.md, "Story: Never install twice"; spec/cache/index.md, "Story: Keep my cache mine"; spec/cache/index.md, "Story: Forget what nobody uses"
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
   DAY_MS,
@@ -12,6 +13,7 @@ import {
   sha256Hex,
   type CacheGatewayEnv,
   type D1DatabaseLike,
+  type D1PreparedStatementLike,
   type KvNamespaceLike,
   type MeteringRecord,
 } from "../src/index.ts";
@@ -62,6 +64,14 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const goodSha = await sha256Hex(payload);
     const badSha = "0".repeat(64);
 
+    for (const method of ["GET", "HEAD"]) {
+      const init = { method, headers: { authorization: `Bearer ${runToken}` } };
+      const miss = await fx.call("/v1/entries/build-1", init);
+      expect([miss.status, miss.headers.get("x-cache-status")]).toEqual([404, "miss"]);
+      const wrongRoute = await fx.call("/v1/unknown/build-1", init);
+      expect([wrongRoute.status, wrongRoute.headers.get("x-cache-status")]).toEqual([404, null]);
+    }
+
     const malformed = await fx.call("/v1/entries/build-1?kind=BuildOutput", {
       method: "PUT",
       headers: { authorization: `Bearer ${runToken}`, "x-content-sha256": "not-hex" },
@@ -100,13 +110,20 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await fetched.text()).toBe("compiled-bundle-v1");
     expect(fetched.headers.get("x-cache-hits")).toBe("1");
 
-    fx.blobStore.rawMap.set("org:org-a/build-1", { body: enc.encode("corrupted-bytes!!!") });
-    const corrupted = await fx.call("/v1/entries/build-1", {
-      method: "GET",
-      headers: { authorization: `Bearer ${runToken}` },
-    });
-    expect(corrupted.status).toBe(422);
-    expect(((await corrupted.json()) as { error: string }).error).toBe("integrity_check_failed");
+    const headers = { authorization: `Bearer ${runToken}` };
+    for (const method of ["GET", "HEAD"]) {
+      for (const missing of [false, true]) {
+        const uploaded = await fx.metadataIndex.get("org:org-a", "build-1");
+        if (uploaded === null) throw new Error("Missing uploaded cache record");
+        if (missing) fx.blobStore.rawMap.delete(uploaded.r2Key);
+        else fx.blobStore.rawMap.set(uploaded.r2Key, { body: method === "GET" ? new Uint8Array(payload.length) : payload.slice(1) });
+        const broken = await fx.call("/v1/entries/build-1", { method, headers });
+        expect([broken.status, broken.headers.get("x-cache-status")]).toEqual([422, null]);
+        if (method === "GET") expect(await broken.json()).toMatchObject({ error: "integrity_check_failed" });
+        expect((await fx.call("/v1/entries/build-1", { method: "PUT", headers, body: payload })).status).toBe(201);
+        expect(await (await fx.call("/v1/entries/build-1", { headers })).text()).toBe("compiled-bundle-v1");
+      }
+    }
   });
 
   it(`enforces org and project namespace isolation while sharing platform-written packages and toolchains (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {
@@ -121,6 +138,13 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       body: enc.encode("nope"),
     });
     expect(unauthWrite.status).toBe(401);
+
+    const unauthorized = new Request("https://cache.sloptech.test/v1/entries/incoming?namespace=org:org-a", {
+      method: "PUT",
+      body: enc.encode("unauthorized"),
+    });
+    expect((await cacheGatewayWorker.fetch(unauthorized, fx.env)).status).toBe(401);
+    expect(unauthorized.bodyUsed).toBe(false);
 
     const putA = await fx.call("/v1/entries/secret-1?kind=InstalledPackages", {
       method: "PUT",
@@ -147,6 +171,83 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       headers: { authorization: `Bearer ${orgARun2}` },
     });
     expect(crossProjectRead.status).toBe(403);
+    const siblingToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a", projectId: "proj-2" });
+    for (const token of [orgARun2, siblingToken]) {
+      const headers = { authorization: `Bearer ${token}` };
+      expect((await fx.call("/v1/entries/secret-1", { method: "HEAD", headers })).status).toBe(403);
+      expect((await fx.call("/v1/entries/secret-1", { method: "DELETE", headers })).status).toBe(403);
+      expect((await fx.call("/v1/entries/secret-1", { method: "PUT", headers, body: "replacement" })).status).toBe(403);
+    }
+    const owner = { authorization: `Bearer ${orgARun1}` };
+    expect(await (await fx.call("/v1/entries/secret-1", { headers: owner })).text()).toBe("org-a-node-modules");
+    const artifact = "/v8/artifacts/shared-hash";
+    const original = await fx.call(artifact, { method: "PUT", headers: owner, body: "same-content" });
+    expect(original.status).toBe(200);
+    const peer = { authorization: `Bearer ${orgARun2}` };
+    const firstProject = await fx.metadataIndex.listNamespace("org:org-a", "proj-1");
+    const output = firstProject.find((entry) => entry.kind === "BuildOutput");
+    expect(output).toBeDefined();
+    const privateEntry = `/v1/entries/${encodeURIComponent(output!.key)}`;
+    for (const method of ["HEAD", "GET", "PUT"]) {
+      const request = { method, headers: peer, ...(method === "PUT" ? { body: "same-content" } : {}) };
+      expect((await fx.call(privateEntry, request)).status).toBe(403);
+      expect((await fx.call(`${artifact}?teamId=org-b`, request)).status).toBe(403);
+      if (method !== "PUT") expect((await fx.call(artifact, request)).status).toBe(404);
+    }
+    const sibling = await fx.call(artifact, { method: "PUT", headers: peer, body: "sibling-content" });
+    expect(sibling.status).toBe(200);
+    expect(await sibling.json()).toMatchObject({ alreadyCached: false });
+    expect(await (await fx.call(artifact, { headers: owner })).text()).toBe("same-content");
+    expect(await (await fx.call(artifact, { headers: { authorization: `Bearer ${siblingToken}` } })).text()).toBe("sibling-content");
+    const sweeper = await mintCacheToken(AUTH_SECRET, { kind: "sweeper" });
+    expect((await fx.call("/v1/entries/peer?kind=Browsers", { method: "PUT", headers: peer, body: "peer" })).status).toBe(201);
+    const usage = (token: string) => fx.call("/v1/usage/org-a?projectId=proj-1", {
+      headers: { authorization: `Bearer ${token}`, "x-cache-project-id": "proj-1" },
+    });
+    expect((await fx.call("/v1/usage/org-a")).status).toBe(401);
+    expect((await usage(orgBRun)).status).toBe(403);
+    expect((await usage(sweeper)).status).toBe(403);
+    const cleanup = await fx.call("/v1/sweep", { method: "POST", headers: { authorization: `Bearer ${sweeper}` } });
+    expect(cleanup.status).toBe(200);
+    expect(await cleanup.json()).toEqual({
+      ok: true, sweptAtMs: fx.nowMs(), expiredCount: 0, expiredBytes: 0, evictedCount: 0, evictedBytes: 0,
+    });
+    const siblingBytes = enc.encode("sibling-content").length;
+    const byProject = { "proj-1": enc.encode("org-a-node-modules").length + enc.encode("same-content").length, "proj-2": 4 + siblingBytes };
+    expect(fx.emittedMetering).toMatchObject([{ orgId: "org-a", byProject }]);
+    const orgToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "org-a" });
+    const organization = { authorization: `Bearer ${orgToken}` };
+    const embeddedProject = `/v8/artifacts/${encodeURIComponent("proj-1/shared-hash")}`;
+    expect((await fx.call(artifact, { headers: organization })).status).toBe(404);
+    expect((await fx.call(embeddedProject, { headers: organization })).status).toBe(404);
+    for (const token of [orgToken, platformToken]) {
+      expect(await (await usage(token)).json()).toMatchObject({
+        ok: true, orgId: "org-a", entryCount: 4, bytesUsed: byProject["proj-1"] + byProject["proj-2"],
+        byProject, recentMetering: fx.emittedMetering, billedGb: 1,
+      });
+    }
+    for (const token of [orgARun2, siblingToken]) {
+      const response = await usage(token);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        ok: true, orgId: "org-a", projectId: "proj-2", entryCount: 2, bytesUsed: byProject["proj-2"],
+        byKind: { Browsers: { count: 1, bytes: 4 }, BuildOutput: { count: 1, bytes: siblingBytes } },
+      });
+    }
+    for (const token of [platformToken, sweeper]) {
+      const headers = { authorization: `Bearer ${token}` };
+      for (const method of ["GET", "HEAD"]) {
+        for (const path of ["/v1/entries/secret-1?namespace=org:org-a", "/v8/artifacts/shared-hash?teamId=org-a"]) {
+          expect((await fx.call(path, { method, headers })).status).toBe(403);
+        }
+      }
+    }
+    const removed = await fx.call("/v1/entries/secret-1?namespace=org:org-a", {
+      method: "DELETE", headers: { authorization: `Bearer ${sweeper}` },
+    });
+    expect(removed.status).toBe(200);
+    expect((await fx.call("/v1/entries/secret-1", { headers: owner })).status).toBe(404);
 
     const nonPlatformShared = await fx.call("/v1/entries/node-26?namespace=shared&kind=Toolchains", {
       method: "PUT",
@@ -176,6 +277,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(readByOrgB.status).toBe(200);
     expect(await readByOrgB.text()).toBe("dafny-binary-image");
     expect(readByOrgB.headers.get("x-cache-lent")).toBe("1");
+    const published = await fx.call("/v1/entries/dafny-4.9?namespace=shared");
+    expect(await published.text()).toBe("dafny-binary-image");
+    expect(published.headers.get("x-cache-lent")).toBe("2");
 
     const usageB = await fx.call("/v1/usage/org-b", {
       method: "GET",
@@ -233,18 +337,27 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(untrustedDelete.status).toBe(403);
 
+    const probe = (key: string) => fx.call(`/v1/entries/${key}`, { method: "HEAD", headers: { authorization: `Bearer ${mainRun}` } });
+    expect((await probe("proof-branch")).status).toBe(403);
+    const proofHead = await probe("proof-main");
+    expect(proofHead.status).toBe(200);
+    expect(proofHead.headers.get("x-cache-manifest-signature")).toBe(sig);
+    expect([proofHead.headers.get("x-cache-hits"), proofHead.headers.get("x-cache-relied")]).toEqual(["0", "0"]);
+
     const trustedRead = await fx.call("/v1/entries/proof-main", {
       method: "GET",
       headers: { authorization: `Bearer ${mainRun}` },
     });
     expect(trustedRead.status).toBe(200);
     expect(await trustedRead.text()).toBe("verified-dafny-proof");
+    expect(trustedRead.headers.get("x-cache-hits")).toBe("1");
     expect(trustedRead.headers.get("x-cache-relied")).toBe("1");
     expect(trustedRead.headers.get("x-cache-manifest-signature")).toBe(sig);
 
     const storedRecord = await fx.metadataIndex.get("org:org-a", "proof-main");
     expect(storedRecord).not.toBeNull();
     await fx.metadataIndex.put({ ...storedRecord!, manifestSignature: "AAAAtamperedSignature" });
+    expect((await probe("proof-main")).status).toBe(422);
     const tamperedRead = await fx.call("/v1/entries/proof-main", {
       method: "GET",
       headers: { authorization: `Bearer ${mainRun}` },
@@ -264,6 +377,11 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       body: new Uint8Array(101).fill(1),
     });
     expect(tooBig.status).toBe(413);
+    const declared = new Request("https://cache.sloptech.test/v8/artifacts/too-big", {
+      method: "PUT", headers: { authorization: `Bearer ${runToken}`, "content-length": "101" }, body: "tiny",
+    });
+    expect((await cacheGatewayWorker.fetch(declared, fx.env)).status).toBe(413);
+    expect(declared.bodyUsed).toBe(false);
 
     const sharedLarge = await fx.call("/v1/entries/shared-big?namespace=shared&kind=PackageStore", {
       method: "PUT",
@@ -293,9 +411,18 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await fx.call("/v1/entries/entry-a", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(200);
     expect((await fx.call("/v1/entries/entry-c", { method: "HEAD", headers: { authorization: `Bearer ${runToken}` } })).status).toBe(200);
     expect((await fx.call("/v1/entries/shared-big?namespace=shared", { method: "HEAD" })).status).toBe(200);
+
+    const sibling = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-2" });
+    const replaced = await fx.call("/v1/entries/sibling", {
+      method: "PUT", headers: { authorization: `Bearer ${sibling}` }, body: new Uint8Array(100),
+    });
+    expect(replaced.status).toBe(201);
+    expect(await replaced.json()).toMatchObject({ evictedKeys: [], evictedBytes: 0 });
+    expect(await (await fx.call("/v1/usage/org-a", { headers: { authorization: `Bearer ${runToken}` } })).json())
+      .toEqual({ ok: true, orgId: "org-a", projectId: "proj-1", entryCount: 0, bytesUsed: 0, byKind: {} });
   });
 
-  it(`expires branch entries at 14d and trusted main entries at 30d via injectable clock and allows re-caching (spec/cache/index.md, "Build outputs and installed packages are kept 14 days unused, everything else 30")`, async () => {
+  it(`expires outputs and installed packages at 14d for every writer, proofs at 30d, and allows re-caching (spec/cache/index.md, "Build outputs and installed packages are kept 14 days unused, everything else 30")`, async () => {
     const fx = await makeFixture();
     const branchToken = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1", trusted: false });
     const mainToken = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1", trusted: true });
@@ -303,17 +430,27 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
 
     await fx.call("/v1/entries/branch-out?kind=BuildOutput", { method: "PUT", headers: { authorization: `Bearer ${branchToken}` }, body: enc.encode("branch-v1") });
     await fx.call("/v1/entries/main-out?kind=BuildOutput", { method: "PUT", headers: { authorization: `Bearer ${mainToken}` }, body: enc.encode("main-v1") });
+    const headers = { authorization: `Bearer ${mainToken}` };
+    for (const kind of ["ProofResults", "InstalledPackages"]) {
+      expect((await fx.call(`/v1/entries/${kind}?kind=${kind}`, { method: "PUT", headers, body: "main" })).status).toBe(201);
+    }
 
     fx.advanceMs(13 * DAY_MS);
     expect((await fx.call("/v1/entries/branch-out", { method: "HEAD", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(200);
 
-    fx.advanceMs(14 * DAY_MS);
+    fx.advanceMs(DAY_MS);
     expect((await fx.call("/v1/entries/branch-out", { method: "GET", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(404);
-    expect((await fx.call("/v1/entries/main-out", { method: "HEAD", headers: { authorization: `Bearer ${mainToken}` } })).status).toBe(200);
+    const expired = await fx.call("/v1/entries/InstalledPackages", { method: "GET", headers });
+    expect([expired.status, expired.headers.get("x-cache-status")]).toEqual([404, "miss"]);
+    expect((await fx.call("/v1/entries/main-out", { method: "HEAD", headers })).status).toBe(404);
+    fx.advanceMs(13 * DAY_MS);
+    expect((await fx.call("/v1/entries/branch-out", { method: "GET", headers: { authorization: `Bearer ${branchToken}` } })).status).toBe(404);
+    expect((await fx.call("/v1/entries/main-out", { method: "HEAD", headers })).status).toBe(404);
+    expect((await fx.call("/v1/entries/ProofResults", { method: "HEAD", headers })).status).toBe(200);
 
     const sweep1 = await fx.call("/v1/sweep", { method: "POST", headers: { authorization: `Bearer ${sweeperToken}` } });
     expect(sweep1.status).toBe(200);
-    expect(((await sweep1.json()) as { expiredCount: number }).expiredCount).toBe(1);
+    expect(((await sweep1.json()) as { expiredCount: number }).expiredCount).toBe(3);
 
     const recached = await fx.call("/v1/entries/branch-out?kind=BuildOutput", {
       method: "PUT",
@@ -324,6 +461,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(((await recached.json()) as { entry: { writes: number } }).entry.writes).toBe(1);
 
     fx.advanceMs(30 * DAY_MS);
+    expect((await fx.call("/v1/entries/ProofResults", { method: "GET", headers })).status).toBe(404);
     expect((await fx.call("/v1/entries/main-out", { method: "GET", headers: { authorization: `Bearer ${mainToken}` } })).status).toBe(404);
   });
 
@@ -417,6 +555,13 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     const usageJson = (await usageRes.json()) as { billedGb: number; recentMetering: MeteringRecord[] };
     expect(usageJson.billedGb).toBe(1);
     expect(usageJson.recentMetering.length).toBe(1);
+
+    const probe = (team: string) => fx.call(`/v8/artifacts/hash-abc123?teamId=${team}`, { method: "HEAD", headers: { authorization: `Bearer ${orgToken}` } });
+    fx.advanceMs(13 * DAY_MS);
+    expect((await probe("other-org")).status).toBe(403);
+    expect((await probe("acme")).status).toBe(200);
+    fx.advanceMs(DAY_MS);
+    expect((await probe("acme")).status).toBe(404);
   });
 
   it(`persists metadata cleanly through KV and D1 adapters (spec/cache/index.md, "Story: Never install twice")`, async () => {
@@ -463,42 +608,42 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await kvIdx.delete("org:kv-org", "k1")).toBe(true);
     expect(await kvIdx.get("org:kv-org", "k1")).toBeNull();
 
-    const rows = new Map<string, string>();
+    using sqlite = new DatabaseSync(":memory:");
+    const queries = new WeakMap<D1PreparedStatementLike, () => unknown[]>();
     const d1: D1DatabaseLike = {
-      exec() {
-        return Promise.resolve(undefined);
-      },
-      prepare(query: string) {
-        let binds: unknown[] = [];
-        return {
-          bind(...values: unknown[]) {
-            binds = values;
-            return this;
+      prepare(query) {
+        const statement = sqlite.prepare(query);
+        let bindings: SQLInputValue[] = [];
+        const allRows = () => statement.all(...bindings);
+        const prepared: D1PreparedStatementLike = {
+          bind(...values) {
+            bindings = values.map((value) => {
+              if (typeof value === "string" || typeof value === "number" || value === null) return value;
+              throw new Error("Unexpected D1 binding");
+            });
+            return prepared;
           },
-          first<T>() {
-            if (query.includes("FROM cache_entries")) {
-              const val = rows.get(`${String(binds[0])}\0${String(binds[1])}`);
-              return Promise.resolve((val === undefined ? null : { key: binds[1], data: val }) as T | null);
-            }
-            return Promise.resolve(null);
-          },
-          all<T>() {
-            if (query.includes("WHERE namespace = ?")) {
-              const ns = String(binds[0]);
-              const results = [...rows.entries()].filter(([k]) => k.startsWith(`${ns}\0`)).map(([, data]) => ({ data }));
-              return Promise.resolve({ results: results as T[] });
-            }
-            return Promise.resolve({ results: [...rows.values()].map((data) => ({ data })) as T[] });
-          },
-          run() {
-            if (query.startsWith("INSERT OR REPLACE INTO cache_entries")) {
-              rows.set(`${String(binds[0])}\0${String(binds[1])}`, String(binds[2]));
-            } else if (query.startsWith("DELETE FROM cache_entries")) {
-              rows.delete(`${String(binds[0])}\0${String(binds[1])}`);
-            }
-            return Promise.resolve(undefined);
-          },
+          first<T>() { return Promise.resolve((statement.get(...bindings) ?? null) as T | null); },
+          all<T>() { return Promise.resolve({ results: allRows() as T[] }); },
+          run() { return Promise.resolve(statement.run(...bindings)); },
         };
+        queries.set(prepared, allRows);
+        return prepared;
+      },
+      batch<T>(statements: readonly D1PreparedStatementLike[]) {
+        sqlite.exec("BEGIN");
+        try {
+          const results = statements.map((statement) => {
+            const execute = queries.get(statement);
+            if (!execute) throw new Error("Wrong D1 connection");
+            return { results: execute() as T[] };
+          });
+          sqlite.exec("COMMIT");
+          return Promise.resolve(results);
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          return Promise.reject(error instanceof Error ? error : new Error("D1 batch failed", { cause: error }));
+        }
       },
     };
     const d1Idx = createD1MetadataIndex(d1);
@@ -525,6 +670,114 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await d1Idx.listAll()).length).toBe(1);
     expect(await d1Idx.delete("org:d1-org", "k2")).toBe(true);
     expect(await d1Idx.get("org:d1-org", "k2")).toBeNull();
+
+    const token = await mintCacheToken(AUTH_SECRET, { kind: "run", orgId: "org-a", projectId: "proj-1" });
+    const blobStore = createMemoryBlobStore();
+    const unavailable = {
+      ...blobStore,
+      delete() { return Promise.reject(new Error("Bucket unavailable")); },
+    };
+    let bucket = blobStore;
+    const headers = { authorization: `Bearer ${token}` };
+    const call = (key: string, method: string, body?: string) =>
+      cacheGatewayWorker.fetch(new Request(`https://cache.example/v1/entries/${key}`, { method, headers, body }), {
+        AUTH_SECRET, CACHE_DB: d1, blobStore: bucket, QUOTA_BYTES: 10,
+      });
+    const contenders = ["first!", "second"];
+    const writes = await Promise.all(contenders.map((body) => call("same", "PUT", body)));
+    expect(writes.map((response) => response.status).sort()).toEqual([201, 409]);
+    const winner = contenders[writes.findIndex((response) => response.status === 201)];
+    expect(await (await call("same", "GET")).text()).toBe(winner);
+    expect(blobStore.rawMap.size).toBe(1);
+    const reads = await Promise.all(Array.from({ length: 5 }, () => call("same", "GET")));
+    expect(reads.map((response) => response.status)).toEqual([200, 200, 200, 200, 200]);
+    expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(6);
+    const downloaded = Promise.withResolvers<void>();
+    const probed = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pauseRead = (method: "GET" | "HEAD") => cacheGatewayWorker.fetch(new Request("https://cache.example/v1/entries/same", { method, headers }), {
+      AUTH_SECRET, CACHE_DB: d1, QUOTA_BYTES: 10,
+      blobStore: {
+        ...blobStore,
+        async head(key) {
+          const metadata = await blobStore.head(key);
+          probed.resolve();
+          await resume.promise;
+          return metadata;
+        },
+        async get(key) {
+          const blob = await blobStore.get(key);
+          downloaded.resolve();
+          await resume.promise;
+          return blob;
+        },
+      },
+    });
+    const delayed = pauseRead("GET");
+    const delayedProbe = pauseRead("HEAD");
+    await Promise.all([downloaded.promise, probed.promise]);
+    try {
+      expect((await call("same", "DELETE")).status).toBe(200);
+      expect((await call("same", "PUT", "new value")).status).toBe(201);
+    } finally {
+      resume.resolve();
+    }
+    for (const stale of [await delayed, await delayedProbe]) {
+      expect([stale.status, stale.headers.get("x-cache-status")]).toEqual([404, null]);
+    }
+    expect(await (await call("same", "GET")).text()).toBe("new value");
+    expect((await d1Idx.get("org:org-a", "same"))?.hits).toBe(1);
+    const more = await Promise.all(["next", "last"].map((key) => call(key, "PUT", "1234567")));
+    expect(more.map((response) => response.status)).toEqual([201, 201]);
+    const remaining = await d1Idx.listNamespace("org:org-a");
+    expect(remaining).toHaveLength(1);
+    expect(blobStore.rawMap.size).toBe(1);
+    expect(await (await call(remaining[0].key, "GET")).text()).toBe("1234567");
+    expect((await call(remaining[0].key, "DELETE")).status).toBe(200);
+    expect(blobStore.rawMap.size).toBe(0);
+
+    for (const key of ["replace", "oldest", "next"]) {
+      expect((await call(key, "PUT", "abc")).status).toBe(201);
+    }
+    bucket = unavailable;
+    expect((await call("replace", "DELETE")).status).toBe(200);
+    const replacement = await call("replace", "PUT", "new-value");
+    expect(replacement.status).toBe(201);
+    expect(await replacement.json()).toMatchObject({ evictedBytes: 6 });
+    for (const key of ["oldest", "next"]) expect((await call(key, "GET")).status).toBe(404);
+    expect(blobStore.rawMap.size).toBe(4);
+    const sweep = () => cacheGatewayWorker.scheduled({}, { AUTH_SECRET, CACHE_DB: d1, QUOTA_BYTES: 10, blobStore: bucket });
+    await sweep();
+    expect(blobStore.rawMap.size).toBe(4);
+    bucket = blobStore;
+    await sweep();
+    await sweep();
+    expect(blobStore.rawMap.size).toBe(1);
+    expect(await (await call("replace", "GET")).text()).toBe("new-value");
+
+    const deleting = Promise.withResolvers<void>();
+    const finishDelete = Promise.withResolvers<void>();
+    bucket = {
+      ...blobStore,
+      async delete(key) {
+        deleting.resolve();
+        await finishDelete.promise;
+        await blobStore.delete(key);
+      },
+    };
+    const writing = call("other", "PUT", "ab");
+    await deleting.promise;
+    try {
+      bucket = blobStore;
+      await sweep();
+      expect(blobStore.rawMap.size).toBe(1);
+      expect((await call("replace", "PUT", "second")).status).toBe(201);
+    } finally {
+      finishDelete.resolve();
+    }
+    expect((await writing).status).toBe(201);
+    expect(await (await call("replace", "GET")).text()).toBe("second");
+    expect(await (await call("other", "GET")).text()).toBe("ab");
   });
 
   it(`rejects malformed URI percent-encoding with 400 and rejects bearer tokens missing finite exp (spec/cache/index.md, "Story: Keep my cache mine")`, async () => {
@@ -549,10 +802,17 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(badEntry.status).toBe(400);
 
-    const noExpPayload = Buffer.from(JSON.stringify({ kind: "platform" }), "utf8").toString("base64url");
     const hmacKey = await crypto.subtle.importKey("raw", enc.encode(AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const rawSig = new Uint8Array(await crypto.subtle.sign("HMAC", hmacKey, enc.encode(`vcc1.${noExpPayload}`)));
-    const noExpToken = `vcc1.${noExpPayload}.${Buffer.from(rawSig).toString("base64url")}`;
+    const signed = async (claims: unknown) => {
+      const payload = Buffer.from(JSON.stringify(claims), "utf8").toString("base64url");
+      const signature = await crypto.subtle.sign("HMAC", hmacKey, enc.encode(`vcc1.${payload}`));
+      return `vcc1.${payload}.${Buffer.from(signature).toString("base64url")}`;
+    };
+    const noExpToken = await signed({ kind: "platform" });
+    for (const projectId of [null, 7, " "]) {
+      const token = await signed({ kind: "org", orgId: "org-a", projectId, exp: fx.nowMs() + 60_000 });
+      expect((await fx.call("/v1/usage/org-a", { headers: { authorization: `Bearer ${token}` } })).status).toBe(401);
+    }
 
     const noExpRes = await fx.call("/v1/sweep", {
       method: "POST",

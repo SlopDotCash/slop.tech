@@ -24,7 +24,7 @@ const encoder = new TextEncoder()
 
 const hex = (bytes: ArrayBuffer): string => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("")
 
-const sha256 = async (data: string | Uint8Array<ArrayBuffer>): Promise<string> => hex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? encoder.encode(data) : data))
+export const sha256Hex = async (data: string | Uint8Array<ArrayBuffer>): Promise<string> => hex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? encoder.encode(data) : data))
 
 const hmac = async (key: ArrayBuffer | string, data: string): Promise<ArrayBuffer> => {
   const imported = await crypto.subtle.importKey("raw", typeof key === "string" ? encoder.encode(key) : key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
@@ -76,7 +76,7 @@ export async function s3Signature(keys: S3Keys, signing: S3Signing): Promise<str
   ].join("\n")
   const day = signing.amzDate.slice(0, 8)
   const scope = `${day}/${signing.region}/s3/aws4_request`
-  const toSign = ["AWS4-HMAC-SHA256", signing.amzDate, scope, await sha256(canonical)].join("\n")
+  const toSign = ["AWS4-HMAC-SHA256", signing.amzDate, scope, await sha256Hex(canonical)].join("\n")
   const dated = await hmac(`AWS4${keys.secret}`, day)
   const located = await hmac(dated, signing.region)
   const serviced = await hmac(located, "s3")
@@ -90,7 +90,7 @@ export async function signS3(keys: S3Keys, method: string, url: string, body: st
   const path = canonicalPath(parsed.pathname)
   const query = canonicalQuery(parsed.search)
   const amzDate = new Date(at).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
-  const payloadHash = await sha256(body)
+  const payloadHash = await sha256Hex(body)
   const sent = { ...Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])), "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate }
   const signed = { host: parsed.host, ...sent }
   const region = "auto"

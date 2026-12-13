@@ -114,7 +114,7 @@ function readEntry(config: BoxCacheConfig): Effect.Effect<RestoreResult, Error> 
       const response = await globalThis.fetch(url, { headers, redirect: "error", signal });
       if (response.status !== 200) {
         await response.body?.cancel();
-        if (response.status === 404) return { hit: false, key };
+        if (response.status === 404 && response.headers.get("x-cache-status") === "miss") return { hit: false, key };
         throw new Error(`cache restore failed with status ${response.status}`);
       }
       const bytes = new Uint8Array(await response.arrayBuffer());

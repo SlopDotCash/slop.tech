@@ -21,11 +21,13 @@ export {
   type EngineErrorCode,
   type EngineFailure,
   type OrgUsageSummary,
+  type ProjectUsageSummary,
   type PutInput,
   type PutResult,
   type ReadInput,
   type ReadResult,
   type SweepResult,
+  type UsageInput,
 } from "./engine.ts";
 export {
   createD1MetadataIndex,

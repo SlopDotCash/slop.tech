@@ -1,5 +1,5 @@
 export { cache, cacheMachine } from "./area.vibe";
-export { box, createBoxCache, restoreFromGateway, saveToGateway, type BoxCacheConfig, type BoxCacheResult } from "./box.ts";
+export { box, boxCacheSettings, InvalidCachePayload, type BoxCacheConfig, type BoxCacheResult, type BoxCacheSettings } from "./box.ts";
 export {
   base64UrlDecode,
   bytesToHex,
