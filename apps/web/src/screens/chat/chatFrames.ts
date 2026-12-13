@@ -178,7 +178,8 @@ export function workerTask(thread: Thread) {
       ...target,
       which: thread.conflict ? "Conflicted" : thread.checksFailed ? "ChecksFailed" : thread.checksPassed ? "Passed" : "Unchecked",
     } as const
-    default: return undefined
+    case "done":
+    case "unstarted": return undefined
   }
 }
 

@@ -319,6 +319,16 @@ const deriveCheckStages = (raw: Record<string, unknown>): ReadonlyArray<CheckSta
   })
 }
 
+const normalizeThreadStage = (stage: string): ThreadRow["state"] => {
+  switch (stage) {
+    case "Unstarted": return "unstarted"
+    case "Waiting": return "waiting"
+    case "Review": return "review"
+    case "Done": return "done"
+    default: return "working"
+  }
+}
+
 const normalizeThreadNeed = (value: unknown): "NoNeed" | "Question" | "Approval" | "Retry" =>
   value === "Question" || value === "Approval" || value === "Retry" ? value : "NoNeed"
 
@@ -630,15 +640,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     }
   }
   if (watch.area === "chat" && typeof raw.stage === "string" && !("threads" in raw)) {
-    const state = raw.stage === "Unstarted"
-      ? "unstarted"
-      : raw.stage === "Waiting"
-        ? "waiting"
-        : raw.stage === "Review"
-          ? "review"
-          : raw.stage === "Done"
-            ? "done"
-            : "working"
+    const state = normalizeThreadStage(raw.stage)
     const meta = rows?.find((row) => isRecord(row) && row.kind === "chat_meta")
     const metaRec = isRecord(meta) ? meta : undefined
     const messages = normalizeChatMessages(metaRec?.turns)

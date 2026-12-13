@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
-import { builderPerson, checksRunKey, ids, pushId, verifiedFrom } from "@vc/kit"
+import { builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
 import type { CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -142,7 +142,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try reject(harness, 503)
     const message = "Show the next month in the calendar"
     eligible = ids.make("PersonId")
-    const nextBuilder = cells.transport({ ...acting, principal: verifiedFrom({ kind: "session", person: eligible, via: "web" }) })
+    const nextBuilder = cells.transport(memberOf(org, eligible))
     const steered = try done<GoalSnapshot>(try nextBuilder.tool("swarm_steerTask", { ...base, thread: first.thread, message, which: "Unchecked" }, ids.make("IdemKey")), "steer handed-in task")
     try same([steered.state.running, steered.readyForReview], [2, 0])
     try original.command({ kind: "outside", type: "swarm.fail", body: completed, id: "previous-worker-during-steer" })
