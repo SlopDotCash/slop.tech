@@ -102,6 +102,29 @@ function trimmed(url: string): string {
   return url.replace(/\/+$/, "")
 }
 
+function orderFields(input: OrderPayment & { readonly back: string; readonly expiresAt: number }, origin: string) {
+  return {
+    mode: "payment",
+    "payment_method_types[0]": "card",
+    customer: input.customer,
+    "line_items[0][quantity]": 1,
+    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][unit_amount]": input.amount,
+    "line_items[0][price_data][product_data][name]": `${input.name}, one year`,
+    "payment_intent_data[setup_future_usage]": "off_session",
+    "payment_intent_data[metadata][person]": input.person,
+    "payment_intent_data[metadata][order]": input.order,
+    billing_address_collection: "required",
+    "phone_number_collection[enabled]": "true",
+    client_reference_id: input.person,
+    "metadata[person]": input.person,
+    "metadata[order]": input.order,
+    success_url: `${origin}${input.back}?checkout=done`,
+    cancel_url: `${origin}${input.back}`,
+    expires_at: input.expiresAt,
+  }
+}
+
 export function billingProvidersLayer(
   secrets: Readonly<Record<string, string>>,
   endpoints: Endpoints,
@@ -295,26 +318,7 @@ export function billingProvidersLayer(
           const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly url: string; readonly metadata?: { readonly order?: string } }> }>("GET", `/v1/checkout/sessions?${new URLSearchParams({ customer: input.customer, status: "open", limit: "100" })}`)
           const open = listed.data?.find((each) => each.metadata?.order === input.order)
           if (open !== undefined) return { session: open.id, url: open.url }
-          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", {
-            mode: "payment",
-            "payment_method_types[0]": "card",
-            customer: input.customer,
-            "line_items[0][quantity]": 1,
-            "line_items[0][price_data][currency]": "usd",
-            "line_items[0][price_data][unit_amount]": input.amount,
-            "line_items[0][price_data][product_data][name]": `${input.name}, one year`,
-            "payment_intent_data[setup_future_usage]": "off_session",
-            "payment_intent_data[metadata][person]": input.person,
-            "payment_intent_data[metadata][order]": input.order,
-            billing_address_collection: "required",
-            "phone_number_collection[enabled]": "true",
-            client_reference_id: input.person,
-            "metadata[person]": input.person,
-            "metadata[order]": input.order,
-            success_url: `${origin}${input.back}?checkout=done`,
-            cancel_url: `${origin}${input.back}`,
-            expires_at: input.expiresAt,
-          }, `${input.idempotencyKey}-${input.expiresAt}`)
+          const session = try stripe<{ readonly id: string; readonly url: string }>("POST", "/v1/checkout/sessions", orderFields(input, origin), `${input.idempotencyKey}-${input.expiresAt}`)
           return { session: session.id, url: session.url }
         },
         effect chargeRenewal(input) {
