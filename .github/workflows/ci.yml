@@ -59,6 +59,16 @@ jobs:
             verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
             verification-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
+        id: stages
+        with:
+          path: &root_stages |
+            .spec-cache/prove-*.json.zst
+            .spec-cache/simulate-*.json.zst
+            .spec-cache/types-*.json.zst
+            .spec-cache/traces-*.json.zst
+          key: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-
+      - uses: actions/cache/restore@v6
         id: workspace
         with:
           path: ${{ env.TURBO_CACHE_DIR }}
@@ -66,7 +76,7 @@ jobs:
           restore-keys: |
             workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
       - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
-      - run: pnpm verify --frozen
+      - run: pnpm verify --frozen --timings
       - name: Rebuild Studio and check the committed pages
         run: |
           git ls-files --error-unmatch prototype/index.html prototype/artifact.html
@@ -83,6 +93,11 @@ jobs:
         with:
           path: .spec-cache/action-*.json.zst
           key: ${{ steps.verification.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stages.outputs.cache-hit != 'true'
+        with:
+          path: *root_stages
+          key: ${{ steps.stages.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
         with:
@@ -171,12 +186,22 @@ jobs:
             design-first-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/vibestack.json') }}-
             design-first-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache/restore@v6
+        id: stages
+        with:
+          path: &draft_stages |
+            design-first/.spec-cache/prove-*.json.zst
+            design-first/.spec-cache/simulate-*.json.zst
+            design-first/.spec-cache/types-*.json.zst
+            design-first/.spec-cache/traces-*.json.zst
+          key: stages-draft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/pnpm-workspace.yaml', 'design-first/tsconfig.base.json', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
+          restore-keys: stages-draft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/pnpm-workspace.yaml', 'design-first/tsconfig.base.json', 'design-first/vibestack.json') }}-
+      - uses: actions/cache/restore@v6
         id: workspace
         with:
           path: design-first/${{ env.TURBO_CACHE_DIR }}
           key: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-${{ steps.store.outputs.tree }}
           restore-keys: draft-tasks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('design-first/.nvmrc', 'design-first/pnpm-lock.yaml', 'design-first/turbo.json', 'design-first/vibestack.json') }}-
-      - run: pnpm check --frozen
+      - run: pnpm check --frozen --timings
       - run: pnpm lint
       - run: pnpm all build
       - name: Verify the committed design-first prototype
@@ -195,6 +220,11 @@ jobs:
         with:
           path: design-first/.spec-cache/action-*.json.zst
           key: ${{ steps.verification.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.stages.outputs.cache-hit != 'true'
+        with:
+          path: *draft_stages
+          key: ${{ steps.stages.outputs.cache-primary-key }}
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
         with:
