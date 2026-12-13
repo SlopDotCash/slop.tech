@@ -92,14 +92,14 @@ effect function reporterOf(page: Page, evidence: Evidence | undefined) {
 }
 
 export effect function reportPage(request: Request) {
+  const evidence = try (try Credentials).evidence(request)
+  if (evidence && evidence.kind !== "session") return json({ error: "not_allowed" }, 403)
   const raw = request.json catch () => undefined
   const asked = Schema.decodeUnknownOption(ReportAsked)(raw)
   const why = Option.isSome(asked) ? asked.value.why.trim() : ""
   if (Option.isNone(asked) || why === "") return json({ error: "say what is wrong with the page, in at most 500 characters" }, 400)
   const page = try pageAt(asked.value.host)
   if (page === undefined) return notHere()
-  const evidence = try (try Credentials).evidence(request)
-  if (evidence?.kind === "access") return json({ error: "staff" }, 403)
   if (evidence?.kind === "session" && spaceOf(evidence.person) === page.cell.org) return json({ error: "own_page", detail: "This is your own app." }, 403)
   const reporter = try reporterOf(page, evidence)
   if (reporter === undefined) return json({ error: "sign_in", detail: "Sign in as someone invited to this preview to report it." }, 403)

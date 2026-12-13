@@ -808,7 +808,7 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
   }
 })
 
-it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine")`, () => effect {
+it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail closed with zero dev fallback, StaffTokenClaims validates PersonId, and chunked oversized git pushes abort incrementally with 413 Connection: close (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/review/index.md, "Story: Take down what breaks the rules")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -900,7 +900,8 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       const bundle = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, STAFF_ALLOWLIST: listed }, welcome: () => Promise.resolve() })
       const staffHandler = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: bundle.credentials, auth: bundle.auth })
       const answered = try promise(() => httpCall(staffHandler, `${base}/api/v1/support/openings`, { method: "POST", headers: { cookie, "x-slop-support": "1", "content-type": "application/json" }, body: "{}" }))
-      return answered.status
+      const report = try promise(() => httpCall(staffHandler, `${base}/api/v1/page/report`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" }))
+      return [answered.status, report.status]
     }
     const staffByListing = [try staffAsListed(` ${signedIn} ,boss@slop.test`), try staffAsListed("STEPUP@SLOPTECH.TEST"), try staffAsListed("boss@slop.test")]
     const pinned = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base }, welcome: () => Promise.resolve() })
@@ -925,7 +926,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       assert.strictEqual(forgedStaffRes.status, 401)
       assert.strictEqual(staffFallbackDenied.status, 401)
       assert.strictEqual(badPersonClaims, undefined)
-      assert.deepStrictEqual(staffByListing, [400, 400, 403])
+      assert.deepStrictEqual(staffByListing, [[400, 403], [400, 403], [403, 400]])
       assert.strictEqual(signOutHere.status, 200)
       assert.strictEqual(chunkedRes.status, 413)
       assert.strictEqual(chunkedRes.connection, "close")
@@ -1653,7 +1654,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
     const publishedPage = try openPublished("/menu")
     const publishedReceipt = receiptOf((try cardAt("yoga.slop.tech")).body)
     const publishedReported = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
-    const repeated = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const repeatedReport = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
     const wrongPage = (try reportAt("yoga.slop.tech", reason, previewReceipt)).status
     const byStaff = (try reportAt("yoga.slop.tech", reason, publishedReceipt, `Bearer ${previewStaff}`)).status
     const pageReports = (try env.list(previewStaff, "reports")).items.filter((item) => item.why === "It asks for card numbers").map(({ part, who }) => [part, who])
@@ -1802,7 +1803,7 @@ it.live(`Share the design & Take down what breaks the rules: a project is privat
       ])
       assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.slop.tech", "Report this page"], `${base}/report?page=yoga--preview.slop.tech`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.slop.tech", part: "preview", receipt: previewReceipt }])
       assert.deepStrictEqual([hidden.status, hidden.body, privateCard.status, privateCard.headers["cache-control"]], [404, { error: "not_found", detail: "No app answers at this address right now." }, 200, "private, no-store"])
-      assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeated, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
+      assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeatedReport, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
       assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
       assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.slop.tech", "Report this page"], `${base}/report?page=yoga.slop.tech`], 200])
       assert.deepStrictEqual(pageReports, [["PublishedApp", "reviewer:yoga.slop.tech"], ["AppPreview", "reviewer:yoga--preview.slop.tech"]])

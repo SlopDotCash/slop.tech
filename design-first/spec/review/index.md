@@ -279,7 +279,8 @@ The published app answers everyone, so who reports it is a viewer, an
 editor or anyone who opened its address, never the owner and never staff.
 The control plane takes a report from the report page only while the
 published app answers at the address it names. Owners and staff cannot
-submit reports. The command for a published app is internal to that page.
+submit reports. Only the report page on the web may send the command for
+a published app. The general tool interface does not offer it.
 
 ```quint
 pure def canReportApp(s: Sharing, why: str, by: Sender): bool =
@@ -401,7 +402,7 @@ pure val toolReport: T::Tool = {
 }
 pure val toolReportApp: T::Tool = {
   name: "reportApp", fullName: "review_reportApp", does: T::Sends("reportApp"),
-  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(), machine: reflected
+  as: Set("Viewer", "Editor", "Visitor"), needs: "Comment", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolTakeDown: T::Tool = {
   name: "takeDown", fullName: "review_takeDown", does: T::Sends("takeDown"),

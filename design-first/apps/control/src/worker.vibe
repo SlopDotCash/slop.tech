@@ -430,7 +430,8 @@ export effect function edge(areas: ReadonlyArray<AreaModule<string>>) {
   if (shared.length > 0) {
     throw new SharedVendor({ vendors: `each vendor's webhooks must belong to one area: ${shared.join("; ")}` })
   }
-  return served(tools, new Map(areas.flatMap((area) => area.webhooks.map((h) => [h.vendor, h] as const))), areas.flatMap((area) => area.hosts))
+  const publicTools = tools.filter((tool) => tool.instance.fullName !== "review_reportApp")
+  return served(publicTools, new Map(areas.flatMap((area) => area.webhooks.map((h) => [h.vendor, h] as const))), areas.flatMap((area) => area.hosts))
 }
 
 function sharedVendors(areas: ReadonlyArray<AreaModule<string>>): ReadonlyArray<string> {
