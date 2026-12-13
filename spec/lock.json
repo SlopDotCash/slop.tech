@@ -168,74 +168,74 @@
         "d175e8c5ee46"
       ],
       "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
-        "b42e5367523d",
-        "aee791cc73ed",
+        "1e6eec78fc4f",
+        "34288f945148",
         "9cf6a1147e38"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "8b218c195319",
         "9eadba1fc9c5",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
         "07b00891bdfa",
         "44e4b1f6faf5",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
         "54a28edc5594",
         "4ce077f838b5",
-        "5399d8362811"
+        "8cfdd46d3e98"
       ],
       "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
         "2ae307405a2a",
         "179a28ead33b",
-        "af09f5f6ec64"
+        "3f88cecc74c9"
       ],
       "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
         "fde2d61082ed",
         "1dfa54eb8af1",
-        "a3e78a5e2a2b"
+        "61a05439f932"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
-        "1d32a021d448",
+        "5c1db85c2351",
         "410c0c23722d",
-        "542953072e7f"
+        "42a91e250a63"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
         "697b8a34e852",
         "02c3964a0077",
-        "6c2e3b3da3a9"
+        "00768c1ed91f"
       ],
       "Story: Choose a plan / A second subscription Stripe starts beside the one the account holds is cancelled and refunded": [
         "cf2be607734f",
         "bfa647526b8b",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "8da0e342c4ef",
         "2dce5cf04b49",
-        "513d204ee376"
+        "c62db6741241"
       ],
       "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
         "e3b0c44298fc",
         "d8e99305f602",
-        "9375f8582359"
+        "580ec485c9de"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
         "ec53287dcf5e",
         "e386abea6f05",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan / Each cancel the platform owes Stripe is tried until Stripe takes it": [
         "a1acfa618eb4",
         "f495e409c99f",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "## Story: Use calls": [
         "770ee9f569e4"
@@ -243,45 +243,45 @@
       "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
         "76e656a061f8",
         "fc033008bb75",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
         "e3b0c44298fc",
         "75adda6c3142",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
         "a32b401dd049",
         "685c17c560b9",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
-      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them": [
-        "62c8f58ffbe2",
-        "02210f12cbb0",
-        "ae3eb44d6d29"
+      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
+        "8096733611da",
+        "afa1e60eeac9",
+        "941807fffdd5"
       ],
       "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
         "82700de69b26",
         "02bf548ae939",
-        "abddf35d85fe"
+        "95836c66bc27"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
       ],
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
-        "e3b0c44298fc",
+        "ad09b3859fb4",
         "7f2db8958e56",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
         "b74080377ef6",
-        "3fbd8621a0cb"
+        "015a9c65b346"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
         "2a3f755a5c41",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "## Story: Pay for a domain": [
         "e2917820c768"
@@ -289,22 +289,22 @@
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
         "dd966a41d99c",
         "68b089d803c7",
-        "416dcce60f35"
+        "5997584170fe"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
         "ec13fd50476c",
         "790a89fc56b8",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "0d30908b5d4a",
         "431e91b216a4",
-        "f4d5b38a23f1"
+        "2d0a965dd139"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "beb8639269e1",
         "10d8c77d493a",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "## Story: Watch each person's margin": [
         "d30390a8d0cf"
@@ -415,7 +415,7 @@
         "64aafb7d0902"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
-        "ead86b7626da",
+        "7191344ed56d",
         "b31d6aee95c9",
         "64aafb7d0902"
       ],
@@ -449,7 +449,7 @@
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "0c5b74d2f6ca",
+        "821ddc799861",
         "3bbcb734aa2e",
         "e42744123992"
       ]
@@ -2673,22 +2673,22 @@
       "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
         "e3b0c44298fc",
         "6c06b56915d3",
-        "ae3eb44d6d29"
+        "941807fffdd5"
       ],
       "Story: Choose a plan and know what is left / The calls come back on the day the month ends only while the plan renews, and as many as the plan it moves to gives": [
         "252ead50692a",
         "7283c9ce43d5",
-        "e99846acf981"
+        "e1aae3948fe8"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "c8284308b8f3",
         "65be93b09733",
-        "98909dd6b99f"
+        "5528ccd35a4c"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "65f8f78bca07",
-        "7d03c845b175"
+        "95fb086952e1"
       ],
       "## Story: Send from the workspace": [
         "e28e93d5bbf4"
@@ -2711,7 +2711,7 @@
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
         "4217bcaf2aef",
         "f50b8397e92c",
-        "abddf35d85fe"
+        "95836c66bc27"
       ],
       "## Story: Work with my teams": [
         "6893172ed708"
@@ -2785,7 +2785,7 @@
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "f15d6537f730",
-        "bb3a2d845c39"
+        "65b3955f346a"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2836,7 +2836,7 @@
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "2aac1e348db5"
+        "bf35b5423821"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -2846,12 +2846,12 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "36b3fd621675"
+        "3bfb8c1837e9"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "af5bd7ff2f61"
+        "be6be62fdf76"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"

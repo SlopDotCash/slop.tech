@@ -485,9 +485,10 @@ pure def lawOnlyABuiltAppIsOutOfDate(bs: Builds, whole: str): bool = outOfDate(b
 ### A finish is noticed: the person gets an email and a notice in the project, until they dismiss it
 
 A build that reaches Preview ready or fails is told to the person who
-pressed the button, by email and by a banner in the project and a dot on
-its card. A failed build says "Something went wrong. Try again", never a
-stack trace, and is listed for staff with its trace.
+pressed the button, by an email whose link opens the project's App tab and
+by a banner in the project and a dot on its card. A failed build says
+"Something went wrong. Try again", never a stack trace, and is listed for
+staff with its trace.
 
 ```quint
 pure def canDismiss(bs: Builds, by: Sender): bool = by == Person and bs.notice
@@ -674,7 +675,8 @@ build's own goal in the swarm, the goal starts once every step is planned,
 and Stop stops it. The swarm reports each task's work and how the goal
 ended, checks what a run found of the rules, hosting that the preview
 went live, and names the name the project claimed. Billing, which holds
-the person's address with their plan, emails them how the build ended.
+the person's address with their plan, emails them how the build ended,
+with a link to the project's App tab.
 Creating, updating, stopping and dismissing a notice, and downloading the
 app's code, need the right to build; reading a build needs the right to open
 the preview; a task's helper
