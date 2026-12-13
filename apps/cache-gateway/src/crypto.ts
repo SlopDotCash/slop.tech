@@ -105,6 +105,7 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
   if (typeof rec.exp !== "number" || !Number.isFinite(rec.exp) || nowMs >= rec.exp) return null;
   if (rec.kind === "platform") return { kind: "platform", actor: "Platform" };
   if (rec.kind === "sweeper") return { kind: "sweeper", actor: "Sweeper" };
+  if (rec.projectId !== undefined && (typeof rec.projectId !== "string" || !rec.projectId.trim())) return null;
   if (rec.kind === "run") {
     if (typeof rec.orgId !== "string" || typeof rec.projectId !== "string") return null;
     const trusted = rec.trusted === true;
@@ -113,7 +114,7 @@ export async function verifyCacheToken(secret: string, token: string, nowMs: num
   if (rec.kind === "org") {
     if (typeof rec.orgId !== "string") return null;
     const trusted = rec.trusted === true;
-    const projectId = typeof rec.projectId === "string" ? rec.projectId : undefined;
+    const projectId = rec.projectId;
     return { kind: "org", orgId: rec.orgId, ...(projectId !== undefined ? { projectId } : {}), trusted, actor: trusted ? "TrustedRun" : "Run" };
   }
   return null;

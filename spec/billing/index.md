@@ -1211,6 +1211,14 @@ lists organizations in non-decreasing order of `revenue - providerCost`, so an
 organization spending trial credit with no cash paid appears first with a
 negative margin. Only staff read the margin table.
 
+`pnpm cli staff margins` reports every recorded organization and month,
+lowest margin first across all pages. With `--org` it reports only that
+organization. Each row shows the month, revenue, provider cost and signed
+margin. JSON reports whole cents. If any page is missing amounts, repeats a month for the
+same organization, falls outside the requested scope or gives a margin
+different from revenue minus cost, the command fails without printing a
+partial report.
+
 ```quint
 pure def cashRevenueOf(w: Wallet): int = w.planCharged + w.cashSpent
 pure def providerCostOf(w: Wallet): int = w.spent - w.markupSpent - w.machinePaid + dayLine(w.machineProviderMilli)

@@ -121,17 +121,30 @@ export interface SweepResult {
   readonly metering: readonly MeteringRecord[];
 }
 
-export interface OrgUsageSummary {
+export interface UsageInput {
+  readonly orgId: string;
+  readonly principal: CachePrincipal | null;
+}
+
+interface UsageTotals {
+  readonly ok: true;
   readonly orgId: string;
   readonly bytesUsed: number;
+  readonly entryCount: number;
+  readonly byKind: Readonly<Record<string, { readonly count: number; readonly bytes: number }>>;
+}
+
+export interface ProjectUsageSummary extends UsageTotals {
+  readonly projectId: string;
+}
+
+export interface OrgUsageSummary extends UsageTotals {
   readonly quotaBytes: number;
   readonly exactGb: number;
   readonly billedGb: number;
   readonly quotaGb: number;
-  readonly entryCount: number;
   readonly hourlyMillicents: number;
   readonly gbMonthRateMillicents: number;
-  readonly byKind: Readonly<Record<string, { readonly count: number; readonly bytes: number }>>;
   readonly byProject: Readonly<Record<string, number>>;
   readonly recentMetering: readonly MeteringRecord[];
 }
@@ -144,7 +157,7 @@ export interface CacheEngine {
   remove(input: DeleteInput): Promise<DeleteResult | EngineFailure>;
   sweep(nowMs?: number): Promise<SweepResult>;
   emitHourlyMetering(nowMs?: number): Promise<readonly MeteringRecord[]>;
-  usageOf(orgId: string, nowMs?: number): Promise<OrgUsageSummary>;
+  usageOf(input: UsageInput): Promise<OrgUsageSummary | ProjectUsageSummary | EngineFailure>;
 }
 
 function fail(status: number, code: EngineErrorCode, message: string): EngineFailure {
@@ -358,8 +371,8 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   let evictedBytes = 0;
   await deleteRetiredBlobs(cfg, removed.slice(0, DELETE_BATCH_SIZE).map((entry) => entry.r2Key));
   for (const entry of removed) {
-    if (!isExpired(entry, nowMs)) {
-      if (entry.projectId === record.projectId) evictedKeys.push(entry.key);
+    if (!isExpired(entry, nowMs) && entry.projectId === record.projectId) {
+      evictedKeys.push(entry.key);
       evictedBytes += entry.sizeBytes;
     }
   }
@@ -525,38 +538,46 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
   return { ok: true, sweptAtMs: nowMs, expiredCount, expiredBytes, evictedCount: evicted.size, evictedBytes, metering };
 }
 
-async function usageSummary(cfg: ResolvedEngineConfig, orgId: string, nowMs: number): Promise<OrgUsageSummary> {
-  const entries = await cfg.metadataIndex.listNamespace(orgNamespace(orgId));
+async function usageSummary(cfg: ResolvedEngineConfig, { orgId, principal }: UsageInput): ReturnType<CacheEngine["usageOf"]> {
+  if (principal === null) return fail(401, "unauthorized", "Bearer token required.");
+  if (principal.kind === "sweeper") return fail(403, "forbidden", "Sweeper may not read cache usage.");
+  if (principal.kind !== "platform" && principal.orgId !== orgId) {
+    return fail(403, "cross_org_forbidden", "Cannot read another organization's cache usage.");
+  }
+  const projectId = principal.kind === "platform" ? undefined : principal.projectId;
+  const nowMs = cfg.now();
+  const entries = await cfg.metadataIndex.listNamespace(orgNamespace(orgId), projectId);
   let bytesUsed = 0;
   let entryCount = 0;
   const byKind: Record<string, { count: number; bytes: number }> = {};
   const byProject: Record<string, number> = {};
   for (const entry of entries) {
-    if (isExpired(entry, nowMs)) continue;
+    if (isExpired(entry, nowMs) || (projectId !== undefined && entry.projectId !== projectId)) continue;
     bytesUsed += entry.sizeBytes;
     entryCount += 1;
     const k = byKind[entry.kind] ?? { count: 0, bytes: 0 };
     k.count += 1;
     k.bytes += entry.sizeBytes;
     byKind[entry.kind] = k;
-    const p = entry.projectId ?? "_org";
-    byProject[p] = (byProject[p] ?? 0) + entry.sizeBytes;
+    if (projectId === undefined) {
+      const p = entry.projectId ?? "_org";
+      byProject[p] = (byProject[p] ?? 0) + entry.sizeBytes;
+    }
   }
+  const totals = { ok: true, orgId, bytesUsed, entryCount, byKind } as const;
+  if (projectId !== undefined) return { ...totals, projectId };
   const exactGb = bytesUsed / BYTES_PER_GB;
   const billedGb = bytesUsed === 0 ? 0 : Math.min(cfg.quotaGb, Math.ceil(exactGb));
   const hourlyMillicents = Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH);
   const recentMetering = await cfg.metadataIndex.listMetering(orgId);
   return {
-    orgId,
-    bytesUsed,
+    ...totals,
     quotaBytes: cfg.quotaBytes,
     exactGb,
     billedGb,
     quotaGb: cfg.quotaGb,
-    entryCount,
     hourlyMillicents,
     gbMonthRateMillicents: cfg.gbMonthMillicents,
-    byKind,
     byProject,
     recentMetering,
   };
@@ -583,6 +604,6 @@ export function createCacheEngine(config: EngineConfig): CacheEngine {
     remove: (input) => removeEntry(resolved, input),
     sweep: (nowMs) => sweepEntries(resolved, nowMs ?? resolved.now()),
     emitHourlyMetering: (nowMs) => emitMetering(resolved, nowMs ?? resolved.now()),
-    usageOf: (orgId, nowMs) => usageSummary(resolved, orgId, nowMs ?? resolved.now()),
+    usageOf: (input) => usageSummary(resolved, input),
   };
 }

@@ -95,8 +95,8 @@ async function requestControl(
   }
   const url = `${baseUrl}${pathname}`;
   try {
-    const keyTool = pathname === "/api/v1/tools" || pathname.startsWith("/api/v1/tools/keys_");
-    const response = await fetch(url, { method, headers, body, ...(keyTool ? { cache: "no-store", redirect: "error" } : {}) });
+    const direct = pathname === "/api/v1/tools" || pathname.startsWith("/api/v1/tools/keys_") || pathname.startsWith("/api/v1/lists/margins?");
+    const response = await fetch(url, { method, headers, body, ...(direct ? { cache: "no-store", redirect: "error" } : {}) });
     const text = await response.text();
     return {
       ok: true,
@@ -325,39 +325,54 @@ async function revokeKey(
   };
 }
 
-async function showMargins(baseUrl: string, token: string | undefined, org: string | undefined): Promise<CommandResult> {
-  const query = org !== undefined && org.trim() !== "" ? `?org=${encodeURIComponent(org.trim())}` : "";
-  const response = await requestControl(baseUrl, token, `/api/v1/lists/margins${query}`);
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Fetch margins"), exitCode: 1, data: response.res.json };
-  const body = asRecord(response.res.json);
-  const raw: readonly unknown[] = Array.isArray(body?.margins)
-    ? asArray(body.margins)
-    : Array.isArray(body?.orgs)
-      ? asArray(body.orgs)
-      : Array.isArray(body?.items)
-        ? asArray(body.items)
-        : asArray(response.res.json);
-  const sorted = [...raw].sort((a, b) => {
-    const ar = asRecord(a);
-    const br = asRecord(b);
-    const aMargin = typeof ar?.marginCents === "number" ? ar.marginCents : (Number(ar?.revenueCents ?? 0) - Number(ar?.costCents ?? 0));
-    const bMargin = typeof br?.marginCents === "number" ? br.marginCents : (Number(br?.revenueCents ?? 0) - Number(br?.costCents ?? 0));
-    return aMargin - bMargin;
-  });
+// spec/billing/index.md, "Story: Watch each organization's margin"
+const marginOrg = Schema.String.check(Schema.isPattern(/^org_[0-9A-HJKMNP-TV-Z]{26}$/));
+const marginRow = Schema.Struct({
+  org_id: marginOrg,
+  period: Schema.String.check(Schema.isPattern(/^\d{4}-(?:0[1-9]|1[0-2])$/)),
+  revenue_cents: Schema.Natural,
+  cost_cents: Schema.Natural,
+  margin_cents: Schema.Int,
+}).check(Schema.makeFilter((row) => row.margin_cents === row.revenue_cents - row.cost_cents));
+const marginPageSize = 200;
+const marginPage = Schema.decodeUnknownOption(Schema.Struct({
+  kind: Schema.Literal("margins"), org: Schema.optionalKey(marginOrg),
+  offset: Schema.Natural, limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: marginPageSize })),
+  items: Schema.Array(marginRow),
+}));
+
+async function showMargins(baseUrl: string, token: string | undefined, filter: string | undefined): Promise<CommandResult> {
+  const org = filter?.trim();
+  if (org !== undefined && !Schema.is(marginOrg)(org)) return { ok: false, message: "Expected an organization ID for margins.", exitCode: 2 };
+  const query = new URLSearchParams({ limit: String(marginPageSize) });
+  if (org !== undefined) query.set("org", org);
+  const rows = new Map<string, typeof marginRow.Type>();
+  const invalid = { ok: false, message: "Control returned inconsistent margin data. Retry the report.", exitCode: 1 } as const;
+  for (;;) {
+    query.set("offset", String(rows.size));
+    const response = await requestControl(baseUrl, token, `/api/v1/lists/margins?${query}`);
+    if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
+    if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Fetch margins"), exitCode: 1 };
+    const page = Option.getOrUndefined(marginPage(response.res.json));
+    if (!page || page.org !== org || page.offset !== rows.size || page.items.length > page.limit) return invalid;
+    for (const row of page.items) {
+      const key = `${row.org_id}/${row.period}`;
+      if ((org !== undefined && row.org_id !== org) || rows.has(key)) return invalid;
+      rows.set(key, row);
+    }
+    if (page.items.length < page.limit) break;
+  }
+  const margins = [...rows.values()].map(({ org_id, period, revenue_cents, cost_cents, margin_cents }) => ({
+    org: org_id, period, revenueCents: revenue_cents, costCents: cost_cents, marginCents: margin_cents,
+  })).sort((a, b) => a.marginCents - b.marginCents || b.period.localeCompare(a.period) || a.org.localeCompare(b.org));
   const lines = [
-    `margins (${String(sorted.length)}, lowest first)`,
-    ...sorted.map((entry) => {
-      const m = asRecord(entry);
-      const rowOrg = textOf(m?.org ?? m?.orgId ?? m?.name, "?");
-      const revenue = Number(m?.revenueCents ?? 0);
-      const cost = Number(m?.costCents ?? 0);
-      const margin = typeof m?.marginCents === "number" ? m.marginCents : revenue - cost;
+    `margins (${String(margins.length)}, lowest first)`,
+    ...margins.map(({ org, period, revenueCents: revenue, costCents: cost, marginCents: margin }) => {
       const pct = revenue > 0 ? `${((margin / revenue) * 100).toFixed(1)}%` : "n/a";
-      return `  ${rowOrg}  revenue:${formatCents(revenue)}  cost:${formatCents(cost)}  margin:${formatCents(margin)} (${pct})`;
+      return `  ${org}  ${period}  revenue:${formatCents(revenue)}  cost:${formatCents(cost)}  margin:${formatCents(margin)} (${pct})`;
     }),
   ];
-  return { ok: true, data: { margins: sorted }, lines };
+  return { ok: true, data: { margins }, lines };
 }
 
 async function cleanupOrphans(
@@ -415,7 +430,7 @@ export const staffCommand = defineCommand({
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
-    org: { kind: "string", short: "o", description: "Target organization ID for margins, deal keys, or orphan cleanup" },
+    org: { kind: "string", short: "o", once: true, description: "Target organization ID for margins, deal keys, or orphan cleanup" },
     project: { kind: "string", short: "p", description: "Target project ID for orphan container cleanup" },
     reason: { kind: "string", short: "r", description: "Optional audit reason for suspend, reinstate, or cleanup" },
     kind: { kind: "string", short: "k", description: "Local record type for `keys issue` (percent or unlimited). Has no effect on billing." },
@@ -437,7 +452,12 @@ export const staffCommand = defineCommand({
     if (action === "orgs") return listOrgs(baseUrl, token);
     if (action === "suspend") return toggleOrg(baseUrl, token, "suspend", sub, flags.reason);
     if (action === "reinstate") return toggleOrg(baseUrl, token, "reinstate", sub, flags.reason);
-    if (action === "margins") return showMargins(baseUrl, token, flags.org ?? sub);
+    if (action === "margins") {
+      if (third !== undefined || (flags.org !== undefined && sub !== undefined)) {
+        return { ok: false, message: "Choose at most one organization for margins.", exitCode: 2 };
+      }
+      return showMargins(baseUrl, token, flags.org ?? sub);
+    }
     if (action === "keys") {
       if (sub === "list" || sub === undefined) return listKeys(baseUrl, token, flags.org);
       if (sub === "issue") {

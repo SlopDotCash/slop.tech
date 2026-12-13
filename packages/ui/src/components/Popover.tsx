@@ -156,14 +156,17 @@ export function PopoverContent({
 
   const bindDismiss = (node: HTMLDivElement | null) => {
     if (!node) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (containerRef.current && !event.composedPath().includes(containerRef.current)) {
+    const dismissOutside = (event: Event) => {
+      const path = event.composedPath();
+      if (containerRef.current && !path.includes(containerRef.current) && !path.includes(node)) {
         setOpen(false);
       }
     };
-    document.addEventListener("pointerdown", onPointerDown);
+    node.ownerDocument.addEventListener("pointerdown", dismissOutside);
+    node.ownerDocument.addEventListener("focusin", dismissOutside);
     return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
+      node.ownerDocument.removeEventListener("pointerdown", dismissOutside);
+      node.ownerDocument.removeEventListener("focusin", dismissOutside);
     };
   };
 

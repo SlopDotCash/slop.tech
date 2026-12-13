@@ -533,9 +533,19 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     expect(idempotent.code).toBe(0);
   });
 
-  it('staff: manages orgs, suspend/reinstate, deal keys, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")', async () => {
+  it(`staff: manages orgs, suspend/reinstate, deal keys, margins (lowest first), and orphan cleanup (spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
     const launch = { kind: "Percent", percent: 50, allowance: 0, status: "Active", usesLeft: 5, daysLeft: 30, label: "Launch week", held: false };
     const launchCode = "VC-LAUNCH-7Q2K";
+    const acme = "org_01JDW000000000000000000001";
+    const other = "org_01JDW000000000000000000002";
+    const loss = { org_id: acme, period: "2026-10", revenue_cents: 2000, cost_cents: 4500, margin_cents: -2500 };
+    const monthly = [
+      { org_id: acme, period: "2026-12", revenue_cents: 10000, cost_cents: 3500, margin_cents: 6500 },
+      { org_id: acme, period: "2026-11", revenue_cents: 5000, cost_cents: 4800, margin_cents: 200 },
+      loss,
+      { org_id: other, period: "2026-11", revenue_cents: 12000, cost_cents: 9000, margin_cents: 3000 },
+    ];
+    let secondPage: unknown;
     const server = await startServer((call, _req, res) => {
       if (call.headers.authorization !== "Bearer staff_secret") {
         sendJson(res, 403, { kind: "refused", why: { kind: "NotPermitted", needs: "Staff" } });
@@ -586,13 +596,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         return;
       }
       if (call.method === "GET" && call.path.startsWith("/api/v1/lists/margins")) {
-        sendJson(res, 200, {
-          margins: [
-            { org: "org_healthy", revenueCents: 12000, costCents: 9000, marginCents: 3000 },
-            { org: "org_underwater", revenueCents: 2000, costCents: 4500, marginCents: -2500 },
-            { org: "org_tight", revenueCents: 5000, costCents: 4800, marginCents: 200 },
-          ],
-        });
+        const query = new URL(call.path, "http://localhost").searchParams;
+        const org = query.get("org") ?? undefined;
+        const offset = Number(query.get("offset"));
+        const limit = 2;
+        const items = monthly.filter((row) => !org || row.org_id === org).slice(offset, offset + limit);
+        sendJson(res, 200, offset === limit && secondPage ? secondPage : { kind: "margins", org, offset, limit, items });
         return;
       }
       if (call.method === "GET" && call.path === "/api/v1/lists/orphans") {
@@ -705,12 +714,38 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     }
     expect(old.calls.map(({ method, path }) => [method, path])).toEqual([["GET", "/api/v1/tools"], ["GET", "/api/v1/tools"]]);
 
-    const margins = await execCli(["staff", "margins", "--org", "org_01", "--url", server.url, "--token", "staff_secret", "--json"]);
-    expect(margins.code).toBe(0);
-    const marginCall = server.calls.find((c) => c.path.startsWith("/api/v1/lists/margins"));
-    expect(marginCall?.path).toBe("/api/v1/lists/margins?org=org_01");
-    const marginRows = (margins.json as { readonly data: { readonly margins: readonly { readonly org: string }[] } }).data.margins;
-    expect(marginRows.map((row) => row.org)).toEqual(["org_underwater", "org_tight", "org_healthy"]);
+    const margins = (...args: string[]) => execCli(["staff", "margins", "--url", server.url, "--token", "staff_secret", ...args]);
+    const all = await margins("--json");
+    expect(all.code).toBe(0);
+    expect(all.json).toMatchObject({ data: { margins: [
+      { org: acme, period: "2026-10", revenueCents: 2000, costCents: 4500, marginCents: -2500 },
+      { org: acme, period: "2026-11", marginCents: 200 },
+      { org: other, period: "2026-11", marginCents: 3000 },
+      { org: acme, period: "2026-12", marginCents: 6500 },
+    ] } });
+    const filtered = await margins("--org", acme);
+    expect(filtered.code).toBe(0);
+    expect(filtered.out).toContain(`${acme}  2026-10  revenue:$20.00  cost:$45.00  margin:$-25.00 (-125.0%)`);
+    expect(filtered.out).not.toContain(other);
+    const pages = server.calls.filter((call) => call.path.startsWith("/api/v1/lists/margins")).map((call) => {
+      const params = new URL(call.path, server.url).searchParams;
+      return [params.get("org"), params.get("offset")];
+    });
+    expect(pages).toEqual([[null, "0"], [null, "2"], [null, "4"], [acme, "0"], [acme, "2"]]);
+    expect((await margins("--org", " ")).code).toBe(2);
+    expect((await margins("--org", "not-an-org")).code).toBe(2);
+    expect((await margins("--org", acme, "--org", other)).code).toBe(1);
+    const page = { kind: "margins", org: acme, offset: 2, limit: 2, items: [loss] };
+    for (const invalid of [
+      { ...page, org: other }, { ...page, offset: 0 }, { ...page, items: [monthly[0]] },
+      ...[{ cost_cents: undefined }, { cost_cents: 4500.5 }, { margin_cents: 0 }, { period: "2026-13" }, { org_id: other }]
+        .map((change) => ({ ...page, items: [{ ...loss, ...change }] })),
+    ]) {
+      secondPage = invalid;
+      const refused = await margins("--org", acme, "--json");
+      expect(refused.code).toBe(1);
+      expect(refused.out).not.toContain(acme);
+    }
 
     const orphans = await execCli(["staff", "cleanup", "orphans", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(orphans.code).toBe(0);
