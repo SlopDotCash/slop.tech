@@ -4,6 +4,7 @@ import { pruneLimits, ready, type Sql, type SqlValue } from "./store.ts"
 
 export interface DurableSqlLike {
   readonly exec: (query: string, ...binds: Array<SqlValue>) => { readonly toArray: () => Array<Record<string, SqlValue>> }
+  readonly databaseSize: number
 }
 
 export interface DurableStateLike {
@@ -17,7 +18,7 @@ export interface DurableNamespaceLike {
 
 /** @throws {never} */
 export function durableSql(sql: DurableSqlLike): Sql {
-  return { exec: (query, ...binds) => sql.exec(query, ...binds).toArray() }
+  return { exec: (query, ...binds) => sql.exec(query, ...binds).toArray(), size: () => sql.databaseSize }
 }
 
 /** @throws {never} */

@@ -324,6 +324,10 @@
         "139800f64051",
         "bdc6cd147b61"
       ],
+      "Story: Watch each person's margin / Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured": [
+        "3fd4bb3b5992",
+        "c14157ef26bf"
+      ],
       "## Story: Wire and tool bindings for billing": [
         "b87b42bdb864"
       ],
@@ -761,7 +765,7 @@
         "e83ec79bb342"
       ],
       "## Story: Check every change": [
-        "ac2a5305d1ae"
+        "3414fc15de9d"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87f1206060b5",
@@ -2996,7 +3000,7 @@
         "a9a17d41196d"
       ],
       "## Story: Look after slop.tech as staff": [
-        "b3f353fcbeba"
+        "9707d7a5054f"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",

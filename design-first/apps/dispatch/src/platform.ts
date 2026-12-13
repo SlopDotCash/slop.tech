@@ -1,3 +1,4 @@
+import { appRoomsTable } from "@vc/hosting"
 import { DEFAULT_DOMAIN } from "./hostname.ts"
 import {
   analyticsEngineSink,
@@ -114,6 +115,23 @@ export function appStoresFromEnv(env: DispatchEnv): AppStores | undefined {
 export function meteringSinkFromEnv(env: DispatchEnv): MeteringSink | undefined {
   if (env.METERING_SINK !== undefined) return env.METERING_SINK
   return env.USAGE_ANALYTICS === undefined ? undefined : analyticsEngineSink(env.USAGE_ANALYTICS)
+}
+
+export type KeepRoom = (kept: { readonly app: string; readonly part: "preview" | "published"; readonly bytes: number; readonly at: number }) => Promise<void>
+
+/** @throws {never} */
+export function keepRoomFromEnv(env: DispatchEnv): KeepRoom {
+  const db = env.ROUTES_DB
+  return async ({ app, part, bytes, at }) => {
+    if (db === undefined) return
+    try {
+      await db.exec(appRoomsTable)
+      await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, at = excluded.at WHERE excluded.at >= app_rooms.at")
+        .bind(app, part, bytes, at).run()
+    } catch {
+      return
+    }
+  }
 }
 
 export type TakeOnce = (taken: { readonly host: string; readonly nonce: string; readonly until: number }) => Promise<boolean | undefined>

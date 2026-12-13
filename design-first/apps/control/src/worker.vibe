@@ -14,6 +14,7 @@ import { sourceCallback, sourceRequest, sourceWebhook, syncSource } from "./sour
 import { nativeDelivery, nativeClientDownload, nativeStoreStatus, nativeWorkflowApproval } from "./native.vibe"
 import { pageCard, pagePuzzle, reportPage } from "./page.auth.vibe"
 import { previewTicket } from "./preview.auth.vibe"
+import { redriveDeadLetters } from "./scheduled.vibe"
 import { ListsService, authorizeListRead, handleGetList, holdDeletion, keptByATeam, parseListSubscription, type ListSubscription } from "./lists.vibe"
 
 export service AuthService {
@@ -255,6 +256,31 @@ effect function reconcileCredits(edge: Edge) {
   return json({ operation, request: receipt.request, buyerMicro: receipt.buyerMicro })
 }
 
+effect function staffOnly(edge: Edge) {
+  const evidence = try signedIn(edge)
+  if (evidence?.kind !== "access" || evidence.opening) return false
+  const who = try Effect.option(acting(evidence, { kind: "platform" }, "write", "queue", true))
+  return Option.isSome(who) && who.value.role === "Staff"
+}
+
+const Redrive = Schema.Struct({ ids: Schema.optional(Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(1000))) })
+
+effect function deadLettersRoute(edge: Edge) {
+  if (!(try staffOnly(edge))) return json({ error: "Staff access required" }, 403)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  return json({ letters: try promise(() => lists.value.store.deadLetters()) })
+}
+
+effect function redriveRoute(edge: Edge) {
+  if (!(try staffOnly(edge))) return json({ error: "Staff access required" }, 403)
+  const asked = Schema.decodeUnknownOption(Redrive, { onExcessProperty: "error" })((try body(edge)) ?? {})
+  if (Option.isNone(asked)) return json({ error: "Name the dead letters to redrive as ids, or none for all" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  return json(try redriveDeadLetters(lists.value.store, asked.value.ids ?? []))
+}
+
 effect function health() {
   return json({ ok: true })
 }
@@ -481,6 +507,8 @@ export const routes: ReadonlyArray<Route> = [
   } },
   { method: "GET", under: "api", path: /^\/v1\/health$/, answer: () => health() },
   { method: "POST", under: "api", path: /^\/v1\/billing\/reconcile$/, answer: (edge) => reconcileCredits(edge) },
+  { method: "GET", under: "api", path: /^\/v1\/queue\/dead$/, answer: (edge) => deadLettersRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/queue\/dead\/redrive$/, answer: (edge) => redriveRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },

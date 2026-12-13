@@ -23,6 +23,7 @@ export type SqlRow = Readonly<Record<string, SqlValue>>
 
 export interface Sql {
   readonly exec: (query: string, ...binds: ReadonlyArray<SqlValue>) => ReadonlyArray<SqlRow>
+  readonly size?: () => number
 }
 
 export type AppUserId = string & { readonly __brand: "AppUserId" }
@@ -267,6 +268,11 @@ function metaNumber(sql: Sql, key: string): number {
 /** @throws {never} */
 function bytesKept(sql: Sql): number {
   return metaNumber(sql, "bytes")
+}
+
+/** @throws {never} */
+export function roomTaken(sql: Sql): number {
+  return ready(sql) ? sql.size?.() ?? bytesKept(sql) : 0
 }
 
 /** @throws {never} */

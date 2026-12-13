@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
-import { PuzzleGiven, cellName, ids, ownerOfSpace, solvePuzzle, putBundle, recordRow, runBundle, spaceOf, type CellRef, type CellRuntime, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { Clock, PuzzleGiven, cellName, ids, ownerOfSpace, solvePuzzle, putBundle, recordRow, runBundle, spaceOf, type CellRef, type CellRuntime, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import type { Account } from "@vc/billing"
 import { mintRunToken, poolMachine } from "@vc/containers"
@@ -17,6 +17,7 @@ import {
   dispatchScheduled,
   dispatchSweep,
   ensureAuthSchema,
+  keepDeadLetters,
   listStaffOpenings,
   makeAuth,
   mintStaffToken,
@@ -25,9 +26,11 @@ import {
   productionAuthBundle,
   productionCredentials,
   serveLocal,
+  systemClock,
   twinClock,
   verifyStaffToken,
   type DispatchedSweep,
+  type QueueDispatchSummary,
   type QueueMessageLike,
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
@@ -263,6 +266,14 @@ module node {
     return { status: res.status, connection: res.headers.get("connection") }
   }
 
+  export async function cliAgainst(handler: (request: Request) => Promise<Response>, argv: ReadonlyArray<string>): Promise<{ readonly code: number; readonly json: unknown }> {
+    return withHttpBridge(handler, async (origin) => {
+      const out: Array<string> = []
+      const code = await runCli({ argv: [...argv, "--url", origin, "--json"], commands, rootDir: process.cwd(), cwd: process.cwd(), io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
+      return { code, json: JSON.parse(out.join("")) as unknown }
+    })
+  }
+
   export async function staffTokenByCli(person: string, secret: string): Promise<{ readonly unsigned: number; readonly code: number; readonly data: { readonly token: string; readonly person: string } }> {
     const out: Array<string> = []
     const ran = (argv: ReadonlyArray<string>) => runCli({ argv, commands, rootDir: process.cwd(), cwd: process.cwd(), io: { writeOut: (text) => { out.push(text) }, writeErr: () => undefined } })
@@ -273,7 +284,7 @@ module node {
     return { unsigned, code, data: (JSON.parse(out.join("")) as { readonly data: { readonly token: string; readonly person: string } }).data }
   }
 }
-import { authHandleGet, staffTokenByCli, gitPushAndClone, httpCall, unworkedAnswer, openSse, passBody, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
+import { authHandleGet, cliAgainst, staffTokenByCli, gitPushAndClone, httpCall, unworkedAnswer, openSse, passBody, pktLine, postChunkedBytes, previewDispatch, twinJson, withHttpBridge } from node
 
 const base = "https://sloptech.test"
 const authSecret = "test-control-auth-secret-0123456789abcdef0123456789abcdef"
@@ -668,13 +679,14 @@ it.live(`Keep my work mine: the git edge serves only a helper's run token, to it
 })
 
 // spec/billing/prices.md, "Story: Count what the models cost"
-it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, cached input tokens priced once at the cached rate, and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, cached input tokens priced once at the cached rate, and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, list for staff only what each app address keeps with its monthly cost, largest first, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
+    const roomsMem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
-    const lists = d1ListsStore(mem.db)
+    const lists = d1ListsStore(mem.db, roomsMem.db)
     const staffAudit = d1StaffAudit(mem.db)
     const now = try clock.now
 
@@ -745,6 +757,10 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const mineInvalidation = try promise(() => mineSse.next())
     try promise(() => mineSse.close())
     const ownerMineAfter = try promise(() => httpCall(handler, `${base}/api/v1/lists/mine`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const noRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    try Effect.try(() => roomsMem.raw.exec(`INSERT INTO app_rooms (app, part, bytes, at) VALUES ('${org}/${project}', 'preview', 50000000, ${now}), ('${org}/${project}', 'published', 2000000000, ${now}), ('${org}/${purged}', 'published', 0, ${now})`))
+    const staffRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const ownerRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer session:${owner}` } }))
     const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
@@ -768,6 +784,10 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
         [ownerMine.status, items(ownerMine), developerMine.status, items(developerMine), items(ownerShared), items(ownerPurged), otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, items(ownerMineAfter)],
         [200, [alpha, beta], 200, [], [beta], [], 403, 200, "list_invalidated", "mine", [alpha]],
       )
+      assert.deepStrictEqual([items(noRooms), items(staffRooms), ownerRooms.status], [[], [
+        { org, project, name: "Alpha v2", part: "published", bytes: 2000000000, centsAMonth: 40, at: now },
+        { org, project, name: "Alpha v2", part: "preview", bytes: 50000000, centsAMonth: 1, at: now },
+      ], 403])
       assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner", appSeq: 0 }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
       assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])
@@ -779,7 +799,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
   }
 })
 
-it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the platform sweep and list projections idempotently (spec/identity/index.md, "Story: Delete a team")`, () => effect {
+it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the platform sweep and list projections idempotently, and a message that keeps failing is kept as a dead letter that staff list and redrive with pnpm cli queue dead (spec/identity/index.md, "Story: Delete a team")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)
   const sent: Array<{ readonly cell: string; readonly type: string; readonly id: string }> = []
@@ -823,6 +843,48 @@ it.live(`Delete a team: scheduled cron triggers and queue consumer dispatch the 
       assert.deepStrictEqual(ackedIds, ["m1", "m2", "m3"])
       assert.deepStrictEqual(retriedIds, [])
       assert.strictEqual(rows[0]?.name, "Queued Proj")
+    })
+  }
+
+  const deadMem = memoryD1()
+  const deadLists = d1ListsStore(deadMem.db)
+  const projection = { kind: "list_projection", update: { kind: "mine", op: "project", orgId: spaceOf(owner), projectId: project, name: "Redriven Proj", state: "Active", changedAt: now, seq: 2 } }
+  const settled: Array<string> = []
+  const letter = (id: string, body: unknown): QueueMessageLike => ({ id, body, ack: () => settled.push(`ack ${id}`), retry: () => settled.push(`retry ${id}`) })
+  let failing: QueueDispatchSummary | undefined = undefined
+  provide Cells = fakeCells {
+    failing = try dispatchQueue([letter("d1", projection)])
+  }
+  let kept: QueueDispatchSummary | undefined = undefined
+  provide ListsService = { store: deadLists }, Clock = systemClock {
+    kept = try keepDeadLetters([letter("d1", projection), letter("d2", { kind: "unheard" }), letter("d1", projection)])
+  }
+  provide startTwins(["clock"]) {
+    const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const handler = try serveLocal(stubAreas, {
+      at: cells.at,
+      settle: cells.settle(),
+      clock: systemClock,
+      credentials: productionCredentials({ auth: () => Promise.reject(new Error("no session needed")), clock: systemClock, secret: authSecret, staffSecret }),
+      lists: deadLists,
+    })
+    const exp = (try systemClock.now) + 60_000
+    const staff = try promise(() => mintStaffToken({ person: ids.make("PersonId"), exp }, staffSecret))
+    const listed = try promise(() => cliAgainst(handler, ["queue", "dead", "--token", staff]))
+    const anonymous = try promise(() => cliAgainst(handler, ["queue", "dead"]))
+    const redriven = try promise(() => cliAgainst(handler, ["queue", "dead", "--redrive", "--token", staff]))
+    const left = try promise(() => cliAgainst(handler, ["queue", "dead", "--token", staff]))
+    const mine = try promise(() => deadLists.query({ kind: "mine", personId: owner, limit: 10, offset: 0 }))
+    try cells.close()
+    try Effect.try(() => deadMem.close())
+    type Letters = { readonly data: { readonly letters: ReadonlyArray<{ readonly id: string; readonly body: unknown; readonly why: string }> } }
+    const lettersOf = (answer: { readonly json: unknown }) => (answer.json as Letters).data.letters.map((each) => [each.id, each.body, each.why])
+    try Effect.try(() => {
+      assert.deepStrictEqual([failing, kept, settled], [{ acked: 0, retried: 1 }, { acked: 3, retried: 0 }, ["retry d1", "ack d1", "ack d2", "ack d1"]])
+      assert.deepStrictEqual([listed.code, lettersOf(listed)], [0, [["d1", projection, ""], ["d2", { kind: "unheard" }, ""]]])
+      assert.deepStrictEqual([anonymous.code, (anonymous.json as { readonly error: string }).error], [1, "List dead letters failed (HTTP 403): Staff access required"])
+      assert.deepStrictEqual([redriven.code, (redriven.json as { readonly data: unknown }).data], [1, { redriven: ["d1"], failed: [{ id: "d2", why: "not a control message" }] }])
+      assert.deepStrictEqual([left.code, lettersOf(left), mine.map((row) => row.name)], [0, [["d2", { kind: "unheard" }, "not a control message"]], ["Redriven Proj"]])
     })
   }
 })

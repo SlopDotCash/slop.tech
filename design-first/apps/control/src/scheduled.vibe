@@ -1,5 +1,5 @@
 // spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Delete a team"; spec/billing/index.md, "Story: Watch each person's margin"; spec/review/index.md, "Story: Share the design"
-import type { CellRef, OrgId, ProjectorShape } from "@vc/kit"
+import { Clock, type CellRef, type OrgId, type ProjectorShape } from "@vc/kit"
 import { MarginRow } from "@vc/billing"
 import { CallIndexRow } from "@vc/models"
 import { BuildRow, MineRow, RecordRow, ReportRow, SharesRow, SpaceRow, cellName } from "@vc/kit"
@@ -145,11 +145,24 @@ function isControlPayload(value: unknown): value is ControlQueuePayload {
 
 error QueueStepFailed { cause: unknown }
 
+effect function step(payload: ControlQueuePayload) {
+  const cells = try Cells
+  const lists = try Effect.serviceOption(ListsService)
+  if (payload.kind === "cron") {
+    try dispatchSweep(payload.sweep, payload.now, payload.targets)
+    return
+  }
+  if (payload.kind === "list_projection") {
+    if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
+    try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
+    return
+  }
+  try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
+}
+
 export effect function dispatchQueue(
   messages: ReadonlyArray<QueueMessageLike>,
 ): QueueDispatchSummary!!(Cells) {
-  const cells = try Cells
-  const lists = try Effect.serviceOption(ListsService)
   let acked = 0
   let retried = 0
   for (const message of messages) {
@@ -158,19 +171,7 @@ export effect function dispatchQueue(
       acked += 1
       continue
     }
-    const payload = message.body
-    const outcome = try Effect.result(effect {
-      if (payload.kind === "cron") {
-        try dispatchSweep(payload.sweep, payload.now, payload.targets)
-        return
-      }
-      if (payload.kind === "list_projection") {
-        if (Option.isNone(lists)) throw new QueueStepFailed({ cause: "lists service unavailable" })
-        try Effect.tryPromise({ try: () => lists.value.store.project(payload.update), catch: (cause) => new QueueStepFailed({ cause }) })
-        return
-      }
-      try cells.command(payload.cell, { kind: "outside", type: payload.type, body: payload.body, id: payload.id })
-    })
+    const outcome = try Effect.result(step(message.body))
     if (Result.isSuccess(outcome)) {
       message.ack()
       acked += 1
@@ -180,4 +181,52 @@ export effect function dispatchQueue(
     }
   }
   return { acked, retried }
+}
+
+export effect function keepDeadLetters(messages: ReadonlyArray<QueueMessageLike>) {
+  const { store } = try ListsService
+  const at = try (try Clock).now
+  let acked = 0
+  let retried = 0
+  for (const message of messages) {
+    const kept = try Effect.result(Effect.tryPromise(() => store.keepDeadLetter({ id: message.id, body: message.body, at })))
+    if (Result.isSuccess(kept)) {
+      message.ack()
+      acked += 1
+    } else {
+      message.retry()
+      retried += 1
+    }
+  }
+  return { acked, retried } satisfies QueueDispatchSummary
+}
+
+export interface Redriven {
+  readonly redriven: ReadonlyArray<string>
+  readonly failed: ReadonlyArray<{ readonly id: string; readonly why: string }>
+}
+
+function whyOf(cause: unknown): string {
+  return cause instanceof QueueStepFailed ? String(cause.cause) : String(cause)
+}
+
+export effect function redriveDeadLetters(store: ListsStore, only: ReadonlyArray<string>) {
+  const at = try (try Clock).now
+  const redriven: Array<string> = []
+  const failed: Array<{ readonly id: string; readonly why: string }> = []
+  for (const letter of try promise(() => store.deadLetters())) {
+    if (only.length > 0 && !only.includes(letter.id)) continue
+    const outcome = isControlPayload(letter.body)
+      ? try Effect.result(step(letter.body))
+      : Result.fail(new QueueStepFailed({ cause: "not a control message" }))
+    if (Result.isSuccess(outcome)) {
+      try promise(() => store.forgetDeadLetter(letter.id))
+      redriven.push(letter.id)
+    } else {
+      const why = whyOf(outcome.failure)
+      try promise(() => store.triedDeadLetter({ id: letter.id, at, why }))
+      failed.push({ id: letter.id, why })
+    }
+  }
+  return { redriven, failed } satisfies Redriven
 }

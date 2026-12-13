@@ -147,6 +147,7 @@ export default Alchemy.Stack(
     const controlDb = yield* retainStateful(Cloudflare.D1.Database("ControlDb", {}));
     const controlStorage = yield* retainStateful(Cloudflare.R2.Bucket("ControlStorage", {}));
     const controlQueue = yield* Cloudflare.Queues.Queue("ControlQueue", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
+    const controlDeadLetters = yield* Cloudflare.Queues.Queue("ControlDeadLetters", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
     const controlWorker = yield* control(assets, {
       db: controlDb,
       domain: config.controlDomain,
@@ -156,11 +157,19 @@ export default Alchemy.Stack(
         CLOUDFLARE_ROUTES_NAMESPACE: dispatchRoutes.namespaceId,
         ...(dispatchNamespace ? { CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespace.name } : {}),
         STORAGE: controlStorage,
+        ROUTES_DB: dispatchRoutesDb,
         CONTROL_QUEUE: controlQueue,
+        CONTROL_DEAD_LETTERS: controlDeadLetters.queueName,
       },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
     yield* Cloudflare.Queues.Consumer("ControlQueueConsumer", {
       queueId: controlQueue.queueId,
+      scriptName: controlWorker.workerName,
+      deadLetterQueue: controlDeadLetters.queueName,
+      settings: { batchSize: 10, maxRetries: 100, maxWaitTimeMs: 5000, retryDelay: 60 },
+    }).pipe(Alchemy.AdoptPolicy.adopt(true));
+    yield* Cloudflare.Queues.Consumer("ControlDeadLetterConsumer", {
+      queueId: controlDeadLetters.queueId,
       scriptName: controlWorker.workerName,
       settings: { batchSize: 10, maxRetries: 100, maxWaitTimeMs: 5000, retryDelay: 60 },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));

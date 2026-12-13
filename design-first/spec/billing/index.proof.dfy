@@ -172,3 +172,43 @@ lemma undone_ensures(a: Account, sub: string, by_: Party)
     }
   }
 }
+
+// spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"
+lemma lawEachGigabyteAMonthCosts20Cents_ensures(bytes: int)
+  ensures (lawEachGigabyteAMonthCosts20Cents(bytes) == true)
+{
+  if bytes >= 0 {
+    var g := 1000000000;
+    var a := bytes * 20;
+    var q := a / g;
+    var r := a % g;
+    assert a == q * g + r && 0 <= r < g;
+    assert (bytes + g) * 20 == (q + 20) * g + r;
+    DivOfMultiplePlusRest(q + 20, g, r);
+    DivOfMultiplePlusRest(q, g, r);
+  }
+}
+
+lemma DivOfMultiplePlusRest(q: int, g: int, r: int)
+  requires g > 0 && 0 <= r < g
+  ensures (q * g + r) / g == q
+{
+  var n := q * g + r;
+  var d := n / g;
+  var m := n % g;
+  assert n == d * g + m && 0 <= m < g;
+  assert (d - q) * g == r - m;
+  if d > q {
+    AtLeastOnce(d - q, g);
+  } else if d < q {
+    AtLeastOnce(q - d, g);
+  }
+}
+
+lemma AtLeastOnce(k: int, g: int)
+  requires k >= 1 && g > 0
+  ensures k * g >= g
+{
+  assert k * g == (k - 1) * g + g;
+  assert (k - 1) * g >= 0;
+}

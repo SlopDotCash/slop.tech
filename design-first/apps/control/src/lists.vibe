@@ -1,7 +1,8 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/review/index.md, "Story: Share the design"; spec/builds/index.md, "A finish is noticed: the person gets an email and a notice in the project, until they dismiss it"
 import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type BuildRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
-import { marginOf } from "@vc/billing"
+import { marginOf, roomCentsAMonth } from "@vc/billing"
+import { appRoomsTable } from "@vc/hosting"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
 import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
@@ -22,10 +23,11 @@ export const listKinds = [
   "builds",
   "find",
   "plans",
+  "rooms",
 ] as const
 export type ListKind = (typeof listKinds)[number]
 
-const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["margins", "calls", "reports", "failures", "builds", "find", "plans"])
+const staffOnlyKinds: ReadonlySet<ListKind> = new Set(["margins", "calls", "reports", "failures", "builds", "find", "plans", "rooms"])
 
 export function isListKind(value: string): value is ListKind {
   return (listKinds as ReadonlyArray<string>).includes(value)
@@ -118,6 +120,18 @@ export interface ListsStore {
   readonly logsErased: (place: ProjectPlace) => Promise<void>
   readonly named: (wanted: ReadonlyArray<string>) => Promise<ReadonlyArray<Named>>
   readonly takePuzzle: (taken: { readonly nonce: string; readonly until: number; readonly now: number }) => Promise<boolean>
+  readonly keepDeadLetter: (letter: { readonly id: string; readonly body: unknown; readonly at: number }) => Promise<void>
+  readonly deadLetters: () => Promise<ReadonlyArray<DeadLetter>>
+  readonly triedDeadLetter: (tried: { readonly id: string; readonly at: number; readonly why: string }) => Promise<void>
+  readonly forgetDeadLetter: (id: string) => Promise<void>
+}
+
+export interface DeadLetter {
+  readonly id: string
+  readonly body: unknown
+  readonly diedAt: number
+  readonly triedAt: number
+  readonly why: string
 }
 
 export interface ProjectPlace {
@@ -202,6 +216,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS page_puzzles (nonce TEXT PRIMARY KEY, until INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS page_puzzles_until ON page_puzzles (until)",
+  "CREATE TABLE IF NOT EXISTS lists_dead_letters (id TEXT PRIMARY KEY, body TEXT NOT NULL, died_at INTEGER NOT NULL, tried_at INTEGER NOT NULL, why TEXT NOT NULL)",
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -468,7 +483,20 @@ async function queryListRows(
   return []
 }
 
-export function d1ListsStore(db: D1DatabaseLike): ListsStore {
+async function roomsOf(db: D1DatabaseLike, rooms: D1DatabaseLike | undefined, limit: number, offset: number): Promise<ReadonlyArray<Record<string, unknown>>> {
+  if (rooms === undefined) return []
+  await rooms.prepare(appRoomsTable).run()
+  const kept = (await rooms.prepare("SELECT app, part, bytes, at FROM app_rooms WHERE bytes > 0 ORDER BY bytes DESC, app, part LIMIT ? OFFSET ?").bind(limit, offset).all()).results
+  const places = kept.map((row) => String(row.app).split("/"))
+  const named = places.length === 0 ? [] : (await db.prepare("SELECT org_id, project_id, name FROM lists_mine_cards WHERE (org_id || '/' || project_id) IN (SELECT value FROM json_each(?))").bind(JSON.stringify(kept.map((row) => String(row.app)))).all()).results
+  const names = new Map<string, string>(named.map((row) => [`${String(row.org_id)}/${String(row.project_id)}`, String(row.name)]))
+  return kept.map((row, at) => {
+    const bytes = Number(row.bytes)
+    return { org: places[at]?.[0] ?? "", project: places[at]?.[1] ?? "", name: names.get(String(row.app)) ?? "", part: String(row.part), bytes, centsAMonth: roomCentsAMonth(bytes), at: Number(row.at) }
+  })
+}
+
+export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsStore {
 
   const listeners = new Map<string, Set<(event: ListInvalidation) => void>>()
 
@@ -499,7 +527,7 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
     },
     query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset }) => {
       await ensureSchema()
-      return queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
+      return kind === "rooms" ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
     },
     accountClosed: async (person) => {
       await ensureSchema()
@@ -557,6 +585,23 @@ export function d1ListsStore(db: D1DatabaseLike): ListsStore {
       await ensureSchema()
       await db.prepare("DELETE FROM page_puzzles WHERE nonce IN (SELECT nonce FROM page_puzzles WHERE until <= ? ORDER BY until LIMIT 64)").bind(now).run()
       return (await db.prepare("INSERT INTO page_puzzles (nonce, until) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING RETURNING nonce").bind(nonce, until).first()) !== null
+    },
+    keepDeadLetter: async ({ id, body, at }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_dead_letters (id, body, died_at, tried_at, why) VALUES (?, ?, ?, 0, '') ON CONFLICT (id) DO NOTHING").bind(id, JSON.stringify(body) ?? "null", at).run()
+    },
+    deadLetters: async () => {
+      await ensureSchema()
+      const rows = await db.prepare("SELECT id, body, died_at, tried_at, why FROM lists_dead_letters ORDER BY died_at, id LIMIT 1000").all()
+      return rows.results.map((row): DeadLetter => ({ id: String(row.id), body: JSON.parse(String(row.body)) as unknown, diedAt: Number(row.died_at), triedAt: Number(row.tried_at), why: String(row.why) }))
+    },
+    triedDeadLetter: async ({ id, at, why }) => {
+      await ensureSchema()
+      await db.prepare("UPDATE lists_dead_letters SET tried_at = ?, why = ? WHERE id = ?").bind(at, why.slice(0, 2000), id).run()
+    },
+    forgetDeadLetter: async (id) => {
+      await ensureSchema()
+      await db.prepare("DELETE FROM lists_dead_letters WHERE id = ?").bind(id).run()
     },
     logsErased: async ({ org, project }) => {
       await ensureSchema()

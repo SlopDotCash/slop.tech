@@ -939,6 +939,32 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
   ((lowestMarginFirst(m, m1) and lowestMarginFirst(m1, m2)) implies lowestMarginFirst(m, m2))
 ```
 
+### Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured
+
+Each preview and published address records how much its saved data and
+users take, measured by its own SQLite store, each time it changes and
+when the purge empties it. Cost lists those addresses, largest first, with
+what each costs a month at the Durable Objects storage price of $0.20 a
+GB-month, and their total. It says plainly what is not measured: the
+requests, compute time and traffic built apps use, and what slop.tech's own
+cells keep for each project. None of it is set against a person's margin,
+which stays revenue against their calls' cost.
+
+```quint
+pure val roomCentsPerGigabyteMonth = 20
+pure val gigabyte = 1000000000
+
+pure def roomCentsAMonth(bytes: int): int = bytes * roomCentsPerGigabyteMonth / gigabyte
+
+pure val bytesValues = Set(0, 1, 49999999, 50000000, 1000000000, 1073741824, 10000000000)
+pure val moreValues = bytesValues
+
+pure def lawMoreRoomNeverCostsLess(bytes: int, more: int): bool =
+  bytes <= more implies roomCentsAMonth(bytes) <= roomCentsAMonth(more)
+pure def lawEachGigabyteAMonthCosts20Cents(bytes: int): bool =
+  bytes >= 0 implies roomCentsAMonth(bytes + gigabyte) == roomCentsAMonth(bytes) + roomCentsPerGigabyteMonth
+```
+
 ## Story: Wire and tool bindings for billing
 
 > As the control plane, I want billing's wires and tools declared beside

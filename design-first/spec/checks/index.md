@@ -39,7 +39,12 @@ where its helper repairs it, and not first on main. Each successful main
 run keeps its checked Git commit and the files at that commit alongside
 its built preview for recovery. Git metadata, dependencies, local
 environment files and common credential and signing files are excluded.
-Private source and published output are each limited to 25 MiB. A Git
+Private source and published output are each limited to 25 MiB, and every
+run's preview deploy, a hand-in's too, measures both: an app whose built
+files or whose code at the checked commit are over 25 MiB fails its preview
+deploy with "The built app could not be collected" or "The app's code could
+not be kept" and the size it found, so its helper trims it on its task and
+the merge never meets the limit first on main. A Git
 archive exclusion does not remove an ordinary file from the checked source.
 Only a preview accepted by Hosting can replace the source offered for download.
 

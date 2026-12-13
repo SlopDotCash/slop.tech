@@ -1769,7 +1769,9 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   await lands("/staff/cost")
   await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="By plan"]')?.textContent ?? "", "$25 plan"), wait)
   await vi.waitFor(() => assert.include([...document.querySelectorAll<HTMLAnchorElement>('table[aria-label="Paid against cost"] a[href^="/staff/person"]')].map((a) => a.textContent).join(" "), "Dana"), wait)
-  await shows("what hosting costs is not recorded yet")
+  await shows("what their apps keep is below, apart")
+  await shows("No app keeps anything yet")
+  await shows("Not measured: the requests, compute time and traffic built apps use")
 
   await click("a", "Reserved names")
   await type("#staff-name", "pay pal")

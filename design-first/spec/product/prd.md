@@ -771,8 +771,9 @@ is outside the customer product and no customer menu leads to it.
    Each opening is recorded with who, when and why, and the person can see it
    in Settings.
 3. Staff see revenue against model cost, per plan and per person, lowest
-   margin first. Hosting cost is not recorded per person yet, and Cost says
-   so.
+   margin first. Cost also lists what each app address keeps and what that
+   storage costs a month; the requests, compute time and traffic of built
+   apps are not measured yet, and Cost says so.
 4. Staff see every build that ended in "Something went wrong", with its trace.
 5. Staff take down a shared link, a preview or a published app that was
    reported and breaks the rules, and the owner is told why: by email, and

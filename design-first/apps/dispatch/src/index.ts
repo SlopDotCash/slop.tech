@@ -1,5 +1,5 @@
 import { handleDispatch } from "./dispatch.vibe"
-import { appStoresFromEnv, clockNow, type DispatchEnv, type ExecutionContextLike, type WebRequest, type WebResponse } from "./platform.ts"
+import { appStoresFromEnv, clockNow, keepRoomFromEnv, type DispatchEnv, type ExecutionContextLike, type WebRequest, type WebResponse } from "./platform.ts"
 import { sweepErased, type KvSweepable } from "./sweep.ts"
 
 export { DEFAULT_DOMAIN, parseDispatchHost, type ParsedHost, type Part } from "./hostname.ts"
@@ -90,7 +90,7 @@ export async function sweep(env: DispatchEnv): Promise<ReadonlyArray<string>> {
   const drop = kv?.delete
   if (stores === undefined || kv === undefined || list === undefined || drop === undefined) return []
   const sweepable: KvSweepable = { get: (key, type) => kv.get(key, type), list: (options) => list.call(kv, options), delete: (key) => drop.call(kv, key) }
-  return sweepErased(sweepable, stores, clockNow(env))
+  return sweepErased(sweepable, stores, clockNow(env), keepRoomFromEnv(env))
 }
 
 export default {

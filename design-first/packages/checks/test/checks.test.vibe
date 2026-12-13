@@ -128,7 +128,7 @@ effect function activeMachines(boatUrl: string, namespace: string) {
   return sandboxes.filter((sandbox) => sandbox.state !== "deleted").map((sandbox) => sandbox.id)
 }
 
-it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
+it.live(`${storyCheck} — a hand-in of an app with no package.json skips every stage but its preview deploy in one machine and lets it go; a branch that is not in the repository fails at Set up, saying so; an app whose package.json builds nothing fails at its task's Deploy preview with what the build left out, and one whose code is over 25 MiB fails there with its size, before any merge; a run cancelled while its machine is made lets the machine go; a run whose machine cannot be had ends cancelled and billed nothing`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
@@ -201,6 +201,13 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 9, 0, false])
       const refused = try creditsOf(cells, org)
       try same([refused.used, refused.held, refused.usages.slice(account.usages.length).map((entry) => [entry.final, entry.pending])], [account.used, 0, [[true, false]]])
+
+      try pushBranch(repos, { org, project }, taskBranch("build-1", 4), { "package.json": JSON.stringify({ name: "kayaks", private: true, scripts: { build: "mkdir -p dist && cp index.html dist/index.html" } }), "index.html": "<h1>Kayaks</h1>", "film.txt": "kayak ".repeat(4_500_000) }, false)
+      try handIn(cells, ref, "build-1/task-4-0", "Push")
+      const huge = try callReadChecks(cells, org, project, "build-1/task-4-0")
+      try same([huge.run.result, huge.nextStage, huge.run.openedIn, huge.found?.stage], ["Failed", "Preview", "ItsTask", "Deploy preview"])
+      try check(huge.found?.output.includes("The app's code could not be kept: the app's code is 26 MiB, more than 25 MiB") === true, `a task whose code is over 25 MiB fails, saying so, got ${huge.found?.output}`)
+      try same((try activeMachines(endpoints.boat, namespace)).length, 0)
       try cells.close()
     }
   },

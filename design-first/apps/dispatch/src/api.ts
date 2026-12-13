@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"
+// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"
 import { maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor } from "@vc/hosting"
 import {
   RecordSent,
@@ -17,7 +17,7 @@ import { Schema } from "effect"
 import * as Option from "effect/Option"
 import { doneAt, doneOf, notAMakerPage, overviewPage, peopleSeenPage, shelfOfName, shelfSeenPage } from "./dataPage.ts"
 import { cookieOf, hostCookie, makePuzzle, pathBack, workedPuzzle } from "./pass.ts"
-import type { TakeOnce } from "./platform.ts"
+import type { KeepRoom, TakeOnce } from "./platform.ts"
 import { escapeHtml } from "./security.ts"
 import {
   add,
@@ -41,6 +41,7 @@ import {
   removeMany,
   reserveMail,
   roomOf,
+  roomTaken,
   shelfPage,
   siteIn,
   siteOut,
@@ -55,6 +56,7 @@ import {
 
 export const appCookie = "__Host-slop_app"
 export const storeHeader = "x-slop-store"
+const roomHeader = "x-slop-room"
 const storeOrigin = "https://store.invalid"
 
 const StoreAsk = Schema.Struct({
@@ -364,9 +366,26 @@ function exported(sql: Sql, asked: StoreAsk, visitor: AppVisitor): Response {
   })
 }
 
+/** @throws {never} */
+function changesTheRoom(asked: StoreAsk, method: string): boolean {
+  return asked.kind === "erase" || asked.kind === "siteIn" || (asked.kind === "answer" && method !== "GET" && method !== "HEAD")
+}
+
+/** @throws {never} */
+function withHeaders(answer: Response, change: (headers: Headers) => void): Response {
+  const headers = new Headers(answer.headers)
+  change(headers)
+  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers })
+}
+
 export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: (atMs: number) => void = () => undefined): Promise<Response> {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
+  const answer = await answerAsked(sql, env, request, asked, pruneAt)
+  return changesTheRoom(asked, request.method.toUpperCase()) ? withHeaders(answer, (headers) => headers.set(roomHeader, String(roomTaken(sql)))) : answer
+}
+
+async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk, pruneAt: (atMs: number) => void): Promise<Response> {
   switch (asked.kind) {
     case "erase":
       erase(sql)
@@ -540,6 +559,14 @@ export interface Answering {
   readonly report: string
   readonly secret: string
   readonly takeOnce: TakeOnce
+  readonly keepRoom: KeepRoom
+}
+
+async function roomKept(answer: Response, keepRoom: KeepRoom, app: string, address: string, at: number): Promise<Response> {
+  const bytes = Number(answer.headers.get(roomHeader) ?? "")
+  if (!answer.headers.has(roomHeader) || !Number.isSafeInteger(bytes) || bytes < 0) return answer
+  await keepRoom({ app, part: address === appAddress(app, "preview") ? "preview" : "published", bytes, at })
+  return withHeaders(answer, (headers) => headers.delete(roomHeader))
 }
 
 const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, report: "" }
@@ -575,14 +602,14 @@ async function decoded<A>(response: Response, schema: Schema.Codec<A>): Promise<
   return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(await response.json().catch(() => undefined)))
 }
 
-async function copySite(stores: AppStores, app: string, asked: StoreAsk): Promise<Response> {
+async function copySite(stores: AppStores, app: string, asked: StoreAsk, keepRoom: KeepRoom): Promise<Response> {
   const from = stores.at(appAddress(app, "preview"))
   const to = stores.at(appAddress(app, "published"))
   for (let after = 0, fresh = true; ; fresh = false) {
     const given = await decoded(await from.fetch(storeRequest(`/_slop/site-out?after=${after}`, { ...asked, kind: "siteOut" }, { method: "GET" })), SiteGiven)
     if (given === undefined) return problem("unavailable")
     const records: ReadonlyArray<SiteRecord> = given.records
-    const taken = await to.fetch(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify({ fresh, records }) }))
+    const taken = await roomKept(await to.fetch(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify({ fresh, records }) })), keepRoom, app, appAddress(app, "published"), asked.now)
     if (taken.status === 507) return doneAt({}, "copyFull")
     if (!taken.ok) return problem("unavailable")
     if (given.next === null) return doneAt({}, "copied")
@@ -636,19 +663,20 @@ export async function answerApp(request: Request, answering: Answering): Promise
     network: await keyedOf(answering.secret, networkOf(ip)),
     report: answering.report,
   }
-  const answered = () => stores.at(answering.address).fetch(storeRequest(`${url.pathname}${url.search}`, asked, { method, headers, ...(body === undefined ? {} : { body }) }))
+  const answered = async () => roomKept(await stores.at(answering.address).fetch(storeRequest(`${url.pathname}${url.search}`, asked, { method, headers, ...(body === undefined ? {} : { body }) })), answering.keepRoom, answering.app, answering.address, answering.now)
   if (route?.kind === "signIn") return signInAsked(stores, answering, asked, body ?? "", answered)
   if (route?.kind !== "tidy" || new URLSearchParams(body ?? "").get("do") !== "copy") return answered()
   if (!asked.maker) return notAMakerPage(asked.host)
   if (!asked.preview) return problem("not_allowed")
-  return new URLSearchParams(body ?? "").get("sure") === "yes" ? copySite(stores, answering.app, asked) : doneAt({}, "notSure")
+  return new URLSearchParams(body ?? "").get("sure") === "yes" ? copySite(stores, answering.app, asked, answering.keepRoom) : doneAt({}, "notSure")
 }
 
-export async function eraseApp(stores: AppStores, app: string): Promise<void> {
-  const asked: StoreAsk = { ...asking, kind: "erase", app }
+export async function eraseApp(stores: AppStores, app: string, keepRoom: KeepRoom, at: number): Promise<void> {
+  const asked: StoreAsk = { ...asking, kind: "erase", app, now: at }
   for (const part of ["preview", "published"] as const) {
     const answer = await stores.at(appAddress(app, part)).fetch(storeRequest("/_slop/erase", asked))
     if (!answer.ok) throw new Error(`the store of ${appAddress(app, part)} was not erased`)
+    await roomKept(answer, keepRoom, app, appAddress(app, part), at)
   }
 }
 
