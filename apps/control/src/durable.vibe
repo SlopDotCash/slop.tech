@@ -380,6 +380,11 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       if (area.name === "hosting") return hostingWithPublication()
       return area
     })
+    const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
+    const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
+    const domains = publicationTarget === "production" && isD1Like(routes) && accountId && dispatchNamespace && zoneId && hostnameToken
+      ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
+      : undefined
     if (enabled && publicationTarget && accountId && token && dispatchNamespace) {
       const dispatch = { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
       const build = makeLeasedRevisionWork(
@@ -387,11 +392,6 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         git,
         dispatch, { builds, admit }, env?.STORAGE, mirrorForChecks(wired.inputs, workCells),
       )
-      const zoneId = secrets.CUSTOM_HOSTNAMES_ZONE_ID?.trim()
-      const hostnameToken = secrets.CUSTOM_HOSTNAMES_TOKEN?.trim()
-      const domains = publicationTarget === "production" && zoneId && hostnameToken
-        ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
-        : undefined
       active = active.map((area) => {
         if (area.name === "checks") return checksForRevision(() => true)
         if (area.name === "containers") return leasedContainers(build)
@@ -401,7 +401,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     }
     const policies = isD1Like(routes) && publicationTarget !== undefined ? routes : undefined
     const withPolicy = (modules: ReadonlyArray<AreaModule<string>>) =>
-      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE)
+      productionAreas(modules, policies, courierOver(reach), lists, env?.STORAGE, domains)
     const defs = try Effect.orDie(Effect.try(() => cellsOf(withPolicy(active))))
     const registrationConfig = {
       accountId: secrets.CF_ACCOUNT_ID?.trim(),

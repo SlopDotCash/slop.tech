@@ -1,6 +1,7 @@
 // spec/billing/index.md, "Production stays up until the wallet is empty and for 72 hours after, then stops"; spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"
 import { graceHours } from "@vc/billing"
-import { decodeRouteRecord, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
+import { decodeRouteRecord, ensureDomainAliases, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
+import type { DomainService } from "@vc/hosting"
 import { CellStore, cellName, ids } from "@vc/kit"
 import { parseProject, projectHistory } from "@vc/projects"
 import { purgeProjectFiles } from "./attachments.vibe"
@@ -199,7 +200,24 @@ function fundingEvents(store: SqlDriver, project: InstanceKey, seq: number, poli
   return events
 }
 
-function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
+// spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; spec/hosting/index.md, "Story: Use my own domain"
+schema ProjectAlias { hostname: string; claim_id: string }
+
+effect function releaseDomains(db: D1DatabaseLike, domains: DomainService | undefined, org: OrgId, project: ProjectId) {
+  const claims = try Effect.tryPromise(async () => {
+    await ensureDomainAliases(db)
+    const rows = await db.prepare("SELECT hostname, claim_id FROM dispatch_domain_alias WHERE org_id = ? AND project_id = ?")
+      .bind(org, project).all()
+    if (!rows.success) throw new Error("Could not read project hostnames")
+    return Schema.decodeUnknownSync(Schema.Array(ProjectAlias))(rows.results)
+  })
+  for (const { hostname, claim_id: claimId } of claims) {
+    if (!domains || (try domains.sync({ org, project, hostname, claimId }, true)) !== "removed") return false
+  }
+  return true
+}
+
+function publishProjectPolicy(db: D1DatabaseLike, domains?: DomainService): Job<unknown, unknown> {
   return {
     name: "dispatch_project_policy",
     when: () => true,
@@ -212,7 +230,7 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
         ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, JSON.stringify(active))
       return changed || phase === "Purged" ? { kind: "run" as const, input: active } : { kind: "skip" as const }
     },
-    perform: (_key, _accepted, idem, { cell, input, lastAttempt }) => effect {
+    perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
       if (cell.kind !== "project" || typeof input !== "boolean") throw { retryable: false }
       const seq = 1 + Number(idem.slice(idem.lastIndexOf(":") + 1))
       const policy = Effect.tryPromise(async () => {
@@ -221,8 +239,13 @@ function publishProjectPolicy(db: D1DatabaseLike): Job<unknown, unknown> {
         if (!installed) return null
         return await db.prepare("SELECT seq, stop_at, funded, paused FROM dispatch_org_policy WHERE org_id = ? AND seq > 0 AND funded IS NOT NULL").bind(cell.org).first()
       }) catch () => undefined
-      if (policy === undefined && !lastAttempt) throw { retryable: true }
-      return { events: [], result: policy === undefined ? true : policy }
+      const purging = !input && parseProject(accepted)?.phase === "Purged"
+      const released = purging && policy !== undefined
+        ? (releaseDomains(db, domains, cell.org, cell.project) catch () => false)
+        : true
+      const pending = policy === undefined || !released
+      if (pending && !lastAttempt) throw { retryable: true }
+      return { events: [], result: pending ? true : policy }
     },
     complete: (key, input, result, now) => effect {
       if (result === true) return { kind: "accepted" as const, detail: undefined, next: { input, afterMs: 60_000 } }
@@ -418,7 +441,7 @@ function currentCheck(rule: CheckReceiver): CheckReceiver {
 
 schema HostingState { paused: boolean; stopped: boolean }
 
-export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown): ReadonlyArray<AreaModule<string>> {
+export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown, domains?: DomainService): ReadonlyArray<AreaModule<string>> {
   return areas.map((area) => {
     if (area.name === "chat" && lists) return chatPolicy(area)
     if (area.name === "projects") return {
@@ -427,7 +450,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       hosts: area.hosts.map((host) => host.cell === "project"
         ? { ...host, jobs: [
           ...host.jobs,
-          ...(db ? [publishProjectPolicy(db)] : []),
+          ...(db ? [publishProjectPolicy(db, domains)] : []),
           ...(lists ? [publishToThreads(area, lists, courier)] : []),
           ...(storage ? [purgeProjectFiles(storage)] : []),
         ] } : host),

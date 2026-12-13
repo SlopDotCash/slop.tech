@@ -17,6 +17,7 @@ const Alias = Schema.Struct({
 })
 const sameClaim = "hostname = ? AND org_id = ? AND project_id = ? AND claim_id = ?"
 const slotAvailable = `NOT EXISTS (SELECT 1 FROM dispatch_domain_revocation WHERE claim_id = ?)
+  AND EXISTS (SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 1)
   AND (SELECT COUNT(*) FROM dispatch_domain_alias WHERE hostname <> ?
     AND (custom_hostname_id IS NULL OR custom_hostname_id NOT IN (SELECT value FROM json_each(?)))) + ? < 100`
 const renewalWindowMs = 8 * 60 * 60_000
@@ -72,7 +73,7 @@ export function customerDomains(database: D1DatabaseLike, config: CloudflareConf
         }
         if (!current) {
           const providerIds = await listCustomHostnameIds(config)
-          const quota = [claimId, hostname, JSON.stringify(providerIds), providerIds.length]
+          const quota = [claimId, org, project, hostname, JSON.stringify(providerIds), providerIds.length]
           const hold = now + 120_000
           const reserved = stored
             ? await database.prepare(`UPDATE dispatch_domain_alias SET status = 'creating', valid_until = ?

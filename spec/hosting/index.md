@@ -1274,6 +1274,12 @@ domain's monthly fee. The removal is recorded
 with the domain's name
 ([above](#every-database-restore-and-every-custom-domain-added-or-removed-is-recorded-once)).
 
+Deleting a project suspends serving at its custom address. The binding
+stays available for restoration during the 30 days in Trash. On permanent
+purge, release only the binding issued to that project and claim. Confirm
+the provider identity before removing it. A new project can then link the
+name with its own verification.
+
 ```quint
 pure def canRemoveDomain(a: App, by: Role): bool = mayApprove(by) and a.domain != NoDomain
 pure def removeDomain(a: App, by: Role): App =

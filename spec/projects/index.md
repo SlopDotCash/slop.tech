@@ -689,6 +689,9 @@ earlier command cannot return the work.
 Erase every registered thread of this project, including one reported late.
 Deliver the purge again to unavailable threads, even after a restart. Keep
 trying to delete the repository and stored files until they are gone.
+Once the project can no longer serve, release its custom hostnames. Retry
+an interrupted release after a restart. A late verification cannot reclaim
+the name. Releasing a hostname does not cancel the domain registration.
 Neither cleanup nor a duplicate delivery may affect another project.
 A project purged by an earlier release without completing this cleanup
 finishes erasure when it next opens, before any stored reply is served.
