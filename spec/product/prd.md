@@ -184,7 +184,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   edges. Reduced motion shows the assembled app. Sign in becomes Open
   workspace when the session is confirmed. The homepage never waits for
   sign-in or loads organizations in the background. A visitor can type
-  and attach files while the check runs. Starting a project or opening
+  and attach files while the check runs. If a private brief was saved before
+  the check, only its verified owner can restore it or keep the new one.
+  Recovering a failed first message checks the revision of the saved brief
+  before returning its text and attachments. Starting a project or opening
   the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
