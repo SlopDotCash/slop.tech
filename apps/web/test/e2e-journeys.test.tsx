@@ -15,6 +15,7 @@ import { createRoot } from "react-dom/client"
 import { afterEach, vi } from "vitest"
 import { approvalServer, expired, pending as pendingApproval, policy, webRequest } from "./web-contract.ts"
 import { nativeTarget } from "./native-target.ts"
+import { waitForUi } from "./wait-for-ui.ts"
 import { App } from "../src/App.tsx"
 import { clearHomeDraft, loadHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
@@ -1253,8 +1254,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const consoleTarget = Reflect.get(globalThis, "console") as { error: (...args: ReadonlyArray<unknown>) => void }
   const consoleErrors: Array<string> = []
   const errorSpy = vi.spyOn(consoleTarget, "error").mockImplementation((...args: ReadonlyArray<unknown>) => {
-    const joined = args.map((a) => String(a)).join(" ")
-    if (!joined.includes("not wrapped in act")) consoleErrors.push(joined)
+    consoleErrors.push(args.map(String).join(" "))
   })
   const onWindowError = (event: ErrorEvent) => pageErrors.push(String(event.message))
   window.addEventListener("error", onWindowError)
@@ -1296,9 +1296,9 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   cleanups.push(close)
 
   const text = () => document.body.textContent ?? ""
-  const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 4000 })
+  const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 4000 })
   const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
-  const lands = (addr: string) => vi.waitFor(() => assert.strictEqual(here(), addr), { timeout: 4000 })
+  const lands = (addr: string) => waitForUi(() => assert.strictEqual(here(), addr), { timeout: 4000 })
   return { srv, redirects, stepUps, runtime, text, shows, here, lands, close }
 }
 
@@ -1318,7 +1318,7 @@ const setSelect = (el: HTMLSelectElement, value: string) => {
 }
 
 const clickButton = async (label: string, scope: ParentNode = document) => {
-  const el = await vi.waitFor(() => {
+  const el = await waitForUi(() => {
     const button = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim() === label)
     if (!button) assert.fail(`no button "${label}"`)
     assert.isFalse(button.disabled, `button "${label}" is disabled`)
@@ -1364,7 +1364,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     const update = (row: object) => act(() => owner.srv.publish(channel, current, [row]))
     update(plan)
     await clickButton("Get Builder quote")
-    const ask = await vi.waitFor(() => owner.srv.toolCalls.find(({ tool }) => tool === "billing_quotePlan") ?? assert.fail("Missing quote request"))
+    const ask = await waitForUi(() => owner.srv.toolCalls.find(({ tool }) => tool === "billing_quotePlan") ?? assert.fail("Missing quote request"))
     assert.deepStrictEqual(ask.input, { org, revision: 10 })
     const original = { quoteId: owner.srv.planQuote(), amount: 2500, credit: 500, builders: 1, added: 1, periodEnd: 0, expiresAt: Date.now() + 300_000 }
     act(() => owner.srv.publish(channel, current, [{ ...plan, phase: "quoted", quote: { ...original, quoteId: ids.make("IdemKey") } }], owner.srv.position() - 1))
@@ -1389,7 +1389,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     assert.deepStrictEqual(approval.input, { org, revision: 10, ...quote })
     assert.isUndefined(approval.ask)
     await clickButton("Approve $25.00 with passkey")
-    await vi.waitFor(() => assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
+    await waitForUi(() => assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
     await owner.shows("Waiting for the latest plan details")
     assert.isEmpty(planControls())
     const checkout = { ...plan, phase: "checkout", quote, checkoutUrl: owner.srv.checkoutUrl }
@@ -1406,7 +1406,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     assert.isEmpty(planControls())
     assert.strictEqual(paidAccess("Devon Brooks"), "After payment")
     act(() => owner.srv.publish(channel, { ...current, paidFor: 1, included: 500 }, [{ ...plan, seats: [active], renewing: 1 }]))
-    await vi.waitFor(() => assert.strictEqual(paidAccess("Devon Brooks"), "Active"))
+    await waitForUi(() => assert.strictEqual(paidAccess("Devon Brooks"), "Active"))
     assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.50 credits")
     const beforeRenewal = [...owner.srv.toolCalls]
     act(() => owner.srv.publish(channel, declined, [renewal]))
@@ -1419,7 +1419,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     await owner.shows("Included credits remaining0.00 credits")
     assert.deepStrictEqual(owner.srv.toolCalls, beforeRenewal)
     act(() => owner.srv.publish(channel, declined, [{ ...invoice, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" }]))
-    await vi.waitFor(() => assert.isEmpty(planControls()))
+    await waitForUi(() => assert.isEmpty(planControls()))
     const paidThrough = Date.now() + 30 * 86400000
     act(() => owner.srv.publish(channel, { ...current, paidFor: 1, paidThroughMs: paidThrough, included: 500 }, [
       { ...plan, seats: [active], renewing: 1, paidThrough },
@@ -1453,11 +1453,11 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   assert.isEmpty(planControls())
   update(roster)
   await clickButton("Review prorated price")
-  await vi.waitFor(() => assert.isTrue(billing.srv.toolCalls.some((request) => request.tool === "billing_quotePlan")))
+  await waitForUi(() => assert.isTrue(billing.srv.toolCalls.some((request) => request.tool === "billing_quotePlan")))
   const prorated = { amount: 1254, credit: 250, builders: 2, added: 1, periodEnd: Date.now() + 15 * 86400000 }
   update({ ...roster, phase: "quoted", quote: { ...prorated, quoteId: billing.srv.planQuote(), expiresAt: Date.now() - 1 } })
   await clickButton("Get a new quote")
-  await vi.waitFor(() => assert.lengthOf(billing.srv.toolCalls.filter(({ tool }) => tool === "billing_quotePlan"), 2))
+  await waitForUi(() => assert.lengthOf(billing.srv.toolCalls.filter(({ tool }) => tool === "billing_quotePlan"), 2))
   const quote = { ...prorated, quoteId: billing.srv.planQuote(), expiresAt: Date.now() + 300_000 }
   update({ ...roster, phase: "quoted", quote: { ...quote, builders: 5, added: 4 } })
   await billing.shows("Waiting for a complete quote")
@@ -1469,11 +1469,11 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   const approval = attempts()[0] ?? assert.fail("Missing prorated approval")
   assert.deepStrictEqual(approval.input, { org, revision: 11, ...quote })
   await clickButton("Approve $12.54 with passkey")
-  await vi.waitFor(() => assert.deepStrictEqual(attempts(), [approval, { ...approval, ask: billing.srv.checkoutAsk() }]))
+  await waitForUi(() => assert.deepStrictEqual(attempts(), [approval, { ...approval, ask: billing.srv.checkoutAsk() }]))
   update({ ...roster, phase: "pending", quote })
   await billing.shows("Waiting for Stripe to confirm payment")
   update({ ...roster, phase: "pending", quote, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" })
-  await vi.waitFor(() => assert.isEmpty(planControls()))
+  await waitForUi(() => assert.isEmpty(planControls()))
   const paymentUrl = "https://invoice.stripe.com/i/acct_test/test_retry"
   const recovery = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
@@ -1493,7 +1493,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   const account = { ...paid, paidFor: 5, paidThroughMs: quote.periodEnd, included: 650 }
   const publish = (row: object) => act(() => billing.srv.publish(channel, account, [row]))
   publish(covered)
-  await vi.waitFor(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
+  await waitForUi(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
   assert.isEmpty(planControls())
   const renewing = { ...covered, paidThrough: quote.periodEnd }
   publish(renewing)
@@ -1504,7 +1504,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   const stale = stops()[0] ?? assert.fail("Missing renewal confirmation")
   assert.deepStrictEqual(stale.input, { org, revision: 11, periodEnd: quote.periodEnd, renewing: 2 })
   publish({ ...renewing, revision: 12 })
-  await vi.waitFor(() => assert.isNull(document.querySelector('[role="dialog"]')))
+  await waitForUi(() => assert.isNull(document.querySelector('[role="dialog"]')))
   await clickButton("Turn off renewal")
   await clickButton("Continue to confirmation")
   await billing.shows("Turn off renewal with passkey")
@@ -1512,8 +1512,8 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   assert.notStrictEqual(fresh.idem, stale.idem)
   assert.deepStrictEqual(fresh.input, { ...stale.input, revision: 12 })
   await clickButton("Turn off renewal with passkey")
-  await vi.waitFor(() => assert.deepStrictEqual(stops(), [stale, fresh, { ...fresh, ask: billing.srv.checkoutAsk() }]))
-  await vi.waitFor(() => assert.isEmpty(planControls()))
+  await waitForUi(() => assert.deepStrictEqual(stops(), [stale, fresh, { ...fresh, ask: billing.srv.checkoutAsk() }]))
+  await waitForUi(() => assert.isEmpty(planControls()))
   publish({ ...covered, revision: 12, phase: "ending", endingAt: quote.periodEnd, renewing: 0 })
   await billing.shows("Renewal is off")
   assert.isEmpty(planControls())
@@ -1527,10 +1527,10 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   await admin.shows("Bo Chen")
   assert.isEmpty(planControls())
   act(() => admin.srv.publish(channel, account, [renewing]))
-  await vi.waitFor(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
+  await waitForUi(() => assert.strictEqual(paidAccess("Bo Chen"), "Active"))
   assert.isEmpty(planControls())
   act(() => admin.srv.publish(channel, declined, [invoice]))
-  await vi.waitFor(() => assert.strictEqual(paidAccess("Devon Brooks"), "No paid seat"))
+  await waitForUi(() => assert.strictEqual(paidAccess("Devon Brooks"), "No paid seat"))
   assert.isEmpty(planControls())
   await admin.close()
 }, journeyTimeout)
@@ -1571,7 +1571,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   clickLink("Enter the code")
   await page.lands("/signin?device=1&back=%2Fconnect")
   const enterCode = async (code: string) => {
-    const codeField = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#device-code") ?? assert.fail("no device code field"))
+    const codeField = await waitForUi(() => document.querySelector<HTMLInputElement>("#device-code") ?? assert.fail("no device code field"))
     setInput(codeField, code)
     await clickButton("Continue")
   }
@@ -1586,14 +1586,14 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(page.srv.decisions, [{ path: "/auth/device/approve", body: { userCode: "HBRK4472" } }])
   assert.deepStrictEqual(page.srv.toolCalls, [])
 
-  const codex = await vi.waitFor(() => [...document.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
+  const codex = await waitForUi(() => [...document.querySelectorAll<HTMLButtonElement>('button[role="radio"]')]
     .find((item) => item.textContent?.includes("Codex")) ?? assert.fail("no Codex option"))
   act(() => codex.click())
   clickLink("Enter the code")
   await page.lands(`/signin?device=1&back=${encodeURIComponent("/connect?agent=codex")}`)
   await enterCode("KQ7M2298")
   await clickButton("Deny")
-  await vi.waitFor(() => assert.lengthOf(page.srv.decisions, 2))
+  await waitForUi(() => assert.lengthOf(page.srv.decisions, 2))
   act(() => navigate("/examples"))
   const browser = "happyDOM" in window && window.happyDOM instanceof DetachedWindowAPI ? window.happyDOM : assert.fail("No test browser")
   await act(async () => {
@@ -1621,7 +1621,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   const target = `/${org}/${project}`
   const link = await mountLoopback(`${target}?back=https%3A%2F%2Fother.example#ignore`, { signedIn: false, checkoutOrg: org, agentProject: project })
   await link.lands(`${target}/chat?back=https%3A%2F%2Fother.example`)
-  const address = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  const address = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
   setInput(address, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
@@ -1635,7 +1635,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await clickButton("Back")
   act(() => navigate(`${thread}?back=%2Faccount`))
   await clickButton("Google")
-  await vi.waitFor(() => assert.deepStrictEqual(link.srv.signInReturns, [`${target}/chat`, "/", thread, thread]))
+  await waitForUi(() => assert.deepStrictEqual(link.srv.signInReturns, [`${target}/chat`, "/", thread, thread]))
   const returned = link.srv.signInReturns[0]
   await link.close()
   if (typeof returned !== "string") assert.fail("Missing sign-in destination")
@@ -1645,7 +1645,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await reopened.close()
 
   const direct = await mountLoopback("/signin?user_code=KQ7M2298&back=https%3A%2F%2Fother.example&agent=untrusted", { signedIn: false })
-  const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  const email = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
@@ -1654,7 +1654,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(direct.srv.signInReturns, ["/signin?user_code=KQ7M2298", "/signin?user_code=KQ7M2298"])
   assert.deepStrictEqual(direct.srv.decisions, [])
   await clickButton("Deny")
-  await vi.waitFor(() => assert.deepStrictEqual(direct.srv.decisions, [{ path: "/auth/device/deny", body: { userCode: "KQ7M2298" } }]))
+  await waitForUi(() => assert.deepStrictEqual(direct.srv.decisions, [{ path: "/auth/device/deny", body: { userCode: "KQ7M2298" } }]))
   await direct.close()
 
   const consent = await mountLoopback("/connect", { signedIn: false })
@@ -1668,7 +1668,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   params.append("ba_param", "state")
   const launch = (query: string) => act(() => navigate(`/signin/consent?${query}`))
   act(() => navigate(`/signin?${params}`))
-  const field = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("missing email"))
+  const field = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("missing email"))
   setInput(field, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
@@ -1679,7 +1679,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume])
   assert.deepStrictEqual(consent.srv.decisions, [])
   await clickButton("Deny")
-  await vi.waitFor(() => assert.lengthOf(consent.redirects, 1))
+  await waitForUi(() => assert.lengthOf(consent.redirects, 1))
   const denied = new URL(consent.redirects[0])
   assert.strictEqual(denied.searchParams.get("error"), "access_denied")
   assert.isFalse(denied.searchParams.has("code"))
@@ -1687,7 +1687,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   params.set("sig", "renewed")
   launch(params.toString())
   await clickButton("Approve")
-  await vi.waitFor(() => assert.lengthOf(consent.redirects, 2))
+  await waitForUi(() => assert.lengthOf(consent.redirects, 2))
   const approved = new URL(consent.redirects[1])
   assert.strictEqual(approved.searchParams.get("code"), "protected")
   assert.strictEqual(approved.searchParams.get("state"), params.get("state"))
@@ -1778,23 +1778,23 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const firstPrompt = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no first project prompt")
   setInput(firstPrompt, "A new todo app")
   await clickButton("Start project")
-  await vi.waitFor(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  await waitForUi(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "projects_create")))
   const firstCreate = setup.srv.toolCalls.find((c) => c.tool === "projects_create")
   assert.isDefined(firstCreate)
   const firstProjectId = String(firstCreate.input.project)
   assert.isDefined(ids.parse("ProjectId", firstProjectId))
   assert.strictEqual(firstCreate.input.origin, "Prompted")
-  await vi.waitFor(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "chat_startThread")))
+  await waitForUi(() => assert.isTrue(setup.srv.toolCalls.some((c) => c.tool === "chat_startThread")))
   const firstThread = setup.srv.toolCalls.find((c) => c.tool === "chat_startThread")
   assert.strictEqual(firstThread?.input.thread, `thr_${firstProjectId.slice(4)}`)
   await setup.lands(`/${org}/${firstProjectId}/chat`)
   await setup.shows("Booking deposits")
-  await vi.waitFor(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
+  await waitForUi(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
   const ready = publishCheckedReview(setup.srv, org, firstProjectId, "Booking deposits")
   await setup.shows("Preview ready")
   await clickButton("Merge this ready thread")
-  await vi.waitFor(() => assert.deepStrictEqual(setup.srv.toolCalls.filter((c) => c.tool === "chat_mergeReady").map((c) => c.input),
+  await waitForUi(() => assert.deepStrictEqual(setup.srv.toolCalls.filter((c) => c.tool === "chat_mergeReady").map((c) => c.input),
     [{ org, project: firstProjectId, thread: ready.threadId }]))
   await setup.close()
 
@@ -1817,7 +1817,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const draftOrgInput = document.querySelector<HTMLInputElement>('input[aria-label="Organization name"]') ?? assert.fail("no org name input for kept draft")
   setInput(draftOrgInput, "Reminder Labs")
   await clickButton("Continue")
-  await vi.waitFor(() => assert.isTrue(autoStart.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  await waitForUi(() => assert.isTrue(autoStart.srv.toolCalls.some((c) => c.tool === "projects_create")))
   const autoProjectId = String(autoStart.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   await autoStart.lands(`/${orgWithDraft}/${autoProjectId}/chat`)
   await autoStart.close()
@@ -1846,7 +1846,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
     assert.strictEqual(document.querySelector<HTMLTextAreaElement>("textarea")?.value, currentPrompt)
     assert.deepStrictEqual(delayed.srv.toolCalls, [])
     await clickButton("Start project")
-    await vi.waitFor(() => assert.isTrue(delayed.srv.toolCalls.some((call) => call.tool === "chat_startThread")))
+    await waitForUi(() => assert.isTrue(delayed.srv.toolCalls.some((call) => call.tool === "chat_startThread")))
     const created = delayed.srv.toolCalls.filter((call) => call.tool === "projects_create")
     assert.deepStrictEqual(created.map((call) => call.input.prompt), [currentPrompt])
     await delayed.lands(`/${delayedOrg}/${String(created[0]?.input.project)}/chat`)
@@ -1864,11 +1864,11 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await autoFail.lands("/start?step=project")
   await autoFail.shows("Start your first project")
   await autoFail.shows("Project quota exceeded in control")
-  clearHomeDraft()
+  act(() => clearHomeDraft())
   await autoFail.close()
 
   const verifyLaunch = async (launch: typeof setup, eligible: string, prompt: string) => {
-    const project = await vi.waitFor(() =>
+    const project = await waitForUi(() =>
       ids.parse("ProjectId", launch.srv.toolCalls.find((call) => call.tool === "projects_create")?.input.project) ?? assert.fail("no project created"))
     await launch.lands(`/${eligible}/${project}/chat`)
     const writes = launch.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread")
@@ -1999,7 +1999,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await many.shows("Preview ready")
   act(() => navigate("/"))
   await many.shows("Open workspace")
-  await vi.waitFor(() => assert.deepStrictEqual(many.srv.watchConnections(), []))
+  await waitForUi(() => assert.deepStrictEqual(many.srv.watchConnections(), []))
   await many.close()
 
   const early = Promise.withResolvers<void>()
@@ -2088,7 +2088,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   header.srv.setSignedIn(true)
   clickLink("Continue with my draft")
   await header.lands(`/${org}`)
-  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]')?.value, pinnedPrompt))
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]')?.value, pinnedPrompt))
   assert.isEmpty(header.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread"))
   await header.close()
   clearHomeDraft()
@@ -2111,7 +2111,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const failing = await mountLoopback("/tidewater", { checkoutOrg: org, signedIn: true, staff: false, failCreateProject: "Project name is required by control" })
   await failing.shows("Harbor Booking")
   await clickButton("New project")
-  const dialogName = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
+  const dialogName = await waitForUi(() => document.querySelector<HTMLInputElement>("#project-name") ?? assert.fail("no dialog project name"))
   setInput(dialogName, "Todo App")
   act(() => failing.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 4200, balance: 4200, buildsPaused: true }))
   await failing.shows("Paused at the spend cap")
@@ -2119,7 +2119,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.isTrue(create.disabled)
   assert.isFalse(failing.srv.toolCalls.some((call) => call.tool === "projects_create"))
   act(() => failing.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200, buildsPaused: false }))
-  await vi.waitFor(() => assert.isFalse(create.disabled))
+  await waitForUi(() => assert.isFalse(create.disabled))
   assert.strictEqual(dialogName.value, "Todo App")
   await clickButton("Create project")
   await failing.shows("Project name is required by control")
@@ -2131,7 +2131,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no project prompt")
   setInput(promptInput, "Kayak Rental")
   await clickButton("Start")
-  await vi.waitFor(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "projects_create")))
+  await waitForUi(() => assert.isTrue(authed.srv.toolCalls.some((c) => c.tool === "projects_create")))
   const kayakId = String(authed.srv.toolCalls.find((c) => c.tool === "projects_create")?.input.project)
   assert.isDefined(ids.parse("ProjectId", kayakId))
 
@@ -2162,14 +2162,14 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   })
   await page.shows("MacBook Air went to sleep")
 
-  const runningBtn = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('button[aria-label="2 running"]') ?? assert.fail("no running button"))
+  const runningBtn = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="2 running"]') ?? assert.fail("no running button"))
   act(() => runningBtn.click())
-  await vi.waitFor(() => assert.include(document.querySelector('[role="dialog"]')?.textContent ?? "", "Berth calendar"))
+  await waitForUi(() => assert.include(document.querySelector('[role="dialog"]')?.textContent ?? "", "Berth calendar"))
   const closeDialog = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("no drawer close button")
   act(() => closeDialog.click())
 
   await clickButton("Continue in the cloud")
-  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "handoff_handOff")?.input,
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "handoff_handOff")?.input,
     { org: "tidewater", project: "harbor", thread: "t1", target: "Cloud" }))
   await page.shows("Continuing in the cloud")
 
@@ -2194,7 +2194,7 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
   setInput(composer, "Show the berth length too")
   await clickButton("Send")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "chat_steer")))
+  await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "chat_steer")))
   await page.close()
 }, journeyTimeout)
 
@@ -2206,9 +2206,9 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   const emailField = document.querySelector<HTMLInputElement>("#review-email") ?? assert.fail("no review email")
   setInput(emailField, "ines@portofastoria.example")
   await clickButton("Continue")
-  await vi.waitFor(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_joinReview")))
+  await waitForUi(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_joinReview")))
 
-  const commentBox = await vi.waitFor(() => document.querySelector<HTMLTextAreaElement>("#review-comment") ?? assert.fail("no comment box"))
+  const commentBox = await waitForUi(() => document.querySelector<HTMLTextAreaElement>("#review-comment") ?? assert.fail("no comment box"))
   setInput(commentBox, "Show tide times beside arrivals")
   await clickButton("Stop emailing me")
   await client.shows("Version emails stopped")
@@ -2223,7 +2223,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.notInclude(client.text(), email)
   assert.strictEqual(commentBox.value, "Show tide times beside arrivals")
   await clickButton("Post")
-  await vi.waitFor(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_comment")))
+  await waitForUi(() => assert.isTrue(client.srv.toolCalls.some((c) => c.tool === "review_comment")))
   await client.shows("Comment 2 posted")
   await clickButton("Pin on preview")
   const place = document.querySelector<HTMLButtonElement>('button[aria-label="Place a comment pin on the preview"]') ?? assert.fail("no pin placement")
@@ -2256,7 +2256,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.deepEqual(comments[1]?.replies, [])
   try {
     await clickButton("Reply")
-    await vi.waitFor(() => assert.lengthOf(client.srv.toolCalls.filter((c) => c.tool === "review_reply"), 2))
+    await waitForUi(() => assert.lengthOf(client.srv.toolCalls.filter((c) => c.tool === "review_reply"), 2))
     choose(3)
   } finally {
     accepted.resolve(true)
@@ -2270,7 +2270,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   assert.deepEqual(comments[1]?.replies, [{ n: 1, by: "Ines Ortega", text: tide }])
   setInput(reply(2), tide)
   await clickButton("Reply")
-  await vi.waitFor(() => assert.strictEqual(reply(2).value, ""))
+  await waitForUi(() => assert.strictEqual(reply(2).value, ""))
   assert.deepEqual(comments[1]?.replies.map((r) => [r.n, r.text]), [[1, tide], [2, tide]])
   await client.close()
 
@@ -2283,7 +2283,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   choose(2)
   await builder.shows(tide)
   await clickButton("Send to agent")
-  await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
+  await waitForUi(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_sendToAgent")))
   assert.strictEqual(builder.srv.toolCalls.find((c) => c.tool === "review_sendToAgent")?.input.comment, 2)
   await builder.lands(`${project}/chat/t-rev`)
 
@@ -2297,7 +2297,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   await clickButton("Continue")
   await builder.shows("Looks good")
   await clickButton("Looks good")
-  await vi.waitFor(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_approve")))
+  await waitForUi(() => assert.isTrue(builder.srv.toolCalls.some((c) => c.tool === "review_approve")))
   await builder.shows("You approved v3")
   await clickButton("Email me new versions")
   setInput(document.querySelector<HTMLInputElement>("#review-email") ?? assert.fail("no email field after approval"), email)
@@ -2322,7 +2322,7 @@ it(`Journey 4 — Client review: share link, client opens bare /r/:link, posts p
   builder.srv.stopEmailResponses.push({ status: 503, stopped: true }, { status: 200, stopped: false }, { status: 200, stopped: true })
   for (const count of [1, 2]) {
     await clickButton("Stop emailing me")
-    await vi.waitFor(() => assert.lengthOf(builder.srv.decisions, count))
+    await waitForUi(() => assert.lengthOf(builder.srv.decisions, count))
     await builder.shows("Could not confirm the change")
     assert.isTrue(builder.srv.reviewState.me?.subscribed)
     assert.notInclude(builder.text(), "Version emails stopped")
@@ -2363,7 +2363,7 @@ it(`Journey 5 — Manage authorized agents across tabs and see setup steps for e
   assert.include(page.text(), "This agent still has access")
 
   await clickButton("Connect agent")
-  const dialog = await vi.waitFor(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
+  const dialog = await waitForUi(() => document.querySelector('[role="dialog"]') ?? assert.fail("missing agent setup"))
   for (const [name, vendor] of [["Grok Build", "grok"], ["Codex", "codex"], ["Claude", "claude"], ["Antigravity", "antigravity"], ["Muse", "muse"]] as const) {
     const option = dialog.querySelector<HTMLButtonElement>(`[role="radio"][aria-label="${name}"]`) ?? assert.fail("Missing vendor")
     act(() => option.click())
@@ -2381,10 +2381,10 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
     stepUpTools: new Set(["builds_submitForReview", "builds_publishDownload"]), interruptFirstBuild: true,
   })
   const approve = async (tool: string) => {
-    const request = await vi.waitFor(() => page.srv.toolCalls.filter((row) => row.tool === tool).at(-1) ?? assert.fail("Missing package approval"))
+    const request = await waitForUi(() => page.srv.toolCalls.filter((row) => row.tool === tool).at(-1) ?? assert.fail("Missing package approval"))
     assert.isUndefined(request.ask)
     await clickButton("Approve with passkey")
-    const approved = await vi.waitFor(() => page.srv.toolCalls.find((row) => row.tool === tool && row.idem === request.idem && row.ask) ?? assert.fail("Missing approved package"))
+    const approved = await waitForUi(() => page.srv.toolCalls.find((row) => row.tool === tool && row.idem === request.idem && row.ask) ?? assert.fail("Missing approved package"))
     assert.deepStrictEqual(approved, { ...request, ask: approved.ask })
     assert.deepStrictEqual(page.stepUps, [])
   }
@@ -2397,7 +2397,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   const stops = () => page.srv.toolCalls.filter((c) => c.tool === "builds_endRun").map((c) => c.input)
   const launches = () => page.srv.toolCalls.filter((c) => c.tool === "builds_openDevice").map((c) => c.input)
   await clickButton("Stop")
-  await vi.waitFor(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
+  await waitForUi(() => assert.deepStrictEqual(stops(), [{ ...project, key: "ios", session: "sim-1" }]))
   const ios = { platform: "Ios", added: true, paused: false, idle: 480, keptRecordings: 1 }
   page.srv.publish("project:tidewater/harbor/builds/ios", { ...ios, device: "Closing" })
   await page.shows("Stopping the session")
@@ -2413,7 +2413,7 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   await page.shows("Build this target before starting a device test")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try on Android"))
   await clickButton("Submit to Google Play")
-  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_submitForReview")?.input,
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_submitForReview")?.input,
     { ...project, key: "android", platform: "Android", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "c".repeat(64), track: "GooglePlay" }))
   await approve("builds_submitForReview")
 
@@ -2428,36 +2428,36 @@ it(`Journey 6 — Ship to the stores: iOS/Android/macOS/Windows/Linux/PWA target
   act(() => current.click())
   await page.shows("https://releases.slop.example/harbor/macos/latest.json")
   await clickButton("Release download")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_publishDownload")))
+  await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "builds_publishDownload")))
   await approve("builds_publishDownload")
 
   await clickButton("Linux")
   await page.shows("Submit to Snap Store")
   await clickButton("Build")
-  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_startBuild" && c.input.key === "linux")?.input,
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "builds_startBuild" && c.input.key === "linux")?.input,
     { ...project, key: "linux", revision: "3".repeat(40), version: "1.0.0" }))
   await clickButton("Submit to Snap candidate")
-  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "builds_submitForReview").at(-1)?.input,
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.filter((c) => c.tool === "builds_submitForReview").at(-1)?.input,
     { ...project, key: "linux", platform: "Linux", build: 3, revision: "3".repeat(40), version: "1.0.3", appId: "com.tidewater.harbor", sha256: "c".repeat(64), track: "SnapCandidate" }))
   await approve("builds_submitForReview")
 
   await clickButton("Windows")
   await page.shows("https://releases.slop.example/harbor/windows/latest.json")
   await clickButton("Try on PC")
-  await vi.waitFor(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop" }]))
+  await waitForUi(() => assert.deepStrictEqual(launches(), [{ ...project, key: "windows", target: "Windows", device: "desktop" }]))
   const windows = { platform: "Windows", added: true, paused: false, idle: 0, keptRecordings: 0 }
   page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Starting" })
   await page.shows("Waiting for the device")
   page.srv.devices.set("windows", { activeDeviceSessionId: "win-1" })
   page.srv.publish("project:tidewater/harbor/builds/windows", { ...windows, device: "Live", paused: true })
   await clickButton("Stop")
-  await vi.waitFor(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
+  await waitForUi(() => assert.deepStrictEqual(stops().at(-1), { ...project, key: "windows", session: "win-1" }))
 
   page.srv.publish("project:tidewater/harbor/hosting/ship", { paused: false })
   await clickButton("PWA")
   await page.shows("Start PWA build")
   await clickButton("Try PWA in browser")
-  await vi.waitFor(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
+  await waitForUi(() => assert.deepStrictEqual(launches().at(-1), { ...project, key: "pwa", target: "WebApp", device: "browser" }))
   page.srv.publish("project:tidewater/harbor/builds/pwa", { platform: "WebApp", added: true, device: "Unavailable", paused: true, idle: 0, keptRecordings: 0 })
   await page.shows("Session unavailable")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Try PWA in browser"))
@@ -2494,7 +2494,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     const org = ids.make("OrgId")
     const link = `/approve/${pendingApproval}?org=${org}`
     const guest = await mountLoopback(link, { checkoutOrg: org, signedIn: false })
-    const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+    const email = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
     setInput(email, "mara@tidewater.example")
     await clickButton("Email me a link")
     await clickButton("Back")
@@ -2522,7 +2522,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     assert.strictEqual(organization().value, page.srv.joinedOrg.id)
     setSelect(organization(), org)
     await clickButton("Approvals")
-    await vi.waitFor(() => assert.strictEqual(organization().value, org))
+    await waitForUi(() => assert.strictEqual(organization().value, org))
     await page.shows("Production deploys")
     const threshold = () => document.querySelector<HTMLInputElement>("#prefs-spend") ?? assert.fail("missing threshold")
     setInput(threshold(), "3.755")
@@ -2534,13 +2534,13 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     setInput(threshold(), "17.50")
     const routine = () => document.querySelector<HTMLButtonElement>("#prefs-rest") ?? assert.fail("missing routine work switch")
     act(() => routine().click())
-    await vi.waitFor(() => assert.strictEqual(routine().getAttribute("aria-checked"), "true"))
+    await waitForUi(() => assert.strictEqual(routine().getAttribute("aria-checked"), "true"))
     await page.shows("Routine work preference saved.")
     assert.strictEqual(threshold().value, "17.50")
     assert.notInclude(page.text(), "Threshold saved.")
     await clickButton("Notifications")
     await clickButton("Approvals")
-    await vi.waitFor(() => assert.strictEqual(threshold().value, "3.75"))
+    await waitForUi(() => assert.strictEqual(threshold().value, "3.75"))
     assert.strictEqual(routine().getAttribute("aria-checked"), "true")
     assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool.startsWith("approvals_")).map(({ input }) => input), [
       { org, key: "mara", cents: 375 }, { org, key: "mara", change: "Routine", required: true },
@@ -2548,16 +2548,16 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     act(() => navigate("/tidewater"))
     await page.shows("Review spending cap increase")
     await page.shows("Approve deposit refund grace period")
-    const bothQuestions = () => vi.waitFor(() => {
+    const bothQuestions = () => waitForUi(() => {
       for (const project of [reviewedProject, page.srv.domainProject]) {
         assert.ok(document.querySelector(`a[href="/${org}/${project}/chat/${page.srv.questionThread}"]`))
       }
     })
     await bothQuestions()
-    await vi.waitFor(() => assert.strictEqual(page.srv.waitingWatches(), 1))
+    await waitForUi(() => assert.strictEqual(page.srv.waitingWatches(), 1))
     page.srv.answerQuestion()
     act(() => { window.dispatchEvent(new Event("pageshow")) })
-    await vi.waitFor(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
+    await waitForUi(() => assert.notInclude(page.text(), "Approve deposit refund grace period"))
     assert.strictEqual(page.srv.waitingWatches(), 1)
     act(() => navigate("/account/notifications"))
     await page.shows("Open inbox")
@@ -2589,7 +2589,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     await page.close()
 
     const payer = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Billing", workspaceApproval: true })
-    const bell = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('button[aria-label="1 waiting on you"]') ?? assert.fail("no Billing bell"))
+    const bell = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="1 waiting on you"]') ?? assert.fail("no Billing bell"))
     act(() => bell.click())
     await payer.shows("Review spending cap increase")
     assert.notInclude(payer.text(), "Approve deposit refund grace period")
@@ -2691,21 +2691,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     return [project?.querySelector("time")?.dateTime, quantity, ...prices.map((cell) => cell.textContent)]
   })
   const when = new Date(detail.at).toISOString()
-  await vi.waitFor(() => assert.deepStrictEqual(receipts(), [
+  await waitForUi(() => assert.deepStrictEqual(receipts(), [
     [when, [321, 88], "$0.001999", "0.0049975 credits", "0.00 credits"],
     [when, [15], "$0.020000", "0.036 credits", "0.03 credits"],
     [when, [500], "$0.005000", "0.00972222 credits", "0.00 credits"],
   ]))
   assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$1.00", "55.50 credits"]])
-  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+  await waitForUi(() => assert.deepStrictEqual(amounts(), [
     ["35.00 credits", "7.00 credits", "42.00 credits"], ["0.03 credits", "0.02 credits", "0.05 credits"],
   ]))
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, cap: 4201, spent: 4201, cashSpent: 4201, machinePaid: 1 }))
-  await vi.waitFor(() => assert.deepStrictEqual(amounts(), [
+  await waitForUi(() => assert.deepStrictEqual(amounts(), [
     ["35.00 credits", "7.00 credits", "42.00 credits"], ["0.03 credits", "−0.02 credits", "0.01 credits"],
   ]))
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, machineProviderMilli: undefined }))
-  await vi.waitFor(() => assert.isEmpty(amounts()))
+  await waitForUi(() => assert.isEmpty(amounts()))
   assert.include(page.text(), "42.05 credits")
   act(() => page.srv.publish("org:tidewater/billing/", { spentCents: 0, capCents: 0, month: "December" }))
   await page.shows("Paid work paused at the cap")
@@ -2727,7 +2727,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
     const wallet = () => document.querySelector('[aria-label="Wallet balance"]')?.textContent
-    await vi.waitFor(() => assert.strictEqual(wallet(), "42.00 credits"))
+    await waitForUi(() => assert.strictEqual(wallet(), "42.00 credits"))
     await checkout.shows("Base credits35.00 credits")
     await checkout.shows("Markup7.00 credits")
     await checkout.shows("Usage paid from wallet32.00 credits")
@@ -2738,18 +2738,18 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.notInclude(checkout.text(), "$65.43")
     assert.notInclude(checkout.text(), "No metered usage")
     await clickButton("Cap 200.00 credits")
-    const input = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
+    const input = await waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
     setInput(input, "123.45")
     await clickButton("Save cap")
     await checkout.shows("42.00 credits of 123.45 credits")
     assert.deepStrictEqual(checkout.srv.toolCalls.find((call) => call.tool === "billing_changeCap")?.input, { org, cap: 12345 })
     await clickButton("Cap 123.45 credits")
-    await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "123.45"))
+    await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "123.45"))
     await clickButton("Cancel")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
     await checkout.shows("42.00 credits of 200.00 credits")
     await clickButton("Top up")
-    const topUpInput = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
+    const topUpInput = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
     setInput(topUpInput, "8.20")
     assert.isTrue(topUpInput.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
     setInput(topUpInput, "25")
@@ -2759,14 +2759,14 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await clickButton("Continue to Stripe")
     assert.isTrue(topUpInput.readOnly)
     const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
-    const first = await vi.waitFor(() => checkoutCalls()[0] ?? assert.fail("no Checkout request"))
+    const first = await waitForUi(() => checkoutCalls()[0] ?? assert.fail("no Checkout request"))
     assert.deepStrictEqual(first.input, { org, amount: 1234 })
     assert.isUndefined(first.ask)
     assert.isEmpty(redirect.mock.calls)
 
     const oldAsk = checkout.srv.checkoutAsk()
     await clickButton("Add a passkey to approve this")
-    const approve = await vi.waitFor(() => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve with passkey" && !button.disabled) ?? assert.fail("no separate approval"))
+    const approve = await waitForUi(() => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Approve with passkey" && !button.disabled) ?? assert.fail("no separate approval"))
     assert.strictEqual(topUpInput.value, "12.34")
     assert.isTrue(topUpInput.readOnly)
     assert.strictEqual(checkoutCalls().length, 1)
@@ -2779,23 +2779,23 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isEmpty(redirect.mock.calls)
 
     await clickButton("Continue to Stripe")
-    const fresh = await vi.waitFor(() => checkoutCalls()[2] ?? assert.fail("no fresh Checkout request"))
+    const fresh = await waitForUi(() => checkoutCalls()[2] ?? assert.fail("no fresh Checkout request"))
     assert.notStrictEqual(fresh.idem, first.idem)
     assert.deepStrictEqual(fresh.input, first.input)
     assert.isUndefined(fresh.ask)
     await clickButton("Approve with passkey")
-    await vi.waitFor(() => assert.deepStrictEqual(redirect.mock.calls, [[checkout.srv.checkoutUrl]]))
+    await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls, [[checkout.srv.checkoutUrl]]))
     assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
     assert.strictEqual(wallet(), "42.00 credits")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 6051 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
-    await vi.waitFor(() => assert.strictEqual(wallet(), "60.51 credits"))
+    await waitForUi(() => assert.strictEqual(wallet(), "60.51 credits"))
     await clickButton("Cancel")
     await clickButton("Request refund")
     await checkout.shows("$54.34")
     await clickButton("Continue to approval")
     const refundCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_refund")
-    const refund = await vi.waitFor(() => refundCalls()[0] ?? assert.fail("no refund request"))
+    const refund = await waitForUi(() => refundCalls()[0] ?? assert.fail("no refund request"))
     assert.deepStrictEqual(refund.input, { org, amount: 5434 })
     assert.isUndefined(refund.ask)
     await clickButton("Approve with passkey")
@@ -2836,7 +2836,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isNull(document.querySelector("#domain-search"))
     update(funded, registrar)
     await checkout.shows("Register a domain")
-    const search = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no sandbox registration search"))
+    const search = await waitForUi(() => document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no sandbox registration search"))
     setInput(search, "https://app.example.net/")
     assert.isTrue(search.form?.querySelector("button")?.disabled)
     for (const [hostname, reason, outcome] of [
@@ -2886,7 +2886,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isNull(document.querySelector("#registration-terms"))
     update(funded, registrar, quoted)
     const terms = () => document.querySelector<HTMLButtonElement>("#registration-terms") ?? assert.fail("no terms")
-    await vi.waitFor(terms)
+    await waitForUi(terms)
     assert.include(checkout.text(), "$11.43")
     assert.include(checkout.text(), "$13.99")
     const reservations = () => checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_reserveDomain")
@@ -2942,7 +2942,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
 
     act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Admin", phase: "Active", suspended: false, daysDeleted: 0 }))
     update(funded, pilot)
-    await vi.waitFor(() => assert.isNull(document.querySelector("#domain-search")))
+    await waitForUi(() => assert.isNull(document.querySelector("#domain-search")))
     act(() => checkout.srv.publish(`org:${org}/identity/mara`, { name: "Tidewater Studio", role: "Billing", phase: "Active", suspended: false, daysDeleted: 0 }))
     await checkout.shows("Live purchase")
     const liveSearch = document.querySelector<HTMLInputElement>("#domain-search") ?? assert.fail("no pilot search")
@@ -2980,20 +2980,20 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Add paid funds")
     assert.isNull(document.querySelector("#registration-terms"))
     refreshQuote(funded, 3500, 2500)
-    await vi.waitFor(terms)
+    await waitForUi(terms)
     assert.include(checkout.text(), "$29.99")
     assert.include(checkout.text(), "Eliza Labs Inc")
     assert.include(checkout.text(), "real $25.00 wallet hold")
     assert.include(checkout.text(), "No automatic renewal")
     assert.isTrue(approvalDisabled())
     act(() => terms().click())
-    await vi.waitFor(() => assert.isFalse(approvalDisabled()))
+    await waitForUi(() => assert.isFalse(approvalDisabled()))
     await clickButton("Continue to approval")
     await checkout.shows("Approve $25.00 purchase with passkey")
     const stale = reservations()[2] ?? assert.fail("no initial challenge")
     const staleAsk = checkout.srv.checkoutAsk()
     refreshQuote(bonus, 2500, 3750)
-    await vi.waitFor(() => assert.isTrue(approvalDisabled()))
+    await waitForUi(() => assert.isTrue(approvalDisabled()))
     assert.strictEqual(reservations().length, 3)
     act(() => terms().click())
     await clickButton("Continue to approval")
@@ -3018,7 +3018,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Domain registered. Set up DNS separately.")
     assert.isNull(document.querySelector("#domain-search"))
     update(paid, pilot, { ...confirmed, project: ids.make("ProjectId") })
-    await vi.waitFor(() => assert.notInclude(checkout.text(), "Domain registered. Set up DNS separately."))
+    await waitForUi(() => assert.notInclude(checkout.text(), "Domain registered. Set up DNS separately."))
     assert.include(checkout.text(), "used its one live registration")
     assert.isNull(document.querySelector("#domain-search"))
   } finally {
@@ -3030,7 +3030,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const payerProject = payer.srv.domainProject
   const payerLink = `/tidewater/${payerProject}/ship/web`
   act(() => navigate(`/%2F%2Fother.example/${payerProject}/ship/web`))
-  const payerEmail = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  const payerEmail = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
   setInput(payerEmail, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
@@ -3044,7 +3044,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate("/tidewater"))
   await payer.shows("Owners, Admins and Developers start them.")
   await clickButton("Top up")
-  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
   act(() => {
@@ -3057,7 +3057,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate("/tidewater/billing"))
   await payer.lands("/tidewater/billing")
   await clickButton("Top up")
-  await vi.waitFor(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
   const openCheckout = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
     await clickButton("Continue to Stripe")
@@ -3068,7 +3068,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.isUndefined(first.ask)
     assert.isEmpty(openCheckout.mock.calls)
     await clickButton("Approve with passkey")
-    await vi.waitFor(() => assert.deepStrictEqual(openCheckout.mock.calls, [[payer.srv.checkoutUrl]]))
+    await waitForUi(() => assert.deepStrictEqual(openCheckout.mock.calls, [[payer.srv.checkoutUrl]]))
     assert.deepStrictEqual(calls(), [first, { ...first, ask: payer.srv.checkoutAsk() }])
   } finally {
     openCheckout.mockRestore()
@@ -3110,7 +3110,7 @@ it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unc
   assert.notInclude(page.text(), "50% off")
   checkBilling()
   act(() => page.srv.publish("org:tidewater/keys/", { held: false }))
-  await vi.waitFor(() => assert.notInclude(page.text(), "deal key on record"))
+  await waitForUi(() => assert.notInclude(page.text(), "deal key on record"))
   assert.notInclude(page.text(), "No discount has been verified")
   checkBilling()
   await page.close()
@@ -3122,7 +3122,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   try {
     await page.shows("git clone https://slop.example/tidewater/harbor.git")
     await clickButton("Export source")
-    await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
+    await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
     await page.shows("harbor-export.tar.gz")
     assert.equal(document.querySelector("a[download]")?.getAttribute("href"), "/api/v1/git/archive?grant=two")
     assert.notInclude(page.text(), "Fieldnotes")
@@ -3136,7 +3136,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   act(() => navigate("/#closed"))
   await page.shows("Your organizations are closed")
   await clickButton("Restore organization")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_restore")))
+  await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "identity_restore")))
   await page.lands("/tidewater")
 
   act(() => navigate("/signin?invite=inv-99"))
@@ -3148,7 +3148,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   assert.notInclude(page.text(), "Harbor Booking")
   act(() => navigate("/account"))
   const leaveOrg = async (name: string) => {
-    const button = await vi.waitFor(() => document.querySelector<HTMLButtonElement>(`button[aria-label="Leave ${name}"]`) ?? assert.fail("No leave button"))
+    const button = await waitForUi(() => document.querySelector<HTMLButtonElement>(`button[aria-label="Leave ${name}"]`) ?? assert.fail("No leave button"))
     act(() => button.click())
     await clickButton("Leave organization")
   }
@@ -3172,7 +3172,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
 
   const invitation = "/signin?invite=inv-99"
   const guest = await mountLoopback(invitation, { signedIn: false, interruptAcceptance: true })
-  const email = await vi.waitFor(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
+  const email = await waitForUi(() => document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"))
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
@@ -3222,17 +3222,17 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const selections = () => owner.srv.toolCalls.filter(call => call.tool === "projects_chooseRunner").map(call => call.input)
   await clickButton("Verify and use GitHub Actions")
   const scope = { org, project }
-  await vi.waitFor(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }]))
+  await waitForUi(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }]))
   act(() => mirror(true))
   await clickButton("Use Slop runners and spend credits")
-  await vi.waitFor(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }, { ...scope, githubCI: false }]))
+  await waitForUi(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }, { ...scope, githubCI: false }]))
   await clickButton("Move back to Slop")
-  await vi.waitFor(() => assert.deepStrictEqual(owner.srv.toolCalls.find(call => call.tool === "projects_stopMirror")?.input, scope))
+  await waitForUi(() => assert.deepStrictEqual(owner.srv.toolCalls.find(call => call.tool === "projects_stopMirror")?.input, scope))
 
   act(() => navigate(`${settings}/general`))
   await owner.shows("Project name")
   const name = document.querySelector<HTMLInputElement>("#settings-project-name") ?? assert.fail("missing project name")
-  await vi.waitFor(() => assert.isFalse(name.disabled))
+  await waitForUi(() => assert.isFalse(name.disabled))
   setInput(name, "  Harbor Rentals  ")
   await clickButton("Rename")
   await owner.shows("Renamed project to Harbor Rentals")
@@ -3260,20 +3260,20 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   await clickButton("Deleted (2)")
   await owner.shows("30d left")
   const projectLink = () => document.querySelector<HTMLAnchorElement>(`a[href="/${org}/${project}/chat"]`)
-  await vi.waitFor(() => assert.isNull(projectLink()))
+  await waitForUi(() => assert.isNull(projectLink()))
   owner.srv.interruptRestore()
   await clickButton("Restore")
   await owner.shows("Could not restore Harbor Rentals")
   assert.isNull(projectLink())
   await clickButton("Restore")
   await owner.shows("Deleted (1)")
-  await vi.waitFor(() => assert.strictEqual(projectLink()?.textContent, "Harbor Rentals"))
+  await waitForUi(() => assert.strictEqual(projectLink()?.textContent, "Harbor Rentals"))
   const restores = owner.srv.toolCalls.filter((c) => c.tool === "projects_restore")
   assert.deepStrictEqual(restores.map((c) => c.input), [{ org, project }, { org, project }])
   assert.notStrictEqual(restores[0]?.idem, restores[1]?.idem)
   await owner.shows("Old Landing")
   owner.srv.revokeTrash()
-  await vi.waitFor(() => assert.notInclude(owner.text(), "Old Landing"))
+  await waitForUi(() => assert.notInclude(owner.text(), "Old Landing"))
   assert.notInclude(owner.text(), "Deleted (1)")
   await owner.close()
 
@@ -3295,7 +3295,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   const area = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no prd textarea")
   setInput(area, "Guests pay a 30% deposit and may extend by one night when free.")
   await clickButton("Save")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_editPrd")))
+  await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_editPrd")))
 
   act(() => {
     page.srv.publish("project:tidewater/harbor/prd/", {
@@ -3326,7 +3326,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await clickButton("Quint")
   await page.shows("noOverRefund")
   await clickButton("Update story")
-  await vi.waitFor(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
+  await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
   await page.lands("/tidewater/harbor/chat/t-rev")
   await page.close()
 }, journeyTimeout)
@@ -3373,7 +3373,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.deepStrictEqual(decisions().map(({ input, ask }) => [input.requestSeq, ask]), [[17, undefined]])
   act(() => navigate(`/${org}`))
   const reissued = pinned.replace("requestSeq=17", "requestSeq=18")
-  await vi.waitFor(() => assert.isNotNull(document.querySelector(`a[href="${reissued}"]`)))
+  await waitForUi(() => assert.isNotNull(document.querySelector(`a[href="${reissued}"]`)))
   assert.isNull(document.querySelector(`a[href="${pinned}"]`))
   clickLink(requestTitle)
   await guest.lands(reissued)
@@ -3385,7 +3385,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   }, undefined]])
   act(() => navigate(`/${org}`))
   await guest.shows("Review spending cap increase")
-  await vi.waitFor(() => assert.notInclude(guest.text(), requestTitle))
+  await waitForUi(() => assert.notInclude(guest.text(), requestTitle))
   act(() => navigate(reissued))
   await guest.shows("Review current release")
   assert.notInclude(guest.text(), "Decline release")
@@ -3404,7 +3404,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.isFalse(guest.srv.toolCalls.some(({ tool }) => tool === "hosting_promote" || tool.startsWith("approvals_")))
   act(() => navigate(`/${org}`))
   await guest.shows("Review spending cap increase")
-  await vi.waitFor(() => assert.notInclude(guest.text(), requestTitle))
+  await waitForUi(() => assert.notInclude(guest.text(), requestTitle))
   act(() => navigate(current))
   await clickButton("Deploy to production")
   const publishingLink = `/${org}/${reviewedProject}/ship?revision=${sha}`
@@ -3466,7 +3466,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
     kind: "hosting_detail", previews: [{ thread: threadNumberOf(threadId), threadId, sha, state: "Live", previewUrl }],
   }]))
   act(() => navigate(path))
-  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, previewUrl))
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href, previewUrl))
   await page.shows(listing.description)
   assert.isNotNull(document.querySelector(`a[href="${listing.image}"]`))
   assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/chat/${threadId}"]`))
@@ -3475,12 +3475,12 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.isNull(document.querySelector("#ship-domain"))
   await clickButton("Request production approval")
   await clickButton("Approve release")
-  const first = await vi.waitFor(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_approve") ?? assert.fail("no approval request"))
+  const first = await waitForUi(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_approve") ?? assert.fail("no approval request"))
   assert.isUndefined(first.ask)
   assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "hosting_promote"))
   await clickButton("Approve with passkey")
   await clickButton("Deploy to production")
-  const publishing = await vi.waitFor(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_promote") ?? assert.fail("no publish request"))
+  const publishing = await waitForUi(() => page.srv.toolCalls.find(({ tool }) => tool === "hosting_promote") ?? assert.fail("no publish request"))
   const request = page.srv.toolCalls.find(({ tool }) => tool === "hosting_requestApproval")
   const approval = page.srv.toolCalls.filter(({ tool }) => tool === "hosting_approve")[1]
   assert.isString(approval?.ask)
@@ -3492,28 +3492,28 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.shows("v12 live")
   assert.notInclude(page.text(), "v13 live")
   page.srv.interruptReleaseRead()
-  await vi.waitFor(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
+  await waitForUi(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
   page.srv.completeRelease()
   await page.shows("v13 live")
   assert.notInclude(page.text(), "Request production approval")
   assert.notInclude(page.text(), "Deploy to production")
 
   await clickButton("Roll back")
-  await vi.waitFor(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
+  await waitForUi(() => assert.deepStrictEqual(page.srv.toolCalls.find((c) => c.tool === "hosting_rollBack")?.input,
     { org: "tidewater", project: "harbor", version: 11, current: 13 }))
   await page.shows("Requested v11. Customer data stays unchanged.")
   assert.notInclude(page.text(), "Rolled back to v11")
 
   page.srv.enableDomains()
   await clickButton("Refresh")
-  const domain = await vi.waitFor(() => document.querySelector<HTMLInputElement>("#ship-domain") ?? assert.fail("no domain field"))
+  const domain = await waitForUi(() => document.querySelector<HTMLInputElement>("#ship-domain") ?? assert.fail("no domain field"))
   setInput(domain, "https://book.tidewater.example/")
   assert.isTrue(domain.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
   assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "hosting_addDomain"))
   setInput(domain, "taken.example")
   await clickButton("Add for 1.37 credits/month")
   await page.shows("This hostname is already linked.")
-  await vi.waitFor(() => assert.isFalse(domain.disabled))
+  await waitForUi(() => assert.isFalse(domain.disabled))
   setInput(domain, " BOOK.Tidewater.Example ")
   await clickButton("Add for 1.37 credits/month")
   await page.shows("book.tidewater.example")
@@ -3526,20 +3526,20 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.isNull(document.querySelector("#ship-domain"))
   page.srv.verifyDomain()
   await clickButton("Refresh")
-  await vi.waitFor(() => assert.include(address(), "Live"))
+  await waitForUi(() => assert.include(address(), "Live"))
   assert.notInclude(address(), "proof-token")
   page.srv.stopProduction()
   await clickButton("Refresh")
-  await vi.waitFor(() => assert.include(address(), "Production stopped"))
+  await waitForUi(() => assert.include(address(), "Production stopped"))
   assert.notInclude(address(), "Live")
   await clickButton("Remove domain")
   await clickButton("Confirm removal")
-  await vi.waitFor(() => assert.include(address(), "Removing"))
+  await waitForUi(() => assert.include(address(), "Removing"))
   assert.include(address(), "book.tidewater.example")
   assert.isNull(document.querySelector("#ship-domain"))
   page.srv.finishRemovalAndResume()
   await clickButton("Refresh")
-  await vi.waitFor(() => assert.exists(document.querySelector("#ship-domain")))
+  await waitForUi(() => assert.exists(document.querySelector("#ship-domain")))
   assert.notInclude(address(), "book.tidewater.example")
   const scope = { org: "tidewater", project: "harbor" }
   assert.deepStrictEqual(page.srv.toolCalls.filter(({ tool }) => tool === "hosting_addDomain" || tool === "hosting_removeDomain").map(({ input }) => input), [
@@ -3558,7 +3558,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   setInput(nameInput, "STRIPE_WEBHOOK_SECRET")
   await clickButton("Declare secret name")
   await clickButton("Save with passkey")
-  await vi.waitFor(() => assert.include(document.querySelector('table[aria-label="Environment secrets"] tbody')?.textContent ?? "", "STRIPE_WEBHOOK_SECRET"))
+  await waitForUi(() => assert.include(document.querySelector('table[aria-label="Environment secrets"] tbody')?.textContent ?? "", "STRIPE_WEBHOOK_SECRET"))
   const writes = page.srv.toolCalls.filter(({ tool }) => tool === "hosting_setProductionSecret")
   const declaration = { org: "tidewater", project: "harbor", name: "STRIPE_WEBHOOK_SECRET", value: "" }
   assert.deepStrictEqual(writes.map(({ input }) => input), [declaration, declaration])
@@ -3633,23 +3633,23 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await clickButton("Invite member")
   setInput(document.querySelector<HTMLInputElement>("#invite-email") ?? assert.fail("no invite email"), "avery@tidewater.example")
   await clickButton("Send invite")
-  await vi.waitFor(() => assert.include(members(), "avery@tidewater.example"))
+  await waitForUi(() => assert.include(members(), "avery@tidewater.example"))
   await clickButton("Cancel invite")
   await clickButton("Cancel invite", dialog())
-  await vi.waitFor(() => assert.notInclude(members(), "avery@tidewater.example"))
+  await waitForUi(() => assert.notInclude(members(), "avery@tidewater.example"))
   const rolePicker = () => document.querySelector<HTMLSelectElement>('[aria-label="Role for Devon Brooks"]') ?? assert.fail("no member role selector")
   setSelect(rolePicker(), "Billing")
   await page.shows("The team update was interrupted.")
-  await vi.waitFor(() => assert.strictEqual(rolePicker().value, "Billing"))
+  await waitForUi(() => assert.strictEqual(rolePicker().value, "Billing"))
   await clickButton("Remove")
   await clickButton("Remove", dialog())
-  await vi.waitFor(() => assert.notInclude(members(), "devon@tidewater.example"))
+  await waitForUi(() => assert.notInclude(members(), "devon@tidewater.example"))
   await clickButton("Rename organization")
   setInput(document.querySelector<HTMLInputElement>("#org-name-input") ?? assert.fail("no organization name"), "Tidewater Labs")
   await clickButton("Save name")
-  await vi.waitFor(() => assert.isNotNull(document.querySelector('[aria-label="Tidewater Labs, switch organization"]')))
+  await waitForUi(() => assert.isNotNull(document.querySelector('[aria-label="Tidewater Labs, switch organization"]')))
   act(() => navigate(`/${teamOrg}/team`))
-  await vi.waitFor(() => assert.isTrue(members().includes("mara@tidewater.example") && !members().includes("devon@tidewater.example")))
+  await waitForUi(() => assert.isTrue(members().includes("mara@tidewater.example") && !members().includes("devon@tidewater.example")))
   await clickButton("Activity")
   await page.shows("Deployed v12 of Harbor Booking")
   await page.shows("Slop support opened Tidewater Studio read-only")
@@ -3658,7 +3658,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   assert.notInclude(page.text(), "Slop support opened Trial Heavy read-only")
   const exportActivity = async () => {
     await clickButton("Export activity")
-    const link = await vi.waitFor(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
+    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>("a[download]") ?? assert.fail("Expected a downloadable activity record"))
     return JSON.parse(decodeURIComponent(link.href.split(",")[1] ?? "")) as unknown
   }
   const suspended = {
@@ -3701,7 +3701,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     const entry = { ...suspended, event_id: id, occurred_at: at }
     page.srv.suspensionHistory.unshift({ ...entry, org_id: teamOrg })
     act(() => { window.dispatchEvent(new Event("pageshow")) })
-    await vi.waitFor(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Recent activity"] tbody tr'), count))
+    await waitForUi(() => assert.lengthOf(document.querySelectorAll('table[aria-label="Recent activity"] tbody tr'), count))
     assert.strictEqual(document.querySelector<HTMLSelectElement>("#activity-filter")?.value, "identity_suspend")
     assert.isNull(document.querySelector("a[download]"))
     return { ...entry, occurred_at: new Date(at).toISOString() }
@@ -3712,7 +3712,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   page.srv.exportDelays.push(pending.promise)
   try {
     await clickButton("Export activity")
-    await vi.waitFor(() => assert.isEmpty(page.srv.exportDelays))
+    await waitForUi(() => assert.isEmpty(page.srv.exportDelays))
     page.srv.suspensionHistory.unshift({ ...reinstated, event_id: "a5", occurred_at: 1_750_250_000_000 })
     const third = await resumeAfterSuspension("a6", 1_750_300_000_000, 3)
     assert.deepStrictEqual(await exportActivity(), [third, second, suspended])
