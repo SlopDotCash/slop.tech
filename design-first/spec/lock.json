@@ -3,70 +3,63 @@
   "specs": {
     "spec/models/sizes.md": {
       "@document": [
-        "60e3a2482bfb"
+        "55ee42a10551"
       ],
       "## Story: Ask for a size, not a model": [
-        "bbd07e956169"
+        "cb59cc6e3dcf"
       ],
-      "Story: Ask for a size, not a model / A call asks for one of four sizes": [
+      "Story: Ask for a size, not a model / A call asks for one of two sizes": [
         "e3b0c44298fc",
-        "a3881bbb9d84"
+        "e7fa58c647cf"
       ],
       "Story: Ask for a size, not a model / Each size is one model of the gateway": [
-        "a63a891dcb88",
-        "5b83cc0be952",
-        "c3e11f8f1215"
+        "ef78e727cdfa",
+        "8ba5f4ee8342",
+        "5fd70f883488"
       ],
       "Story: Ask for a size, not a model / No two sizes are the same model": [
         "e3b0c44298fc",
         "fa752f459a82",
-        "6966669ffa08"
+        "4eaa576fa262"
       ],
       "Story: Ask for a size, not a model / Every size is listed": [
         "e3b0c44298fc",
         "931d6c24a413",
-        "c3e11f8f1215"
+        "5fd70f883488"
       ]
     },
     "spec/billing/prices.md": {
       "@document": [
-        "41383af11c75"
+        "4edd16864f44"
       ],
       "## Story: Know what a plan gives": [
-        "b2f61a85534d"
+        "df8ae066f27d"
       ],
-      "Story: Know what a plan gives / There are four plans: Free, and $20, $100 and $200 a month": [
-        "a81454a37529",
-        "4cd50e26f7b5",
-        "c3e11f8f1215"
+      "Story: Know what a plan gives / Free and paid plans include credits; Builder costs $25 for 37.5 credits": [
+        "4b4d0781d77c",
+        "fc17d7dd6b1d",
+        "5fd70f883488"
       ],
-      "Story: Know what a plan gives / A plan gives 10, 300, 2,000 or 5,000 calls a month, kept in quarters and shown as whole calls rounded down": [
-        "eb855ab501c6",
-        "b655575403a1",
-        "4b5daa4a372e"
-      ],
-      "Story: Know what a plan gives / One send uses a quarter of a call at Tiny or Small, one call at Medium and three at Large": [
+      "Story: Know what a plan gives / Paid dollars grant 1.5 credits and the trial does not receive a bonus": [
         "e3b0c44298fc",
-        "0a56b4c0035a",
-        "3700058d73e5"
+        "b0752963cb48",
+        "cc1b13151be8"
       ],
-      "Story: Know what a plan gives / Free sends at Medium only and builds no app; a paid plan sends at every size and builds": [
-        "e3b0c44298fc",
-        "33a6aa2de9ac",
-        "4b5daa4a372e"
-      ],
-      "Story: Know what a plan gives / Create app uses 25 calls and Update app 5, on any plan that builds": [
-        "1e33cff3e0c3",
-        "1d9ced787318",
-        "274717087a02"
+      "Story: Know what a plan gives / Reservations are estimates; the provider receipt determines the charge": [
+        "9bc36eadbfb0",
+        "78f45ccf37e2",
+        "bddf952b89ba"
       ],
       "## Story: Count what the models cost": [
-        "5b6e6fab5334"
+        "ccd3ed10a113"
       ],
-      "Story: Count what the models cost / A call costs its input, output and cached tokens at its size's rate, in millionths of a cent": [
-        "29f50a0683c8",
-        "c05d3403200b",
-        "c3e11f8f1215"
+      "Story: Count what the models cost / Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost": [
+        "5011dc95f7d3",
+        "32311001146e"
+      ],
+      "Story: Count what the models cost / Cached input is priced once in token estimates": [
+        "d4e543c2f2e9",
+        "eebf463f698d"
       ]
     },
     "spec/kinds/wire.md": {
@@ -162,108 +155,108 @@
     },
     "spec/billing/index.md": {
       "@document": [
-        "797d735e40d7"
+        "53772dd2d2ea"
       ],
       "## Story: Choose a plan": [
-        "d175e8c5ee46"
+        "2ab6a216ed8a"
       ],
-      "Story: Choose a plan / An account holds its plan, its Stripe subscription, its month, and the calls used and held in it": [
-        "1e6eec78fc4f",
-        "34288f945148",
-        "9cf6a1147e38"
+      "Story: Choose a plan / An account holds its plan, Stripe subscription, credit ledger and reservations": [
+        "680dc9c1e4ad",
+        "d7fc0c0a7de1",
+        "7bcfcf87f2c2"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
-        "8b218c195319",
-        "9eadba1fc9c5",
-        "941807fffdd5"
+        "134daebf1ba1",
+        "aadc987bcbc1",
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
-        "07b00891bdfa",
+        "2471edb6c2a0",
         "44e4b1f6faf5",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
-        "54a28edc5594",
-        "4ce077f838b5",
-        "8cfdd46d3e98"
+        "4e0a754d43c3",
+        "4e9b2b140227",
+        "0a02270528e3"
       ],
-      "Story: Choose a plan / A larger plan takes effect at once, and a smaller one at the end of the paid month": [
-        "2ae307405a2a",
+      "Story: Choose a plan / A larger plan changes access at once, and credits arrive only after payment": [
+        "c5257a95b575",
         "179a28ead33b",
-        "3f88cecc74c9"
+        "7407aa26dbfd"
       ],
-      "Story: Choose a plan / Calls return to the plan's full number each month, and unused calls do not carry over": [
-        "fde2d61082ed",
-        "1dfa54eb8af1",
-        "61a05439f932"
+      "Story: Choose a plan / Paid invoices add credits once and unused purchased credits carry over": [
+        "49db0434e60f",
+        "5d14a5261cd2",
+        "7c800fa2457d"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
         "5c1db85c2351",
         "410c0c23722d",
-        "42a91e250a63"
+        "a030d6cecedc"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
-        "697b8a34e852",
-        "02c3964a0077",
-        "00768c1ed91f"
+        "a4adcc3b4487",
+        "3358ab0ec538",
+        "3d0420cec792"
       ],
       "Story: Choose a plan / A second subscription Stripe starts beside the one the account holds is cancelled and refunded": [
         "cf2be607734f",
         "bfa647526b8b",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
-        "8da0e342c4ef",
-        "2dce5cf04b49",
-        "c62db6741241"
+        "e8683a8d91df",
+        "e49a9aa1acb6",
+        "acd75e56643e"
       ],
-      "Story: Choose a plan / Only Stripe's events change the plan, and only a new month starts the calls again": [
+      "Story: Choose a plan / Only Stripe's events change the paid plan; confirmed payments grant credits and purchased balances carry forward": [
         "e3b0c44298fc",
-        "d8e99305f602",
-        "580ec485c9de"
+        "31a3e8e15ae8",
+        "6ddc49716f33"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
-        "ec53287dcf5e",
+        "6ad41caa68ce",
         "e386abea6f05",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan / Each cancel the platform owes Stripe is tried until Stripe takes it": [
         "a1acfa618eb4",
         "f495e409c99f",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
-      "## Story: Use calls": [
-        "770ee9f569e4"
+      "## Story: Use credits": [
+        "d5942b7faf03"
       ],
-      "Story: Use calls / A send or a build holds its calls before it starts, only if the plan allows it and they are left": [
-        "76e656a061f8",
-        "fc033008bb75",
-        "941807fffdd5"
+      "Story: Use credits / A send or a build checks access before its individual paid operations reserve credits": [
+        "99209d080691",
+        "9ab5ed3ed16e",
+        "fecf2cf70cfa"
       ],
-      "Story: Use calls / Calls held and used this month never come to more than the plan gives": [
+      "Story: Use credits / Reservations cannot exceed available credits; an unexpected actual cost is recorded as debt": [
         "e3b0c44298fc",
-        "75adda6c3142",
-        "941807fffdd5"
+        "0111704aaa87",
+        "fecf2cf70cfa"
       ],
-      "Story: Use calls / Finished work uses what it held, and failed or stopped work gives it back at no cost": [
-        "a32b401dd049",
-        "685c17c560b9",
-        "941807fffdd5"
+      "Story: Use credits / Finishing work releases its entitlement hold but never refunds provider usage": [
+        "86fe44681207",
+        "82b0190142d7",
+        "fecf2cf70cfa"
       ],
-      "Story: Use calls / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
-        "2575327349f9",
+      "Story: Use credits / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
+        "b4e233e77aa0",
         "afa1e60eeac9",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
-      "Story: Use calls / At zero calls sending stops, and nothing made is hidden": [
-        "82700de69b26",
-        "02bf548ae939",
-        "95836c66bc27"
+      "Story: Use credits / At zero credits sending stops, and nothing made is hidden": [
+        "962003d43837",
+        "dc0adda25034",
+        "c4f578ab5f21"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -271,46 +264,64 @@
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
         "ad09b3859fb4",
         "7f2db8958e56",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
         "b74080377ef6",
-        "015a9c65b346"
+        "80ff2aca5463"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
         "2a3f755a5c41",
-        "941807fffdd5"
+        "fecf2cf70cfa"
+      ],
+      "## Story: Settle provider usage in credits": [
+        "c4aad558294b"
+      ],
+      "Story: Settle provider usage in credits / Only verified platform operations reserve and settle credits": [
+        "6b61c8dcc29e",
+        "f7503f70cc54",
+        "fecf2cf70cfa"
+      ],
+      "Story: Settle provider usage in credits / A verified paid invoice grants its received dollars once, including proration and top-ups": [
+        "54724d447ff9",
+        "5635237df29b",
+        "fecf2cf70cfa"
+      ],
+      "Story: Settle provider usage in credits / Legacy balances migrate once at their remaining share of the old paid face value": [
+        "9d1d51928d88",
+        "5dd15713eded",
+        "bddf952b89ba"
       ],
       "## Story: Pay for a domain": [
         "e2917820c768"
       ],
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
-        "dd966a41d99c",
-        "68b089d803c7",
-        "5997584170fe"
+        "cd1089089704",
+        "6f44fcbea07a",
+        "ab79b54845b6"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
-        "ec13fd50476c",
-        "790a89fc56b8",
-        "941807fffdd5"
+        "0cb923fac94a",
+        "b946eab04666",
+        "1d91417fe356"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "0d30908b5d4a",
-        "431e91b216a4",
-        "2d0a965dd139"
+        "7a25c1b9b640",
+        "97f70c3f390d"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "beb8639269e1",
         "10d8c77d493a",
-        "941807fffdd5"
+        "fecf2cf70cfa"
       ],
       "## Story: Watch each person's margin": [
         "d30390a8d0cf"
       ],
       "Story: Watch each person's margin / Staff see each person's plan revenue against their calls' cost, lowest margin first": [
-        "16fdd96c2b5d",
+        "139800f64051",
         "bdc6cd147b61"
       ],
       "## Story: Wire and tool bindings for billing": [
@@ -320,11 +331,21 @@
         "e3b0c44298fc",
         "73086ddd8def",
         "a15a689da579"
+      ],
+      "Story: Wire and tool bindings for billing / Internal billing tools accept only authenticated runtime operations": [
+        "e3b0c44298fc",
+        "f424de13d6ae",
+        "b2181ffa8409"
+      ],
+      "Story: Wire and tool bindings for billing / A top-up buys 37.5 credits for $25 through the existing Stripe checkout": [
+        "063ad3f25d89",
+        "f0a41cf46641",
+        "b2181ffa8409"
       ]
     },
     "spec/builds/index.md": {
       "@document": [
-        "6337ceb93dac"
+        "2ac4953b9ad7"
       ],
       "## Story: Create the app": [
         "0614bbcf43e7"
@@ -332,110 +353,123 @@
       "Story: Create the app / A project's builds are the build now or last shown, the design, stories and rules the app was last built from, the app's name, the next build's number, and whether a notice waits": [
         "cb36e694b89e",
         "4f9546c7a98c",
-        "c3e11f8f1215"
+        "5fd70f883488"
       ],
       "Story: Create the app / Each build has a number of its own, and only a running build has started": [
         "e3b0c44298fc",
         "f857df22d0dd",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / A project has one build at a time": [
         "ab5dc774700e",
         "8b37380ed214",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / The app's name is the one Names says the project claimed": [
         "673a66865df3",
         "2b9ec5e11716",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / Create app builds every story of the design, and is offered only before the app was first built and once it has its name": [
         "83c47139b836",
         "6bc0f45ea3a0",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / Update app is offered exactly when the app is out of date, and builds only what changed since the app was last built": [
         "8acb8f33dfda",
         "65dd6009a60a",
-        "7e1520f20a80"
+        "fc258349778c"
       ],
-      "Story: Create the app / Create app holds 25 calls and Update app 5, which billing grants only on a plan that builds": [
-        "39540a269492",
-        "aa2011f5a7fd",
-        "517789484116"
+      "Story: Create the app / Create app estimates 25 credits and Update app 5; every provider operation reserves separately": [
+        "436a9629a7be",
+        "ff3846859d22",
+        "ba0ea2065dba"
       ],
-      "Story: Create the app / Nothing is planned or built before the calls are held": [
+      "Story: Create the app / Nothing is planned or built before billing grants access and the provider operation reserves credits": [
         "e3b0c44298fc",
         "1cb402ea0012",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / Planning is one recorded call, opened before the model is asked and recorded once, whatever became of the build": [
         "e3b0c44298fc",
         "57e378790201",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / Planning writes the steps, each named after a story it was asked to build or after none, and each story's rules and formal models": [
         "68102a06005c",
         "5f06c0b5d5a0",
-        "b19eb0d03686"
+        "efc3ca655f76"
       ],
-      "Story: Create the app / A build whose planning fails ends failed and uses nothing": [
+      "Story: Create the app / A build whose planning fails ends failed and settles actual provider usage": [
         "5631fdf1e97b",
         "3c163af4bebb",
-        "b19eb0d03686"
+        "efc3ca655f76"
       ],
       "Story: Create the app / Progress is read from the state of the work: each step is waiting, working, being tidied up or done, with what its helper does from a fixed list": [
         "60830622019f",
         "3240d596797c",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
-      "Story: Create the app / A step that fails is tidied up by the system, with no person and no extra calls": [
-        "e4d5e9794762",
+      "Story: Create the app / A step that fails is tidied up by the system, with every retry charged for actual usage": [
+        "01140a1b358e",
         "8e08faa56f47",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / Checks set each rule's state: proved, tested or failing": [
         "a28a549d49a5",
         "26b4b255a0d4",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
-      "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
-        "b4213ae4f5f6",
+      "Story: Create the app / A build becomes the app’s current version only after merge, checks and a live preview": [
+        "aaad66eb0969",
         "bd7995dc9e97",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
-        "3ea254842eaf",
+        "25ff07f98f4d",
         "04c27efe3b31",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / The app is out of date exactly when the design differs from the one it was last built from": [
         "3bfbfa4827e3",
         "cb4c2d08b297",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / A finish is noticed: the person gets an email and a notice in the project, until they dismiss it": [
         "7191344ed56d",
         "b31d6aee95c9",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app / A build can be created, repaired and reach its preview, and the app updated": [
         "e3b0c44298fc",
         "45e2e572c750",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
-      "Story: Create the app / A build can fail, be refused or be stopped, and uses nothing": [
+      "Story: Create the app / A build can fail, be refused or be stopped; actual provider usage still settles": [
         "e3b0c44298fc",
         "ad183df2ed5a",
-        "dfd8196a654b"
+        "8c9d19d9a0a8"
       ],
       "## Story: Stop a build": [
-        "5e373a76df58"
+        "e9bdae4fbca0"
       ],
-      "Story: Stop a build / Stopping a build before it is finishing, or deleting its project, ends it and uses no calls": [
-        "2511ae88f82e",
+      "Story: Stop a build / Stopping a build before it is finishing, or deleting its project, ends it and settles actual usage": [
+        "636f6f49cd52",
         "cba3e5237720",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
+      ],
+      "## Story: Choose a runner and authorize native work": [
+        "a85da01bffbc"
+      ],
+      "Story: Choose a runner and authorize native work / Native work requires authoritative pricing and an enforceable credit budget on every operating system": [
+        "a73391420e10",
+        "8cd07419cb56",
+        "6c7cf72fc9a4"
+      ],
+      "Story: Choose a runner and authorize native work / GitHub native execution keeps its authority and costs no Slop credits": [
+        "4410aa719b24",
+        "69c06691baff",
+        "abda4e76b6b1"
       ],
       "## Story: Download the app's code": [
         "134db4d112db"
@@ -443,13 +477,13 @@
       "Story: Download the app's code / Download app code is offered once the app was first built, to anyone who may build it, whatever their plan": [
         "8add74ef93fc",
         "cfa94b9b0a7e",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "## Story: Wire and tool bindings for builds": [
         "2997bab50809"
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
-        "821ddc799861",
+        "c263715748f2",
         "3bbcb734aa2e",
         "a15a689da579"
       ]
@@ -612,119 +646,119 @@
     },
     "spec/chat/index.md": {
       "@document": [
-        "7d054f1e9a84"
+        "6df23d0b9b5a"
       ],
       "## Story: Design by chatting": [
-        "1a3b4e759876"
+        "45427598edd1"
       ],
       "Story: Design by chatting / A conversation is its finished turns, the turn running now, the turns waiting, and the next turn's number": [
-        "6c15ee5dd24c",
-        "89532340489f",
-        "c3e11f8f1215"
+        "7cd09c64f4a1",
+        "2d8c1e8d4735",
+        "5fd70f883488"
       ],
       "Story: Design by chatting / One send runs at a time, and the rest wait in order": [
         "5814ab2155cb",
         "c4d97b987787",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / A send is a message, a story edit or a story update, and says something": [
         "6fcf67e32069",
         "0bb26c872e73",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / The prompt a project was made from is sent once, and waits behind any send made before it": [
-        "7137c697bb20",
+        "751008ea7460",
         "afe6fe0ad463",
-        "95bdd5fd3dae"
+        "5074c365d348"
       ],
       "Story: Design by chatting / The conversation keeps every turn for the project's life": [
         "f9ac4237e813",
         "9ef2f5bd30bc",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
-      "Story: Design by chatting / A send holds its calls before the helper is asked, and is refused at once when billing says no": [
-        "9c8c04b4efe0",
+      "Story: Design by chatting / Billing checks the sender’s access before the helper is asked": [
+        "47af11934d12",
         "a24249d1c404",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / While the helper writes, the reply so far is shown": [
         "e3b0c44298fc",
         "40126d5fed08",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / The helper opens each call before it asks, and a send opens its first call and at most its one repair": [
         "971cb6e7d795",
         "171b1c3e6ad8",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / Every call the helper opened is recorded once, whatever became of its turn": [
         "18f6ab9a5b65",
-        "74ef8a0e7875",
-        "084cae7e25b5"
+        "851d4890bb8a",
+        "ee046b206c1c"
       ],
-      "Story: Design by chatting / An answer the chat refuses is asked again once, for free, and a second refused answer fails the turn": [
-        "140f37d6a51e",
+      "Story: Design by chatting / An answer the chat refuses is asked again once with a new paid reservation, and a second refused answer fails the turn": [
+        "2ca09b744e3b",
         "267ccb9a2687",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / A comment-only send changes only the screens its comments are on and the stories linked there, and a story send touches its story": [
         "3169cfebfa24",
         "dd93759f5c93",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Design by chatting / The helper's change goes to the design as the turn's one change, carrying exactly the turn's comments": [
         "3c3df991665b",
         "b9f2cd79cd80",
-        "53165300e8eb"
+        "fa3ca7718702"
       ],
-      "Story: Design by chatting / An applied turn uses its calls and names exactly one version": [
-        "d785f21f22b7",
-        "d023d6a9c3c8",
-        "b18010179878"
+      "Story: Design by chatting / An applied turn names exactly one version and its provider attempts settle independently": [
+        "63b16511b904",
+        "6155d3a1e437",
+        "56fad318115f"
       ],
       "## Story: Stop or cancel a send": [
-        "a7c2977f4d3c"
+        "b297c3a21646"
       ],
       "Story: Stop or cancel a send / A waiting send can be cancelled until it starts": [
         "e3b0c44298fc",
-        "74a98ed2b88f",
-        "084cae7e25b5"
+        "cc6f2791614f",
+        "ee046b206c1c"
       ],
-      "Story: Stop or cancel a send / Stopping a send before its change lands leaves the project as it was and uses no call": [
-        "0cc61d69ff31",
-        "4ed6c2384e12",
-        "084cae7e25b5"
+      "Story: Stop or cancel a send / Stopping a send before its change lands leaves the project as it was and settles actual provider usage": [
+        "b1514cf73d18",
+        "e4e0162d18db",
+        "ee046b206c1c"
       ],
-      "## Story: A send that changes nothing uses nothing": [
-        "5e52678ae22e"
+      "## Story: Every attempted generation settles its usage": [
+        "d9cec6924c91"
       ],
-      "Story: A send that changes nothing uses nothing / A reply that only asks a question changes nothing and gives its calls back": [
+      "Story: Every attempted generation settles its usage / A reply that only asks a question changes nothing and settles actual provider usage": [
         "e3b0c44298fc",
         "c2d0a9b39c41",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
-      "Story: A send that changes nothing uses nothing / A change that leaves the design as it was goes back as a reply, so it makes no version and uses no call": [
-        "3a1686e5647a",
+      "Story: Every attempted generation settles its usage / A change that leaves the design as it was goes back as a reply without creating a version": [
+        "f37764225d09",
         "c2b523f80fb4",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
-      "Story: A send that changes nothing uses nothing / A send fails when the helper cannot be reached or is busy, or its repaired answer is refused again, and then it gives its calls back": [
+      "Story: Every attempted generation settles its usage / A failed send releases unused reservations and retains actual provider charges": [
         "f4fa44f0e2d7",
-        "bfb59bae5dfa",
-        "084cae7e25b5"
+        "7a86ceeb2b60",
+        "ee046b206c1c"
       ],
       "## Story: Wire and tool bindings for chat": [
         "6de7739d5060"
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and tools": [
-        "6af6ac9fb744",
+        "7b8763a489d4",
         "0dd84978b428",
         "a15a689da579"
       ]
     },
     "spec/checks/index.md": {
       "@document": [
-        "2f1890f7b766"
+        "e83ec79bb342"
       ],
       "## Story: Check every change": [
         "ac2a5305d1ae"
@@ -1094,7 +1128,7 @@
         "e3c61b635093"
       ],
       "Story: Start the next task on a warm spare / A task that starts takes the spare when there is one": [
-        "7b2ea5b5ed0b",
+        "1af3b6c98588",
         "69fefe9885bf",
         "94c92cd8d253"
       ],
@@ -1278,6 +1312,17 @@
         "e3b0c44298fc",
         "88cd71977761",
         "7a01f4f18f86"
+      ],
+      "## Story: Budget paid compute before opening a machine": [
+        "84428d89fdbc"
+      ],
+      "Story: Budget paid compute before opening a machine / A default Boat lease reserves its $0.036 hourly provider price at 1.80 credits per dollar": [
+        "df176c6a4da1",
+        "4ab7d4b5935b"
+      ],
+      "Story: Budget paid compute before opening a machine / Generation reservations use the current catalog price and bounded output": [
+        "15b549ccb638",
+        "8011255da28d"
       ]
     },
     "spec/design/index.md": {
@@ -1987,98 +2032,98 @@
       ],
       "Story: Record every model call / A call is one record on its project, opened by the part that makes it": [
         "49c702f8f0c4",
-        "213f2eb1778d",
-        "c3e11f8f1215"
+        "0eca2327c658",
+        "5fd70f883488"
       ],
       "Story: Record every model call / Only what masking leaves alone is kept": [
         "7e71e2a0bc67",
         "94938e092835",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Each origin's calls are opened by the part that makes them": [
         "caef12082bbf",
         "d0bf733c442a",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Opening a call starts its record, and opening it again is a retry of the same record": [
         "3a76c5fad9d8",
         "11a7be1d1247",
-        "cd23f745ac3a"
+        "1b361ec2045e"
       ],
       "Story: Record every model call / A call is settled answered, failed or stopped, with the usage the gateway reported": [
         "772882af3498",
         "0bb24a20b33a",
-        "4e18f6366d12"
+        "f3dd9268bd5e"
       ],
       "Story: Record every model call / A call nobody settles in ten minutes is lost": [
         "e3b0c44298fc",
         "f5c560c33d44",
-        "beb921ba8f6a"
+        "46c2f0f8a3e4"
       ],
       "Story: Record every model call / Every opened call ends answered, failed, stopped or lost": [
         "e3b0c44298fc",
         "4d99cfde2fed",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / A record is stored after its call ended, so the reply never waits for it": [
         "62d167fc2b71",
         "49d51ed3212f",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / A record that could not be stored is tried again until it is": [
         "92c2d7e7d1d5",
         "713695d7f060",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / A deleted project's calls are forgotten": [
         "5c9374ff1b1d",
         "fd357edbe699",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / One record per call: what a call is never changes once it is opened": [
         "0cd790fd1362",
         "7830e82f54d5",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / A failed, stopped or lost call keeps its record until it is retried or forgotten": [
         "62f1239678b7",
         "afa566948931",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Usage is never negative and times run forward": [
         "bf41a5003cfc",
         "73b3c6ba07cf",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a retried call is answered and stored as one record": [
         "e3b0c44298fc",
-        "50d9f5b6f773",
-        "94d7aa518433"
+        "f0ca6c90e4c5",
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a failed call is stored": [
         "e3b0c44298fc",
         "c012311abd8c",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a stopped call is stored": [
         "e3b0c44298fc",
         "ecaf74abc3a2",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a call is lost": [
         "e3b0c44298fc",
         "508269e42b45",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a record is stored only on a later try": [
         "e3b0c44298fc",
-        "99458735472d",
-        "94d7aa518433"
+        "52d7a643d248",
+        "8afd40324aca"
       ],
       "Story: Record every model call / Sometimes a project's calls are forgotten": [
         "e3b0c44298fc",
         "4cd66cf917e8",
-        "94d7aa518433"
+        "8afd40324aca"
       ],
       "## Story: Read a call's record": [
         "a9bcca77f936"
@@ -2208,6 +2253,18 @@
         "e3b0c44298fc",
         "c2a00862a592",
         "a15a689da579"
+      ],
+      "## Story: Use GitHub as the source of truth": [
+        "8495495bddb9"
+      ],
+      "Story: Use GitHub as the source of truth / Synchronizing advances only a single changed side and preserves divergent work": [
+        "6425b22b4cbf",
+        "dbbabbd8bb8f"
+      ],
+      "Story: Use GitHub as the source of truth / External workflow evidence belongs to the bound repository, workflow and exact SHA": [
+        "d0dd029bff0c",
+        "f82993ad697f",
+        "67cfd60c28f1"
       ]
     },
     "spec/review/index.md": {
@@ -2234,7 +2291,7 @@
       "Story: Share the design / Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments": [
         "476958beb688",
         "36057bbae39f",
-        "78d7d187ba21"
+        "0b4b05f625f1"
       ],
       "Story: Share the design / The owner chooses who may open each part, and choosing for one part leaves the other as it was": [
         "4d0ff9d926da",
@@ -2277,7 +2334,7 @@
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
         "c84b889fd9a4",
         "3f86be83ff2d",
-        "9de539ed714f"
+        "a01269c18ed5"
       ],
       "Story: Take down what breaks the rules / A published app can be reported": [
         "e3b0c44298fc",
@@ -2541,7 +2598,7 @@
     },
     "spec/web/index.md": {
       "@document": [
-        "6be5bbd4e0d5"
+        "db90f2e4ecfb"
       ],
       "## Story: Find and manage my projects": [
         "531741defc3c"
@@ -2574,50 +2631,50 @@
       "Story: Find and manage my projects / A prompt typed on Home is kept until it makes a project or the person lets it go": [
         "5c095bb28d54",
         "ceb6d0675c14",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Find and manage my projects / A kept prompt makes one project, under the address chosen for it before it is asked for": [
         "77a051d52cdd",
         "d5ac6b6bfcb5",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "## Story: Work on the design on its canvas": [
         "8352befdded5"
       ],
       "Story: Work on the design on its canvas / The page keeps the prompt it is making into a project and, for the project open, the mode, the screen and part picked, the last position of the design's log it shows, and whether a change waits for the server": [
         "8da3528c0521",
-        "78c8650a2e0c",
-        "1890688351cf"
+        "8aef373bea4f",
+        "00bc377c4e53"
       ],
       "Story: Work on the design on its canvas / The page never shows a project's design at an earlier position of its log than the one it shows, so the design never goes back": [
         "e771a14360f5",
         "6c7216cbab78",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Work on the design on its canvas / Switching mode or screen, or picking a part, starts no change": [
         "7d5c1f96449b",
         "7ab87da93f51",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Work on the design on its canvas / Only Comment picks a part": [
         "d899b9eb3e97",
         "0f062f8dc5e8",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Work on the design on its canvas / One change at a time: a change starts only on the project shown, while no other waits, and its answer ends the wait": [
         "b5144b13b6ec",
         "3a829e0c8381",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Work on the design on its canvas / On a phone the project shows the chat or the tab's canvas, one at a time": [
         "893f48693b1a",
         "37983841bfe2",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Work on the design on its canvas / The canvas shows the screen picked, or the first screen when that one is gone, and a picked part only while that screen has it": [
         "e3b0c44298fc",
         "2b2d232e8203",
-        "e31735dc55c1"
+        "75a67e104b24"
       ],
       "Story: Work on the design on its canvas / A part belongs to each story step linked to it or to a part it is inside": [
         "cb4473355efb",
@@ -2627,7 +2684,7 @@
       "Story: Work on the design on its canvas / The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so": [
         "83b6fd1bea55",
         "cc778ec24c0c",
-        "1d6ee610cf53"
+        "69e63e6fa5bc"
       ],
       "Story: Work on the design on its canvas / A delete says which steps and stories went with it": [
         "81221125be77",
@@ -2640,37 +2697,37 @@
       "Story: Write the stories and link them to the design / One story at a time is written as a draft of its title, sentence and steps, and a draft with changes is not set aside for another": [
         "ddc375764f40",
         "7a99376ae35f",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Write the stories and link them to the design / Every edit makes the draft one with changes": [
         "ac94f5d45122",
         "cf71fee0f4ae",
-        "18d457b93e34"
+        "0207653ff669"
       ],
       "Story: Write the stories and link them to the design / A draft with changes is left only by Save only, by Save and update design once its change lands, by setting it aside, or by opening another project": [
         "277604df61c6",
         "739ff7317b8a",
-        "8eff9ddf14a5"
+        "ae587326af52"
       ],
       "Story: Write the stories and link them to the design / A step of the draft is linked by picking parts in Design, each pick adding the part or taking it away": [
         "66a276e0d3b6",
         "9e1532efc072",
-        "4e5557ae37ee"
+        "5cefda9ac9f6"
       ],
       "Story: Write the stories and link them to the design / A step lights the parts linked to it, and each part it lights names that step when picked": [
         "d84db459ed5b",
         "e8312a62e137",
-        "2c474583bf09"
+        "3ed0dd81b155"
       ],
       "Story: Write the stories and link them to the design / Save and update design, with Save only beside it, is what a draft offers when a step it keeps is new or has no part, or its story is already ahead of the design": [
         "ed0af8c5712c",
         "7cb67a03fa6d",
-        "5aa8b457db41"
+        "f6f7d6f478a7"
       ],
       "Story: Write the stories and link them to the design / A draft saves what the design still holds, and as new what went while it was open": [
         "c206b856f38c",
         "3e30f2e0f3b3",
-        "9e07eb2dfd4c"
+        "b3979f6063d2"
       ],
       "Story: Write the stories and link them to the design / A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to": [
         "f415c31638c5",
@@ -2678,50 +2735,50 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "9af5298ce7dd"
+        "b06c5e917e0e"
       ],
-      "Story: Choose a plan and know what is left / The calls left are shown as a whole number, never below zero and never above what the plan gives": [
+      "Story: Choose a plan and know what is left / Available credits are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
-        "6c06b56915d3",
-        "941807fffdd5"
+        "cb13db7e35db",
+        "fecf2cf70cfa"
       ],
-      "Story: Choose a plan and know what is left / The calls come back on the day the month ends only while the plan renews, and as many as the plan it moves to gives": [
-        "252ead50692a",
-        "7283c9ce43d5",
-        "e1aae3948fe8"
+      "Story: Choose a plan and know what is left / The next renewal shows the next plan’s included credits only while it renews": [
+        "cc8115c4108b",
+        "b75fdc2b8fff",
+        "fecf2cf70cfa"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
-        "c8284308b8f3",
-        "65be93b09733",
-        "5528ccd35a4c"
+        "b926717050ec",
+        "7f57c7f0b350",
+        "e506f8a09e42"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "65f8f78bca07",
-        "95fb086952e1"
+        "5d4e03d74c52"
       ],
       "## Story: Send from the workspace": [
-        "e28e93d5bbf4"
+        "6c12b29d8c3e"
       ],
       "Story: Send from the workspace / Nothing is sent until Send, and only one send at a time waits for the server to take it": [
         "09294976a911",
         "2615a7d322e2",
-        "4e5557ae37ee"
+        "5cefda9ac9f6"
       ],
       "Story: Send from the workspace / A send of this page that fails, is stopped or is cancelled gives its words back to an empty composer": [
         "9c762e24e609",
         "c0b10036418c",
-        "9f5d264f5d67"
+        "0896d2afa727"
       ],
-      "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium": [
+      "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal": [
         "e3b0c44298fc",
-        "fd35d8a72a70",
-        "40f1b9aa1f8a"
+        "8a8e6f296ba4",
+        "df75241b63e8"
       ],
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
-        "4217bcaf2aef",
-        "f50b8397e92c",
-        "95836c66bc27"
+        "bfec68ba6a08",
+        "bf324a31d1f7",
+        "c4f578ab5f21"
       ],
       "## Story: Work with my teams": [
         "6893172ed708"
@@ -2762,12 +2819,12 @@
       "Story: Share a project and open what is shared / A part shows its link to copy only while anyone with the link may open it, and the app preview's link is its address once the app has one": [
         "48532bfc34c3",
         "546b5c6406cc",
-        "d9dce87e274f"
+        "fc1b15522178"
       ],
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "f8fc2e0cfd46",
         "f2128fad1f73",
-        "19dc1a809774"
+        "c211e2f05eb9"
       ],
       "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
         "e3b0c44298fc",
@@ -2777,12 +2834,17 @@
       "Story: Share a project and open what is shared / A visitor of a link gives a name before their first comment, and the page keeps it": [
         "e3b0c44298fc",
         "7921d9d37f34",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Share a project and open what is shared / A visitor sees only their own comments, each waiting on the owner until the change it asked for lands, then done": [
         "fabc4772b645",
         "b146b900bba5",
         "b91182abf932"
+      ],
+      "Story: Share a project and open what is shared / The owner can connect source and inspect external CI from Export": [
+        "63d37e838d63",
+        "22d3cfda8126",
+        "f5b0f5b13bf6"
       ],
       "## Story: Create the app, follow its build and publish it": [
         "70a46b89664c"
@@ -2790,32 +2852,32 @@
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
         "c558751c148d",
-        "454e0a43df2c"
+        "f396ee30619b"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
-        "f15d6537f730",
-        "e985cee1430e"
+        "797d3d6260bd",
+        "117315c28511"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
         "4e22d13e8ac2",
-        "64aafb7d0902"
+        "0fa07c84a0f9"
       ],
       "Story: Create the app, follow its build and publish it / Under the current stage the build lists what its helpers are doing, each line named after a story or after none, and waiting, working, being tidied up or done": [
         "7e871acd50bd",
         "1ad1c0409af1",
-        "ddaa2c13aa53"
+        "2b1ce14f157d"
       ],
       "Story: Create the app, follow its build and publish it / The time left is worked out from the work still to do, the same way before a build starts and while it runs": [
         "e259df755d47",
         "0c06ef617937",
-        "a682e29003e2"
+        "a9a17d41196d"
       ],
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "9f932c1c7588"
+        "9e3be2262ab4"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
         "ce8cc80176cf",
@@ -2846,7 +2908,7 @@
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "18eacca2f8c7"
+        "b05b339e8d5e"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -2856,12 +2918,12 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "3bfb8c1837e9"
+        "18b877b2ae70"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "dc51d4a7bd33"
+        "ee35d866c06c"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -2869,20 +2931,20 @@
       "Story: Choose what I see / The page learns whether the person's Advanced switch is on from their account, and forgets it when they sign out": [
         "fbeee63b16df",
         "a1aa008d5164",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Choose what I see / With Advanced mode off, no advanced detail is shown, from a menu or from an address typed by hand": [
         "ec60b29b48ea",
         "a3d3875b2151",
-        "b8a876c0f0f0"
+        "bd1685594af3"
       ],
       "Story: Choose what I see / With Advanced mode on, each story shows the rules its app's build wrote for it, each with its state and, on request, its formal model, and before any are written says so": [
         "32cb9e441e59",
         "a43db618d9e1",
-        "a682e29003e2"
+        "a9a17d41196d"
       ],
       "## Story: Look after slop.tech as staff": [
-        "c1e4a47455d9"
+        "71d1ab3e33a2"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",
@@ -2891,7 +2953,7 @@
       "Story: Look after slop.tech as staff / A project's sends are the turns of its conversation that asked the model, each listed with a way to its record": [
         "3c80adb2912a",
         "c86836438894",
-        "084cae7e25b5"
+        "ee046b206c1c"
       ],
       "Story: Look after slop.tech as staff / Cost says of each plan's month and each person's month whether what they used cost more than they paid, more than three fifths of it, or less": [
         "e3b0c44298fc",
@@ -2911,7 +2973,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "7605a2ac126b"
+        "215151b8efe5"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",
