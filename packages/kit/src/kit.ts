@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the frozen kit interfaces type hosts, rules and tool inputs existentially */
 import { Schema, type Context, type Effect, type Layer, type ManagedRuntime, type Stream } from "effect"
+import type { NativeTrack } from "@repo/native"
 import { serveCell as serving } from "./cell.vibe"
 import type { Permits } from "./cell.vibe"
 import { accept as accepting, bindTools as binding, cellsOf as grouping, defineArea as defining, emit as emitting, host as hosting } from "./compose.ts"
@@ -97,7 +98,8 @@ export const ids: {
   /** @throws {never} */ readonly make: <B extends string>(brand: B) => Brand<string, B>
 } = minting
 
-export type Channel = "web" | "push" | "telegram" | "email"
+export const Channel = Schema.Literals(["web", "push", "telegram", "email"])
+export type Channel = typeof Channel.Type
 export type ServiceName = "scheduler" | "platform" | "repo" | "checks" | "sweeper"
 export type AgentClient = "claude-code" | "codex" | "antigravity" | "grok-build" | "muse" | "vibecloud-cli" | "hosted-connector"
 
@@ -108,6 +110,21 @@ export const suspensionActivity = {
   identity_suspend: { actor: "Slop staff", summary: "Slop staff suspended the organization" },
   identity_reinstate: { actor: "Slop staff", summary: "Slop staff reinstated the organization" },
 } as const
+
+// spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"
+export const releaseActivities: ReadonlyMap<string, { readonly label: string; readonly by: "member" | "store" }> = new Map([
+  ["builds_submitForReview", { label: "Store submission", by: "member" }],
+  ["builds_releaseInStore", { label: "Store release", by: "store" }],
+  ["builds_rejectInStore", { label: "Store rejection", by: "store" }],
+  ["builds_publishDownload", { label: "Desktop release", by: "member" }],
+])
+
+export const nativeChannels: Readonly<Record<typeof NativeTrack.Type, string>> = {
+  AppStore: "App Store", TestFlightExternal: "TestFlight external testing",
+  GooglePlay: "Google Play", PlayClosedTesting: "Play closed testing",
+  MacAppStore: "Mac App Store", MicrosoftStore: "Microsoft Store",
+  SnapCandidate: "Snap candidate", SnapStore: "Snap Store",
+}
 
 export type Principal =
   | { readonly kind: "person"; readonly person: PersonId; readonly via: Channel; readonly passkey?: Passkey }

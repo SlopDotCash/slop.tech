@@ -218,7 +218,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
     const tool = topic.slice(5)
     if (list.kind === "projects") return tool.startsWith("projects_") || tool.startsWith("chat_")
     if (list.kind === "deleted") return tool === "projects_remove" || tool === "projects_restore"
-    if (list.kind === "activity") return tool.startsWith("projects_") || tool.startsWith("chat_") || tool.startsWith("approvals_")
+    if (list.kind === "activity") return tool.startsWith("projects_") || tool.startsWith("chat_") || tool.startsWith("approvals_") || tool === "builds_submitForReview" || tool === "builds_publishDownload"
     if (list.kind === "threads") return tool.startsWith("chat_")
     if (list.kind === "running") return tool.startsWith("chat_") || tool.startsWith("containers_") || tool.startsWith("swarm_")
     if (list.kind === "waiting") return tool.startsWith("chat_") || tool.startsWith("approvals_") || (tool.startsWith("hosting_") && tool !== "hosting_readHosting")
@@ -234,7 +234,7 @@ const matchesInvalidation = (list: ListRef, topic: string): boolean => {
         || (sub.startsWith(`project:${list.org}/${list.project}/`) && (sub.includes("/checks/") || sub.includes("/containers")))
     }
     if (list.kind === "waiting") return sub.includes("/chat/") || sub.includes("/approvals/") || sub.includes("/hosting/")
-    if (list.kind === "activity") return false
+    if (list.kind === "activity") return sub.startsWith(`project:${list.org}/`) && sub.includes("/builds/")
     return sub.startsWith(`project:${list.org}/${list.project}/prd/`)
   }
   return false

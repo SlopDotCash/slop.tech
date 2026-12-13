@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import {
-  BuildOwnerSchema, BuildRequester, CellStore, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
+  BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
   type SendIn, type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError, type UsageSink,
 } from "@vc/kit"
 import {
@@ -15,7 +15,7 @@ import {
   instances,
   itemsFor,
   orgItemsFor,
-  releaseTracks, retained, canRequestSubmission, canSendDownload,
+  releaseTracks, retained, canRequestSubmission, canSendDownload, parseEvent, parseState, recordedHere,
   triedOn,
   type Actor,
   type Event,
@@ -158,7 +158,9 @@ const RunnerLaunchSchema = Schema.Struct({
 })
 type RunnerLaunch = typeof RunnerLaunchSchema.Type
 schema HaltedRunner { halted: true; job?: string }
-schema ReleaseRequest { approval?: NativeApprovalSchema; source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
+const ReleaseMember = Schema.Struct({ person: BuildOwnerSchema.fields.person, via: Channel })
+const memberOf = Schema.decodeUnknownOption(ReleaseMember)
+schema ReleaseRequest { member?: ReleaseMember; approval?: NativeApprovalSchema; source: string; jobId: string; appId: string; version: Version; file: NativeArtifact; sealed?: string; receipt?: string }
 schema Published { artifactKey: string; downloadUrl: string; feedUrl: string }
 schema ProviderFailure { failure: string }
 const NoSubmission = Schema.Struct({ absent: Schema.Literal(true), failure: Schema.String })
@@ -596,6 +598,48 @@ function runnerJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
   ]
 }
 
+// spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"
+function releaseRequester({ principal, owner }: Acting) {
+  return principal.kind === "person" ? { owner, person: principal.person, via: principal.via } : { owner }
+}
+
+function releaseDetail(request: ReleaseRequest, reason?: string) {
+  return { person: request.member?.person ?? request.approval?.owner?.person, via: request.member?.via, reason }
+}
+
+const ReleaseDetail = Schema.Struct({
+  person: BuildRequester.fields.person, via: Schema.optional(ReleaseMember.fields.via), reason: NativeReceipt.fields.reason,
+})
+export const ReleaseActivity = Schema.Struct({
+  occurredAt: Schema.Int, actor: Schema.NonEmptyString, eventKind: Schema.NonEmptyString, summary: Schema.NonEmptyString,
+  platform: PlatformSchema, build: NativeJob.fields.build, order: Schema.Int,
+  via: Schema.optional(Schema.Union([Channel, Schema.Literal("store")])), selfApproved: Schema.Boolean,
+})
+
+const detailOf = Schema.decodeUnknownOption(ReleaseDetail)
+
+export function releaseActivity(event: unknown, accepted: unknown, detail: unknown, occurredAt: Instant) {
+  const step = parseEvent(event)
+  if (!step || !recordedHere(step.type)) return undefined
+  const state = parseState(accepted)
+  if (!state) return undefined
+  const info = Option.getOrUndefined(detailOf(detail))
+  const entry = { occurredAt, eventKind: "builds_" + step.type, order: state.recorded, platform: state.platform }
+  const store = nativeChannels[state.track]
+  if (step.type === "releaseInStore" || step.type === "rejectInStore") {
+    const result = step.type === "releaseInStore" ? "Released" : "Rejected"
+    const why = step.type === "rejectInStore" && info?.reason ? " · " + info.reason : ""
+    return { ...entry, actor: state.track, via: "store" as const, selfApproved: false, build: state.sent, summary: result + " build " + state.sent + " on " + store + why }
+  }
+  const desktop = step.type === "publishDownload"
+  const build = desktop ? state.download : state.sent
+  const what = desktop ? "Published " + state.platform + " download for build " + build : "Submitted build " + build + " to " + store
+  const channel = info?.via ? " via " + info.via : ""
+  const selfApproved = !desktop || state.listed
+  const summary = what + channel + (selfApproved ? " · Approved by self" : "")
+  return { ...entry, actor: info?.person ?? "Member", via: info?.via, selfApproved, build, summary }
+}
+
 function reviewEvents(state: StoreTarget, receipt: NativeReceipt): Event[] {
   const events: Event[] = []
   if (receipt.status === "unconfirmed") return events
@@ -638,7 +682,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         meta.failure = undefined
         meta.releaseTrack = accepted.requestedTrack
         buildsVault.persistTarget(store, meta)
-        const input: ReleaseRequest = { approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion, sealed: job.id.startsWith("gha-") ? undefined : meta.sealed }
+        const input: ReleaseRequest = { member: Option.getOrUndefined(memberOf(detail)), approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion, sealed: job.id.startsWith("gha-") ? undefined : meta.sealed }
         return { kind: "run" as const, input }
       },
       perform: (key, accepted, idem, { cell, input, currentState }) => effect {
@@ -694,7 +738,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         const events = receipt ? reviewEvents(current, receipt) : []
         const next = receipt?.status === "released" || receipt?.status === "rejected" ? undefined
           : { afterMs: 60000, input: { ...request, sealed: undefined, receipt: receipt?.id ?? request.receipt } }
-        return { kind: "accepted" as const, detail: undefined, applyAs: "Person" as const, events, next }
+        return { kind: "accepted" as const, detail: releaseDetail(request, receipt?.reason), applyAs: "Person" as const, events, next }
       },
     },
     {
@@ -707,7 +751,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         const file = job && nativeArtifact(job, "preview")
         const appId = applicationId(meta)
         if (!job || !file || !appId || !meta.latestBuildVersion) throw { kind: "Rejected", event: "sendDownload" } satisfies ToolError
-        const input: ReleaseRequest = { approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion }
+        const input: ReleaseRequest = { member: Option.getOrUndefined(memberOf(detail)), approval: requestedBy(detail, now, job.id.startsWith("gha-")), source: cellName(cell), jobId: job.id, appId, file, version: meta.latestBuildVersion }
         return { kind: "run" as const, input }
       },
       perform: (_key, accepted, _idem, { cell, input, lastAttempt }) => effect {
@@ -743,7 +787,7 @@ function releaseJobs(config?: NativeBuildConfig): ReadonlyArray<BuildsJob> {
         }
         buildsVault.persistTarget(store, meta)
         if (!published) return { kind: "accepted" as const, detail: undefined, events: [{ type: "failDownload" as const }] }
-        return { kind: "accepted" as const, detail: undefined, applyAs: "Person" as const,
+        return { kind: "accepted" as const, detail: releaseDetail(request), applyAs: "Person" as const,
           events: [{ type: "publishDownload" as const, listed: current.requestedListed, number: current.tracked }] }
       },
     },
@@ -1059,7 +1103,7 @@ function buildTools(config?: NativeBuildConfig) {
           const k = keyOf(input.key)
           const meta = try targetMeta(input)
           if (!approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current store file." } satisfies ToolError
-          const stepped = try send(k, { type: "requestSubmission", track: input.track, number: input.build } satisfies Event, actorFrom(acting), { owner: acting.owner })
+          const stepped = try send(k, { type: "requestSubmission", track: input.track, number: input.build } satisfies Event, actorFrom(acting), releaseRequester(acting))
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1069,7 +1113,7 @@ function buildTools(config?: NativeBuildConfig) {
           const k = keyOf(input.key)
           const meta = try targetMeta(input)
           if (!input.listed || !approval(meta, input)) throw { kind: "NotAnInput", issues: "Refresh and approve the current installer." } satisfies ToolError
-          const stepped = try send(k, { type: "sendDownload", listed: input.listed, number: input.build } satisfies Event, actorFrom(acting), { owner: acting.owner })
+          const stepped = try send(k, { type: "sendDownload", listed: input.listed, number: input.build } satisfies Event, actorFrom(acting), releaseRequester(acting))
           return try rememberState(input.org, input.project, k, stepped.after)
         },
       },
@@ -1197,7 +1241,7 @@ export function buildsWithSource(config?: NativeBuildConfig): AreaModule<"builds
             if (!events.length) return []
             rememberReceipt(meta, state, receipt)
             buildsVault.persistTarget(store, meta)
-            return events.map((event) => ({ key, event, detail: undefined }))
+            return events.map((event) => ({ key, event, detail: { reason: receipt.reason } }))
           }
           if (!o.job || meta.activeJobId !== o.jobId || o.event !== "job." + o.job.status) return []
           const events = jobEvents(meta, try readBuildsState(key), o.job)

@@ -212,7 +212,8 @@ const j2Cite = `spec/projects/index.md, "Story: Start a project from a prompt"; 
 const j3Cite = `spec/agents/index.md, "Story: Keep working when a limit hits"`
 const j4Cite = `spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"`
 const j5Cite = `spec/handoff/index.md, "Story: Start on my computer, continue in the browser"`
-const j6Cite = `spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"`
+const releaseActivityCite = `spec/builds/index.md, "Every store submission, store answer and desktop release is recorded once"`
+const j6Cite = `spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"; ${releaseActivityCite}`
 const j7Cite = `spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/chat/index.md, "Story: Talk to one chat per project"`
 const j8Cite = `spec/review/index.md, "Story: Comment and approve as a client"`
 const j9Cite = `spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Story: Answer from anywhere"`
@@ -259,7 +260,7 @@ function askIdFrom(body: unknown): string {
 
 effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1> | { readonly dir: string; readonly registrar: Registrar }, source?: {
   readonly org: string; readonly project: string; readonly key: string; readonly membershipCeiling?: Local["membershipCeiling"]
-}) {
+}, lists?: Local["lists"]) {
   const { endpoints } = try Twins
   const dir = registry && "dir" in registry ? registry.dir : scratchDir()
   const namespace = `e2e-${tag}-${ids.make("RunId")}`
@@ -345,6 +346,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
     dir,
     namespace,
     policy: policiesFor("20"),
+    bindHosts: (ref, db, hosts) => lists && ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
     control: controlProxy,
     dispatch: dispatchWorker,
     cache: cacheWorker,
@@ -357,6 +359,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   const exportStore = source ? memoryD1() : undefined
   const merges: Parameters<NonNullable<Local["mergeQueue"]>["send"]>[0][] = []
   const local: Local = {
+    lists,
     membershipCeiling: source?.membershipCeiling,
     mergeQueue: { send: async body => { merges.push(body) } },
     fetch: localFetch,
@@ -954,6 +957,15 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
   }
 })
 
+const ActivityRows = Schema.Array(Schema.Struct({
+  event_id: Schema.NonEmptyString, event_kind: Schema.NonEmptyString, actor: Schema.NonEmptyString,
+  project_id: Schema.String, summary: Schema.String, occurred_at: Schema.Int,
+  data: Schema.Struct({
+    platform: Schema.optional(Schema.String), build: Schema.optional(Schema.Int), identityOrder: Schema.optional(Schema.Int),
+    via: Schema.optional(Schema.String), selfApproved: Schema.optional(Schema.Boolean),
+  }),
+}))
+
 effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof inCells>>, bucket: unknown, org: OrgId, project: string, person: PersonId, revision: string) {
   const session = cells.transport(releaseOwner(org, person))
   const coord = { org, project, key: "windows" }
@@ -984,6 +996,7 @@ effect function deliverCheckedWindows(cells: Effect.Success<ReturnType<typeof in
   const ask = ids.parse("AskId", new URL(challenge.failure.url, "https://slop.test").pathname.split("/").at(-1))
   if (ask === undefined) return try Effect.die("Invalid passkey challenge")
   const approved = cells.transport(releaseOwner(org, person, { ask, at: try cells.clock.now }))
+  try approved.tool("builds_publishDownload", approval, idem)
   try approved.tool("builds_publishDownload", approval, idem)
   const released = try Schema.decodeUnknownEffect(Schema.Struct({ metadata: Schema.Struct({
     publishedDownloadUrl: Schema.String, publishedFeedUrl: Schema.String,
@@ -1256,7 +1269,7 @@ effect function shareCheckedPreview(
   }
 }
 
-for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
+for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/index.md, "Story: Share a prototype with a client"; spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"; ${j8Cite}; ${releaseActivityCite}; spec/builds/index.md, "Story: Build for every screen"; spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/identity/index.md, "Story: Suspend an organization"; spec/identity/index.md, "Story: Close the organization"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "A verified update to main is checked, and main's checked version is its newest update whose run passed" — prepare the pushed revision only under the organization's build lease in ${stage}`, () =>
   effect {
     provide leasedRevisionTwins {
       const { endpoints } = try Twins
@@ -1382,7 +1395,14 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           if (tenant === undefined) return try Effect.die("Expected immutable worker for the checked out revision")
           const served = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/serve/${accountId}/${dispatch.dispatchNamespace}/${tenant}/`, { namespace }))
           try same([served.status, served.text], [200, "<h1>Built source</h1>"])
-          if (stage === "production") try deliverCheckedWindows(cells, bucket, org, project, person, sha)
+          if (stage === "production") {
+            try deliverCheckedWindows(cells, bucket, org, project, person, sha)
+            const rows = try promise(() => lists.query({ kind: "activity", orgId: org, projectId: project, limit: 50, offset: 0 }))
+            const history = try Schema.decodeUnknownEffect(ActivityRows)(rows)
+            try same(history.filter((row) => row.event_kind.startsWith("builds_")).map((row) =>
+              [row.event_kind, row.actor, row.project_id, row.data.platform, row.data.build, row.data.identityOrder, row.data.via, row.data.selfApproved]),
+              [["builds_publishDownload", person, project, "Windows", 1, 1, "web", true]])
+          }
           const browser = (target: "Web" | "WebApp") => ({ org, project, key: target === "Web" ? "web" : "pwa", device: "browser", target })
           const browserAvailable = (target: "Web" | "WebApp") => effect {
             const result = try session.tool("builds_readTarget", browser(target), ids.make("IdemKey"))
@@ -2627,9 +2647,14 @@ it.live(`Journey 5: Start local, continue in the cloud — device pair, 2-minute
 )
 
 it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signing keys, runner job, hosted device 10-min idle, TestFlight, and passkey review submit (${j6Cite})`, () =>
-  effect {
+  Effect.scoped(effect {
     provide fullTwinLayer() {
-      const env = try openFullStack("j6")
+      let delayRejection = true
+      const registry = try Effect.acquireRelease(
+        Effect.sync(() => memoryD1(({ binds }) => delayRejection && binds.includes("builds_rejectInStore"))),
+        (db) => Effect.sync(db.close),
+      )
+      const env = try openFullStack("j6", undefined, undefined, d1ListsStore(registry.db))
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const owner = ids.make("PersonId")
@@ -2674,15 +2699,82 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       const androidPackage = try env.nativePackage(owner, { org, project, key: "android" }, "store")
       try env.apiPasskeyTool("builds_submitForReview", owner, { ...androidPackage, track: "GooglePlay" })
 
-      const iosRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "ios" })).json.value as {
-        readonly state: { readonly submission: string; readonly device: string }
+      const submission = (key: "ios" | "android") => effect {
+        const target = try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key })
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          state: Schema.Struct({ submission: Schema.String, device: Schema.String }),
+          metadata: Schema.Struct({ activeSubmissionId: Schema.NonEmptyString }),
+        }))(target.json.value)
       }
-      const androidRead = (try env.apiTool("builds_readTarget", `session:${owner}`, { org, project, key: "android" })).json.value as {
-        readonly state: { readonly submission: string }
-      }
+      const iosRead = try submission("ios")
+      const androidRead = try submission("android")
       try same(iosRead.state.submission, "Submitted")
       try same(iosRead.state.device, "Ended")
       try same(androidRead.state.submission, "Submitted")
+
+      const activity = (person: PersonId) => env.stack.fetchControl(`/api/v1/lists/activity?org=${org}&project=${project}`, {
+        headers: { authorization: `Bearer session:${person}` },
+      })
+      const history = () => effect {
+        const response = try activity(owner)
+        try expectStatus(response, 200, "owner reads native releases")
+        const page = try Schema.decodeUnknownEffect(Schema.Struct({ items: ActivityRows }))(response.json)
+        return page.items.filter((row) => row.event_kind.startsWith("builds_"))
+      }
+      const review = (id: string, status: "in_review" | "rejected" | "released", reason?: string) => effect {
+        const response = try promise(() => sendHttp("POST", `${root}/__control/runners/review`, { body: { id, status, reason } }))
+        try expectStatus(response, 200, "store review")
+      }
+      try expectStatus(try activity(developer), 403, "developer cannot read team activity")
+      const submitted = try history()
+      try same(submitted.length, 2)
+      const first = iosRead.metadata.activeSubmissionId
+      try review(first, "in_review")
+      try same(try history(), submitted)
+      const reason = "Guideline 4.2 requires additional functionality"
+      try review(first, "rejected", reason)
+      try same(try history(), submitted)
+      try env.apiPasskeyTool("builds_submitForReview", developer, { ...ios, track: "TestFlightExternal" })
+      const retry = (try submission("ios")).metadata.activeSubmissionId
+      try check(retry !== first, "resubmission has its own store receipt")
+      const newer = try env.nativePackage(owner, { org, project, key: "ios" }, "store")
+      try check(newer.build > ios.build, "a newer package is on the test track")
+      try review(retry, "released")
+      delayRejection = false
+      try advanceDevice(minuteMs)
+      const recorded = try history()
+      try same(new Set(recorded.map((row) => row.event_id)).size, 5)
+      try same(recorded.filter((row) => row.data.identityOrder === 1), submitted)
+      const forTarget = (platform: string) => recorded.filter((row) => row.data.platform === platform).map((row) =>
+        [row.event_kind, row.actor, row.project_id, row.data.build, row.data.identityOrder])
+      try same(forTarget("Android"), [["builds_submitForReview", owner, project, androidPackage.build, 1]])
+      try same(forTarget("Ios"), [
+        ["builds_releaseInStore", "TestFlightExternal", project, ios.build, 4],
+        ["builds_submitForReview", developer, project, ios.build, 3],
+        ["builds_rejectInStore", "TestFlightExternal", project, ios.build, 2],
+        ["builds_submitForReview", owner, project, ios.build, 1],
+      ])
+      try check(recorded.some((row) => row.event_kind === "builds_rejectInStore" && row.summary.includes(reason)), "the original rejection survives delayed delivery")
+      try review(first, "rejected", "Stale review")
+      try review(retry, "released")
+      try same(try history(), recorded)
+
+      for (const status of ["blocked", "unconfirmed"]) {
+        const response = try promise(() => sendHttp("POST", `${root}/__control/runners/handoff`, { body: { status } }))
+        try expectStatus(response, 200, "store handoff")
+        try env.apiPasskeyTool("builds_submitForReview", owner, { ...newer, track: "AppStore" })
+        try same(try history(), recorded)
+      }
+      const pending = (try submission("ios")).metadata.activeSubmissionId
+      try review(pending, "released")
+      try advanceDevice(minuteMs)
+      const confirmed = try history()
+      try same(confirmed.slice(2), recorded)
+      try same(confirmed.slice(0, 2).map((row) => [row.event_kind, row.actor, row.data.build, row.data.identityOrder, row.data.via, row.data.selfApproved]), [
+        ["builds_releaseInStore", "AppStore", newer.build, 6, "store", false],
+        ["builds_submitForReview", owner, newer.build, 5, "web", true],
+      ])
+
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 180 }), 200, "j6 stop paid work")
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, { ...iosDevice, key: "other" }), 409, "j6 cap applies to new keys")
       try expectStatus(try env.apiTool("billing_changeCap", `session:${owner}`, { org, cap: 500 }), 200, "j6 resume paid work")
@@ -2715,9 +2807,8 @@ it.live(`Journey 6: Mobile Capacitor iOS and Android build — checklists, signi
       try expectStatus(try env.apiTool("identity_suspend", `staff:${staff}`, { org, key: owner }), 200, "j6 suspend organization")
       try expectStatus(try env.apiTool("builds_openDevice", `session:${developer}`, iosDevice), 409, "j6 suspended owner blocks paid work")
       try same(try usage(), settled)
-      try env.stack.close()
     }
-  },
+  }),
 )
 
 it.live(`Journey 7: Swarm multi-task parallel goal — DAG plan, parallel tasks, single auto-retry, check-failure re-queue, and merge-all-ready (${j7Cite})`, () =>

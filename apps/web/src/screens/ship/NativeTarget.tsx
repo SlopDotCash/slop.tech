@@ -1,7 +1,7 @@
 // spec/builds/index.md, "Story: Build for every screen"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import { Alert, Badge, Button, Card, CardTitle, CopyButton, FileUpload, Input, Label, useToast } from "@repo/ui"
 import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
-import { ids, type AskId, type IdemKey } from "@vc/kit"
+import { ids, nativeChannels as channels, type AskId, type IdemKey } from "@vc/kit"
 import { useState } from "react"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
@@ -16,13 +16,6 @@ import { chatOf } from "../chat/chatFrames.ts"
 import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
 import { deviceTargets, type NativeId, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
-
-const channels: Record<Track, string> = {
-  AppStore: "App Store", TestFlightExternal: "TestFlight external testing",
-  GooglePlay: "Google Play", PlayClosedTesting: "Play closed testing",
-  MacAppStore: "Mac App Store", MicrosoftStore: "Microsoft Store",
-  SnapCandidate: "Snap candidate", SnapStore: "Snap Store",
-}
 
 const audiences: Record<Track, string> = {
   TestFlightExternal: "External testers in the selected TestFlight group",

@@ -764,12 +764,18 @@ pure val eval_witness_sometimesSubmittedAgain = (
 
 ### Every store submission, store answer and desktop release is recorded once
 
-Each adds one entry to Team › Activity, saying who, when and from which
-channel: a submission with the build and the store, the store's approval or
-rejection with the build and, for a rejection, the store's reason, and a
-desktop release with the build. The store taking a build into its review is
-not recorded. The approval that let a submission or a release through is in
-the same entry, written by Approvals as approved by self.
+Each adds one entry to Team › Activity with the project, build, time,
+actor and channel. A submission names its store track. A desktop release
+names its platform. Both identify the member who requested the action.
+The entry includes “approved by self” when the member approved it.
+
+Store decisions identify the store as the actor, refer to the submitted
+build even if a newer build exists, and include the reason for a rejection
+when the store provides one. Entering review adds no entry. If a single
+receipt confirms both submission and the final decision, both appear.
+A canceled request before handoff adds neither. Retrying delivery of
+an entry never creates a copy. Submitting again after a rejection
+creates a new entry.
 
 ```quint
 pure def recordedHere(via: str): bool =
