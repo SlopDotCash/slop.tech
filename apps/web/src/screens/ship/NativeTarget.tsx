@@ -5,7 +5,7 @@ import { ids, type AskId, type IdemKey } from "@vc/kit"
 import { useState } from "react"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
-import { usd } from "../../money.ts"
+import { credits } from "../../money.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
@@ -192,6 +192,8 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
   const [appId, setAppId] = useState("")
   const [version, setVersion] = useState("1.0.0")
   const { metadata, state, revision } = info
+  const github = info.engine === "GitHubNative"
+  const queue = state.paused && !github
   const item = setup[id][info.checklistTotal - state.todo]
   const running = state.build === "Building" || state.build === "Signing"
   const feed = secureUrl(metadata.publishedFeedUrl)
@@ -201,9 +203,10 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
     <div className="flex flex-col gap-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-xl font-semibold tracking-tight">{name}</h2>
-        {info.hasOrgKey && !state.unsigned ? <Badge variant="info">Reused from your organization</Badge> : null}
+        <span className="text-sm text-muted-foreground">{info.engine === "InternalNative" ? "Slop runner · Uses credits" : "GitHub Actions · 0 Slop credits"}</span>
       </div>
-      {!state.added ? (
+      {info.engine === "UnconfiguredGitHub" ? <Alert variant="warn">Choose a protected signing environment and publisher key in project settings to enable native builds.</Alert>
+      : !state.added ? (
         <Card className="gap-4">
           <CardTitle>Set up {name}</CardTitle>
           <p className="text-sm text-muted-foreground">Use the identifier registered with the store and the signing profile on your runner.</p>
@@ -214,7 +217,7 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
             <Button disabled={act.busy || !appId.trim()} onClick={() => void act.run("builds_addTarget", { key: id, target: info.platform, [id === "android" || id === "linux" ? "packageName" : "bundleId"]: appId.trim() }, name + " added")}>Add {name}</Button>
           </div>
         </Card>
-      ) : !state.hasKey && !state.unsigned ? <Credentials id={id} info={info} act={act} /> : item && state.todo > 0 ? (
+      ) : !github && (!state.hasKey || !info.hasOrgKey) && !state.unsigned && !running ? <Credentials id={id} info={info} act={act} /> : item && state.todo > 0 ? (
         <Card className="gap-3">
           <CardTitle>Your part · {info.checklistTotal - state.todo} of {info.checklistTotal} done</CardTitle>
           <div className="flex items-center justify-between gap-2">
@@ -228,6 +231,7 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
             <CardTitle>{metadata.bundleId ?? metadata.packageName}</CardTitle>
             {state.started ? <Badge variant={state.build === "Failed" ? "danger" : "neutral"}>Build {state.started} · {state.build}</Badge> : null}
           </div>
+          {!github && info.hasOrgKey && !state.unsigned ? <span className="text-sm text-muted-foreground">Reused from your organization</span> : null}
           {running ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="break-all font-mono text-xs">{metadata.activeRef}</span>
@@ -239,7 +243,7 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
             <div className="flex flex-wrap items-end gap-3">
               <div className="min-w-32 flex-1"><span className="text-sm">Checked main</span><p className="break-all font-mono text-xs text-muted-foreground">{revision}</p></div>
               <Label className="grid w-36 gap-2">Version<Input value={version} onChange={(e) => setVersion(e.target.value)} /></Label>
-              <Button disabled={act.busy || !version || state.publishing || state.sending} onClick={() => void act.run(state.paused ? "builds_askToBuild" : "builds_startBuild", { key: id, revision, version }, "Build requested")}>{state.paused ? "Queue build" : "Build"}</Button>
+              <Button disabled={act.busy || !version || state.publishing || state.sending} onClick={() => void act.run(queue ? "builds_askToBuild" : "builds_startBuild", { key: id, revision, version }, "Build requested")}>{queue ? "Queue build" : "Build"}</Button>
             </div>
           )}
         </Card>
@@ -289,7 +293,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const stale = invalid || (selected && (!merged || merged !== intended)) || (intended !== undefined && native?.revision !== intended)
   const matchesPackage = !intended || !native?.previewFile || (native.previewFile.revision === intended && (!native.storeFile || native.storeFile.revision === intended))
   const canPreview = browser || (!resolving && !stale && matchesPackage)
-  const rate = `${usd(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
+  const rate = `${credits(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
   const stream = secureUrl(metadata.streamUrl)
   const web = secureUrl(live.value.browserUrl)
@@ -312,7 +316,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
         ) : null}
       </div>
       <p className="text-sm text-muted-foreground">{rate}, billed by the second for confirmed usage. Sessions end after {SESSION_IDLE_LIMIT} idle minutes.</p>
-      {state.paused ? <p>Builds are paused. New sessions are disabled and live sessions incur no charge.</p>
+      {state.paused ? <p>Device billing is paused. New sessions are disabled and live sessions incur no charge.</p>
         : ready && !deviceAvailable ? <p>{device === "browser" ? "Publish a live release before testing in a browser." : "Build this target before starting a device test."}</p>
         : null}
       <div role="status" className="text-sm">

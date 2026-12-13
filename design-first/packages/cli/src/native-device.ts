@@ -1,8 +1,8 @@
 // spec/builds/index.md, "Story: Create the app"
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import type { ServerResponse } from "node:http";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Schema, type Option } from "effect";
@@ -29,13 +29,17 @@ type Session = {
   capturing?: Promise<Buffer>;
 };
 
-async function start(config: Settings, input: typeof preview.Type, job: DeviceJob) {
+interface PreviewUpload {
+  readonly bytes: AsyncIterable<unknown>;
+  readonly size: number;
+}
+
+async function start(config: Settings, input: typeof preview.Type, job: DeviceJob, signal: AbortSignal, upload?: PreviewUpload) {
+  signal.throwIfAborted();
   const { device, template } = selectProfile(config, job);
   if (!device || device.startsWith("-")) throw new Error("An isolated test device is required");
-  const directory = join(config.directory, input.jobId);
-  const file = join(directory, input.artifactName);
-  if (digest(await readFile(file)) !== input.sha256) throw new Error("Preview checksum mismatch");
   const work = await mkdtemp(join(config.directory, "preview-"));
+  const file = join(upload ? work : join(config.directory, input.jobId), input.artifactName);
   const vm = "vc-run-" + randomBytes(12).toString("hex");
   const cleanups: (() => Promise<unknown>)[] = [() => rm(work, { recursive: true, force: true })];
   const stop = async () => {
@@ -45,12 +49,27 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
     }
     if (failed) throw new Error("Preview cleanup failed");
   };
-  const run = (program: string, args: string[]) => tool(program, args, work, AbortSignal.timeout(120_000));
+  const run = (program: string, args: string[]) => tool(program, args, work, AbortSignal.any([signal, AbortSignal.timeout(120_000)]));
+  const cleanup = (program: string, args: string[]) => tool(program, args, work, AbortSignal.timeout(120_000));
   const frame = async (program: string, args: string[]) => (await promisify(execFile)(program, args, {
-    cwd: work, encoding: "buffer", maxBuffer: 24 * 1024 * 1024, timeout: 15000,
+    cwd: work, encoding: "buffer", maxBuffer: 24 * 1024 * 1024, timeout: 15000, signal, killSignal: "SIGKILL",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER, SystemRoot: process.env.SystemRoot },
   })).stdout;
   try {
+    if (upload) {
+      const hash = createHash("sha256");
+      let size = 0;
+      const handle = await open(file, "wx", 0o600);
+      try {
+        for await (const bytes of upload.bytes) {
+          signal.throwIfAborted();
+          if (!(bytes instanceof Uint8Array) || (size += bytes.length) > upload.size) throw new Error("Unexpected preview size");
+          hash.update(bytes);
+          await handle.writeFile(bytes);
+        }
+      } finally { await handle.close(); }
+      if (size !== upload.size || hash.digest("hex") !== input.sha256) throw new Error("Preview checksum mismatch");
+    } else if (digest(await readFile(file)) !== input.sha256) throw new Error("Preview checksum mismatch");
     if (job.target === "ios") {
       if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(device)) throw new Error("Use a simulator UDID");
       const simulator = async (...args: string[]) => (await run("xcrun", ["simctl", ...args])).stdout.trim();
@@ -58,10 +77,10 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
       if (!template?.trim().startsWith("vc-preview-") || !template.includes("(Shutdown)")) throw new Error("Use a dedicated, stopped simulator");
       const clone = await simulator("clone", device, vm);
       if (!/^[0-9A-F-]{36}$/i.test(clone)) throw new Error("Could not clone the simulator");
-      cleanups.push(() => simulator("delete", clone));
+      cleanups.push(() => cleanup("xcrun", ["simctl", "delete", clone]));
       await run("ditto", ["-x", "-k", file, work]);
       await simulator("bootstatus", clone, "-b");
-      cleanups.push(() => simulator("shutdown", clone));
+      cleanups.push(() => cleanup("xcrun", ["simctl", "shutdown", clone]));
       await simulator("install", clone, join(work, "App.app"));
       await simulator("launch", clone, job.appId);
       return { frame: () => frame("xcrun", ["simctl", "io", clone, "screenshot", "--type=png", "-"]), stop };
@@ -74,9 +93,9 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
       if (await connected()) throw new Error("The Android preview port is occupied");
       const env = { ANDROID_AVD_HOME: work };
       await tool("avdmanager", ["create", "avd", "-n", vm, "-k", device, "-d", "pixel", "-p", join(work, vm + ".avd")],
-        work, AbortSignal.timeout(30_000), env);
+        work, AbortSignal.any([signal, AbortSignal.timeout(30_000)]), env);
       const running = tool("setpriv", ["--pdeathsig", "KILL", "emulator", "-avd", vm, "-port", port, "-no-window",
-        "-no-audio", "-no-boot-anim", "-no-snapshot"], work, AbortSignal.timeout(15 * 60_000), env);
+        "-no-audio", "-no-boot-anim", "-no-snapshot"], work, signal, env);
       cleanups.push(async () => {
         running.child.kill("SIGKILL");
         await running.catch(() => undefined);
@@ -111,7 +130,7 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
     if (adapter === "adapter") {
       const args = [job.target, job.appId, base, file];
       const launcher = join(template, process.platform === "win32" ? "preview.exe" : "preview");
-      cleanups.push(() => run(launcher, ["close", ...args]));
+      cleanups.push(() => cleanup(launcher, ["close", ...args]));
       await run(launcher, ["launch", ...args]);
       return { frame: () => frame(launcher, ["capture", ...args]), stop };
     }
@@ -119,10 +138,10 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
       if (adapter !== "tart" || work.includes(":")) throw new Error("Use a dedicated Tart VM");
       await copyFile(file, join(work, "preview.dmg"));
       await run("tart", ["clone", base, vm]);
-      cleanups.push(() => run("tart", ["delete", vm]));
-      const running = tool("tart", ["run", vm, "--no-graphics", "--no-clipboard", "--dir=" + work + ":ro"], work, AbortSignal.timeout(15 * 60_000));
+      cleanups.push(() => cleanup("tart", ["delete", vm]));
+      const running = tool("tart", ["run", vm, "--no-graphics", "--no-clipboard", "--dir=" + work + ":ro"], work, signal);
       cleanups.push(async () => {
-        await run("tart", ["stop", vm]).catch(() => undefined);
+        await cleanup("tart", ["stop", vm]).catch(() => undefined);
         await running.catch(() => undefined);
       });
       await Promise.race([
@@ -139,12 +158,12 @@ async function start(config: Settings, input: typeof preview.Type, job: DeviceJo
     if (adapter !== "vbox") throw new Error("Use a dedicated VirtualBox VM");
     const vbox = (...args: string[]) => run("VBoxManage", args);
     await vbox("clonevm", base, "--name", vm, "--register");
-    cleanups.push(() => vbox("unregistervm", vm, "--delete"));
+    cleanups.push(() => cleanup("VBoxManage", ["unregistervm", vm, "--delete"]));
     const info = (await vbox("showvminfo", vm, "--machinereadable")).stdout;
     if (info.includes("SharedFolderName") || !info.includes('VMState="poweroff"')) throw new Error("Use a powered-off VM without shared folders");
     await vbox("modifyvm", vm, "--clipboard-mode=disabled", "--drag-and-drop=disabled");
     await vbox("startvm", vm, "--type", "headless");
-    cleanups.push(() => vbox("controlvm", vm, "poweroff"));
+    cleanups.push(() => cleanup("VBoxManage", ["controlvm", vm, "poweroff"]));
     await vbox("guestcontrol", vm, "waitrunlevel", "--timeout=90000", "desktop");
     const auth = ["--username=preview", "--passwordfile=" + join(config.directory, base + ".password")];
     const guest = (method: string, ...args: string[]) => vbox("guestcontrol", vm, method, ...auth, ...args);
@@ -208,13 +227,16 @@ export function devices(config: Settings) {
   }
   return {
     end,
+    close: () => Promise.all([...sessions.keys()].map((id) => end(id))),
+    get: (id: string) => { const session = sessions.get(id); return session && show(session); },
     active: (jobId: string) => reserved === jobId,
     current: (jobId: string) => {
       const session = [...sessions.values()].find((s) => s.jobId === jobId && !s.ended && s.until > Date.now());
       return session && show(session);
     },
-    async open(id: string, raw: unknown, find: (id: string) => Option.Option<DeviceJob>) {
+    async open(id: string, raw: unknown, find: (id: string) => Option.Option<DeviceJob>, upload?: PreviewUpload) {
       const input = Schema.decodeUnknownSync(preview)(raw);
+      if (input.budget.action !== "preview") throw new Error("Preview budget required");
       const fingerprint = digest(JSON.stringify(input));
       const known = sessions.get(id);
       if (known && fingerprint === known.fingerprint) return show(known);
@@ -224,14 +246,19 @@ export function devices(config: Settings) {
       const file = stored.value.artifacts.find((item) => item.name === input.artifactName && item.sha256 === input.sha256);
       if (!file || !file.name.endsWith(packages[input.target][0])) throw new Error("Unverified preview");
       reserved = input.jobId;
+      const started = Date.now();
+      const ttl = Math.min(input.budget.maxSeconds, input.idleTimeoutSeconds) * 1000;
+      const deadline = AbortSignal.timeout(ttl);
       try {
-        const installed = await start(config, input, stored.value);
-        const started = Date.now();
-        const ttl = Math.min(600, input.idleTimeoutSeconds) * 1000;
+        const installed = await start(config, input, stored.value, deadline, upload);
+        if (deadline.aborted) {
+          await installed.stop();
+          deadline.throwIfAborted();
+        }
         const session: Session = { id, fingerprint, jobId: input.jobId, platform: input.platform, started, last: started, until: started + ttl,
           artifactUrl: file.url, access: "/preview/" + randomBytes(32).toString("hex"), ...installed };
         sessions.set(id, session);
-        AbortSignal.timeout(ttl).addEventListener("abort", () => { void end(id).catch(() => undefined); }, { once: true });
+        deadline.addEventListener("abort", () => { void end(id).catch(() => undefined); }, { once: true });
         return show(session);
       } catch (error) {
         reserved = undefined;

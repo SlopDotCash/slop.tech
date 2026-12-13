@@ -1,0 +1,57 @@
+// spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/index.md, "Story: Know what everything costs"
+import { recoverSurplus, SurplusEntry, type SurplusJournal, type UsageSink } from "@vc/kit"
+import type { D1DatabaseLike } from "./db.vibe"
+
+export function surplusTables(db: D1DatabaseLike) {
+  return [
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_surplus_usage (
+      key TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, model TEXT NOT NULL,
+      receipt TEXT, requestId TEXT, inputTokens INTEGER, outputTokens INTEGER, buyerCostMicro INTEGER,
+      createdAt INTEGER NOT NULL DEFAULT (unixepoch()), retryAt INTEGER,
+      UNIQUE(org, requestId), UNIQUE(org, receipt)
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS surplus_pending ON control_surplus_usage(retryAt) WHERE retryAt IS NOT NULL"),
+  ]
+}
+
+const unavailable = { retryable: true }
+const conflict = { retryable: false }
+
+export function surplusJournal(db: D1DatabaseLike): SurplusJournal {
+  const change = (sql: string, ...values: (string | number | null)[]) => effect {
+    const changed = try Effect.tryPromise({ try: () => db.prepare(sql + " RETURNING key").bind(...values).first(), catch: () => unavailable })
+    if (!changed) throw conflict
+  }
+  return {
+    begin: ({ key, org, project, model }) =>
+      change("INSERT INTO control_surplus_usage (key,org,project,model) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING", key, org, project, model),
+    record: ({ key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro }) => {
+      const usage = [receipt, requestId, inputTokens, outputTokens, buyerCostMicro ?? null]
+      return change(`UPDATE OR IGNORE control_surplus_usage
+        SET receipt=?, requestId=?, inputTokens=?, outputTokens=?, buyerCostMicro=?,
+            retryAt=CASE WHEN receipt IS NULL THEN unixepoch() ELSE retryAt END
+        WHERE key=? AND org=? AND project=? AND model=?
+          AND (receipt IS NULL OR (receipt=? AND requestId=? AND inputTokens=? AND outputTokens=? AND (buyerCostMicro IS NULL OR buyerCostMicro=?)))`,
+        ...usage, key, org, project, model, ...usage)
+    },
+    finish: (key, outcome) => outcome === "declined"
+      ? change("DELETE FROM control_surplus_usage WHERE key=? AND receipt IS NULL", key)
+      : change("UPDATE control_surplus_usage SET retryAt=NULL WHERE key=? AND buyerCostMicro IS NOT NULL", key),
+  }
+}
+
+export effect function drainSurplus(db: D1DatabaseLike, usage: UsageSink, base: string, apiKey: string) {
+  if (!usage.surplus) throw conflict
+  const claimed = try Effect.tryPromise({
+    try: () => db.prepare(`UPDATE control_surplus_usage SET retryAt=unixepoch()+60
+      WHERE key IN (SELECT key FROM control_surplus_usage WHERE retryAt <= unixepoch() ORDER BY retryAt LIMIT 20)
+      RETURNING key, org, project, model, receipt, requestId, inputTokens, outputTokens, buyerCostMicro`).all(),
+    catch: () => unavailable,
+  })
+  const recovered = try Effect.forEach(claimed.results, ({ buyerCostMicro, ...row }) => effect {
+    const entry = buyerCostMicro === null ? row : { ...row, buyerCostMicro }
+    if (!Schema.is(SurplusEntry)(entry) || (entry.buyerCostMicro === undefined && (!base || !apiKey))) return false
+    return Result.isSuccess(try Effect.result(recoverSurplus(entry, usage, base, apiKey)))
+  }, { concurrency: 4 })
+  if (recovered.includes(false)) throw unavailable
+}

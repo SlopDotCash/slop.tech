@@ -1,7 +1,7 @@
 (() => {
   const { ui, esc } = VC;
   Object.assign(VC_SEED.ui, { inviteDoor: null, signinEmail: "", signinMode: "in", startDone: null, deviceDone: null, deviceCode: "", deviceNote: null });
-  const PROVIDERS = ["GitHub", "Google", "Apple"];
+  const PROVIDERS = ["GitHub", "Google"];
   const VOUCHED = "theo.park@example.com";
   /* Invite links (#signin?invite=<id>): i1 is live; any other id has been cancelled or has expired. */
   const INVITES = { i1: { by: "Mara Okafor", org: "Tidewater Studio", role: "Developer", name: "Theo Park", email: VOUCHED } };
@@ -12,7 +12,7 @@
 .public-body > .page.signin.device { max-width: 28rem; }
 .public-body > .page.start { max-width: 36rem; gap: 2rem; padding-top: clamp(1rem, 5vw, 3rem); }
 .signin-trial { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
-.signin-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.signin-providers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.5rem; }
 .signin-ids { display: flex; flex-direction: column; gap: 1rem; }
 .signin-ids .btn.lg { width: 100%; justify-content: center; }
 .signin-email { display: flex; gap: 0.5rem; }
@@ -27,7 +27,7 @@
 
   const ids = (s, act, passkey) => `<div class="signin-ids">
       ${passkey ? `<button type="button" class="btn primary lg" data-act="${passkey === true ? act : passkey}" data-how="a passkey">${ui.icon("key")}<span>Sign in with passkey</span></button>` : ""}
-      <div class="signin-three">${PROVIDERS.map((p) => ui.btn(p, act, { data: { how: p } })).join("")}</div>
+      <div class="signin-providers">${PROVIDERS.map((p) => ui.btn(p, act, { data: { how: p } })).join("")}</div>
       <form class="signin-email" data-submit="signin-email"><label class="sr" for="signin-email">Email</label><input class="input" type="email" id="signin-email" data-model="ui.signinEmail" value="${esc(s.ui.signinEmail)}" placeholder="you@example.com" autocomplete="email"><button type="submit" class="btn">Email me a link</button></form>
     </div>`;
   const sent = (s, act) => `<div class="stack" data-email-act="${act}"><strong>Check your email</strong><span class="small quiet clip">${esc(s.ui.signinEmail)}</span>
@@ -45,7 +45,7 @@
       return `<div class="page signin device"><h1>Confirm sign-in</h1>
         <div class="card device-card"><p><strong>${esc(harness)} on ${esc(computer)}</strong> wants to sign in</p><div class="device-code">${esc(p.code)}</div></div>
         ${doors(s, "signin-device-join", "signin-back")}
-        <p class="small quiet">New here? Continuing creates your account · $5 of usage, 30 days, no card</p></div>`;
+        <p class="small quiet">New here? Continuing creates your account · 5 trial credits, 30 days, no card</p></div>`;
     }
     if (s.ui.deviceDone === p.code) return `<div class="page signin device"><h1>Confirm sign-in</h1><div class="row">${ui.dot("ok", "approved")}<span>You can go back to your terminal.</span></div></div>`;
     const asks = p.pair ? `<strong>${esc(p.pair)}</strong> wants to run ${esc(harness)} for <strong class="nowrap">${esc(s.me.name)}</strong>`
@@ -140,14 +140,14 @@
       const atts = s.ui.promptAttachments || [];
       return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: $5 of usage, 30 days, no card"><span>$5 of usage</span><span>30 days</span><span>No card</span></div>` : ""}
+        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: 5 trial credits, 30 days, no card"><span>5 trial credits</span><span>30 days</span><span>No card</span></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
         ${join ? ui.deal.field(s, "signin-key") : ""}
       </div>`;
     },
   });
 
-  /* A new organization on the trial: no projects yet, $5 of usage for 30 days and no card. */
+  /* A new organization on the trial: no projects yet, 5 trial credits for 30 days and no card. */
   const TRIAL = { cents: 500, days: 30 };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
@@ -189,10 +189,7 @@
     s.ui.signinStep = "choose";
     const atts = s.ui.promptAttachments || [];
     if (s.ui.prompt.trim() || atts.length) {
-      s.ui.newProject = { ...s.ui.newProject, prompt: s.ui.prompt, attachments: [...atts], attachmentError: "", from: "prompt" };
-      s.ui.prompt = "";
-      s.ui.promptAttachments = [];
-      s.ui.promptAttachmentError = "";
+      Object.assign(s.ui, { newProject: VC_PROJECT_DRAFT(s.ui.prompt, atts, s.ui.promptTier), prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "" });
     }
   };
   VC.on("signin-back", (el) => {
@@ -299,7 +296,7 @@
     if (s.projects.length > before) s.ui.startDone = null;
   });
 
-  const composer = () => ui.composer({ id: "start-prompt", model: "ui.newProject.prompt", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", label: "What do you want to build?", placeholder: "A booking page for my yoga studio with class passes", verb: "Start", submit: "start-create" });
+  const composer = () => ui.composer({ id: "start-prompt", model: "ui.newProject.prompt", tier: "ui.newProject.tier", attachments: "ui.newProject.attachments", attachmentError: "ui.newProject.attachmentError", label: "What do you want to build?", placeholder: "A booking page for my yoga studio with class passes", verb: "Start", submit: "start-create" });
 
   VC.screen("start", {
     shell: "public", title: "Connect your agent",
@@ -319,7 +316,7 @@
         </div>`;
       }
       return `<div class="page start"><h1>Connect your agent</h1>
-        ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
+        ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>${ui.modelPicker("ui.newProject.tier")}` : ""}
         ${ui.connectAgent(s, "start")}
       </div>`;
     },

@@ -1,3 +1,4 @@
+import { Credits, creditsFor } from "./credits.vibe"
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its team for a lease, and the team answers each ask"
 import type {
   Acting, CellDef, CellKind, CellRef, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, LogPosition,
@@ -6,7 +7,7 @@ import type {
 import { CellStore, Clock, Courier, CurrentArea, Peers, Progress, Projector, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
 import { atomically, cellSchema, decodeWith, fromJson, toJson } from "./store.ts"
-import { cellName, everyInstance, ids, sameCell } from "./ids.ts"
+import { cellName, everyInstance, ids, ownerOfSpace, sameCell } from "./ids.ts"
 import { mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
 import { revealed } from "./shown.ts"
@@ -190,6 +191,11 @@ effect function note(kind: string, id: string, body: unknown) {
 effect function kept<T>(kind: string, id: string) {
   const [row] = try rows<{ readonly body: string }>("select body from row where area = ? and kind = ? and id = ?", kitArea, kind, id)
   return row === undefined ? undefined : fromJson(row.body) as T
+}
+
+function payerOf(ref: CellRef, who?: string) {
+  if (who?.startsWith("person:")) return who
+  return ref.kind === "project" || ref.kind === "container" ? ownerOfSpace(ref.org) : ""
 }
 
 effect function signal(r: Run, to: CellRef, key: InstanceKey, body: Signal["body"], cause: LogPosition, due: number = r.now, who?: string) {
@@ -731,9 +737,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   function changed(touched: Run["touched"]) {
     const all = new Map<string, { readonly area: string; readonly key: InstanceKey }>()
     for (const { area, key } of touched) {
-      all.set(wakeKey(area, key), { area, key })
-      if (!sharesState(area)) continue
-      for (const other of watchers.get(area)?.keys() ?? []) all.set(wakeKey(area, other), { area, key: other })
+      const watching = watchers.get(area)
+      if (!watching) continue
+      if (sharesState(area)) {
+        for (const other of watching.keys()) all.set(wakeKey(area, other), { area, key: other })
+      } else if (watching.has(key)) all.set(wakeKey(area, key), { area, key })
     }
     return all.values()
   }
@@ -850,6 +858,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     if (try settle(try clock.now, (r) => unleased(r, row, target))) return
     const permitted = permitsFor(row.id)
     const performed = job.perform(target.key, fromJson(row.body), row.id as IdemKey, ref, who ?? `service:${target.module}`)
+      |> Effect.provideService(%, Credits, creditsFor(courier.command, ref, payerOf(ref, who), `${row.id}:${row.attempts}`))
       |> Effect.provideService(%, Permits, permitted.permits)
       |> Effect.provideService(%, Projector, projector)
       |> Effect.provideService(%, CellStore, store)

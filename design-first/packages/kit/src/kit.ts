@@ -302,8 +302,24 @@ export interface PeersShape {
 export const Peers: Context.Service<"Peers", PeersShape> = peersTag
 export type Peers = "Peers"
 
+interface StorageObject {
+  readonly etag?: string
+  readonly customMetadata?: Readonly<Record<string, string>>
+}
+
+export interface StorageBucket {
+  put(key: string, data: string | Uint8Array, options?: { customMetadata?: Record<string, string> }): Promise<unknown>
+  get(key: string): Promise<(StorageObject & { text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }) | null>
+  head(key: string): Promise<StorageObject | null>
+  delete(keys: string | string[]): Promise<void>
+  list(query: { prefix: string; cursor?: string }): Promise<{
+    objects: ReadonlyArray<{ key: string }>
+  } & ({ truncated: true; cursor: string } | { truncated: false })>
+}
+
 export interface Endpoints {
-  readonly stripe: string; readonly boat: string; readonly artifacts: string
+  readonly storage?: StorageBucket
+  readonly stripe: string; readonly boat: string; readonly artifacts: string; readonly github: string
   readonly cloudflare: string
   readonly oauth: string; readonly clock: string
   readonly email: string; readonly llm: string; readonly turnstile: string; readonly r2: string
@@ -312,7 +328,7 @@ export interface Endpoints {
   readonly dns: string
 }
 export const unwiredEndpoints: Endpoints = {
-  stripe: "", boat: "", artifacts: "", cloudflare: "",
+  stripe: "", boat: "", artifacts: "", github: "", cloudflare: "",
   oauth: "", clock: "",
   email: "", llm: "", turnstile: "", r2: "",
   registrar: "", runners: "", dns: "",
@@ -365,6 +381,7 @@ export interface CellRuntime {
 export type Frame = { readonly seq: number; readonly state: unknown; readonly rows?: ReadonlyArray<unknown> }
 
 export interface CourierShape {
+  readonly command?: (cell: CellRef, command: Command) => Effect.Effect<Reply>
   readonly deliver: (signal: Signal) => Effect.Effect<Reply, { readonly kind: "Unreachable" }>
 }
 export const Courier: Context.Service<"Courier", CourierShape> = courierTag

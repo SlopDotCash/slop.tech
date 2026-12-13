@@ -4,7 +4,7 @@ import { type TwinName, Twins, startTwins } from "../src/index.ts"
 module node {
   import { Duration, Effect } from "effect"
   import { spawn } from "node:child_process"
-  import { createHash, randomBytes } from "node:crypto"
+  import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto"
   import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
   import { tmpdir } from "node:os"
   import { join } from "node:path"
@@ -33,6 +33,7 @@ module node {
     readonly key: string
     readonly account?: string
     readonly zone?: string
+    readonly appPublicKey?: string
   }
 
   export interface Part {
@@ -129,7 +130,40 @@ export default { fetch(request, env) { return new Response(env.GREETING) } }
     ["/apple/", "https://appleid.apple.com/"],
   ]
 
+  function githubAppJwt(id: string, key: string): string {
+    const now = Math.floor(Date.now() / 1000)
+    const encode = (part: unknown) => Buffer.from(JSON.stringify(part)).toString("base64url")
+    const signed = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iss: id, iat: now - 60, exp: now + 480 })
+    return signed + "." + sign("RSA-SHA256", Buffer.from(signed), key).toString("base64url")
+  }
+
   export const contracts: Readonly<Partial<Record<string, Contract>>> = {
+    github: {
+      realBase: "https://api.github.com",
+      credentials: ({ GITHUB_APP_ID: id, GITHUB_APP_PRIVATE_KEY: key }) =>
+        id && key ? { baseUrl: "https://api.github.com", key: githubAppJwt(id, key) } : undefined,
+      twinTarget: (baseUrl) => {
+        const keys = generateKeyPairSync("rsa", {
+          modulusLength: 2048, privateKeyEncoding: { format: "pem", type: "pkcs8" }, publicKeyEncoding: { format: "pem", type: "spki" },
+        })
+        return { baseUrl, key: githubAppJwt("9010", keys.privateKey), appPublicKey: keys.publicKey }
+      },
+      authorize: bearer,
+      journey: async (walk) => {
+        if (walk.target.appPublicKey) {
+          const seed = await fetch(new URL("/__control/github/app", walk.target.baseUrl), {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id: 9010, public_key: walk.target.appPublicKey, installations: [{ id: 9011, account: "studio" }] }),
+          })
+          await seed.body?.cancel()
+          if (!seed.ok) throw new Error("Cannot initialize the GitHub App")
+        }
+        await walk.ask("reject an unsigned App request", { method: "GET", path: "/app", key: false })
+        await walk.ask("reject a forged App assertion", { method: "GET", path: "/app/installations", key: unknownKey })
+        await walk.ask("authenticate the GitHub App", { method: "GET", path: "/app" })
+        await walk.ask("list its installations", { method: "GET", path: "/app/installations" })
+      },
+    },
     stripe: {
       realBase: "https://api.stripe.com",
       credentials: (environment) => {

@@ -4,9 +4,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { GitHubNativePreview } from "@repo/native";
 import { defineCommand } from "../runner.ts";
 import { channels, checkSettings, digest, host, packageClient, packages, readiness, release, request, selectProfile, spec, submit, verifySubmission, type Build, type Settings } from "../native-host.ts";
+import { executeNativeWorkflow, reportStoreStatus } from "../native-actions.ts";
 import { devices } from "../native-device.ts";
 
 const artifact = Schema.Struct({ name: Schema.String, size: Schema.Int, sha256: Schema.String, url: Schema.String, signature: Schema.optional(Schema.String) });
@@ -67,12 +69,18 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
   const lookup = db.prepare("SELECT fingerprint,result FROM request WHERE id=?");
   const register = db.prepare("INSERT INTO request (id,fingerprint) VALUES (?,?)");
   const submitting = new Set<string>();
-  const running = new Map<string, AbortController>();
-  const find = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(job))(lookup.get(id)?.result);
+  const running = new Map<string, { controller: AbortController; start: number; done: Promise<void> }>();
+  const find = (id: string) => {
+    const active = running.get(id);
+    if (active) {
+      db.prepare("UPDATE request SET result=json_set(result,'$.billedSeconds',?) WHERE id=? AND json_extract(result,'$.status')='running'")
+        .run(seconds(active.start), id);
+    }
+    return Schema.decodeUnknownOption(Schema.fromJsonString(job))(lookup.get(id)?.result);
+  };
   const result = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(receipt))(lookup.get(id)?.result);
   const sessions = devices(config);
-  async function build(id: string, input: typeof request.Type, initial: Job, controller: AbortController) {
-    const start = Date.now();
+  async function build(id: string, input: typeof request.Type, initial: Job, controller: AbortController, start: number) {
     const output = join(config.directory, id);
     try {
       await mkdir(output, { mode: 0o700 });
@@ -160,11 +168,21 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         register.run(id, fingerprint);
         save.run(JSON.stringify(initial), id);
         const controller = new AbortController();
-        running.set(id, controller);
-        void build(id, input, initial, controller);
+        const start = Date.now();
+        running.set(id, { controller, start, done: build(id, input, initial, controller, start) });
         return respond(202, initial);
       }
-      if (post && path === "/v1/sessions") return respond(200, await sessions.open(id, await body(req), find));
+      if (post && path === "/v1/sessions") {
+        const upload = req.headers["x-slop-preview"];
+        if (typeof upload !== "string") return respond(200, await sessions.open(id, await body(req), find));
+        const { jobId, build, artifact, idleTimeoutSeconds } = Schema.decodeUnknownSync(Schema.fromJsonString(GitHubNativePreview))(decodeURIComponent(upload));
+        if (build.platform !== host || artifact.size > 2_147_483_648) return respond(409, {});
+        const { target, clientReference } = build;
+        const platform = target === "ios" || target === "android" ? target : "desktop";
+        const input = { jobId, target, platform, clientReference, idleTimeoutSeconds, artifactName: artifact.name, sha256: artifact.sha256 };
+        const imported = () => Option.some({ ...build, status: "succeeded", artifacts: [artifact] });
+        return respond(200, await sessions.open(id, input, imported, { bytes: req, size: artifact.size }));
+      }
       const stop = /^\/v1\/sessions\/([a-f0-9]{64})\/end$/.exec(path);
       if (post && stop) {
         const raw = await rawBody(req);
@@ -185,13 +203,12 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         return respond(200, { receipts });
       }
       if (post && action === "cancel" && !name) {
-        running.get(jobId)?.abort();
-        if (current.status === "running") {
-          const cancelled = { ...current, status: "cancelled" };
-          save.run(JSON.stringify(cancelled), jobId);
-          return respond(200, cancelled);
-        }
-        return respond(200, current);
+        const active = running.get(jobId);
+        if (!active) return respond(200, current);
+        active.controller.abort();
+        await active.done;
+        const final = find(jobId);
+        return final._tag === "Some" ? respond(200, final.value) : respond(404, {});
       }
       if (post && action === "expire" && !name) {
         if (running.has(jobId) || submitting.has(jobId) || sessions.active(jobId)) return respond(409, {});
@@ -278,8 +295,9 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
     }
   });
   server.once("close", () => {
-    for (const controller of running.values()) controller.abort();
+    for (const { controller } of running.values()) controller.abort();
     if (!running.size) db.close();
+    else void Promise.allSettled([...running.values()].map(({ done }) => done)).then(() => db.close());
   });
   return server;
 }
@@ -312,7 +330,7 @@ export const nativeCommand = defineCommand({
     config: { kind: "string", description: "Host configuration with trusted signing profiles" },
     verify: { kind: "boolean", description: "Check local packaging programs, shell files and device configuration without building" },
     serve: { kind: "boolean", description: "Serve authenticated build, preview and release requests" },
-    reconcile: { kind: "string", description: "Record a store-verified status against a local submission receipt" },
+    reconcile: { kind: "string", description: "Report a verified store status for a local or GitHub submission" },
     port: { kind: "string", description: "Loopback port, default 8197" },
   },
   run: async ({ flags }, ctx) => {
@@ -331,7 +349,16 @@ export const nativeCommand = defineCommand({
     if (flags.reconcile) {
       if (flags.serve) return { ok: false, message: "Use --reconcile against a running host" };
       const report = await readFile(resolve(ctx.cwd, flags.reconcile), "utf8");
+      if (process.env.SLOP_NATIVE_RECEIPT_KEY) {
+        const data = await reportStoreStatus(config, resolve(ctx.cwd, flags.reconcile));
+        return { ok: true, data, lines: [JSON.stringify(data)] };
+      }
       const data = await reconcile(port, report, process.env.RUNNERS_API_TOKEN ?? "", process.env.RUNNERS_WEBHOOK_SECRET ?? "");
+      return { ok: true, data, lines: [JSON.stringify(data)] };
+    }
+    if (process.env.SLOP_NATIVE_OPERATION) {
+      if (flags.serve) return { ok: false, message: "GitHub workflows execute one approved operation" };
+      const data = await executeNativeWorkflow(config, process.env.SLOP_NATIVE_OPERATION);
       return { ok: true, data, lines: [JSON.stringify(data)] };
     }
     if (flags.serve) {

@@ -1,10 +1,12 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Context, Effect, Layer, Schema } from "effect";
-import type { Endpoints, SourceRevision } from "@vc/kit";
+import type { BuildOwner, Endpoints, SourceRevision } from "@vc/kit";
 import type { Platform } from "../gen/builds.ts";
 import { builtOn, triedOn } from "../gen/builds.ts";
 import { signAscEs256Jwt } from "./crypto.ts";
 import { nativeClient, RunnerError, validRunnerUrl, type NativeArtifact, type NativeJob, type NativePreview, type NativeRelease, type NativeSession, type NativeStream } from "./native.ts";
+import { githubNativeClient, type GitHubNativeBinding, type NativeGitHubAuthority } from "./github-native.ts";
+import { githubNativeArchive } from "@repo/native";
 import type { OrgSigningKey } from "./vault.ts";
 
 export type RunnerJobSummary = NativeJob;
@@ -21,6 +23,7 @@ export interface NativeStorage {
   readonly write: (path: string, data: NativeStream | string, mime: string) => Promise<void>;
 }
 export interface NativeServices {
+  readonly github?: NativeGitHubAuthority;
   readonly checkedFiles: (source: SourceRevision) => Promise<readonly { readonly path: string; readonly base64: string }[]>;
   readonly storage?: NativeStorage;
 }
@@ -79,7 +82,7 @@ function desktopFeed(endpoints: Endpoints, storage: NativeStorage | undefined) {
     });
     if (!uploaded.ok) throw new RunnerError(uploaded.status, "Artifact storage rejected this download");
   };
-  return async (jobId: string, runner: ReturnType<typeof nativeClient>, input: {
+  return async (jobId: string, runner: Pick<ReturnType<typeof nativeClient>, "stream" | "artifact">, input: {
     readonly prefix: string;
     readonly platform: Platform;
     readonly version: string;
@@ -123,8 +126,15 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
     const devices = address(endpoints.devices, os) || (triedOn(target) === "Browser" ? "" : runners);
     return nativeClient({ runners, devices, token });
   };
+  const github = services?.github ? githubNativeClient(services.github, githubNativeArchive, endpoints.github.replace(/\/+$/, "") || undefined) : undefined;
+  const external = () => {
+    if (!github) throw new RunnerError(409, "GitHub native authority unavailable");
+    return github;
+  };
+  const execution = (target: Platform, id: string) => id.startsWith("gha-") ? external() : client(target);
   const publish = desktopFeed(endpoints, services?.storage);
   return {
+    githubSigning: (org: string, project: string) => tryProvider(async () => !!await github?.access(org, project)),
     checkedFiles: (source: SourceRevision) => tryProvider(async () => {
       if (!services) throw new RunnerError(400, "Configure a checked source");
       return services.checkedFiles(source);
@@ -140,27 +150,52 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
       readonly unsigned: boolean;
       readonly key?: OrgSigningKey;
       readonly idempotencyKey: string;
+      readonly github?: boolean;
+      readonly githubBinding?: GitHubNativeBinding;
+      readonly owner?: BuildOwner;
+      readonly queuedAt?: number;
     }) => tryProvider(async () => {
       const target = runnerTargetOf(input.target);
-      if (!target || !services || (!input.unsigned && !input.key)) throw new RunnerError(400, "Configure a source and signing identity");
+      const useGitHub = !!await github?.access(input.source.org, input.source.project);
+      if (input.github !== undefined && input.github !== useGitHub) throw new RunnerError(409, "Native execution authority changed");
+      if (!target || !services || (!useGitHub && !input.unsigned && !input.key)) throw new RunnerError(400, "Configure a source and signing identity");
       const host = builtOn(input.target);
-      return client(input.target).start({
+      const start = {
         org: input.source.org, project: input.source.project,
-        platform: host === "MacRunner" ? "macos" : host === "WindowsRunner" ? "windows" : "linux",
+        platform: host === "MacRunner" ? "macos" as const : host === "WindowsRunner" ? "windows" as const : "linux" as const,
         target, files: input.files, ref: input.source.sha, build: input.build, version: input.version,
         appId: input.appId, unsigned: input.unsigned, clientReference: input.clientReference,
+      };
+      if (useGitHub) {
+        if (!input.githubBinding || !input.owner || !input.queuedAt) throw new RunnerError(409, "Missing GitHub authorization");
+        return external().start({ ...start, files: [] }, input.idempotencyKey, input.source,
+          { githubBinding: input.githubBinding, owner: input.owner, queuedAt: input.queuedAt });
+      }
+      const job = await client(input.target).start({ ...start,
         signingSecrets: input.key?.kind === "azure_artifact_signing" && !input.unsigned ? signingSecrets(input.key) : undefined,
       }, input.idempotencyKey);
+      if (job.id.startsWith("gha-")) throw new RunnerError(409, "Invalid internal runner identity");
+      return job;
     }),
-    expireRunnerJob: (target: Platform, id: string) => tryProvider(() => client(target).expire(id)),
-    getRunnerJob: (target: Platform, id: string) => tryProvider(() => client(target).job(id)),
-    cancelRunnerJob: (target: Platform, id: string) => tryProvider(() => client(target).cancel(id)),
-    submitStore: (id: string, input: Omit<NativeRelease, "signingSecrets">, key: OrgSigningKey, idem: string) =>
-      tryProvider(() => client(key.platform).release(id, { ...input, signingSecrets: key.kind === "azure_artifact_signing" ? {} : signingSecrets(key) }, idem)),
-    storeReceipts: (target: Platform, id: string) => tryProvider(() => client(target).receipts(id)),
+    expireRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).expire(id)),
+    getRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).job(id)),
+    cancelRunnerJob: (target: Platform, id: string) => tryProvider(() => execution(target, id).cancel(id)),
+    submitStore: (id: string, input: Omit<NativeRelease, "signingSecrets">, key: OrgSigningKey | undefined, idem: string, requester: { readonly owner?: BuildOwner; readonly queuedAt?: number }) =>
+      tryProvider(async () => {
+        if (id.startsWith("gha-")) {
+          if (!requester.owner || !requester.queuedAt) throw new RunnerError(409, "Missing GitHub authorization");
+          return external().release(id, input, idem, { owner: requester.owner, queuedAt: requester.queuedAt });
+        }
+        if (!key) throw new RunnerError(400, "Signing identity unavailable");
+        return client(key.platform).release(id, { ...input, signingSecrets: key.kind === "azure_artifact_signing" ? {} : signingSecrets(key) }, idem);
+      }),
+    storeReceipts: (target: Platform, id: string) => tryProvider(async () => execution(target, id).receipts(id)),
     publishDesktopFeed: (jobId: string, input: Parameters<typeof publish>[2]) =>
-      tryProvider(() => publish(jobId, client(input.platform), input)),
-    openDeviceSession: (target: Platform, input: NativePreview, idem: string) => tryProvider(() => client(target).open(input, idem)),
+      tryProvider(() => publish(jobId, execution(input.platform, jobId), input)),
+    openDeviceSession: (target: Platform, input: NativePreview, idem: string) => tryProvider(async () => {
+      const upload = input.jobId?.startsWith("gha-") ? await external().preview(input.jobId, input) : undefined;
+      return client(target).open(input, idem, upload);
+    }),
     endDeviceSession: (target: Platform, id: string) => tryProvider(() => client(target).end(id)),
     submitNotary: (input: { readonly key: OrgSigningKey; readonly submissionName: string; readonly sha256: string; readonly nowSec: number }) =>
       tryProvider(async () => {

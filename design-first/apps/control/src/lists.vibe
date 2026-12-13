@@ -1,7 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each person's margin"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/review/index.md, "Story: Share the design"; spec/builds/index.md, "A finish is noticed: the person gets an email and a notice in the project, until they dismiss it"
 import type { CellRef, CellRuntime, Command, ContainerId, CourierShape, Evidence, InstanceKey, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { ProviderInputs, everyProject, ids, ownerOfSpace, recordAreas, spaceOf, type MineRow, type RecordRow, type BuildRow, type ReportRow, type ShareCan, type SharedPart, type SharesRow, type SpaceRow } from "@vc/kit"
-import { callRates, marginOf } from "@vc/billing"
+import { marginOf } from "@vc/billing"
 import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
 import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
@@ -55,6 +55,7 @@ export type ListProjectionUpdate =
       readonly op: "upsert" | "forget"
       readonly orgId: string
       readonly projectId: string
+      readonly buyerCostMicro?: number
       readonly callId: string
       readonly trace: string
       readonly phase: string
@@ -136,12 +137,8 @@ export service ListsService {
   readonly store: ListsStore
 }
 
-const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.${part}'), 0)`
-
-const cachedOf = `MIN(${usageOf("cached")}, ${usageOf("input")})`
-
 // spec/billing/prices.md, "Story: Count what the models cost"
-const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN (${usageOf("input")} - ${cachedOf}) * ${r.input} + ${usageOf("output")} * ${r.output} + ${cachedOf} * ${r.cached}`).join(" ")} ELSE 0 END`
+const millionthsOfCall = `COALESCE(json_extract(c.data_json, '$.usage.buyerCostMicro') * 100, -1)`
 
 const forgottenCalls = "c.phase = 'Forgotten' AND c.whose <> ''"
 
@@ -306,7 +303,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
       ])
       return
     }
-    const data = { origin: update.origin, attempts: update.attempts, usage: { input: update.input, output: update.output, cached: update.cached }, ended: update.ended, kept: update.kept }
+    const data = { origin: update.origin, attempts: update.attempts, usage: { buyerCostMicro: update.buyerCostMicro, input: update.input, output: update.output, cached: update.cached }, ended: update.ended, kept: update.kept }
     await db.prepare(
       "INSERT INTO lists_calls (org_id, project_id, call_id, trace, phase, size, whose, opened_at, seq, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, project_id, call_id) DO UPDATE SET trace = excluded.trace, phase = excluded.phase, size = excluded.size, whose = excluded.whose, opened_at = excluded.opened_at, seq = excluded.seq, data_json = excluded.data_json WHERE excluded.seq >= lists_calls.seq",
     ).bind(update.orgId, update.projectId, update.callId, update.trace, update.phase, update.size, update.whose, update.openedAt, update.seq, jsonOf(data)).run()
@@ -337,7 +334,7 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
 }
 
 const marginsSql = (months: string) => `SELECT * FROM (
-  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(s.millionths), 0) + 999999) / 1000000 AS cost_cents
+  SELECT m.person_id, m.period, m.plan, m.revenue_cents, m.starts_at, m.ends_at, (COALESCE(SUM(CASE WHEN s.millionths >= 0 THEN s.millionths ELSE 0 END), 0) + 999999) / 1000000 AS cost_cents, SUM(CASE WHEN s.millionths < 0 THEN 1 ELSE 0 END) AS pending_cost
   FROM (
     SELECT p.person_id, p.period, p.plan, p.revenue_cents, p.starts_at, p.ends_at,
       COALESCE((SELECT q.starts_at FROM lists_plans q WHERE q.person_id = p.person_id AND q.period > p.period ORDER BY q.period ASC LIMIT 1), p.ends_at) AS until_at
@@ -370,7 +367,7 @@ async function peopleNamed(db: D1DatabaseLike, people: ReadonlyArray<string>): P
   return new Map(rows.map((row) => [String(row.id), { name: String(row.name), email: String(row.email) }]))
 }
 
-const plansSql = `SELECT plan, COUNT(*) AS people, SUM(revenue_cents) AS revenue_cents, SUM(cost_cents) AS cost_cents FROM (
+const plansSql = `SELECT plan, COUNT(*) AS people, SUM(revenue_cents) AS revenue_cents, SUM(cost_cents) AS cost_cents, SUM(pending_cost) AS pending_cost FROM (
   ${marginsSql("WHERE p.period = (SELECT MAX(l.period) FROM lists_plans l WHERE l.person_id = p.person_id)")}
 ) GROUP BY plan ORDER BY SUM(revenue_cents) - SUM(cost_cents) ASC, plan`
 
@@ -429,7 +426,7 @@ async function queryListRows(
     const rows = await db.prepare(plansSql).all()
     return rows.results.map((row) => {
       const margin = { revenue: Number(row.revenue_cents), cost: Number(row.cost_cents) }
-      return { plan: String(row.plan), people: Number(row.people), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
+      return { plan: String(row.plan), people: Number(row.people), revenueCents: margin.revenue, costCents: margin.cost, pendingCost: Number(row.pending_cost) > 0, marginCents: marginOf(margin) }
     })
   }
   if (kind === "record") {
@@ -462,7 +459,7 @@ async function queryListRows(
     return rows.results.map((row) => {
       const margin = { revenue: Number(row.revenue_cents), cost: Number(row.cost_cents) }
       const person = String(row.person_id)
-      return { person, name: named.get(person)?.name ?? "", email: named.get(person)?.email ?? "", period: Number(row.period), plan: String(row.plan), startsAt: Number(row.starts_at), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, marginCents: marginOf(margin) }
+      return { person, name: named.get(person)?.name ?? "", email: named.get(person)?.email ?? "", period: Number(row.period), plan: String(row.plan), startsAt: Number(row.starts_at), endsAt: Number(row.ends_at), revenueCents: margin.revenue, costCents: margin.cost, pendingCost: Number(row.pending_cost) > 0, marginCents: marginOf(margin) }
     })
   }
   return []

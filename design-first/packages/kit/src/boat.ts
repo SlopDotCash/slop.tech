@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 export interface BoatAt {
   readonly url: string
   readonly apiKey: string
@@ -44,10 +46,18 @@ export interface BoatRan {
 }
 
 export class BoatRefused extends Error {
+  static fromReply(message: string, status: number, data: Record<string, unknown>) {
+    const refused = data.ok === false && data.type === "sandbox.error" && data.status === status &&
+      (status === 503 ? data.code === "service_unavailable" : [400, 401, 402, 403, 404, 422, 429].includes(status))
+    return new BoatRefused(message, status >= 500 || status === 408 || status === 429 || status === 409,
+      refused && typeof data.requestId === "string" ? data.requestId : undefined)
+  }
   readonly retryable: boolean
-  constructor(message: string, retryable: boolean) {
+  readonly refusalId?: string
+  constructor(message: string, retryable: boolean, refusalId?: string) {
     super(message)
     this.retryable = retryable
+    this.refusalId = refusalId
   }
 }
 
@@ -65,9 +75,12 @@ async function asked(boat: BoatAt, method: string, path: string, what: string, b
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const text = await response.text()
-  if (!response.ok && response.status !== 404) throw new BoatRefused(`Boat refused ${what} (${response.status})`, response.status >= 500 || response.status === 408 || response.status === 429)
   const parsed: unknown = text.trim() === "" ? {} : JSON.parse(text)
-  return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  const data = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
+  if (!response.ok && (response.status !== 404 || method === "POST" && path === "/sandboxes")) {
+    throw BoatRefused.fromReply(`Boat refused ${what} (${response.status})`, response.status, data)
+  }
+  return data
 }
 
 function sandboxOf(data: Record<string, unknown>): Record<string, unknown> {
@@ -76,6 +89,7 @@ function sandboxOf(data: Record<string, unknown>): Record<string, unknown> {
 
 /** @throws {BoatRefused} */
 export async function makeOneOff(boat: BoatAt, oneOff: BoatOneOff): Promise<string> {
+  const { billingOperation, billingPerson } = oneOff.labels
   const made = sandboxOf(await asked(boat, "POST", "/sandboxes", "a machine", {
     name: oneOff.name,
     type: "default",
@@ -83,7 +97,7 @@ export async function makeOneOff(boat: BoatAt, oneOff: BoatOneOff): Promise<stri
     ttlSeconds: oneOff.ttlSeconds,
     labels: oneOff.labels,
     ...(oneOff.reaches === undefined ? {} : { network: { mode: "allowlist", allow: [...oneOff.reaches] } }),
-  }))
+  }, { "idempotency-key": billingPerson && billingOperation ? `${billingPerson}/${billingOperation}` : billingOperation ?? oneOff.name }))
   if (typeof made.message === "string" && made.ok === false) throw new BoatRefused(`Boat made no machine: ${made.message}`, false)
   if (typeof made.id !== "string" || made.id === "") throw new BoatRefused("Boat made a machine with no id", true)
   return made.id
@@ -115,6 +129,57 @@ export async function runIn(boat: BoatAt, sandbox: string, command: BoatCommand)
 /** @throws {never} */
 export async function dropOneOff(boat: BoatAt, sandbox: string): Promise<void> {
   await asked(boat, "DELETE", `/sandboxes/${encodeURIComponent(sandbox)}`, "deleting the machine", undefined, { "x-ascii-confirm-delete": sandbox }).catch(() => undefined)
+}
+
+const BoatUsage = Schema.Struct({
+  sandboxId: Schema.NonEmptyString,
+  seconds: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  dollars: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  running: Schema.Boolean,
+})
+
+export function boatUsage(sandboxId: string, data: unknown) {
+  if (!Schema.is(BoatUsage)(data) || data.sandboxId !== sandboxId) return undefined
+  const nearest = Math.round(data.dollars * 1_000_000)
+  const buyerMicro = nearest / 1_000_000 < data.dollars ? nearest + 1 : nearest
+  return Number.isSafeInteger(buyerMicro) ? { sandboxId, seconds: data.seconds, buyerMicro, running: data.running } : undefined
+}
+
+/** @throws {BoatRefused} */
+export async function boatCostMicro(boat: BoatAt, sandbox: string): Promise<number | undefined> {
+  await asked(boat, "POST", `/sandboxes/${encodeURIComponent(sandbox)}/stop`, "stopping the meter")
+  return stoppedBoatCost(boat, sandbox)
+}
+
+/** @throws {BoatRefused} */
+export async function stoppedBoatCost(boat: BoatAt, sandbox: string): Promise<number | undefined> {
+  const usage = boatUsage(sandbox, await asked(boat, "GET", `/sandboxes/${encodeURIComponent(sandbox)}/usage`, "the usage receipt"))
+  return usage?.running === false ? usage.buyerMicro : undefined
+}
+
+const MeterPage = Schema.Struct({
+  sandboxes: Schema.Array(Schema.Struct({
+    id: Schema.NonEmptyString,
+    labels: Schema.Struct({
+      billingPerson: Schema.String,
+      billingOperation: Schema.String,
+      billingBaseMicro: Schema.optional(Schema.String),
+      role: Schema.optional(Schema.String),
+    }),
+  })),
+  pageInfo: Schema.Struct({ nextCursor: Schema.NullOr(Schema.String), hasMore: Schema.Boolean }),
+})
+
+/** @throws {BoatRefused} */
+export async function findBoatMeter(boat: BoatAt, person: string, operation: string, expected?: string) {
+  const query = new URLSearchParams([["limit", "2"], ["label", `billingPerson=${person}`], ["label", `billingOperation=${operation}`]])
+  const page = await asked(boat, "GET", `/sandboxes?${query.toString()}`, "the lost machine receipt")
+  if (!Schema.is(MeterPage)(page) || page.pageInfo.hasMore || page.pageInfo.nextCursor || page.sandboxes.length !== 1) return undefined
+  const found = page.sandboxes[0]
+  if (!found || (expected && expected !== found.id) || found.labels.billingPerson !== person || found.labels.billingOperation !== operation) return undefined
+  const baseline = found.labels.billingBaseMicro ?? "0"
+  if (!/^\d+$/.test(baseline) || !Number.isSafeInteger(Number(baseline))) return undefined
+  return found.labels.role === "check" || found.labels.role === "merge" ? found.id : `${found.id}|${baseline}`
 }
 
 /** @throws {BoatRefused} */

@@ -2,7 +2,7 @@
 import { Alert, Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Skeleton, useToast } from "@repo/ui"
 import { ids, type ProjectId } from "@vc/kit"
 import { useCallback, useMemo, useState } from "react"
-import { actionsOn, buildDetailOn, downloads, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
+import { actionsOn, buildDetailOn, downloads, manageSource, planLine, sharedAccess, shareOffers, type Side } from "../../../gen/web.effect.vibe"
 import { useMachine } from "../../../gen/web.react.ts"
 import { accountOf, membersOf } from "../../account.vibe"
 import { appViewOf } from "../../building.vibe"
@@ -117,7 +117,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const place: Place = useMemo(() => ({ runtime, toast: (input) => toast({ ...input, local: true }), nameOf: namerOf(viewer.id, people), org, project }), [runtime, toast, viewer.id, people, org, project])
   const { nameOf } = place
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
-    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your calls left" />
+    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your credit balance" />
     : null
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo
@@ -286,7 +286,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       {open === "delete" ? <DeleteProject runtime={runtime} card={card} onClose={() => setOpen("none")} /> : null}
       {sharing && shares ? <ShareDialog runtime={runtime} viewer={viewer} card={card} owner={owner} first={pane === "app" || pane === "domain" ? "AppPreview" : "Design"} onClose={() => navigate(to.tab(project, pane), { replace: true })} /> : null}
       {view === undefined ? null : <AppDialogs place={place} view={view} shown={shown} account={account.kind === "value" ? account.value.account : undefined} name={card.name} open={appDialog} onClose={() => setAppDialog("none")} />}
-      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={card.access === "Owner"} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} onClose={() => setOpen("none")} /> : null}
+      {open === "export" && downloads(card.access) ? <ExportProject place={place} owner={manageSource(card.access, card.phase)} name={card.name} design={shown?.view.version} app={view?.hosting.app} advanced={buildDetailOn(state?.gate ?? "Unread", "AppPage")} onClose={() => setOpen("none")} /> : null}
     </Shell>
   )
 }

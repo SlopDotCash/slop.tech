@@ -103,13 +103,14 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, walletCheckoutPurpose } from "./providers.vibe"
-import { DomainUsage, RefundAmount, StripeRefundNotice, walletRefund, walletRefundRows } from "./refunds.vibe"
-import { ApprovePlanInput, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
-import { adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows } from "./builder-plans.vibe"
+import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
+import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
+import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows } from "./builder-plans.vibe"
 import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
+import { UsageReading, usageEvents, usageRows } from "./usage.vibe"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
@@ -194,7 +195,7 @@ const walletHost = (registrar?: Registrar) => host(billingMachine, {
     const orders = try registrationRows(key)
     const available = registrar && key === "" && refunds[0]?.organizationActive && !refunds[0]?.organizationSuspended
       ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
-    return [...refunds, ...available, ...orders, ...(try planRows(key))]
+    return [...refunds, ...available, ...orders, ...(try planRows(key)), ...(try invoiceRows(key)), ...(try usageRows(key))]
   } },
   jobs: [registrationJob(registrar), walletRefund, builderPlan],
 })
@@ -228,8 +229,6 @@ schema CapInput {
   readonly key?: string
   readonly cap: number
 }
-
-const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
 
 export const WalletCheckoutPayment = Schema.Struct({ amount: TopUpAmount, paymentIntent: StripePaymentIntentId })
 
@@ -304,22 +303,21 @@ const billingTools = bindTools(
     },
     readInvoices: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i) => effect {
+      run: (acting, i, _send, read) => effect {
         if (billingReads(keyOf(i.key), acting) !== "Nothing") {
           throw { kind: "NotPermitted" as const, needs: "SeeInvoices" }
         }
-        return { available: false, invoices: [] }
+        return { available: true, invoices: (try read).rows?.filter(Schema.is(InvoiceSummary)) ?? [] }
       },
     },
     readStaffMargin: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, send) =>
-        send(keyOf(i.key), { type: "readStaffMargin" as const }, roleOfActing(acting)).pipe(
-          Effect.map((r) => {
-            const wallet = r.after as Wallet
-            return { wallet, margin: orgMargin(wallet), netMargin: marginOf(wallet) }
-          }),
-        ),
+      run: (acting, i, send, read) => effect {
+        const result = try send(keyOf(i.key), { type: "readStaffMargin" as const }, roleOfActing(acting))
+        const wallet = result.after as Wallet
+        const cash = cashBasisWallet(wallet, (try read).rows)
+        return { wallet, margin: orgMargin(cash), netMargin: marginOf(cash) }
+      },
     },
     quotePlan: {
       at: (i) => orgCell(i.org),
@@ -668,6 +666,12 @@ const cronGraceListener: Listener<Event, Sender<Role>, undefined, CronGraceMsg> 
 const StripeWalletRefundReceipt = Schema.Struct({ ...StripeRefundNotice.fields, observedAt: Schema.Int })
 
 const billingListens = [
+  {
+    type: "billing.internal_usage",
+    decode: UsageReading,
+    event: usageEvents,
+    sender: () => succeed(staffSender()),
+  },
   rosterConfirmed,
   {
     type: "stripe.plan_adjustment",
@@ -699,15 +703,18 @@ const billingListens = [
   {
     type: "stripe.checkout.session.completed",
     decode: WalletCheckoutPayment,
-    event: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => [{
-      event: { type: "creditCheckout" as const, amount: o.amount },
-      detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
-    }],
+    event: checkoutEvents,
     onRejected: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => ({
       event: { type: "returnCheckoutPayment" as const },
       detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
     }),
     sender: () => succeed(ownerSender()),
+  },
+  {
+    type: "stripe.wallet_adjustment",
+    decode: WalletAdjustment,
+    event: checkoutAdjustmentEvents,
+    sender: () => succeed(staffSender()),
   },
   {
     type: "stripe.wallet_refund_receipt",
@@ -735,20 +742,6 @@ const StripeNotice = Schema.fromJsonString(Schema.Struct({
   livemode: Schema.Boolean,
   data: Schema.Struct({ object: Schema.Unknown }),
 }))
-
-const PaidCheckout = Schema.Struct({
-  id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
-  object: Schema.Literal("checkout.session"),
-  livemode: Schema.Boolean,
-  mode: Schema.Literal("payment"),
-  status: Schema.Literal("complete"),
-  payment_status: Schema.Literal("paid"),
-  currency: Schema.Literal("usd"),
-  amount_subtotal: TopUpAmount,
-  amount_total: TopUpAmount,
-  payment_intent: StripePaymentIntentId,
-  metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
-})
 
 schema StripeResourceMetadata {
   readonly orgId?: string
@@ -805,11 +798,19 @@ const stripeWebhook = {
       if (reversal) {
         const change = (effect {
           const stripe = try StripeBilling
-          return try stripe.verifyPlanAdjustment(notice.type, notice.data.object)
+          const plan = try stripe.verifyPlanAdjustment(notice.type, notice.data.object)
+          if (plan) return plan
+          return try stripe.verifyWalletAdjustment(notice.type, notice.data.object)
         } |> Effect.provide(%, layer)) catch effect () => {
           throw { kind: "ProviderUnavailable" as const }
         }
         if (!change) return []
+        if (change.kind === "checkout") return [{
+          cell: { kind: "org", org: change.orgId } as CellRef,
+          type: "stripe.wallet_adjustment",
+          body: change,
+          receipt: `stripe:wallet-adjust:${change.paymentIntent}:${change.reference}:${change.status}:${change.affectedAmount}`,
+        }]
         return [{
           cell: { kind: "org", org: change.orgId } as CellRef,
           type: "stripe.plan_adjustment",
@@ -863,15 +864,12 @@ const stripeWebhook = {
       }]
     }
     if (notice.type === "checkout.session.completed") {
-      const paid = Schema.decodeUnknownEffect(PaidCheckout)(notice.data.object) catch () => undefined
-      if (paid === undefined || paid.livemode !== livemode || !paid.id.startsWith(livemode ? "cs_live_" : "cs_test_") ||
-          paid.amount_subtotal !== paid.amount_total || String(paid.amount_total) !== paid.metadata.amount) return []
-      const org = ids.parse("OrgId", paid.metadata.orgId)
-      if (org === undefined) return []
+      const paid = paidWalletNotice(notice.data.object, livemode)
+      if (!paid) return []
       return [{
-        cell: { kind: "org", org } as CellRef,
+        cell: { kind: "org", org: paid.orgId } as CellRef,
         type: "stripe.checkout.session.completed",
-        body: { amount: paid.amount_total, paymentIntent: paid.payment_intent },
+        body: { amount: paid.amount, paymentIntent: paid.paymentIntent },
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }

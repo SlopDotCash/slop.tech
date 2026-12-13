@@ -28,8 +28,10 @@ builds and stores](../product/prd.md#app-builds-and-stores).
 
 ### An app is built for the web, as an installable web app, and for iOS, Android, macOS, Windows and Linux
 
-VibeCloud operates the runner each one is built on: a Mac for the Apple
-targets, Windows for Windows, a Linux container for the rest.
+By default Slop operates the runner each target is built on: a Mac for the
+Apple targets, Windows for Windows, a Linux container for the rest. An
+explicit immutable project GitHub App binding can instead authorize GitHub
+Actions for all five native targets, using the same platform mapping.
 
 ```quint
 type Platform = Web | WebApp | Ios | Android | MacOs | Windows | Linux
@@ -39,6 +41,107 @@ pure def builtOn(target: Platform): Runner =
   if (target == Ios or target == MacOs) MacRunner
   else if (target == Windows) WindowsRunner
   else LinuxContainer
+```
+
+### GitHub native execution keeps its authority and costs no Slop credits
+
+The project database, never a tool argument, supplies `githubRepo`,
+`githubCI: true`, the mirror authority epoch, installation ID, repository ID
+and `nativeWorkflowId`. Server-authorized installation access expires within
+one hour. The binding also pins the protected signing environment and its
+publisher receipt public key. Each operation records this binding, the exact
+checked main SHA, app, version, build number, target and platform before
+workflow dispatch. An explicit GitHub refusal releases only the unchanged
+dispatch reservation, allowing a retry. Reconcile an uncertain response by
+the unique operation name without another dispatch or paid fallback. Changing
+an authority epoch, repository, installation, workflow, environment or publisher
+key invalidates prior authority. A re-run attempt is not the approved run.
+
+The protected workflow checks out only a separate publisher tools repository
+at its pinned commit. Provisioning and packaging use the trusted scripts and
+templates there. The project supplies only the verified client. Before
+provisioning and again before signing or submitting, a fresh GitHub OIDC
+token proves the exact private repository, workflow, protected environment,
+run and stage. Each stage consumes one permission in order, within fifteen
+minutes of creating the operation. The project must still be active, the
+original builder’s membership current and the run in progress. A canceled,
+replayed or changed operation cannot obtain permission. The server requires
+execution authorization before accepting the first signed receipt.
+A verified failed or canceled run that never received execution permission
+releases the destination for a fresh approval. Its original operation ID
+remains spent. Failure after permission leaves the submission unconfirmed
+until publisher evidence resolves it. For a completed but interrupted run,
+the protected publisher can reconcile an independently verified store status
+using the saved handoff, exact operation and run, and a fresh signed receipt
+with sequence greater than one. The handoff alone proves no store outcome.
+
+The default runner retains its existing organization signing vault. GitHub
+runs receive only the checked client download and digest; Slop vault secrets
+are never leased to them. Publisher-controlled profiles provision native
+packaging and signing tools in GitHub's protected environment. The workflow
+uses the existing packageClient and store submit tools. The checked client is
+reverified while packaging. Signed desktop downloads retain their updater
+signature, and all targets produce an Ed25519 publisher receipt binding their
+artifact names, lengths and SHA-256 digests to the operation and GitHub run.
+A signed HTTPS link for the checked client lasts fifteen minutes. The server
+rechecks the private repository, installation, connection and signing settings
+on download. The client digest must still match the stored package.
+GitHub repository ID, workflow ID, source SHA and run attempt are independently
+queried before accepting that receipt. A green workflow without signed native
+artifacts does not finish the build. Artifact bytes are hashed during download.
+
+Store approval fixes the artifact job, source SHA, target, app, version, track
+and digest. The release records the workflow SHA separately from the approved
+artifact source SHA. A later main commit cannot change the package selected
+by the publisher. Submission downloads that artifact from its original run,
+checks its digest again and calls the existing store tools; it never rebuilds.
+The protected environment approves the execution, and the Slop passkey approves
+the exact submission. A successful upload means submitted, not released.
+Publisher-signed store status receipts bind the same operation and run, increase
+their sequence monotonically and cannot reverse a terminal outcome. Replaying
+the identical receipt is idempotent; an old or conflicting receipt fails closed.
+Test-track promotion requires the confirmed test receipt when one exists, and
+Snap promotion uses that receipt's store revision. Submitted artifacts cannot
+expire. GitHub execution reports zero Slop billed seconds and costs no Slop
+credits. Paid Slop device sessions remain a separate operation. For a device
+preview, Slop verifies the signed GitHub artifact against the selected target
+and streams it to the authenticated device host. The host checks the size,
+digest, app and platform, then discards the file with the session. It never
+receives the GitHub installation token or a store signing key.
+
+Slop runners report cumulative execution seconds under the same job ID while
+running, after signing and on success, failure or cancellation. Each reading
+names its project and target platform. The wallet charges only new seconds,
+so a status poll and a signed webhook can both confirm the same work.
+
+```quint
+type NativeEngine = InternalNative | GitHubNative
+pure def nativeSlopSeconds(engine: NativeEngine, seconds: int): int =
+  if (engine == GitHubNative) 0 else seconds
+pure def lawGitHubNativeIsFree(seconds: int): bool =
+  nativeSlopSeconds(GitHubNative, seconds) == 0
+pure def lawInternalNativeKeepsItsMeter(seconds: int): bool =
+  nativeSlopSeconds(InternalNative, seconds) == seconds
+
+type NativeApproval = { job: str, source: str, target: Platform, app: str, version: str, track: str, digest: str }
+pure val approvedValues = Set(
+  { job: "a", source: "v1", target: Ios, app: "team.app", version: "1", track: "TestFlightExternal", digest: "hash" },
+  { job: "b", source: "v2", target: Linux, app: "team.snap", version: "2", track: "SnapStore", digest: "other" })
+pure val executedValues = approvedValues.union(Set(
+  { job: "a", source: "v1", target: Ios, app: "team.app", version: "1", track: "AppStore", digest: "hash" }))
+pure def sameNativeApproval(approved: NativeApproval, executed: NativeApproval): bool = approved == executed
+pure def lawNativeApprovalCannotChangeTheArtifact(approved: NativeApproval, executed: NativeApproval): bool =
+  sameNativeApproval(approved, executed) implies and {
+    approved.job == executed.job, approved.source == executed.source,
+    approved.target == executed.target, approved.app == executed.app,
+    approved.version == executed.version, approved.track == executed.track,
+    approved.digest == executed.digest,
+  }
+pure def nativeReceiptAdvances(previous: int, subsequent: int, identical: bool, terminal: bool): bool =
+  (subsequent == previous and identical) or (not(terminal) and subsequent > previous)
+pure def lawNativeReceiptRejectsReplay(previous: int, subsequent: int, identical: bool, terminal: bool): bool =
+  nativeReceiptAdvances(previous, subsequent, identical, terminal) implies
+    (subsequent >= previous and (subsequent == previous implies identical) and (terminal implies identical))
 ```
 
 ### Only the web targets ask nothing of the user
@@ -94,7 +197,7 @@ type ReleaseTrack = AppStore | TestFlightExternal | GooglePlay | PlayClosedTesti
 type Submission = NotSubmitted | Submitted | InReview | Rejected | Released
 type Device = NoDevice | Starting | Unavailable | Live | Closing | Ended
 type StoreTarget = {
-  platform: Platform, added: bool,
+  platform: Platform, added: bool, engine: NativeEngine,
   todo: int, hasKey: bool, unsigned: bool, build: Build, keyOut: bool, started: int, tracked: int,
   trackedSigned: bool, sending: bool, requestedTrack: ReleaseTrack, track: ReleaseTrack, submission: Submission, submissions: int, sent: int, released: int,
   rejections: int, download: int, publishing: bool, requestedListed: bool,
@@ -106,7 +209,7 @@ type StoreTarget = {
 }
 
 pure val initial: StoreTarget = {
-  platform: Ios, added: false,
+  platform: Ios, added: false, engine: InternalNative,
   todo: 0, hasKey: false, unsigned: false, build: NotBuilt, keyOut: false, started: 0, tracked: 0,
   trackedSigned: false, sending: false, requestedTrack: AppStore, track: AppStore, submission: NotSubmitted, submissions: 0, sent: 0, released: 0,
   rejections: 0, download: 0, publishing: false, requestedListed: false,
@@ -150,6 +253,11 @@ including the Apple certificates or Android keystore. A store upload uses
 its own credential only when the person submits the package.
 
 The "Your part" checklist records the person's setup confirmations.
+Ship identifies the selected runner and its credit policy. A protected
+GitHub environment can supply the signing identity without copying a secret
+to Slop. A person switching back to Slop can supply the missing Slop key
+when the GitHub target has no active operation. Device sessions continue
+to show their separate Slop credit rate for either runner.
 No key is added while a build is underway. Once the target is added its
 checklist only counts down, and never below zero.
 
@@ -158,7 +266,8 @@ pure def canCompleteItem(t: StoreTarget, by: Actor): bool = by == Person and t.t
 pure def completeItem(t: StoreTarget, by: Actor): StoreTarget = { ...t, todo: t.todo - 1 }
 
 pure def canAddKey(t: StoreTarget, by: Actor): bool =
-  by == Person and t.added and not(t.hasKey) and not(underway(t))
+  by == Person and t.added and not(underway(t)) and
+    (not(t.hasKey) or (t.engine == GitHubNative and not(t.sending) and not(t.publishing) and not(t.waiting)))
 pure def addKey(t: StoreTarget, by: Actor): StoreTarget = { ...t, hasKey: true, unsigned: false }
 
 pure def alwaysChecklistIsNotNegative(t: StoreTarget): bool = t.todo >= 0
@@ -193,15 +302,24 @@ pure val eval_witness_sometimesAnUnsignedBuildFinished = (
 So a target that has ever built has both. A desktop build needs the same,
 except that a Windows target that ships unsigned needs no key. A member who
 may build starts it from Ship with Build; no agent does. One build runs at a
-time, and builds are numbered from 1 as they start. No build starts while
-builds are paused, as the rules below say.
+time, and builds are numbered from 1 as they start. The server selects the
+engine from the immutable project binding before a build starts. It can change
+only between operations, never while a build, submission, download publication
+or queued build is active. A GitHub build can start while the paid Slop wallet
+is paused. The protected publisher environment still controls its signing.
 
 ```quint
 pure def underway(t: StoreTarget): bool = t.build == Building or t.build == Signing
 pure def hasWhatABuildNeeds(t: StoreTarget): bool = t.added and t.todo == 0 and (t.hasKey or t.unsigned)
 
+pure def canUseNativeEngine(t: StoreTarget, engine: NativeEngine, by: Actor): bool =
+  by == Staff and t.engine != engine and not(underway(t)) and not(t.sending) and not(t.publishing) and not(t.waiting)
+pure def useNativeEngine(t: StoreTarget, engine: NativeEngine, by: Actor): StoreTarget = { ...t, engine: engine }
+pure def stepEngineChangesOnlyBetweenOperations(before: StoreTarget, via: str, after: StoreTarget): bool =
+  before.engine != after.engine implies (via == "useNativeEngine" and not(underway(before)) and not(before.sending) and not(before.publishing) and not(before.waiting))
+
 pure def canStartBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.paused) and not(t.publishing) and not(t.sending)
+  by == Person and hasWhatABuildNeeds(t) and not(underway(t)) and (not(t.paused) or t.engine == GitHubNative) and not(t.publishing) and not(t.sending)
 pure def startBuild(t: StoreTarget, by: Actor): StoreTarget =
   { ...t, build: Building, started: t.started + 1, waiting: false }
 
@@ -217,7 +335,7 @@ pure def sometimesBuildStarted(t: StoreTarget): bool = t.build == Building
 pure val eval_witness_sometimesBuildStarted = (("addTarget", Linux, true, Person), ("startBuild", Person))
 ```
 
-### While builds are paused no store build, desktop build or device session starts
+### While builds are paused only a free GitHub build can start
 
 The project's builds are paused exactly when
 [billing pauses them](../billing/index.md#a-projects-builds-and-previews-are-paused-exactly-when-its-own-spend-has-reached-its-own-cap-or-everyones-are):
@@ -225,7 +343,15 @@ at its own cap or the organization's, when the wallet is empty, or when the
 plan charge was declined. Pausing and resuming are billing's step, never a
 member's here, as
 [nothing starts for a stopped project](../containers/index.md#nothing-starts-for-a-stopped-project).
-While they stay paused no build starts and no device session opens: in place
+While they stay paused no paid Slop build starts and no device session opens.
+Every queued build, device session, desktop publication and store submission
+keeps its original request time and the builder's membership at approval.
+Resuming a paused build cannot renew its authority. Removing the project or
+ending the builder's membership invalidates earlier approvals even if the
+project is restored or the same person joins again. A late receipt can
+settle prior work but cannot authorize a new operation.
+An authorized GitHub build costs no Slop credits and can start independently
+of that pause. For paid operations, in place
 of Try on iPhone, Try on Android, Try on Mac, Try on PC and Try again, the
 target offers billing's one action for the pause, raise the cap (Ask to
 raise the cap to a member who may not), top up or Use another card; Build
@@ -244,9 +370,16 @@ pure def setPaused(t: StoreTarget, paused: bool): StoreTarget =
 
 pure def stepNothingStartsWhilePaused(before: StoreTarget, after: StoreTarget): bool =
   (before.paused and after.paused) implies
-    (after.started == before.started and after.opened == before.opened)
+    (after.opened == before.opened and
+      (after.started == before.started or (before.engine == GitHubNative and after.engine == GitHubNative)))
 
 pure def sometimesABuildWentOnWhilePaused(t: StoreTarget): bool = t.paused and underway(t)
+
+pure def sometimesGitHubBuildStartsWhilePaused(t: StoreTarget): bool =
+  t.engine == GitHubNative and t.paused and t.build == Building
+pure val eval_witness_sometimesGitHubBuildStartsWhilePaused = (
+  ("addTarget", Linux, true, Person), ("useNativeEngine", GitHubNative, Staff),
+  ("setPaused", true, Staff), ("startBuild", Person))
 
 pure val eval_witness_sometimesABuildWentOnWhilePaused = (
   ("addTarget", Ios, true, Person), ("completeItem", Person), ("completeItem", Person),
@@ -257,7 +390,7 @@ pure val eval_witness_sometimesABuildWentOnWhilePaused = (
 
 A member who may build may still press Build on a target whose checklist is
 complete, which has a signing key or ships unsigned, and has no build
-underway. The build waits on the target as "Build N paused" with why, in
+underway. A GitHub target starts immediately. A paid Slop build waits on the target as "Build N paused" with why, in
 billing's words (the cap reached, the wallet empty, the trial credit used up
 or the plan charge declined), beside billing's one action for it. One build
 waits at a time, and only while builds are paused: the step that resumes
@@ -265,11 +398,11 @@ them starts it.
 
 ```quint
 pure def canAskToBuild(t: StoreTarget, by: Actor): bool =
-  by == Person and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.publishing) and not(t.sending)
+  by == Person and t.engine == InternalNative and t.paused and not(t.waiting) and hasWhatABuildNeeds(t) and not(underway(t)) and not(t.publishing) and not(t.sending)
 pure def askToBuild(t: StoreTarget, by: Actor): StoreTarget = { ...t, waiting: true }
 
 pure def alwaysABuildWaitsOnlyWhilePaused(t: StoreTarget): bool =
-  t.waiting implies (t.paused and hasWhatABuildNeeds(t) and not(underway(t)))
+  t.waiting implies (t.engine == InternalNative and t.paused and hasWhatABuildNeeds(t) and not(underway(t)))
 
 pure def stepAWaitingBuildStartsWhenBuildsResume(before: StoreTarget, after: StoreTarget): bool =
   (before.waiting and not(after.waiting)) implies
@@ -961,7 +1094,7 @@ pure val acceptIdentityStopBuilds: W::Wire = {
 }
 pure val acceptBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 

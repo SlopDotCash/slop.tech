@@ -111,6 +111,20 @@ effect function pumpCounted(pumping: Map<string, number>, served: Live) {
   try ensuring(served.runtime.pump, sync(() => pumping.set(name, (pumping.get(name) ?? 1) - 1)))
 }
 
+effect function harnessClock(endpoint: string, namespace: string) {
+  const clockRef = { lastMs: Date.now() }
+
+  const now = asked(`${endpoint}/now`, namespace)
+    |> Effect.map(%, (answer) => {
+      clockRef.lastMs = answer.now
+      return answer.now as Instant
+    })
+    |> Effect.orDie(%)
+  const clock = { now }
+  try now
+  return { clockRef, clock, now }
+}
+
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
   const { endpoints, webhookTo } = try Twins
   const namespace = options.namespace ?? DEFAULT_NAMESPACE
@@ -126,16 +140,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   const waiting = new Map<string, Waiting>()
   const arrivals = new Map<string, Deferred.Deferred<void>>()
   const deliveries: Array<WebhookDeliveryRecord> = []
-  const clockRef = { lastMs: Date.now() }
-
-  const now = asked(`${endpoints.clock}/now`, namespace)
-    |> Effect.map(%, (answer) => {
-      clockRef.lastMs = answer.now
-      return answer.now as Instant
-    })
-    |> Effect.orDie(%)
-  const clock = { now }
-  try now
+  const { clockRef, clock, now } = try harnessClock(endpoints.clock, namespace)
 
   const delivering = (signal: Signal) => effect {
     if (!manual) {
@@ -150,7 +155,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     if (arrived !== undefined) try Deferred.succeed(arrived, undefined)
     return try Deferred.await(reply)
   }
-  const courier = { deliver: options.relay?.(delivering) ?? delivering }
+  const courier = { command: (ref: CellRef, command: Command) => cell(ref) |> Effect.flatMap(%, (target) => target.runtime.command(command)), deliver: options.relay?.(delivering) ?? delivering }
 
   effect function open(ref: CellRef): Live!! {
     const db = openDatabase(fileOf(dir, ref))
@@ -172,8 +177,8 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   }
 
   effect function dueIn(served: Live) {
-    const at = try now
-    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
+    if (!served.db.rows("select 1 from outbox limit 1").length) return []
+    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", try now)
   }
 
   effect function pumpOnce(served: Live) {
@@ -292,11 +297,13 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       return result
     }
     const delivery = sha256Digest(vendor, bytes)
+    let due = manual
     for (const [index, event] of events.entries()) {
       const target = try cell(event.cell)
       try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: event.id ?? `${delivery}/${index}` })
+      if (!due && !pumpedElsewhere(target) && (try dueIn(target)).length > 0) due = true
     }
-    try settle()
+    if (due) try settle()
     const result: WebhookResult = { status: 200, accepted: events.length }
     deliveries.push({ vendor, status: 200, accepted: events.length, namespace: ns, at, headers: headersRecord(headers), body: text })
     return result

@@ -6,10 +6,10 @@ App tabs, its Domain and its Version history, the places of the account menu:
 Plan and billing, People, Settings and Help, and, apart from all of them, the
 staff console.
 There is no sidebar: one top bar on every signed-in page, with the logo back
-to Projects, the calls left, and the account menu. The rules of the projects
+to Projects, the credits left, and the account menu. The rules of the projects
 themselves are in [Projects](../projects/), those of the design and its
 stories in [Design](../design/); who may do what, teams and the Advanced
-switch are in [Identity](../identity/), and plans and calls in
+switch are in [Identity](../identity/), and plans and credits in
 [Billing](../billing/).
 Why: [PRD, Product map](../product/prd.md#product-map),
 [Projects](../product/prd.md#projects),
@@ -246,7 +246,7 @@ pure val initial: Web = {
   kept: "", making: "", switched: false,
   project: "", seq: 0, mode: Use, screen: 0, picked: 0, waiting: false,
   lit: 0, side: Canvas, drafting: false, draft: noDraft, gate: Unread,
-  typed: "", modelSize: Sz::Medium, asking: NotAsking, sent: List(), visitor: ""
+  typed: "", modelSize: Sz::Normal, asking: NotAsking, sent: List(), visitor: ""
 }
 
 pure def alwaysAPositionOfTheLog(w: Web): bool = w.seq >= 0 and w.screen >= 0 and w.picked >= 0 and w.draft.sending >= 0 and w.sent.every(t => t >= 1)
@@ -764,43 +764,43 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 
 ## Story: Choose a plan and know what is left
 
-> As a person, I want to see how many calls I have left wherever I am,
+> As a person, I want to see how many credits I have left wherever I am,
 > compare the four plans, pay for one on Stripe's page and come back to my
-> new calls, so that I always know what I can still do and what more costs.
+> new credits, so that I always know what I can still do and what more costs.
 
-The top bar of every signed-in page says "N calls left", a whole number, and
-leads to Plan and billing. The payment failure email and each reminder
-about a plan that ended open Plan and billing, even when the person has
-to sign in first. Pricing shows the four plans by their price, the
-calls each gives a month, what one message at each size uses and what Create
-app and Update app use. Plan and billing shows the plan, the calls left of the
-plan's number and, while the plan renews, the day they return and how many
-the plan it moves to gives, and a waiting change: a plan that ends
-or moves at the end of the paid month, or a payment that failed, with Keep
-my plan beside a plan that ends or moves. Change plan opens Pricing. Card and
+The top bar of every signed-in page shows the available credits to two
+decimal places and leads to Plan and billing. Payment failure emails and
+reminders about a plan that ended open Plan and billing, even when the
+person has to sign in first. Pricing shows the four plans, their prices,
+the credits each paid invoice grants, the actual-cost markup and estimates
+for creating and updating apps. The composer shows current provider rates
+for each tier. Plan and billing shows the plan, available credits, usage,
+pending reservations, the next renewal and a waiting change. It shows a failed payment or a plan
+that ends or moves at the end of the paid month, with Keep my plan beside
+a plan that ends or moves. Change plan opens Pricing. Card and
 receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
 and no visit to Stripe: it asks once in its dialog, says what stays, and its
 confirmation cancels the plan at the end of the paid month. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
-Stripe, the person is in the project they came to Pricing from, or else in
-Plan and billing, with the new calls shown. Pricing reached from a project
-offers a way back to it by its name. A signed-out person who chooses a paid plan
+Stripe, the person returns to the project they came from or to Plan and
+billing. New credits appear only after confirmed payment. Pricing reached
+from a project offers a way back to it by name. A signed-out person choosing a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
 Checkout. If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
 
-### The calls left are shown as a whole number, never below zero and never above what the plan gives
+### Available credits are shown to two decimal places, never below zero or above total grants
 
 ```quint
 import billing as B from "../billing"
 import prices as Pr from "../billing/prices"
 
-pure def callsLeft(account: B::Account): int = Pr::shownCalls(B::left(account))
+pure def creditsLeft(account: B::Account): int = Pr::creditCents(B::left(account))
 
 pure def lawCallsLeftAreWithinThePlan(account: B::Account): bool =
-  (account.used >= 0 and account.held >= 0) implies (0 <= callsLeft(account) and callsLeft(account) <= Pr::callsOf(account.plan))
+  (account.used >= 0 and account.held >= 0) implies (0 <= creditsLeft(account) and creditsLeft(account) <= Pr::creditCents(account.granted))
 
 pure val accountValues = Set(
   B::initial,
@@ -818,21 +818,25 @@ pure val accountValues = Set(
 )
 ```
 
-### The calls come back on the day the month ends only while the plan renews, and as many as the plan it moves to gives
+### The next renewal shows the next plan’s included credits only while it renews
 
-While a payment is past due or the plan is ending, Plan and billing says no
-day the calls come back: the alert beside it says what happens instead.
+A past-due payment or ending plan replaces the renewal estimate with an
+alert. The estimate does not add to the available balance.
 
 ```quint
-pure def callsBack(account: B::Account): int =
-  if (account.periodEnds > 0 and not(account.ending) and not(account.pastDue)) Pr::callsOf(account.next) else 0
+pure def renewalCreditCents(account: B::Account): int =
+  if (account.periodEnds > 0 and not(account.ending) and not(account.pastDue) and Pr::isPaid(account.next))
+    Pr::includedCreditCents(account.next)
+  else 0
 
 pure def lawTheCallsBackAreWhatTheNextMonthGives(account: B::Account): bool =
-  callsBack(account) > 0 implies callsBack(account) == callsLeft(B::newMonth(account.next, account.periodEnds, account.periodEnds + 30, account))
+  renewalCreditCents(account) > 0 implies
+    renewalCreditCents(account) == Pr::creditCents(Pr::purchased(Pr::priceOf(account.next)))
 ```
 
 ### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
 
+Only plans on the current price list are available for selection.
 The card of the person's own plan says so and offers nothing. A chosen plan
 goes to the Checkout opened for it, never to an earlier one. Free's card, for
 a person whose paid plan runs and is not already ending, opens the same Cancel
@@ -845,6 +849,7 @@ pure def choiceOn(account: B::Account, signedIn: bool, plan: Pr::Plan): PlanChoi
   if (not(signedIn)) SignInFirst
   else if (account.closed) NoChoice
   else if (plan == account.plan) Yours
+  else if (not(Pr::listedPlan(plan))) NoChoice
   else if (account.subscription == "") (if (Pr::isPaid(plan)) Checkout else NoChoice)
   else if (account.customer == "") NoChoice
   else if (Pr::isPaid(plan)) Portal
@@ -866,7 +871,7 @@ pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bo
 pure def lawFreeEndsThePlanAsPlanAndBillingDoes(account: B::Account, plan: Pr::Plan): bool =
   choiceOn(account, true, plan) == EndPlan implies billingOffers(account).contains(CancelPlan)
 
-pure val planValues = Set(Pr::Free, Pr::P20, Pr::P200)
+pure val planValues = Set(Pr::Free, Pr::P20, Pr::Builder, Pr::P100, Pr::P200)
 ```
 
 ### Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves
@@ -914,7 +919,7 @@ says who sent it, the reply streams while it is written and ends saying what
 changed with links to the screens and stories it touched, and each reply
 says what it used. A send that waits behind another says "Runs after the
 current change" and can be cancelled; the running one can be stopped. A send
-that fails, is stopped or is cancelled uses nothing and says why in plain
+that fails, is stopped or is cancelled retains actual provider charges and says why in plain
 words, and its words and chips come back to the composer, whose own Send
 tries again. The composer holds the words, the chips, the size picker and
 Send; Enter sends, Shift with Enter starts a new line, and the words box
@@ -922,12 +927,12 @@ keeps the focus after a send. Until the design and the conversation have
 loaded, the chat shows that they are loading, never the first project's
 question. The size picker offers the sizes the plan sends at, each with its hint
 and what one message at it uses; on Free the others say "On paid plans".
-Send says what it uses when that is not one call. With too few calls left
-for the size, one calm prompt that says when the calls return and offers See
+Send labels estimated credits; actual cost settles even when work fails. With too few credits left
+for the size, one calm prompt that says when the credits renew and offers See
 plans takes Send's place. The prompt a project was made from is its first
 message. On Stories, Save and update design and Update design are sends at
 the size chosen in the composer; when billing would not hold one, it is off
-and says what it uses and how many calls are left. A person who cannot edit
+and says what it uses and how many credits are left. A person who cannot edit
 sees neither the conversation nor the composer, and one line says why. The
 conversation's own rules are in
 [Chat](../chat/), and what a send holds and uses in [Billing](../billing/).
@@ -1048,22 +1053,20 @@ pure val eval_witness_sometimesWordsGivenBack = (
 )
 ```
 
-### The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium
+### The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal
 
 The picker opens above the composer, so every size it offers is on screen,
 on a phone as on a desktop, and moves with the arrow keys.
 
 ```quint
-pure def sizeFor(plan: Pr::Plan, chosen: Sz::Size): Sz::Size = if (Pr::sizeAllowed(plan, chosen)) chosen else Sz::Medium
+pure def sizeFor(plan: Pr::Plan, chosen: Sz::Size): Sz::Size = if (Pr::sizeAllowed(plan, chosen)) chosen else Sz::Normal
 
 pure def lawTheSizeSentIsOneThePlanAllows(plan: Pr::Plan, chosen: Sz::Size): bool = Pr::sizeAllowed(plan, sizeFor(plan, chosen))
 ```
 
 ### Send is offered only when billing would hold what it uses, and otherwise the composer says why
 
-The calls in use by a running send or build count as used until it ends.
-When no size the plan allows can be sent, the one prompt says the calls are
-used up; when a smaller size still can, it says so.
+Reserved credits are unavailable until settlement. Pending receipts block new paid operations. The picker shows current trusted-market estimates in credits per million input and output tokens, or explicitly labels the catalog ceiling when the market is unavailable. No fixed per-send price is shown. The server re-quotes each attempt and refuses a quote exceeding the available balance.
 
 ```quint
 type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClosed
@@ -1071,7 +1074,7 @@ type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClose
 pure def offerOf(account: B::Account, chosenSize: Sz::Size): Offer =
   if (account.closed) AccountClosed
   else if (B::grants(account, Pr::Send, chosenSize)) SendIt
-  else if (Pr::sizeAllowed(account.plan, chosenSize) and Pr::allowanceOf(account.plan) - account.used >= Pr::weightOf(chosenSize)) CallsInUse
+  else if (Pr::sizeAllowed(account.plan, chosenSize) and (account.granted - account.used > 0 or account.usages.some(u => u.pending))) CallsInUse
   else if (Sz::sizes.some(z => B::grants(account, Pr::Send, z))) TooFewAtThisSize
   else NoCallsLeft
 
@@ -1079,12 +1082,12 @@ pure def lawSendOnlyWhenBillingHoldsIt(account: B::Account, chosenSize: Sz::Size
   offerOf(account, chosenSize) == SendIt implies B::grants(account, Pr::Send, chosenSize)
 
 pure def lawNoSendAtZero(account: B::Account, chosenSize: Sz::Size): bool =
-  B::left(account) < Pr::weightOf(chosenSize) implies offerOf(account, chosenSize) != SendIt
+  B::left(account) <= 0 implies offerOf(account, chosenSize) != SendIt
 
 pure def lawASmallerSizeIsOfferedOnlyWhenOneWorks(account: B::Account, chosenSize: Sz::Size): bool =
   offerOf(account, chosenSize) == TooFewAtThisSize implies Sz::sizes.some(z => B::grants(account, Pr::Send, z))
 
-pure val chosenSizeValues = Set(Sz::Tiny, Sz::Medium, Sz::Large)
+pure val chosenSizeValues = Set(Sz::Normal, Sz::High)
 ```
 
 ## Story: Work with my teams
@@ -1404,6 +1407,37 @@ pure val commentValues = Set(
 )
 ```
 
+### The owner can connect source and inspect external CI from Export
+
+Export retains its design, checked app version and source ZIP actions. Its
+Source and CI section starts with an explicit connection read. It offers the
+GitHub App OAuth connection for a repository the owner administers, a branch,
+and an optional existing Actions workflow filename. It shows the bound
+repository and synchronized SHA, sync, sync-and-return-to-internal, and revoke.
+A conflict explains that both copies are preserved and asks for reconciliation.
+An Actions dispatch and refresh use only the external source endpoint. Empty,
+pending, failed and cancelled runs are never shown as success. Each run links
+to GitHub and shows its SHA and verified artifact metadata. The interface says
+that Slop charges no credits for this path and that external CI does not grant
+publication or native release approval.
+
+```quint
+pure def manageSource(access: Access, phase: P::Phase): bool =
+  downloads(access) and access == Owner and phase == P::Active
+pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion: str): str =
+  val matches = bindingSha != "" and bindingSha == runSha
+  if (P::sourcePassed(matches, runStatus == "completed", conclusion == "success")) "success"
+  else if (not(matches)) "Unverified"
+  else if (runStatus == "completed" and conclusion != "") conclusion
+  else if (runStatus == "" or runStatus == "completed" or runStatus == "success") "Unknown"
+  else runStatus
+pure def lawSourceRequiresAnActiveOwner(access: Access, phase: P::Phase): bool =
+  manageSource(access, phase) implies (access == Owner and phase == P::Active)
+pure def lawSourceSuccessNeedsACompletedRun(bindingSha: str, runSha: str, runStatus: str, conclusion: str): bool =
+  sourceRunLabel(bindingSha, runSha, runStatus, conclusion) == "success" implies
+    (bindingSha != "" and bindingSha == runSha and runStatus == "completed" and conclusion == "success" and P::externalActionsCredits == 0)
+```
+
 ## Story: Create the app, follow its build and publish it
 
 > As a person who designed an app, I want one button that says what my app
@@ -1545,13 +1579,13 @@ pure def workFor(primary: Primary): Pr::Work = if (primary == CreateTheApp) Pr::
 
 pure def seePlansFor(account: B::Account, primary: Primary): bool = buildsOn(primary) and not(Pr::buildsApps(account.plan))
 
-pure def heldFor(account: B::Account, primary: Primary): bool = buildsOn(primary) and B::grants(account, workFor(primary), Sz::Medium)
+pure def heldFor(account: B::Account, primary: Primary): bool = buildsOn(primary) and B::grants(account, workFor(primary), Sz::Normal)
 
 pure def lawFreeSeesPlans(account: B::Account, primary: Primary): bool =
   (account.plan == Pr::Free and buildsOn(primary)) implies seePlansFor(account, primary)
 
 pure def lawAFilledBuildButtonIsOneBillingHolds(account: B::Account, primary: Primary): bool =
-  heldFor(account, primary) implies (not(seePlansFor(account, primary)) and B::grants(account, workFor(primary), Sz::Medium))
+  heldFor(account, primary) implies (not(seePlansFor(account, primary)) and B::grants(account, workFor(primary), Sz::Normal))
 
 pure val primaryValues = Set(CreateTheApp, UpdateTheApp, PublishIt)
 ```
@@ -2121,7 +2155,7 @@ pure def lawCreateAppIsNamedOnlyBeforeTheFirstBuild(bs: Bu::Builds, storyId: int
 ## Story: Look after slop.tech as staff
 
 > As slop.tech staff, I want one console, apart from the product people use,
-> where I find a person or a project, see their plan, calls used and builds,
+> where I find a person or a project, see their plan, credits used and builds,
 > open the records of one send or build for a reason they will see, watch
 > revenue against cost, follow the builds that failed, act on what was
 > reported, pause an account and keep the reserved names, so that I help
@@ -2145,7 +2179,7 @@ answered: the control plane refuses it to an opening of an account or a
 project. Which builds ended how, and what was reported, are slop.tech's
 own lists, which staff read across every project without an opening, as
 Failed builds does; a build's calls are not. A person shows their name and email, whether their account is
-paused and why, their plan, calls used this month, revenue against cost,
+paused and why, their plan, credits used, revenue against cost,
 their projects and each build with its project and outcome, with Suspend
 account, which asks why, tells the person, and says what it does: nothing
 new starts for them, no send, build or publishing, while their published
@@ -2153,7 +2187,7 @@ apps stay up until staff take one down from its project; or Reinstate. A
 project shows its name, its owner, its preview and published addresses and
 its domain, as its owner sees it and, when it needs attention, what to do,
 each build with its outcome and a way to its record, each send with who
-sent it, its size, its outcome and the calls it used, and a way to its
+sent it, its size, its outcome and the credits it used, and a way to its
 record, what of it is shared, and what was reported about it, with Take
 down, which asks first, and Put back. A record lists the build's outcome
 and, when it failed, why, and the calls of the send or build with their
@@ -2169,7 +2203,7 @@ preview and published app opens, names the app, its maker when they have
 a name and its address, asks what is wrong and sends it, and asks no one to
 sign in. It tells the app's own owner that it is their app and offers no
 form, and a refused report keeps what was typed. Staff never send a message,
-publish or spend calls as a customer: the console offers none of that. Who reads a record is in
+publish or spend credits as a customer. Who reads a record is in
 [Models](../models/index.md#story-read-a-calls-record), suspending in
 [Identity](../identity/index.md#story-suspend-an-account), cost in
 [Billing](../billing/index.md#story-watch-each-persons-margin), takedowns in

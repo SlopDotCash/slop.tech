@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "a861e9457a656fae886fad66b0268d32e20a59b6259ae9ab02b85463562e929d",
+      "contractHash": "e4adb6dab1fb6dfe30186e1c33ddc69900362d1db9955ca133dc31b21af5e396",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -73,6 +73,32 @@
       "notes": "Cloudflare Email Service outbound + Email Routing inbound (DMARC/SPF/DKIM, suppressions, rate limits, link/code extraction; mounted at /email)."
     },
     {
+      "service": "github",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUB_API_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/rest",
+      "files": [
+        "packages/twins/src/github.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
+      "notes": "GitHub App and OAuth installation access, smart Git HTTP backed by bare repositories, history comparisons, atomic Git refs, signed webhooks, Actions dispatch and ZIP artifact downloads at /github. Verified offline against the source service. No live GitHub capture."
+    },
+    {
+      "service": "githubusercontent",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUBUSERCONTENT_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/actions/reference/security/oidc",
+      "files": [
+        "packages/twins/src/github.vibe"
+      ],
+      "status": "unverified",
+      "contractHash": "dbc2a653461a1f13d1216d0774bbb165c3c1e4c64ea1aba1d0ca3707c833663a",
+      "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
+    },
+    {
       "service": "llm",
       "kind": "llm",
       "provider": "vibestack-custom",
@@ -82,8 +108,8 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "7249f36ef1ee2b5baf0fccaf4bf2c0e66f802247af97bc8f134fa8d88641bdf6",
-      "notes": "Deterministic emulator of the one model gateway, surplusintelligence.ai: its OpenAI-compatible chat completions (JSON and SSE with tool calls and token usage; an Idempotency-Key replays its first answer per key; only the trusted models it lists) and model list at its root (/v1), with scripted replies and strict QA mode (mounted at /llm)."
+      "contractHash": "c5929cfb764dea3de3f734abfc02761412b7e0fe08cd34bc9f3e0469d779d457",
+      "notes": "Deterministic emulator of the one model gateway, surplusintelligence.ai: its OpenAI-compatible chat completions (JSON and SSE with tool calls, token usage and the buyer cost, under an x-request-id whose receipt /v1/requests/<id> returns to the same key; an Idempotency-Key replays its first answer per key; only the trusted models it lists, with their prices) and model list at its root (/v1), the trusted-offer discounts at /api/markets, with scripted replies and strict QA mode (mounted at /llm)."
     },
     {
       "service": "oauth",
@@ -122,7 +148,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c2fc65a8a91ddb169f6599aba3370735c163abef4cabd38f3b6263e26ab8b150",
+      "contractHash": "dfcfe19574c6237cc46f55cdeedd18f5ac033c326d3370f7e16fdffdfad0eb2d",
       "notes": "Stripe API 2025-03-31.basil: Billing subscriptions (periods on their items), invoices (subscription under parent, line prices under pricing), products with chosen ids and prices with lookup keys, Checkout Sessions that expire (at the expires_at asked, 30 minutes to 24 hours out), PaymentIntents, SetupIntents, Refunds, a Customer Portal that switches and cancels a plan under a portal configuration it keeps, and puts off a move to a cheaper plan to the period end through a subscription schedule when that configuration says so, Checkout Session, invoice payment and subscription schedule reads, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -166,7 +192,7 @@
         "packages/twins/src/runners.vibe"
       ],
       "status": "unverified",
-      "contractHash": "21374fbf03ccd46863e4c21c3202ddd8f035056cf432242a92da758660c23311",
+      "contractHash": "3eff2acb7433fb02875de8c95dff0992c4f7a9a1139ecce0bb72686ee31cf009",
       "notes": "Native packaging jobs, device sessions, release receipts and retained artifacts at /runners."
     },
     {

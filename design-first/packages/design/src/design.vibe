@@ -100,7 +100,9 @@ schema Head {
   readonly turns: ReadonlyArray<number>
 }
 
-const decodeComment = Schema.decodeUnknownEffect(Schema.fromJsonString(KeptComment))
+const decodeHead = Schema.decodeUnknownEffect(Schema.fromJsonString(Head))
+const decodeRevision = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRevision))
+const decodeDoc = Schema.decodeUnknownEffect(KeptDoc)
 
 effect function json(value: unknown) {
   return try orDie(Effect.try(() => JSON.stringify(value)))
@@ -126,16 +128,10 @@ function commentRows(store: SqlDriver, key: InstanceKey): ReadonlyArray<{ readon
   )
 }
 
-effect function commentsOf(store: SqlDriver, key: InstanceKey, head: Head): ReadonlyArray<Comment>!never {
-  if (head.comments !== undefined) return head.comments
-  return try Effect.forEach(commentRows(store, key), (row) => orDie(decodeComment(row.body)))
-}
-
 effect function keepComments(store: SqlDriver, key: InstanceKey, comments: ReadonlyArray<Comment>) {
   const kept = new Map(commentRows(store, key).map((row) => [row.id, row.body] as const))
-  for (const each of comments) {
-    const id = commentId(key, each.id)
-    const body = try json(each)
+  const encoded = try orDie(Effect.try(() => comments.map((each) => [commentId(key, each.id), JSON.stringify(each)] as const)))
+  for (const [id, body] of encoded) {
     if (kept.get(id) === body) continue
     store.run("insert into row (area, kind, id, body) values (?, 'comment', ?, ?) on conflict (area, kind, id) do update set body = excluded.body", area, id, body)
   }
@@ -144,13 +140,13 @@ effect function keepComments(store: SqlDriver, key: InstanceKey, comments: Reado
 effect function keptAt(store: SqlDriver, key: InstanceKey, index: number): (StoredRevision | undefined)!never {
   const [row] = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'revision' and id = ?", area, revisionId(key, index))
   if (row === undefined) return undefined
-  return try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRevision))(row.body))
+  return try orDie(decodeRevision(row.body))
 }
 
 effect function docAt(store: SqlDriver, digest: string): (Doc | undefined)!never {
   const [row] = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'doc' and id = ?", area, digest)
   if (row === undefined) return undefined
-  return try orDie(Schema.decodeUnknownEffect(KeptDoc)(row.body))
+  return try orDie(decodeDoc(row.body))
 }
 
 effect function docOfVersion(store: SqlDriver, key: InstanceKey, index: number): (Doc | undefined)!never {
@@ -160,7 +156,7 @@ effect function docOfVersion(store: SqlDriver, key: InstanceKey, index: number):
 
 effect function headOf(store: SqlDriver, key: InstanceKey): (Head | undefined)!never {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
-  return row === undefined ? undefined : try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Head))(row.state))
+  return row === undefined ? undefined : try orDie(decodeHead(row.state))
 }
 
 effect function stored(store: SqlDriver, key: InstanceKey): DesignState!never {
@@ -168,8 +164,8 @@ effect function stored(store: SqlDriver, key: InstanceKey): DesignState!never {
   if (head === undefined) return Design.initial
   const doc = try docAt(store, head.shown)
   if (doc === undefined) return try die(new Error(`the design shows a document it does not hold: ${head.shown}`))
-  const comments = try commentsOf(store, key, head)
-  const { shown: _shown, comments: _comments, ...rest } = head
+  const { shown: _shown, comments: inline, ...rest } = head
+  const comments = inline ?? (try orDie(Effect.try(() => commentRows(store, key).map((row): unknown => JSON.parse(row.body)))))
   return try orDie(Design.decodeState({ ...rest, comments, doc }))
 }
 
@@ -192,9 +188,11 @@ const designLens: Lens<DesignState, DesignState, DesignDetail | undefined> = {
     const missing = accepted.doc.screens.filter((s) => !holdsPage(store, s.page))
     if (missing.length > 0) return try die(new Error(`the design shows pages it does not hold: ${missing.map((s) => s.page).join(", ")}`))
     const shown = try keepDoc(store, accepted.doc)
-    const before = (try headOf(store, key))?.revisions
-    const begunAgain = before !== undefined && before[0]?.why !== accepted.revisions[0]?.why
-    const kept = begunAgain ? 0 : before?.length ?? 0
+    const [before] = store.rows<{ readonly total: number; readonly first: string }>(
+      "select json_array_length(state, '$.revisions') as total, json_extract(state, '$.revisions[0].why') as first from machine where area = ? and key = ?",
+      area, key,
+    )
+    const kept = before && before.first === accepted.revisions[0]?.why ? before.total : 0
     for (let index = kept; index < accepted.revisions.length; index += 1) {
       const fresh = index === accepted.cursor
       if (!fresh && index !== 0) return try die(new Error(`version ${index} of the design has no document to keep`))
@@ -508,7 +506,7 @@ effect function history() {
   if (store !== undefined) {
     const prefix = revisionsOf(designKey)
     for (const each of store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'revision' and substr(id, 1, ?) = ?", area, prefix.length, prefix)) {
-      const revision = try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(StoredRevision))(each.body))
+      const revision = try orDie(decodeRevision(each.body))
       kept.set(revision.index, revision)
     }
     for (const row of store.rows<{ readonly at: number }>(`select at from log where area = ? and key = ? and json_extract(event, '$.type') in (${changing}) order by seq`, area, designKey)) times.push(row.at)

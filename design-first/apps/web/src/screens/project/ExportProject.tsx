@@ -4,6 +4,7 @@ import { strToU8 } from "fflate"
 import { useState } from "react"
 import { type App, mayExportVersion } from "../../../gen/hosting.ts"
 import { sourceOf } from "../../building.vibe"
+import { GitHubSource } from "./GitHubSource.tsx"
 import { Icon } from "../../Icon.tsx"
 import { attempt } from "../../run.ts"
 import { downloadOf } from "../../sharing.vibe"
@@ -115,6 +116,7 @@ export function ExportProject({ place, name, owner, design, app, advanced, onClo
             </div>
           </div>
         )}
+        {owner ? <GitHubSource key={`${place.org}/${place.project}`} place={place} /> : null}
         {copy === undefined ? null : <SavedCopy copy={copy} />}
       </DialogContent>
     </Dialog>

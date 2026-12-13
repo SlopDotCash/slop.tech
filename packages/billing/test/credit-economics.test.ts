@@ -1,0 +1,201 @@
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Watch each organization's margin"
+import { it } from "@effect/vitest";
+import assert from "node:assert/strict";
+import { Effect, Schema } from "effect";
+import { CellStore, ids, type InstanceKey, type Instant, type JobPlan } from "@vc/kit";
+import { openDatabase } from "@vc/harness";
+import { billingHost, initial, type Event, type Role, type Wallet } from "../src/billing.vibe";
+import { senderOf } from "../src/sender.auth.ts";
+import { checkoutAdjustmentEvents, walletRefund, walletRefundRows } from "../src/refunds.vibe";
+import { builderPlan, invoiceEvents, adjustmentEvents } from "../src/builder-plans.vibe";
+import { PaidInvoice, WorkspacePlan, PlanAdjustment } from "../src/plan.ts";
+import { DeviceReading, decodeWallet, machineCharge } from "../src/wallet.vibe";
+import { creditGrant, machineCarry, machineDue, machineHourlyCents, price, reversedGrant } from "../src/index.ts";
+
+function ledger() {
+  const db = openDatabase(":memory:");
+  db.run("create table row (area text, kind text, id text, body text, primary key (area, kind, id))");
+  db.run("create table machine (area text, key text, state text)");
+  const cell = { kind: "org" as const, org: ids.make("OrgId") };
+  const key = "" as InstanceKey;
+  let wallet: Wallet = initial;
+  const run = <A, E>(operation: Effect.Effect<A, E, CellStore>) => Effect.runPromise(Effect.provideService(operation, CellStore, db));
+  return {
+    db, cell, key, run,
+    wallet: () => wallet,
+    restore: (value: Wallet) => { wallet = value; },
+    async dispatch(event: Event, detail?: unknown, role: Role = "Owner"): Promise<JobPlan> {
+      const accepted = await Effect.runPromise(billingHost.apply(wallet, event, senderOf(role)));
+      const prepare = walletRefund.prepare;
+      assert.ok(prepare);
+      const job = walletRefund.when(accepted, event) ? await run(prepare({
+        cell, key, before: wallet, accepted, event, detail, now: 1000 as Instant,
+      })) : { kind: "skip" as const };
+      if (builderPlan.when(accepted, event) && builderPlan.prepare && event.type !== "changeSeats") {
+        await run(builderPlan.prepare({ cell, key, before: wallet, accepted, event, detail, now: 1000 as Instant }));
+      }
+      wallet = accepted;
+      return job;
+    },
+  };
+}
+
+it("Credits preserve USD payments, caps and refundable original cash through SQLite (spec/billing/index.md, \"Story: Never be surprised by a bill\")", async () => {
+  const account = ledger();
+  try {
+    await account.dispatch({ type: "makeOrganization", hadTrial: true });
+    await account.dispatch({ type: "creditCheckout", amount: 1000, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1000, paymentIntent: "pi_bonus" });
+    assert.equal(account.wallet().balance, 1500);
+    assert.equal(creditGrant(2500), 3750);
+    assert.equal(price(100, "MeteredInference"), 250);
+    assert.equal(price(100, "Building"), 180);
+    assert.equal(price(100, "Production"), 180);
+    assert.equal(price(100, "OwnInference"), 0);
+    const before = account.wallet();
+    await account.dispatch({ type: "charge", cost: 100, meter: "OwnInference", inProject: true }, undefined, "Staff");
+    assert.deepEqual(account.wallet(), before);
+    await account.dispatch({ type: "changeProjectCap", cap: 500 });
+    await account.dispatch({ type: "charge", cost: 300, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    assert.equal(account.wallet().balance, 1000);
+    assert.equal(account.wallet().spent, 500);
+    assert.equal(account.wallet().projectPaused, true);
+    await assert.rejects(account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff"));
+    const cashBonus = (await account.run(walletRefundRows(account.key)))[0]?.cashBonusSpent ?? 0;
+    assert.equal(account.wallet().cashSpent - cashBonus, 334);
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 666);
+    await assert.rejects(account.dispatch({ type: "refund" }, { kind: "requestedRefund", amount: 1000 }));
+    assert.equal(account.wallet().balance, 1000);
+    const refund = await account.dispatch({ type: "refund" }, { kind: "requestedRefund", amount: 666 });
+    assert.equal(account.wallet().balance, 0);
+    assert.equal(refund.kind, "run");
+    if (refund.kind === "run") assert.deepEqual((refund.input as { legs: unknown }).legs, [{ paymentIntent: "pi_bonus", amount: 666 }]);
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 0);
+    assert.equal((account.wallet().cashSpent - ((await account.run(walletRefundRows(account.key)))[0]?.cashBonusSpent ?? 0)), 334);
+    await account.dispatch({ type: "newMonth" }, undefined, "Staff");
+    assert.equal((account.wallet().cashSpent - ((await account.run(walletRefundRows(account.key)))[0]?.cashBonusSpent ?? 0)), 0);
+    await account.dispatch({ type: "creditCheckout", amount: 1000, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1000, paymentIntent: "pi_next" });
+    const reconcile = async (paymentIntent: string, reference: string, status: "refunded" | "paused" | "lost" | "won", affectedAmount: number) => {
+      const [adjustment] = await account.run(checkoutAdjustmentEvents({
+        kind: "checkout", orgId: account.cell.org, paymentIntent, reference, status, amount: 1000, affectedAmount,
+      }));
+      assert.ok(adjustment);
+      await account.dispatch(adjustment.event, adjustment.detail, "Staff");
+      const wallet = account.wallet();
+      const [receipt] = await account.run(walletRefundRows(account.key));
+      return [wallet.balance, wallet.spent, receipt?.refundableCents, wallet.buildsPaused, wallet.projectPaused];
+    };
+    assert.deepEqual(await reconcile("pi_bonus", "ch_bonus", "refunded", 666), [1500, 0, 1000, false, false]);
+    await account.dispatch({ type: "reserveDomain", amount: 300 });
+    account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
+    await assert.rejects(reconcile("pi_next", "ch_next", "refunded", 101));
+    assert.equal(account.wallet().balance, 1200);
+    assert.equal((await account.run(walletRefundRows(account.key)))[0]?.refundableCents, 0);
+    await account.dispatch({ type: "releaseDomain" }, undefined, "Staff");
+    account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
+    await account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    assert.deepEqual(await reconcile("pi_next", "ch_next", "refunded", 101), [1098, 250, 732, false, false]);
+    assert.deepEqual(await reconcile("pi_next", "ch_next", "refunded", 101), [1098, 250, 732, false, false]);
+    assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
+    assert.deepEqual(await reconcile("pi_next", "dp_next", "lost", 899), [0, 250, 0, true, true]);
+    assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
+  } finally {
+    account.db.close();
+  }
+});
+
+it("Legacy paid balances retain cash value beside new grants and meter carry migrates once (spec/billing/index.md, \"Story: Know what everything costs\")", async () => {
+  const account = ledger();
+  try {
+    await account.dispatch({ type: "makeOrganization", hadTrial: true });
+    account.restore(await Effect.runPromise(decodeWallet({ ...account.wallet(), balance: 500, buildsPaused: false, projectPaused: false })));
+    account.db.run("create table billing_checkout_payment (payment_intent text primary key, wallet text not null, available integer not null)");
+    account.db.run("insert into billing_checkout_payment values ('pi_legacy', '', 500)");
+    await account.dispatch({ type: "creditCheckout", amount: 1000, reversedCredit: 0 }, { kind: "paidCheckout", amount: 1000, paymentIntent: "pi_new" });
+    assert.equal(account.wallet().balance, 2000);
+    await account.dispatch({ type: "charge", cost: 240, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    assert.equal(account.wallet().balance, 1400);
+    assert.deepEqual(account.db.rows("select payment_intent, available, credits from billing_checkout_payment order by rowid"), [
+      { payment_intent: "pi_legacy", available: 0, credits: 0 },
+      { payment_intent: "pi_new", available: 933, credits: 1400 },
+    ]);
+    assert.equal((account.wallet().cashSpent - ((await account.run(walletRefundRows(account.key)))[0]?.cashBonusSpent ?? 0)), 567);
+    const project = ids.make("ProjectId");
+    const source = { kind: "container" as const, org: account.cell.org, project, container: ids.make("ContainerId") };
+    account.db.run("insert into row values ('billing', 'defaultMachineSeconds', ?, '719')", project);
+    const cause = { cell: source, area: "containers", key: account.key, seq: 1 };
+    const first = await account.run(machineCharge({ seconds: 1 }, cause));
+    assert.equal(first.event.carry, 3595);
+    await account.dispatch(first.event, first.detail, "Staff");
+    const next = await account.run(machineCharge({ seconds: 3600 }, { ...cause, seq: 2 }));
+    assert.equal(next.event.carry, 2);
+    assert.equal(machineDue(next.event.carry, next.event.seconds), 7);
+    await account.dispatch(next.event, next.detail, "Staff");
+    assert.deepEqual(account.db.rows("select body from row where kind = 'defaultMachineCreditCarry'"), [{ body: "2" }]);
+    assert.equal(machineHourlyCents(3600), 7);
+    assert.deepEqual(Schema.decodeUnknownSync(DeviceReading)({ seconds: 60, platform: "Linux" }), { seconds: 60, platform: "Linux" });
+    for (const seconds of [0, 1, 514, 515, 3600, 86400]) {
+      const carry = machineCarry(3595, seconds);
+      assert.equal(machineDue(3595, seconds) + machineDue(carry, 9876), machineDue(3595, seconds + 9876));
+      assert.equal(machineCarry(carry, 9876), machineCarry(3595, seconds + 9876));
+    }
+    assert.equal(reversedGrant(3750, 2500, 100), 150);
+    assert.equal(reversedGrant(751, 501, 1), 2);
+    for (const reversed of [1, 49_999_999, 99_999_998, 99_999_999]) {
+      assert.equal(reversedGrant(149_999_998, 99_999_999, reversed), Number((149_999_998n * BigInt(reversed) + 99_999_998n) / 99_999_999n));
+    }
+  } finally {
+    account.db.close();
+  }
+});
+
+it("Partial subscription reversals consume only proportional unused grants, including notices before payment (spec/billing/index.md, \"Story: Know what everything costs\")", async () => {
+  const account = ledger();
+  try {
+    await account.dispatch({ type: "makeOrganization", hadTrial: true });
+    await account.dispatch({ type: "changeSeats", builders: 1, billers: 0 }, undefined, "Staff");
+    const attempt = ids.make("IdemKey");
+    const seats = [{ person: "person", tenure: "membership", name: "Builder" }];
+    const plan = Schema.decodeUnknownSync(WorkspacePlan)({
+      roster: { revision: 1, seats, billers: 0 },
+      action: {
+        phase: "checkout", quoteId: attempt, revision: 1, at: 1, seats, approver: "person",
+        checkout: "cs_paid", url: "https://checkout.stripe.com/c/pay/test", expiresAt: 300001,
+        quote: { quoteId: attempt, amount: 2500, credit: 3750, builders: 1, added: 1, periodEnd: 0, expiresAt: 300001 },
+      },
+    });
+    account.db.run("insert into row values ('billing', 'subscription', '', ?)", JSON.stringify(plan));
+    const refund = Schema.decodeUnknownSync(PlanAdjustment)({
+      orgId: account.cell.org, attempt, subscription: "sub_paid", invoice: "in_paid", paymentIntent: "pi_plan",
+      reference: "ch_paid", amount: 2500, affectedAmount: 100, kind: "refund", status: "partial",
+    });
+    const invoice = Schema.decodeUnknownSync(PaidInvoice)({
+      checkout: "cs_paid", subscription: "sub_paid", customer: "cus_paid", item: "si_paid", price: "price_paid", attempt,
+      orgId: account.cell.org, invoice: "in_paid", paymentIntent: "pi_plan", paid: true, reason: "subscription_create",
+      builders: 1, previousBuilders: 0, amount: 2500, periodStart: 1, periodEnd: 1000, adjustments: [refund],
+    });
+    const applyEvents = async (events: ReadonlyArray<{ event: Event; detail: unknown }>) => {
+      for (const item of events) {
+        await account.dispatch(item.event, item.detail, "Staff");
+        account.db.run("delete from machine");
+        account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
+      }
+    };
+    account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
+    await applyEvents(await account.run(invoiceEvents(invoice)));
+    assert.equal(account.wallet().included, 3600);
+    assert.equal(account.wallet().planCharged, 2500);
+    await account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff");
+    account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
+    const more = { ...refund, affectedAmount: 200 };
+    await applyEvents(await account.run(adjustmentEvents(more)));
+    assert.equal(account.wallet().included, 3200);
+    await applyEvents(await account.run(adjustmentEvents(more)));
+    assert.equal(account.wallet().included, 3200);
+    await applyEvents(await account.run(adjustmentEvents({ ...refund, affectedAmount: 2500, kind: "refund", status: "refunded" })));
+    assert.equal(account.wallet().included, 0);
+    assert.equal(account.wallet().balance, 0);
+    assert.equal(account.wallet().planCharged, 2500);
+  } finally {
+    account.db.close();
+  }
+});

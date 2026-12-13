@@ -21,8 +21,33 @@ home header has just the brand and the sign-in or workspace action. The
 brief is usable immediately, even while the session check is pending or
 unavailable. A confirmed session changes Sign in to Open workspace without
 moving focus or replacing work in progress. Only the confirmed owner sees
-a saved personal draft. Opening the workspace or submitting the brief
-resolves the first available organization, setup or recovery.
+a saved personal draft. Typing, clearing the brief or starting a file upload
+before the check finishes leaves that earlier draft and its files intact.
+When the same person returns, they can restore the most recent saved draft
+or keep their current brief and discard the older drafts. Files stay with
+the brief they were added to, even if they finish loading after sign-in.
+If the browser cannot save the draft under the confirmed owner, keep it
+in the open tab, warn the person and remove the anonymous copy. Returning
+to a failed first message with attachments restores it only for the same
+owner, submitted prompt and ordered files. The current saved draft supplies
+the model choice. Returning through browser history cannot override a later
+choice, including a change made on the Start page. Older history entries without
+a prompt still require the same owner and ordered files. Missing or changed
+files never restore just the text of that message.
+Submitting a brief clears only the submitted work, including its model
+choice. Switching from the first project form to agent setup keeps the
+current prompt, files and model together. A late reply cannot erase a change
+of model. Signing out or confirming a different account removes the previous
+account's drafts and files. A pending launch cannot send another request,
+open a project or restore the previous person's brief after that change.
+When another tab changes the signed-in account, project creation and the
+first message each require the original person’s session. Neither request
+can act on behalf of the new account, even in the same organization.
+If I leave organization setup or change my saved brief before setup
+finishes, my organization can still be created. My earlier brief must
+not overwrite the new one or launch a project automatically.
+Opening the workspace or submitting the brief resolves the first available
+organization, setup or recovery.
 
 On screen, a prompt typed on the home page before sign-up is kept through
 sign-up and never asked for again: once the person has connected their
@@ -236,9 +261,9 @@ pure val eval_witness_sometimesPrdFromThePrompt =
 
 ### A builder renames an active project, and its addresses, repository and history stay as they were
 
-A rename changes the project's name and nothing else, and nothing but a
-rename changes it. On screen this is Rename beside the name at the top of
-the project's settings, which only a builder sees.
+A rename changes only the project's name. The name remains until the next
+rename or the final purge, which clears it. A builder sees Rename beside
+the name at the top of the project's settings.
 
 ```quint
 pure val newNameValues = Set("Recipes", "Recipe box")
@@ -248,7 +273,8 @@ pure def rename(p: Project, newName: str, by: Actor): Project = { ...p, name: ne
 
 pure def stepRenameChangesOnlyTheName(before: Project, via: str, after: Project): bool =
   (via == "rename" implies after == { ...before, name: after.name }) and
-  (after.name != before.name implies via == "rename")
+  (after.name != before.name implies (via == "rename" or
+    (via == "purge" and before.phase == Deleted and after.phase == Purged and after.name == "")))
 
 pure def sometimesRenamed(p: Project): bool = p.phase == Active and p.name != ""
 
@@ -357,10 +383,16 @@ Git over HTTPS proves who the person is with their VibeCloud sign-in, through
 the `slop` CLI's git credential helper, which signs in by a device code
 as an agent's computer does
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
-No password or token is shown or typed. The credential works only while its
+No password or token is shown or typed. Git credentials are scoped to the
+configured host and protocol. Outside a configured loopback development
+origin, pushes and credential requests require HTTPS. The credential works only while its
 person is a member whose role may clone, and ends when they are removed,
 leave, lose that role or delete their account. A push from the CLI goes
 through the same credential, and only a builder's is taken.
+The Git gateway checks membership before revealing repository availability.
+An authorized caller receives 404 until the repository is set up and again
+after purge. During the retention period a deleted repository still accepts
+clones. A push to a retained repository returns 409.
 
 ```quint
 pure def mayClone(by: Actor): bool = by == Owner or by == Admin or by == Developer or by == Billing
@@ -377,6 +409,23 @@ pure def alwaysCloneWindow(p: Project): bool =
 
 ### A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there
 
+The default is Slop's private Git, checks, artifact hosting and releases.
+After connection, an Owner or Admin can download the same checks and
+native workflow files offered by the CLI from Code settings, commit the
+selected files to .github/workflows on main and choose GitHub Actions for
+subsequent revisions. The server verifies the installation, private
+repository, active workflow, and current connection before recording
+the runner selection against that connection. At selection and dispatch,
+each selected workflow at the current main SHA must match the file
+supplied by Slop. Native builds additionally
+require a protected GitHub environment and a publisher verification key.
+Missing native setup blocks those builds. Revocation, changed bindings and
+unavailable workflows stop external runs without silently starting paid work.
+Switching off synchronization clears the runner binding. A signed main push
+brings the exact accepted commit back. Thread checks publish their branch
+before dispatch. GitHub CI does not reserve a Slop runner or debit the wallet.
+Hosting, model calls and explicitly requested Slop machines remain metered.
+
 VibeCloud reports on the pull request there as a check; without a mirror a
 change is reviewed in VibeCloud. A mirror needs a repository to mirror.
 
@@ -388,18 +437,58 @@ GitHub App can't reach tidewater/x. Add it on GitHub.", and one that already
 has history, saying "tidewater/x already has history. Choose an empty or new
 repository.", and the mirror stays off.
 
-The edge looks up the GitHub App grant for the organization, project and
-destination. Configure the GitHub App ID (`GITHUB_APP_ID`), its PKCS#8
-signing key (`GITHUB_APP_PRIVATE_KEY`) and a `GITHUB_INSTALLATIONS` JSON map
-from `organizationId/projectId/lowercaseOwner/lowercaseRepository` to the
-installation ID as a string in the control worker's secrets. Grant the
-installation write access to contents, pull requests and commit statuses.
-The control worker signs a new access request for each operation and limits
-the push credential to the named repository. It verifies the private
-repository with GitHub independently of
-the target supplied by a client. The first push must create the branches
-and tags in an empty private repository. Merge a first thread into main
-before enabling a mirror. Validate the request and reserve the destination
+Code settings starts installation and repository selection through the GitHub
+App. Configure the app ID (`GITHUB_APP_ID`), its PKCS#8 signing key
+(`GITHUB_APP_PRIVATE_KEY`), separate App OAuth client credentials
+(`GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`) and canonical `VC_ORIGIN`.
+The App setup URL and OAuth callback are `/api/v1/github/callback` on that
+origin. Grant contents, workflows, pull requests, statuses, checks, Actions and repository
+administration write permissions; administration is requested only for setup.
+Self-service does not use a static per-project installation map.
+
+The ten-minute one-use OAuth state binds the signed-in builder, project,
+destination, connection epoch and uninterrupted membership. An earlier
+authorization cannot restore a disconnected or revoked mirror, even if
+an OAuth exchange finishes after the change. An installation callback alone does
+not authorize anything: exchange the OAuth code server-side and enumerate that
+user's installations of this App. Verify administration of the private repository
+and its installation with GitHub. Never trust an installation ID, owner, repository
+ID, access token or API endpoint supplied by a client. A new repository requires
+an installation covering all repositories of the verified account; create it
+private without generated history under the user's verified grant. Persist the
+immutable repository ID, installation, connection epoch and builder proof in D1.
+A repository cannot be active in two projects. Duplicate successful callbacks
+return to settings without exchanging the code or copying refs twice. A failed
+or concurrent callback cannot replay the OAuth code; retry an authorized copy
+from Code settings. Canceling a pending connection invalidates unfinished OAuth callbacks,
+clears its setup reservation and rotates any reserved gateway epoch,
+without deleting either repository. API and emulator origins come only from trusted provider
+configuration. Repository renames, deletion and recreation cannot substitute a
+repository under an existing binding.
+
+Public repository write credentials are encrypted, expire after ten minutes,
+and point to Slop's Git gateway, where repository-token pushes allow up to
+32 MiB (or the configured larger limit) and ordinary pushes retain the smaller
+edge limit. They carry the project, source epoch and
+membership tenure; the gateway reauthenticates the original credential and
+rechecks membership on every request. On takeover, reject previously issued
+credentials, stop admitting writes and wait for admitted writes to finish.
+Slop retains the internal repository. Initialize main from the existing default
+branch, or create an initial empty commit when no source exists, preserving all
+other branches and tags. After takeover GitHub owns main: ordinary gateway
+writes cannot change main. Only the verified inbound synchronization can update
+it, using a compare-and-swap fast-forward. Internal thread writes remain available.
+
+The control worker signs a fresh installation token request for each operation
+and targets the immutable repository ID and required permissions. The internal
+connection API resolves the active repo, installation and epoch, and issues
+repository-scoped read, synchronization, checks or Actions tokens with GitHub's
+expiry. Recheck the same epoch after token issuance; never return these tokens
+to public clients. Connection resolution and checks/Actions token issuance
+require active membership and source authority, without a Slop infrastructure
+budget gate; the caller selects paid Slop execution or free external execution.
+Boat synchronization checks infrastructure admission before starting its box.
+Validate the request and reserve the destination
 and a SHA-256 digest of all branch and tag names and object IDs in the
 project cell before creating the repository or copying code. A competing
 destination waits for the pending setup. If confirmation is lost, retry
@@ -415,13 +504,14 @@ before pushing or accepting changes. A missing grant, lost access, inaccessible
 repository or diverged history stops synchronization. Independent local checks
 still run.
 
-Subscribe the GitHub App to pull requests at `/hooks/github`, with
+Subscribe the GitHub App to pushes, pull requests, installation changes and
+repository access changes at `/hooks/github`, with
 `GITHUB_WEBHOOK_SECRET` shared by the App and the control worker. For a
-signed merge of a mirrored thread into main, verify the installation,
+signed push to main or merge of a mirrored thread into main, verify the immutable repository ID, installation,
 unique project mapping and active mirror before accepting it into the
 control queue. Record which connection accepted the merge. At delivery
-recheck that same connection and verify the private repository, thread
-head and current GitHub main using read access. Recheck access after
+recheck that same connection and verify the private repository, merged thread
+head when applicable and current GitHub main using read access. Recheck access after
 verification and after obtaining write access. Update local main only if
 it still points at the exact commit used for verification. Ignore disconnected
 projects and stale deliveries even if the mirror was reconnected or the
@@ -431,7 +521,14 @@ its requester and project after mirror lookup and before checkout.
 Close the corresponding chat review only if it
 still points to the merged thread commit. A retry confirms the same commit without duplicating
 work. Redeliver a failed webhook after restoring access or resolving a
-divergence. A merge alone does not publish the app.
+divergence. A merge alone does not publish the app. Removed repositories and
+suspended or deleted installations revoke the connection. Missing GitHub access
+fails closed; it never silently makes Slop authoritative. Moving back to Slop
+first reconciles all reachable GitHub branches and tags atomically, refusing
+divergent branches or changed tags and preserving additional Slop refs, then rotates the connection epoch and
+restores internal writes. If the original builder lost their membership or the
+installation was revoked, a currently authorized builder can explicitly choose
+the retained Slop copy; do not claim inaccessible GitHub changes were copied.
 
 ```quint
 type Surface = InVibeCloud | OnGitHub
@@ -442,6 +539,10 @@ pure def takesMirror(target: Target): bool = target == NewRepository or target =
 pure def canStartMirror(p: Project, target: Target, by: Actor): bool =
   builds(by) and p.phase == Active and not(p.mirrored) and takesMirror(target)
 pure def startMirror(p: Project, target: Target, by: Actor): Project = { ...p, mirrored: true }
+
+pure def canChooseRunner(p: Project, by: Actor): bool =
+  (by == Owner or by == Admin) and p.phase == Active and p.mirrored
+pure def chooseRunner(p: Project, by: Actor): Project = p
 
 pure def canStopMirror(p: Project, by: Actor): bool = builds(by) and p.phase == Active and p.mirrored
 pure def stopMirror(p: Project, by: Actor): Project = { ...p, mirrored: false }
@@ -666,14 +767,40 @@ pure val eval_witness_sometimesRestoredWithOrganization =
 
 ### After 30 days the sweeper purges a deleted project, and a purged project is gone for ever
 
+Keep only the project's identity and final state so retries cannot recreate
+it. Clear its name, prompt, plans, reviews, stored work, unsent instructions
+and old responses. Billing and audit records remain. From the moment the
+purge takes effect, a saved address, a live subscription or a replay of an
+earlier command cannot return the work.
+
+Erase every registered thread of this project, including one reported late.
+Deliver the purge again to unavailable threads, even after a restart. Keep
+trying to delete the repository and stored files until they are gone.
+Once the project can no longer serve, release its custom hostnames. Retry
+an interrupted release after a restart. A late verification cannot reclaim
+the name. Releasing a hostname does not cancel the domain registration.
+After permanent removal, wait for pending Worker uploads to finish or
+expire. Remove each verified Worker, including unpublished previews, and
+retry until the provider confirms it is gone. Match the dispatch account,
+namespace, organization, project, script name, revision and any recorded
+provider receipt. Leave older or conflicting Workers alone when ownership
+cannot be verified. A shared commit alone never proves ownership.
+Neither cleanup nor a duplicate delivery may affect another project.
+A project purged by an earlier release without completing this cleanup
+finishes erasure when it next opens, before any stored reply is served.
+An export already saved by the owner stays with the owner. The project
+clears its own export record.
+
 ```quint
 pure def canPurge(p: Project, by: Actor): bool =
   by == Sweeper and p.phase == Deleted and p.daysDeleted >= retentionDays
 pure def purge(p: Project, by: Actor): Project =
-  { ...p, phase: Purged, provisioned: 0, mirrored: false, deployed: false, serving: false }
+  { ...initial, phase: Purged, funded: false, daysDeleted: retentionDays }
 
 pure def alwaysPurgedAfterRetention(p: Project): bool =
-  p.phase == Purged implies (p.daysDeleted >= retentionDays and p.provisioned == 0 and not(p.mirrored))
+  p.phase == Purged implies (p.daysDeleted >= retentionDays and p.provisioned == 0 and not(p.mirrored)
+    and p.name == "" and not(p.keptPrompt) and not(p.fromPrompt) and not(p.prdHoldsPrompt)
+    and p.prdStories == 0 and not(p.exported.made) and not(p.deployed))
 
 pure def stepPurgedIsForEver(before: Project, after: Project): bool = before.phase == Purged implies after == before
 
@@ -688,7 +815,8 @@ pure val fair_purge = "weak"
 ```quint
 pure def sometimesRestored(p: Project): bool = p.phase == Active and p.daysDeleted > 0 and p.mirrored
 
-pure def sometimesPurged(p: Project): bool = p.phase == Purged and p.exported.made
+pure def sometimesPurged(p: Project): bool =
+  p.phase == Purged and p.daysDeleted == retentionDays and p.exported == initial.exported
 
 pure val eval_witness_sometimesRestored =
   (("create", Prompted, Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer), ("provision", Developer),
@@ -747,6 +875,11 @@ pure val emitProjectsHaltChat: W::Wire = {
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
+pure val emitProjectsPurgeChat: W::Wire = {
+  name: "projectsPurgeChat", side: W::Emit, from: "projects",
+  after: Set("purge"), to: "chat",
+  does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+}
 pure val emitProjectsMirrorChat: W::Wire = {
   name: "projectsMirrorChat", side: W::Emit, from: "projects",
   after: Set("startMirror", "stopMirror"), to: "chat",
@@ -780,12 +913,12 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
 }
 pure val acceptBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopProdProjects: W::Wire = {
@@ -826,6 +959,11 @@ pure val toolCloneRepository: T::Tool = {
 pure val toolStartMirror: T::Tool = {
   name: "startMirror", fullName: "projects_startMirror", does: T::Sends("startMirror"),
   as: Set("Owner", "Admin", "Developer"), needs: "Build",
+  surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolChooseRunner: T::Tool = {
+  name: "chooseRunner", fullName: "projects_chooseRunner", does: T::Sends("chooseRunner"),
+  as: Set("Owner", "Admin"), needs: "Build",
   surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 pure val toolStopMirror: T::Tool = {

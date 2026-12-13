@@ -313,6 +313,15 @@ and isolates scripts from the Slop session. The wildcard excludes staging,
 both cache services and both dedicated tenant hosts. Staging can publish
 its configured test release only to its own dedicated tenant host.
 
+Before uploading a checked Worker, reserve its exact name in the dispatch
+account and namespace for the active project. A Worker carries independent
+evidence of the organization, project and checked revision that made it.
+Keep the upload record even if confirmation is lost or the revision never
+goes live. Retrying the same build reuses that ownership claim immediately.
+Confirmation requires the same active project policy that allowed the upload.
+A deleted project cannot reserve another upload. Its existing
+Workers remain available for restoration until [permanent removal](../projects/#after-30-days-the-sweeper-purges-a-deleted-project-and-a-purged-project-is-gone-for-ever).
+
 The general branch model also allows a thread's checked version to go to
 production before the thread is merged. In that case the deploy merges it,
 and the request and its approval say so
@@ -995,7 +1004,7 @@ Not while the project's builds are paused. Nothing but the request
 provisions Postgres, and it is not undone. It
 starts at the smallest size, 0.025 vCPU, 0.5 GB memory, 1 GB disk and 1 GB
 egress a month, quoted as that size's provider price from the
-[PRD's price rows](../product/prd.md#pricing) plus 20%. VibeCloud runs
+[provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud runs
 Postgres on Railway, which Cloudflare cannot host, so an export carries it
 as a `pg_dump` file listed as needing a host of the person's own
 ([Projects](../projects/index.md#an-export-holds-the-repository-the-data-the-secrets-names-what-needs-another-host-and-a-deploy-file-and-leaves-none-of-them-out)).
@@ -1095,7 +1104,7 @@ pure def alwaysFixedFeesAcceptedFirst(a: App): bool =
 An Owner, an Admin or a Developer starts it, while the project's builds are
 not paused. Its size is what the agent
 declared for it, quoted the same way as Postgres: that size's provider price
-from the [PRD's price rows](../product/prd.md#pricing) plus 20%. VibeCloud
+from the [provider prices](../product/prd.md#pricing) times 1.80 in credits. VibeCloud
 runs it on Railway, so an export lists it, with its Dockerfile, as needing
 a host of the person's own
 ([Projects](../projects/index.md#an-export-holds-the-repository-the-data-the-secrets-names-what-needs-another-host-and-a-deploy-file-and-leaves-none-of-them-out)).
@@ -1274,6 +1283,12 @@ domain's monthly fee. The removal is recorded
 with the domain's name
 ([above](#every-database-restore-and-every-custom-domain-added-or-removed-is-recorded-once)).
 
+Deleting a project suspends serving at its custom address. The binding
+stays available for restoration during the 30 days in Trash. On permanent
+purge, release only the binding issued to that project and claim. Confirm
+the provider identity before removing it. A new project can then link the
+name with its own verification.
+
 ```quint
 pure def canRemoveDomain(a: App, by: Role): bool = mayApprove(by) and a.domain != NoDomain
 pure def removeDomain(a: App, by: Role): App =
@@ -1430,12 +1445,12 @@ pure val emitHostingRequestApprovals: W::Wire = {
 
 pure val acceptBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopHostingProd: W::Wire = {
@@ -1445,7 +1460,7 @@ pure val acceptBillingStopHostingProd: W::Wire = {
 }
 pure val acceptBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorHosting: W::Wire = {

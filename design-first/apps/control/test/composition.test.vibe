@@ -146,7 +146,7 @@ it.live(`Work runs only while the team may work: every area with a spec composes
     })
     const staffNonStaffWriteHttp = try ask(handler, "/api/v1/tools/billing_startCheckout", {
       as: `staff:${owner}`,
-      body: { person: owner, plan: "P20" },
+      body: { person: owner, plan: "Builder" },
     })
 
     try Effect.try(() => {

@@ -1,6 +1,6 @@
 export { MirrorAuthority, projectHistory, projects, projectsMachine } from "./area.vibe";
 export { makeProjectsProviderLayer } from "./setup.vibe";
-export { canRestore, parseState as parseProject, retentionDays } from "../gen/projects.ts";
+export { canRestore, hasRepository, parseState as parseProject, retentionDays } from "../gen/projects.ts";
 export {
   ProjectsProvider,
   projectOperations,

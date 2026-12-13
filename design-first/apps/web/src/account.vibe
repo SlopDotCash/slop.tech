@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type InstanceKey, type PersonId, RecordRow, spaceOf, Transport } from "@vc/kit"
-import { Schemas as BillingSchemas, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
+import { Schemas as BillingSchemas, toolTopUp, toolCancelPlan, toolOpenPortal, toolReadAccount, toolStartCheckout } from "../gen/billing.effect.vibe"
 import { toolDownload } from "../gen/design.effect.vibe"
 import type { PaidPlan } from "../gen/billing__prices.ts"
 import {
@@ -41,7 +41,7 @@ export effect function goTo(url: string) {
   try away.go(url)
 }
 
-const AccountShape = Schema.Struct({ account: BillingSchemas.Account, calls: Schema.Number, allowance: Schema.Number })
+const AccountShape = Schema.Struct({ account: BillingSchemas.Account, credits: Schema.Number, allowance: Schema.Number })
 
 export type AccountView = typeof AccountShape.Type
 
@@ -66,6 +66,12 @@ export effect function leaveFor(person: PersonId, url: (view: AccountView) => st
 export effect function choosePlan(person: PersonId, plan: PaidPlan, back: string) {
   try asked(toolStartCheckout.instance.fullName, { person, plan, back })
   try leaveFor(person, (view) => checkoutFor(view.account, plan))
+}
+
+export effect function topUpCredits(person: PersonId) {
+  const order = ids.make("IdemKey")
+  try asked(toolTopUp.instance.fullName, { person, order })
+  try leaveFor(person, (view) => view.account.orders.find((o) => o.id === order)?.checkout ?? "")
 }
 
 export effect function openPortal(person: PersonId) {
@@ -290,3 +296,7 @@ export interface Passkey {
 const passkeyOf = (item: unknown): ReadonlyArray<Passkey> => (isRecord(item) && typeof item.id === "string" ? [{ id: item.id, added: timeOf(item.createdAt) }] : [])
 
 export const passkeysOf = () => listed("/auth/passkey/list-user-passkeys", { areas: ["passkeys"] }) |> Stream.map(%, (payload) => itemsOf(payload).flatMap(passkeyOf))
+
+const ModelPrices = Schema.Struct({ prices: Schema.Array(Schema.Struct({ size: Schema.Literals(["Normal", "High"]), inputNano: Schema.Number, outputNano: Schema.Number, discount: Schema.optionalKey(Schema.Number) })) })
+
+export const modelPrices = () => listed("/api/v1/gateway/prices", { areas: ["billing"] }) |> Stream.map(%, (payload) => Option.getOrUndefined(Schema.decodeUnknownOption(ModelPrices)(payload))?.prices ?? [])

@@ -7,6 +7,6 @@ export const planName = (plan: Plan): string => (plan === "Free" ? "Free" : `the
 
 export const count = (n: number): string => n.toLocaleString("en-US")
 
-export const callsText = (n: number): string => (n === 1 ? "1 call" : `${count(n)} calls`)
+export const creditsText = (n: number): string => `${(n / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} credits`
 
 export const dayText = (at: number): string => new Date(at).toLocaleDateString("en-US", { month: "long", day: "numeric" })

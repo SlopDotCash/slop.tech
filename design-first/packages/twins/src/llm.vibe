@@ -49,6 +49,7 @@ module node {
   }
 
   export interface LlmUsageOverride {
+    readonly buyerCostMicro?: number
     readonly inputTokens?: number
     readonly outputTokens?: number
     readonly cachedTokens?: number
@@ -62,7 +63,7 @@ module node {
     | { readonly kind: "text"; readonly text: string; readonly stopReason?: "end_turn" | "max_tokens"; readonly usage?: LlmUsageOverride }
     | { readonly kind: "tool_use"; readonly id?: string; readonly name: string; readonly input: Readonly<Record<string, unknown>>; readonly text?: string; readonly usage?: LlmUsageOverride }
     | { readonly kind: "blocks"; readonly content: ReadonlyArray<LlmContentBlock>; readonly stopReason?: "end_turn" | "tool_use" | "max_tokens"; readonly usage?: LlmUsageOverride }
-    | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number; readonly inBody?: boolean }
+    | { readonly kind: "error"; readonly status: number; readonly errorType?: string; readonly code?: string; readonly message: string; readonly retryAfter?: number; readonly inBody?: boolean; readonly usage?: LlmUsageOverride }
 
   export interface MatchInput {
     readonly path: string
@@ -108,11 +109,13 @@ module node {
   function parseUsageOverride(raw: unknown): LlmUsageOverride | undefined {
     const rec = asRecord(raw)
     if (rec === undefined) return undefined
+    const buyerCostMicro = asNumber(rec.buyerCostMicro ?? rec.buyer_cost_micro)
     const inputTokens = asNumber(rec.inputTokens ?? rec.input_tokens ?? rec.prompt_tokens)
     const outputTokens = asNumber(rec.outputTokens ?? rec.output_tokens ?? rec.completion_tokens)
     const cachedTokens = asNumber(rec.cachedTokens ?? rec.cached_tokens)
-    if (inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) return undefined
+    if (buyerCostMicro === undefined && inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) return undefined
     return {
+      ...(buyerCostMicro !== undefined ? { buyerCostMicro } : {}),
       ...(inputTokens !== undefined ? { inputTokens: Math.max(0, Math.floor(inputTokens)) } : {}),
       ...(outputTokens !== undefined ? { outputTokens: Math.max(0, Math.floor(outputTokens)) } : {}),
       ...(cachedTokens !== undefined ? { cachedTokens: Math.max(0, Math.floor(cachedTokens)) } : {}),
@@ -182,6 +185,7 @@ module node {
       const inBody = asBoolean(rec.inBody)
       return {
         kind: "error",
+        ...(usage === undefined ? {} : { usage }),
         status,
         message,
         ...(inBody === true ? { inBody } : {}),
@@ -321,8 +325,19 @@ import type {
   ScriptRuleInput,
 } from node
 
-const gatewayModels: ReadonlyArray<string> = ["deepseek-v4.1-flash", "claude-haiku-5.5", "claude-sonnet-5.5", "claude-opus-5.5"]
-const gatewayModelsCreated = 1790812800
+const gatewayModels: ReadonlyArray<{ readonly id: string; readonly created: number }> = [
+  { id: "gpt-6.2-sol", created: 1788220800 },
+  { id: "gpt-6.3-astra", created: 1796083200 },
+  { id: "deepseek-v4.1-flash", created: 1790812800 },
+  { id: "claude-haiku-5.5", created: 1790812800 },
+  { id: "claude-sonnet-5.5", created: 1790812800 },
+  { id: "claude-opus-5.5", created: 1790812800 },
+]
+
+const markets = [
+  { model: "gpt-6.2-sol", best_trusted_offer_discount_pct: 90 },
+  { model: "gpt-6.3-astra", best_trusted_offer_discount_pct: 75.06 },
+]
 
 interface TokenMeter {
   requests: number
@@ -332,6 +347,7 @@ interface TokenMeter {
 }
 
 interface RecordedCall {
+  readonly buyerCostMicro?: number
   readonly seq: number
   readonly id: string
   readonly path: string
@@ -369,6 +385,7 @@ interface LlmWorld {
   readonly overloads: Array<OverloadRule>
   readonly allowedKeys: Set<string>
   readonly replays: Map<string, ScriptedLlmReply | undefined>
+  readonly receipts: Map<string, { readonly key: string; readonly attempt?: string; readonly buyerMicro?: number }>
   readonly recorded: Array<RecordedCall>
   readonly totals: TokenMeter
   readonly byModel: Map<string, TokenMeter>
@@ -395,6 +412,7 @@ function makeLlmWorld(controls: Controls): LlmWorld {
     overloads: [],
     allowedKeys: new Set<string>(),
     replays: new Map(),
+    receipts: new Map(),
     recorded: [],
     totals: emptyMeter(),
     byModel: new Map(),
@@ -434,11 +452,11 @@ function resolveScripted(world: LlmWorld, path: string, model: string, prompt: s
   return { kind: "reply", scripted: undefined }
 }
 
-function sseResponse(payload: string) {
+function sseResponse(payload: string, requestId?: string) {
   return HttpServerResponse.text(payload, {
     status: 200,
     contentType: "text/event-stream; charset=utf-8",
-    headers: { "cache-control": "no-cache, no-transform" },
+    headers: { "cache-control": "no-cache, no-transform", ...(requestId ? { "x-request-id": requestId } : {}) },
   })
 }
 
@@ -482,7 +500,7 @@ function unmatchedResponse(message: string, requestSummary: string, availableRul
   }, 500)
 }
 
-function openaiChatSse(completionId: string, model: string, created: number, turn: ResolvedTurn): string {
+function openaiChatSse(completionId: string, model: string, created: number, turn: ResolvedTurn, buyerCostMicro: number): string {
   const chunks: Array<CannedSseChunk> = [
     { data: { id: completionId, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] } },
   ]
@@ -509,7 +527,7 @@ function openaiChatSse(completionId: string, model: string, created: number, tur
       created,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-      usage: { prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+      usage: { buyer_cost_micro: buyerCostMicro, prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
     },
   })
   return formatCannedSseStream(chunks, { doneSentinel: true })
@@ -526,7 +544,7 @@ effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServe
   if (model === undefined || messages === undefined || messages.length === 0) {
     return try gatewayError(400, "invalid_request_error", "invalid_request", "model and non-empty messages are required.")
   }
-  if (!gatewayModels.includes(model)) return try gatewayError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
+  if (!gatewayModels.some((known) => known.id === model)) return try gatewayError(404, "invalid_request_error", "no_sellers_for_model", `No trusted seller serves '${model}'.`)
   const stream = asBoolean(body.stream) === true
   const tools = extractToolNames(body.tools)
   let lastUserText = ""
@@ -546,6 +564,17 @@ effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServe
   if (replayAt !== undefined && resolved.scripted?.kind !== "error") world.replays.set(replayAt, resolved.scripted)
   if (resolved.scripted?.kind === "error") {
     const code = resolved.scripted.code ?? (resolved.scripted.status === 429 ? "rate_limit_exceeded" : "server_error")
+    const buyerCostMicro = resolved.scripted.usage?.buyerCostMicro
+    if (buyerCostMicro !== undefined) {
+      world.seq += 1
+      const id = `req_failed_${world.seq}`
+      world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
+      world.recorded.push({ seq: world.seq, id, buyerCostMicro, path: fullPath, model, stream, prompt: lastUserText, tools, stopReason: "error", inputTokens: 0, outputTokens: 0, cachedTokens: 0, at: iso(try world.controls.now) })
+      if (resolved.scripted.inBody === true) {
+        return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]), id)
+      }
+      return try reply({ error: { code, message: resolved.scripted.message } }, resolved.scripted.status, { "x-request-id": id })
+    }
     if (resolved.scripted.inBody === true) {
       return sseResponse(formatCannedSseStream([{ data: { error: { message: resolved.scripted.message, type: resolved.scripted.errorType ?? "api_error", code } } }]))
     }
@@ -558,9 +587,11 @@ effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServe
   const nowMs = try world.controls.now
   const created = Math.floor(nowMs / 1000)
   const id = `chatcmpl_gateway_${String(world.seq).padStart(4, "0")}`
+  const buyerCostMicro = resolved.scripted?.usage?.buyerCostMicro ?? (turn.inputTokens * 2 + turn.outputTokens * 10)
+  world.receipts.set(id, { key: bearer(request) ?? "", attempt: replayKey, buyerMicro: buyerCostMicro })
   recordUsage(world, model, turn)
-  world.recorded.push({ seq: world.seq, id, path: fullPath, model, stream, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
-  if (stream) return sseResponse(openaiChatSse(id, model, created, turn))
+  world.recorded.push({ seq: world.seq, id, buyerCostMicro, path: fullPath, model, stream, prompt: lastUserText, tools, stopReason, ...usage, at: iso(nowMs) })
+  if (stream) return sseResponse(openaiChatSse(id, model, created, turn, buyerCostMicro), id)
   const textParts = blocks.filter((b): b is { readonly type: "text"; readonly text: string } => b.type === "text").map((b) => b.text)
   const toolCalls = blocks
     .filter((b): b is { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: Readonly<Record<string, unknown>> } => b.type === "tool_use")
@@ -572,8 +603,8 @@ effect function handleChat(world: LlmWorld, request: HttpServerRequest.HttpServe
     created,
     model,
     choices: [{ index: 0, message: { role: "assistant", content: textParts.length > 0 ? textParts.join("\n") : null, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) }, finish_reason: finishReason }],
-    usage: { prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
-  })
+    usage: { buyer_cost_micro: buyerCostMicro, prompt_tokens: turn.inputTokens, completion_tokens: turn.outputTokens, total_tokens: turn.inputTokens + turn.outputTokens, prompt_tokens_details: { cached_tokens: turn.cachedTokens } },
+  }, 200, { "x-request-id": id })
 }
 
 function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerRequest): boolean {
@@ -584,7 +615,11 @@ function gatewayAuthOk(world: LlmWorld, request: HttpServerRequest.HttpServerReq
 effect function handleGateway(world: LlmWorld, request: HttpServerRequest.HttpServerRequest, rest: ReadonlyArray<string>, fullPath: string) {
   if (!gatewayAuthOk(world, request)) return try gatewayError(401, "authentication_error", "invalid_api_key", "Invalid API key.")
   if (rest[0] === "models" && rest.length === 1 && request.method === "GET") {
-    return try reply({ object: "list", data: gatewayModels.map((id) => ({ id, object: "model", created: gatewayModelsCreated, owned_by: "surplus" })) })
+    return try reply({ object: "list", data: gatewayModels.map(({ id, created }) => ({ id, object: "model", created, owned_by: "surplus", pricing: { prompt: "0.000002", completion: "0.00001" } })) })
+  }
+  if (rest[0] === "requests" && rest.length === 2 && request.method === "GET") {
+    const found = world.receipts.get(rest[1] ?? "")
+    return !found || found.key !== bearer(request) ? try gatewayError(404, "not_found", "not_found", "No request") : try reply({ request_id: rest[1], idempotency_key: found.attempt, buyer_cost_micro: found.buyerMicro })
   }
   if (rest[0] === "chat" && rest[1] === "completions" && rest.length === 2 && request.method === "POST") {
     return try handleChat(world, request, fullPath)
@@ -647,6 +682,7 @@ export const llm: Twin = {
       answer: (request, path) => effect {
         const parts = segments(path)
         if (parts[0] === "__twin") return try handleLlmControl(world, request, parts.slice(1).join("/"))
+        if (parts[0] === "api" && parts[1] === "markets" && request.method === "GET") return try reply({ markets })
         if (parts[0] === "v1") return try handleGateway(world, request, parts.slice(1), path)
         return try reply({ error: `Unknown LLM route ${request.method} ${path}` }, 404)
       },

@@ -26,10 +26,12 @@ const preparedMerge = () => "../slop-merge-" + digest(q.stage)
 if (q.kind === "reconcile") {
   fs.renameSync(preparedMerge(), ".git")
   const main = ref("main")
-  const next = git("rev-parse", "--verify", "FETCH_HEAD")
+  const next = git("rev-parse", "--verify", "refs/slop-verified-main")
   if (next !== q.after || git("rev-parse", "--verify", main) !== q.base) fail("The verified merge changed. Redeliver the merge.")
   try { git("merge-base", "--is-ancestor", q.base, next) } catch { fail("The verified commit is not a fast-forward.") }
-  upstream("push", "--force-with-lease=" + main + ":" + q.base, url, next + ":" + main)
+  const migration = fs.existsSync(".git/slop-migration.json") ? JSON.parse(fs.readFileSync(".git/slop-migration.json", "utf8")) : [{ name: main, old: q.base, sha: next }]
+  upstream("push", "--atomic", ...migration.map(item => "--force-with-lease=" + item.name + ":" + item.old), url, ...migration.map(item => item.sha + ":" + item.name))
+  for (const item of migration) if (remote(item.name) !== item.sha) fail("Could not confirm every migrated branch and tag.")
   if (remote(main) !== next) fail("Could not confirm the local main branch.")
   output({ kind: "reconcile", head: next })
   process.exit(0)
@@ -40,6 +42,20 @@ git("config", "user.name", "VibeCloud")
 git("config", "user.email", "coordinator@slop.tech")
 git("symbolic-ref", "HEAD", "refs/unborn/base")
 upstream("fetch", "-q", "--no-recurse-submodules", url, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
+if (q.kind === "initialize") {
+  const heads = lines(git("for-each-ref", "--format=%(refname)", "refs/heads"))
+  if (!heads.includes(ref("main"))) {
+    const advertised = lines(upstream("ls-remote", "--symref", url, "HEAD"))
+    const defaultRef = advertised.find(row => row.startsWith("ref: refs/heads/") && row.endsWith("\\tHEAD"))?.split("\\t")[0].slice(5)
+    const base = heads.includes(defaultRef) ? defaultRef : heads[0]
+    const commit = base ? git("rev-parse", base) : git("commit-tree", git("write-tree"), "-m", "Initialize project")
+    upstream("push", "--force-with-lease=" + ref("main") + ":", url, commit + ":" + ref("main"))
+  }
+  const head = remote(ref("main"))
+  if (!/^[0-9a-f]{40}$/.test(head)) fail("Could not initialize main.")
+  output({ kind: "initialize", head })
+  process.exit(0)
+}
 const branches = lines(git("for-each-ref", "--format=%(refname:strip=2)", "refs/heads"))
 const defaultBranch = () => {
   if (branches.includes("main")) return "main"
@@ -78,16 +94,32 @@ if (q.kind === "history") {
   output({ kind: "plan", snapshot: digest(JSON.stringify(refs.sort())) })
 } else if (q.kind === "sync" || q.kind === "verifyMerge") {
   const github = (...args) => git("-c", "http.followRedirects=false", "-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Basic " + process.env.SLOP_MIRROR_AUTH, ...args)
-  const target = "https://github.com/" + q.repo + ".git"
+  const target = process.env.SLOP_GITHUB_URL + "/" + q.repo + ".git"
   if (q.kind === "verifyMerge") {
     const main = ref("main")
-    if (branch !== "main" || !branches.includes(q.thread) || git("rev-parse", ref(q.thread)) !== q.expected) fail("The merged thread changed. Check the pull request.")
+    if (branch !== "main" || (q.thread && (!branches.includes(q.thread) || git("rev-parse", ref(q.thread)) !== q.expected))) fail("The merged thread changed. Check the pull request.")
     github("fetch", "-q", "--no-tags", "--no-recurse-submodules", target, main)
     const next = git("rev-parse", "FETCH_HEAD")
     if (next !== q.after) fail("GitHub main changed. Deliver the latest merge.")
     try { git("merge-base", "--is-ancestor", head, next) } catch { fail("The main branches diverged. Resolve the difference before syncing.") }
     if (remote(main) !== head) fail("The local main branch changed. Redeliver the merge.")
-    if (head !== next) {
+    git("update-ref", "refs/slop-verified-main", next)
+    if (q.migrate) {
+      github("fetch", "-q", "--no-tags", "--no-recurse-submodules", target, "refs/heads/*:refs/github-migration/heads/*", "refs/tags/*:refs/github-migration/tags/*")
+      const migration = lines(git("for-each-ref", "--format=%(objectname)%09%(refname)", "refs/github-migration")).map(row => {
+        const [sha, copied] = row.split("\\t")
+        const name = copied.replace("refs/github-migration/", "refs/")
+        const old = remote(name)
+        if (old && old !== sha) {
+          if (name.startsWith("refs/tags/")) fail("A tag differs between GitHub and Slop. Resolve it before migrating.")
+          try { git("merge-base", "--is-ancestor", old, sha) } catch { fail("A branch diverged. Resolve it before migrating.") }
+        }
+        return { name, old, sha }
+      })
+      if (!migration.some(item => item.name === main && item.sha === next)) fail("GitHub main changed during migration.")
+      fs.writeFileSync(".git/slop-migration.json", JSON.stringify(migration))
+    }
+    if (head !== next || q.migrate) {
       fs.chmodSync(".git", 0o700)
       fs.renameSync(".git", preparedMerge())
     }

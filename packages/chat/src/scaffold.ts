@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
-import { ListingSchema } from "@vc/kit"
+import { ListingSchema, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import starter from "./starter.json" with { type: "json" }
 import type { Mode } from "../gen/chat.ts"
@@ -17,6 +17,7 @@ export interface ThreadTurn {
   readonly kind: ThreadTurnKind
   readonly action?: ThreadTurnAction
   readonly mode?: Mode
+  readonly tier?: SurplusTier
   readonly text: string
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly createdAt: number
@@ -78,7 +79,7 @@ export interface ThreadBuildState {
   readonly updatedAt: number
 }
 
-const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
+export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 const GeneratedApp = Schema.fromJsonString(Schema.Struct({
   summary: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),

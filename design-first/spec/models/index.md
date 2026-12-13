@@ -46,7 +46,7 @@ type Call = {
 }
 
 pure val initial: Call = {
-  phase: Unopened, origin: Turn, size: Small, whose: "", trace: "",
+  phase: Unopened, origin: Turn, size: Normal, whose: "", trace: "",
   request: "", response: "", input: 0, output: 0, cached: 0,
   opened: 0, began: 0, ended: 0, attempts: 0, kept: false, triedAt: 0, retryIn: 0
 }
@@ -284,9 +284,9 @@ pure def alwaysUsageIsSound(c: Call): bool = and {
 ```quint
 pure def sometimesRetriedThenAnswered(c: Call): bool = c.phase == Answered and c.attempts >= 2 and c.kept
 pure val eval_witness_sometimesRetriedThenAnswered = (
-  ("open", Small, "run_1", "trace_1", "hi", 0, Box),
+  ("open", Normal, "run_1", "trace_1", "hi", 0, Box),
   ("finish", Failed, "", 0, 0, 0, 1000, Box),
-  ("open", Small, "run_1", "trace_1", "hi", 1000, Box),
+  ("open", Normal, "run_1", "trace_1", "hi", 1000, Box),
   ("finish", Answered, "hello", 120, 40, 100, 1000, Box),
   ("keep", 2, Gateway),
 )
@@ -315,7 +315,7 @@ pure def sometimesLost(c: Call): bool = c.phase == Lost
 ```quint
 pure def sometimesStoredOnALaterTry(c: Call): bool = c.kept and c.triedAt > c.ended
 pure val eval_witness_sometimesStoredOnALaterTry = (
-  ("openAsked", Large, "person_1", "trace_1", "hi", 0, Chat),
+  ("openAsked", High, "person_1", "trace_1", "hi", 0, Chat),
   ("finishAsked", Answered, "hello", 120, 40, 0, 1000, Chat),
   ("remind", 700000, Gateway),
   ("keep", 1, Gateway),

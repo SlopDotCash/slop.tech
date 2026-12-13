@@ -1,8 +1,8 @@
-import { CellStore, Clock, Projector, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreSecrets, spaceOf } from "@vc/kit"
+import { CellStore, Clock, Projector, ProviderInputs, accept, bindTools, defineArea, emit, everyInstance, host, ids, repoStoreOf, repoStoreSecrets, spaceOf } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, MineRow, OrgId, ProjectId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
-import { ProjectsProvider, makeProjectsProviderLayer } from "./providers.ts"
+import { ProjectsProvider, makeProjectsProviderLayer, signedArtifactEvent } from "./providers.ts"
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const provisionRetryMs = gen.provisionRetryMinutes * 60 * 1000
@@ -340,6 +340,43 @@ const projectEmits = [
   ),
 ]
 
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+const artifactEvent = Schema.decodeUnknownOption(Schema.Struct({
+  type: Schema.String,
+  account_id: Schema.String,
+  namespace: Schema.String,
+  repository: Schema.Struct({ name: Schema.String }),
+  data: Schema.Unknown,
+}))
+
+const pushedRefs = Schema.decodeUnknownOption(Schema.Struct({
+  refs: Schema.Array(Schema.Struct({ ref: Schema.String, after: Schema.String })),
+}))
+
+const artifactWebhook = {
+  vendor: "artifacts",
+  verify: (headers: Headers, body: Uint8Array) => effect {
+    const inputs = try Effect.serviceOption(ProviderInputs)
+    if (Option.isNone(inputs)) throw { kind: "Unsigned" as const }
+    const wiring = repoStoreOf(inputs.value.secrets, inputs.value.endpoints)
+    const secret = inputs.value.secrets.ARTIFACTS_WEBHOOK_SECRET
+    if (wiring.kind !== "wired" || !secret) throw { kind: "Unsigned" as const }
+    const clock = try Effect.serviceOption(Clock)
+    const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
+    const signed = Effect.tryPromise(() => signedArtifactEvent(headers, body, secret, now)) catch () => undefined
+    const event = Option.getOrUndefined(artifactEvent(signed))
+    if (!event || event.account_id !== wiring.store.accountId || event.namespace !== wiring.store.namespace) throw { kind: "Unsigned" as const }
+    if (event.type !== "repo.pushed") return []
+    const parts = event.repository.name.split("--")
+    const org = ids.parse("OrgId", parts[0])
+    const project = ids.parse("ProjectId", parts[1])
+    if (parts.length !== 2 || !org || !project) throw { kind: "Unsigned" as const }
+    const main = Option.getOrUndefined(pushedRefs(event.data))?.refs.find((change) => change.ref === "refs/heads/main")
+    if (!main || !/^[a-f0-9]{40}$/.test(main.after) || /^0+$/.test(main.after)) return []
+    return [{ cell: { kind: "project" as const, org, project }, type: "repo.pushed", body: { ref: main.ref, after: main.after } }]
+  },
+}
+
 export const projects = defineArea({
   name: "projects",
   hosts: [
@@ -375,7 +412,7 @@ export const projects = defineArea({
       sender: () => succeed("Owner" as Actor),
     },
   ],
-  webhooks: [],
-  secrets: repoStoreSecrets,
+  webhooks: [artifactWebhook],
+  secrets: [...repoStoreSecrets, "ARTIFACTS_WEBHOOK_SECRET"],
   providers: (secrets, endpoints) => makeProjectsProviderLayer(secrets, endpoints),
 })

@@ -9,6 +9,14 @@ thread runs on is set by the person's order, as for any new thread
 
 ## Story: Give a goal and let it run
 
+Splitting a goal uses the same Normal or High model, live price limits
+and receipt-based workspace credits as [chat](../chat/index.md#story-talk-to-one-chat-per-project).
+The scheduler saves one paid plan and its selected tier with the goal.
+Workers use that plan when dispatched, including after a rejected handoff.
+Scheduling a worker again leaves the existing plan and its debit unchanged.
+If planning itself failed, the person can request another attempt using
+the goal's selected model.
+
 > As a builder, I want to state a goal once and have the chat split it into
 > tasks, run them, retry what fails and finish only when the result passes
 > its checks, so that I come back to finished work or a short list of
@@ -727,7 +735,7 @@ pure val acceptIdentitySuspendSwarm: W::Wire = {
 }
 pure val acceptBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorSwarm: W::Wire = {

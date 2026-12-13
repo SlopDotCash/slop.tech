@@ -56,8 +56,8 @@ export effect function domainApp(host: string) {
   return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
 }
 
-effect function makerAddress(raw: string) {
-  const parsed = parseDispatchHost(raw)
+effect function makerAddress(raw: string, domain: string | undefined) {
+  const parsed = parseDispatchHost(raw, domain)
   if (parsed.kind === "invalid") return undefined
   const part = parsed.kind === "app" ? parsed.part : "published"
   const cell = parsed.kind === "app" ? try projectNamed(parsed.name) : try domainApp(parsed.host)
@@ -67,16 +67,16 @@ effect function makerAddress(raw: string) {
   return answers ? { cell, host: parsed.host, epoch: serving.epoch } : undefined
 }
 
-effect function passSecret() {
-  const inputs = try Effect.serviceOption(ProviderInputs)
-  return Option.isNone(inputs) ? "" : (inputs.value.secrets.PREVIEW_PASS_SECRET ?? "").trim()
+effect function previewInputs() {
+  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  return { domain: inputs?.secrets.PREVIEW_DOMAIN, secret: (inputs?.secrets.PREVIEW_PASS_SECRET ?? "").trim() }
 }
 
 effect function makerTicket(request: Request, url: URL) {
   const nonce = url.searchParams.get("nonce") ?? ""
-  const at = try makerAddress(url.searchParams.get("host") ?? "")
+  const { domain, secret } = try previewInputs()
+  const at = try makerAddress(url.searchParams.get("host") ?? "", domain)
   if (at === undefined || nonce === "") return page(request, url, notAnswering)
-  const secret = try passSecret()
   if (secret === "") return page(request, url, unwired)
   const back = new URL(`https://${at.host}${makerTicketPath}`)
   back.searchParams.set("back", pathBack(url.searchParams.get("back")))
@@ -92,10 +92,10 @@ effect function makerTicket(request: Request, url: URL) {
 
 export effect function previewTicket(request: Request, url: URL) {
   if (url.searchParams.get("purpose") === "maker") return try makerTicket(request, url)
-  const host = parseDispatchHost(url.searchParams.get("host") ?? "")
+  const { domain, secret } = try previewInputs()
+  const host = parseDispatchHost(url.searchParams.get("host") ?? "", domain)
   const nonce = url.searchParams.get("nonce") ?? ""
   if (host.kind !== "app" || host.part !== "preview" || nonce === "") return page(request, url, notAnswering)
-  const secret = try passSecret()
   if (secret === "") return page(request, url, unwired)
   const cell = try projectNamed(host.name)
   if (cell === undefined) return page(request, url, notAnswering)

@@ -1,0 +1,70 @@
+// spec/builds/index.md, "Native work requires authoritative pricing and an enforceable credit budget on every operating system"
+import { nativeClient, nativeDestinations, nativeDigest, NativeJob, nativePrices, NativeTrack } from "@repo/native"
+import { cellName, ids, type ProviderInputsShape } from "./kit.ts"
+
+const reference = Schema.fromJsonString(Schema.Tuple([
+  Schema.String, Schema.String, NativeJob.fields.target, NativeJob.fields.appId, NativeJob.fields.build, NativeJob.fields.ref,
+]))
+const scope = { person: Schema.NonEmptyString, clientReference: Schema.NonEmptyString }
+const artifact = { jobId: NativeJob.fields.id, checksum: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)) }
+const intent = Schema.Union([
+  Schema.Struct({ ...scope, action: Schema.Literal("build"), retry: Schema.String }),
+  Schema.Struct({ ...scope, ...artifact, action: Schema.Literal("preview"), idem: Schema.NonEmptyString }),
+  Schema.Struct({ ...scope, ...artifact, action: Schema.Literal("submit"), track: NativeTrack, rejected: Schema.String }),
+])
+const operation = Schema.fromJsonString(Schema.Tuple([Schema.Literal(nativePrices.tariff), Schema.String, Schema.NonEmptyString]))
+const prefix = "/[" + JSON.stringify(nativePrices.tariff) + ","
+const decodeIntent = Schema.decodeUnknownOption(Schema.fromJsonString(intent))
+const hosts = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))
+
+export function nativeKey(input: typeof intent.Type) {
+  return JSON.stringify(input)
+}
+
+export function nativeHost(inputs: ProviderInputsShape, host: NativeJob["platform"]) {
+  const servers = inputs.secrets.RUNNERS_URL ?? ""
+  const map = hosts(servers)
+  const runners = Option.isSome(map) ? map.value[host] : servers
+  const token = inputs.secrets.RUNNERS_API_TOKEN
+  return runners && token ? nativeClient({ runners, devices: runners, token, namespace: inputs.secrets.TWIN_NAMESPACE }) : undefined
+}
+
+export schema NativeReservation {
+  readonly kind: string
+  readonly id: string
+  readonly source: string
+  readonly final: boolean
+  readonly reserved: number
+  readonly request: string
+}
+
+export effect function nativeSettlement(usage: NativeReservation, person: string, inputs: ProviderInputsShape) {
+  if (usage.kind !== "Compute" || usage.final || usage.request || !usage.id.startsWith(usage.source + prefix)) return undefined
+  const request = usage.id.slice(usage.source.length + 1)
+  const identity = request.replace(/\/attempt\/[1-9][0-9]*$/, "")
+  const parsed = Schema.decodeUnknownOption(operation)(identity)
+  if (Option.isNone(parsed)) return undefined
+  const [, action, key] = parsed.value
+  const choice = decodeIntent(key)
+  if (Option.isNone(choice) || choice.value.action !== action || choice.value.person !== person) return undefined
+  const attempt = choice.value
+  const source = Schema.decodeUnknownOption(reference)(attempt.clientReference)
+  if (Option.isNone(source)) return undefined
+  const [organization, id, target] = source.value
+  const org = ids.parse("OrgId", organization)
+  const project = ids.parse("ProjectId", id)
+  if (!org || !project || cellName({ kind: "project", org, project }) !== usage.source) return undefined
+  const price = nativePrices[attempt.action]
+  if (usage.reserved !== price.reserveUnits) return undefined
+  const client = nativeHost(inputs, nativeDestinations[target].host)
+  if (!client) return undefined
+  const lookup = attempt.action === "submit"
+    ? JSON.stringify([attempt.jobId, attempt.checksum, attempt.track, key])
+    : (attempt.action === "preview" ? "/v1/sessions\n" : "/v1/jobs\n") + key
+  const idempotency = Effect.tryPromise(() => nativeDigest(lookup)) catch () => undefined
+  if (!idempotency) return undefined
+  const receipt = Effect.tryPromise(() => client.metered(idempotency)) catch () => undefined
+  if (!receipt || receipt.requestId !== idempotency || receipt.operation !== identity ||
+      receipt.buyerMicro !== price.buyerMicro || receipt.maxSeconds !== price.maxSeconds) return undefined
+  return { request, buyerMicro: receipt.buyerMicro, final: true as const }
+}

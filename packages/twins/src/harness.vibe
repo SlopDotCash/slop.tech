@@ -650,7 +650,7 @@ export const harness: Twin = {
           namespace: controls.namespace,
           agents: try stateList(world),
           grokAgents: [...world.grokAgents.values()].map((a) => ({ id: a.id, status: a.status, turnCount: a.turnCount, branch: a.syncState.branch })),
-          handoffs: [...world.handoffs.values()].map((h) => ({ id: h.id, vendor: h.vendor, branch: h.syncState.branch })),
+          handoffs: [...world.handoffs.values()].map((h) => ({ id: h.id, vendor: h.vendor, branch: h.syncState.branch, prompt: h.prompt })),
         }
       },
     }

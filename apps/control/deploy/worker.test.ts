@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import { mkdtempDisposableSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -39,10 +41,6 @@ const controlPort = await Effect.runPromise(findAvailablePort("localhost"));
 const baseStage = resolveStage({ mode: "test", cwd: path.resolve(import.meta.dirname, "..") }).stage;
 const stage = `${baseStage}-worker-${process.pid}`;
 
-const stub = Effect.flatMap(Effect.promise(() => prebuild("stub.ts")), (main) =>
-  Cloudflare.Worker("ControlStub", { main }, controlWorker(stubAreas, stubCredentials)),
-);
-
 const ControlStack = Alchemy.Stack(
   "ControlWorkerdTest",
   { providers: providers(), state: Alchemy.localState() },
@@ -67,7 +65,8 @@ const ControlStack = Alchemy.Stack(
         STRIPE_WEBHOOK_SECRET: Redacted.make("whsec_workerd_stage_test"),
       },
     });
-    const stubbed = yield* stub;
+    const main = yield* Effect.promise(() => prebuild("stub.ts"));
+    const stubbed = yield* Cloudflare.Worker("ControlStub", { main, env: { STORAGE: storage } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
   }),
 );
@@ -641,8 +640,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
   });
 }
 
-test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps one credit after Stripe retries, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
-  const { control: url } = yield* urls;
+function workspaceClient(url: string) {
   const origin = new URL(url).origin;
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => Effect.promise(() => fetch(`${url}${route}`, {
     method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body: JSON.stringify(body), redirect: "manual",
@@ -658,11 +656,6 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
     expect(sessionCookie).not.toBe("");
     return sessionCookie;
   });
-  const email = "checkout-owner@slop.test";
-  const cookie = yield* signIn(email);
-
-  const teammate = "checkout-builder@slop.test";
-  const builderCookie = yield* signIn(teammate);
   const createWorkspace = (sessionCookie: string, name: string, slug: string) => Effect.gen(function* () {
     const create = yield* post("/auth/organization/create", { name, slug }, { cookie: sessionCookie });
     expect(create.status).toBe(200);
@@ -671,6 +664,31 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
     if (!id) throw new Error("Expected a canonical organization ID");
     return id;
   });
+  return { origin, post, signIn, createWorkspace };
+}
+
+test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps exactly 15 credits after Stripe retries a $10 payment, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
+  const { control: url } = yield* urls;
+  const { origin, post, signIn, createWorkspace } = workspaceClient(url);
+  yield* Effect.promise(async () => {
+    const session = () => fetch(`${url}/auth/get-session`);
+    const leave = new AbortController();
+    const initial = httpRequest(`${url}/auth/get-session`, { signal: leave.signal });
+    const interrupted = once(initial, "error");
+    initial.once("finish", () => leave.abort());
+    initial.end();
+    expect((await interrupted)[0]).toMatchObject({ name: "AbortError" });
+    const concurrent = await Promise.all([session(), session()]);
+    for (const reply of [...concurrent, await session()]) {
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toBeNull();
+    }
+  });
+  const email = "checkout-owner@slop.test";
+  const cookie = yield* signIn(email);
+
+  const teammate = "checkout-builder@slop.test";
+  const builderCookie = yield* signIn(teammate);
   const org = yield* createWorkspace(cookie, "Checkout founder", "workerd-checkout-founder");
   const projectsOrg = yield* createWorkspace(cookie, "Agent projects", "workerd-agent-projects");
   const foreignOrg = yield* createWorkspace(builderCookie, "Other founder", "workerd-other-founder");
@@ -722,9 +740,9 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
     return yield* post("/hooks/stripe", body, { "stripe-signature": `t=${time},v1=${signature}` });
   });
   expect((yield* deliver("evt_workerd_checkout")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
   expect((yield* deliver("evt_workerd_checkout_replay")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
 
   const sessionReply = yield* Effect.promise(() => fetch(`${url}/auth/get-session`, { headers: { cookie: ownerCookie } }));
   expect(sessionReply.status).toBe(200);
@@ -825,7 +843,7 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
   expect(yield* Effect.promise(cloneStatus)).toBe(403);
   yield* Effect.promise(replacement);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1000, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
   const address = { org, project: todoProject, thread: rootThread };
   const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });
   expect(guest.status).toBe(401);
@@ -893,6 +911,45 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   const reopened = yield* projects();
   expect(reopened.status).toBe(200);
   expect(Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ project_id: Schema.String })) }))(yield* Effect.promise(() => reopened.json())).items).toEqual([{ project_id: todoProject }]);
+}));
+
+test('GitHub native installers stream through R2 to public downloads in workerd (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', Effect.gen(function* () {
+  const { control, stub } = yield* urls;
+  const { post, signIn, createWorkspace } = workspaceClient(control);
+  const cookie = yield* signIn("release-owner@slop.test");
+  const org = yield* createWorkspace(cookie, "Desktop publisher", "workerd-desktop-publisher");
+  const project = ids.make("ProjectId");
+  const installer = randomBytes(150_000);
+  const digest = createHash("sha256").update(installer).digest("hex");
+  const name = Buffer.from("studio.msi");
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50);
+  header.writeUInt32LE(installer.length, 18);
+  header.writeUInt32LE(installer.length, 22);
+  header.writeUInt16LE(name.length, 26);
+  const publish = (data: Buffer) => Effect.promise(() => fetch(`${stub}/native-archive`, {
+    method: "POST", headers: { "x-org": org, "x-project": project, "x-sha256": digest, "x-size": String(installer.length) }, body: Buffer.concat([header, name, data]),
+  }));
+  const download = `${control}/api/v1/downloads/${org}/${project}/windows/${digest}/studio.msi`;
+  const create = yield* post("/api/v1/tools/projects_create", {
+    org, project, origin: "Named", name: "Studio installer",
+  }, { cookie, "idempotency-key": "workerd-desktop-app" });
+  expect(create.status).toBe(200);
+  yield* Effect.gen(function* () {
+    const read = yield* post("/api/v1/tools/projects_readProject", { org, project }, { cookie });
+    expect(read.status).toBe(200);
+    const state = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ phase: Schema.String }) }))(yield* Effect.promise(() => read.json()));
+    if (state.value.phase === "Provisioning") return yield* Effect.fail("Waiting for the project repository");
+    expect(state.value.phase).toBe("Active");
+  }).pipe(Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 30 }));
+  for (const invalid of [installer.subarray(0, -1), randomBytes(installer.length)]) {
+    expect((yield* publish(invalid)).status).toBe(422);
+    expect((yield* Effect.promise(() => fetch(download))).status).toBe(404);
+  }
+  expect((yield* publish(installer)).status).toBe(204);
+  const response = yield* Effect.promise(() => fetch(download));
+  expect([response.status, response.headers.get("content-length")]).toEqual([200, String(installer.length)]);
+  expect(installer.equals(Buffer.from(yield* Effect.promise(() => response.arrayBuffer())))).toBe(true);
 }));
 
 test("Connect the agent I already use: in local workerd the control Worker answers its routes, sends an agent that has not signed in to where it signs in, and a signed-in CLI's tool call reaches each of the seven cells, which keeps it in its own SQLite (spec/handoff/index.md, \"Story: Connect the agent I already use\")", Effect.gen(function* () {

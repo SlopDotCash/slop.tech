@@ -2,7 +2,7 @@
 import { Alert, Button, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowed, callsOf, costOf, type PaidPlan, type Plan, plans, quarters, weightOf } from "../../../gen/billing__prices.ts"
+import { allowed, includedCreditCents, costOf, type PaidPlan, type Plan, plans, creditUnits } from "../../../gen/billing__prices.ts"
 import { sizes } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
@@ -21,31 +21,24 @@ import { count, priceText } from "../account/words.ts"
 import { sizeHints } from "../project/words.ts"
 
 const gives: Readonly<Record<Plan, ReadonlyArray<string>>> = {
-  Free: ["Medium size", "Design, stories and version history", "Share with anyone"],
-  P20: ["All four sizes", "Create and publish your app", "Your own domain"],
-  P100: ["Everything in $20"],
-  P200: ["Everything in $20"],
+  Free: ["Surplus Normal", "Design, stories and version history", "Share with anyone"],
+  Builder: ["Normal and High", "Create and publish your app", "Your own domain"],
+  P20: ["Normal and High", "Create and publish your app", "Your own domain"],
+  P100: ["Everything in Builder"],
+  P200: ["Everything in Builder"],
 }
 
-const never = [
-  "Retyping or deleting something yourself",
-  "Undo and Redo",
-  "Looking and commenting",
-  "Sharing",
-  "Publishing",
-  "A message that fails or that you stop",
-  "A build that fails",
-  "A reply that only asks you a question",
-]
+const never = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation using your own key"]
 
 const answers: ReadonlyArray<readonly [string, string]> = [
-  ["What happens when my calls run out?", "Sending stops until they return, on the same day each month. Everything you made stays open, shareable and downloadable, and published apps keep running."],
-  ["Do I pay for the people I work with?", "No. There are no seats and no charge per person. Anyone you invite can look and comment for free. Someone who wants to edit uses their own plan."],
-  ["Do unused calls carry over?", "No. Each month starts again at your plan's full number."],
-  ["How do I cancel?", "In Plan and billing, press Cancel plan and confirm. There is nobody to talk to. Your plan runs to the end of the month you paid for."],
+  ["What happens when credits run out?", "Paid work stops. Your designs, stories and existing artifacts stay available."],
+  ["How are credits priced?", "$1 is one credit of face value. Paid subscriptions, proration and top-ups grant 1.5 credits per dollar. Builder costs $25 and includes 37.5 credits."],
+  ["What does generation cost?", "2.5 times Surplus actual buyer cost. Normal and High prices vary with usage and current market prices. Failed, stopped and repair attempts are charged for actual usage."],
+  ["What does compute cost?", "Slop Boat and native runners on all operating systems use provider cost × 1.80. External GitHub Actions have no Slop charge."],
+  ["Do credits carry over?", "Purchased credits carry over. Pending provider receipts keep their reservation until reconciled."],
+  ["How do I cancel?", "In Plan and billing, choose Cancel plan. Your access lasts through the paid period."],
 ]
 
-const usesText = (weight: number) => (weight >= quarters ? (weight === quarters ? "1 call a message" : `${weight / quarters} calls a message`) : `${quarters / weight} messages a call`)
 
 function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, choice: PlanChoice, back: string) {
   const { toast } = useToast()
@@ -136,7 +129,7 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
         {plans.map((plan) => (
           <li key={plan} aria-label={priceText(plan)} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
             <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">a month</span>}</h2>
-            <p><strong className="tabular-nums">{count(callsOf(plan))}</strong> calls a month</p>
+            <p><strong className="tabular-nums">{count(includedCreditCents(plan) / 100)}</strong> included credits</p>
             <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives[plan].map((give) => <li key={give}>{give}</li>)}</ul>
             <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
           </li>
@@ -150,19 +143,19 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
             {sizes.map((size) => (
               <li key={size} className="flex items-center gap-3 p-3">
                 <span className="flex grow flex-col"><strong>{size}</strong><span className="text-sm text-muted-foreground">{sizeHints[size]}</span><span className="text-xs text-muted-foreground">{allowed("Free", "Send", size) ? "On every plan" : "On paid plans"}</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">{usesText(weightOf(size))}</span>
+                <span className="text-sm whitespace-nowrap tabular-nums">Actual provider cost × 2.5</span>
               </li>
             ))}
             {(["CreateApp", "UpdateApp"] as const).map((work) => (
               <li key={work} className="flex items-center gap-3 p-3">
                 <span className="flex grow flex-col"><strong>{work === "CreateApp" ? "Create app" : "Update app"}</strong><span className="text-sm text-muted-foreground">{work === "CreateApp" ? "Turns your design into a real app." : "Brings the app up to date with the design."}</span><span className="text-xs text-muted-foreground">On paid plans</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">{costOf(work, "Medium") / quarters} calls each time</span>
+                <span className="text-sm whitespace-nowrap tabular-nums">Est. {costOf(work, "Normal") / creditUnits} credits; actual usage billed</span>
               </li>
             ))}
           </ul>
         </section>
         <section aria-labelledby="price-free" className="flex flex-col gap-3">
-          <h2 id="price-free" className="text-lg font-semibold tracking-tight">Never uses a call</h2>
+          <h2 id="price-free" className="text-lg font-semibold tracking-tight">No Slop usage charge</h2>
           <ul className="flex flex-col gap-2">{never.map((item) => <li key={item} className="flex items-start gap-2"><Icon name="check" className="mt-1 text-ok" />{item}</li>)}</ul>
         </section>
       </div>

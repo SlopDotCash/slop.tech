@@ -1,0 +1,59 @@
+// spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
+import { assert, it } from "@effect/vitest"
+import { verifyNativeWorkflow } from "../src/native-oidc.vibe"
+
+import { startTwins, Twins } from "@vc/twins"
+
+module issuer {
+  export function actions(endpoint: string) {
+    const keys: typeof globalThis.fetch = async (url, init) => {
+      if (url !== "https://token.actions.githubusercontent.com/.well-known/jwks" || init?.redirect !== "error") throw new Error("Unexpected key source")
+      return fetch(endpoint + "/.well-known/jwks", init)
+    }
+    const issue = async (payload: unknown, header: object = {}, source = endpoint) => {
+      const response = await fetch(source + "/__control/issue", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ payload, header }),
+      })
+      if (!response.ok) throw new Error("The local Actions issuer refused this request")
+      return response.text()
+    }
+    return { keys, issue }
+  }
+}
+import { actions } from issuer
+
+it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits" — authenticate only the approved Actions run before releasing signing authority`, () => effect {
+  provide startTwins(["githubusercontent"]) {
+    const { endpoints } = try Twins
+    const { issue, keys } = try Effect.try(() => actions(endpoints.githubusercontent))
+    const identity = {
+      audience: "https://slop.tech/native/approve", repository: "publisher/studio", repositoryId: 74, runId: 25,
+      workflowSha: "b".repeat(40), environment: "Release:prod",
+    }
+    const now = Math.floor(Date.now() / 1000)
+    const claims = {
+      iss: "https://token.actions.githubusercontent.com", aud: identity.audience, jti: "job-1", nbf: now - 600, iat: now - 1, exp: now + 299,
+      repository: "Publisher/Studio", repository_owner_id: "65", repository_id: "74", repository_visibility: "private",
+      sub: "repo:Publisher@65/Studio@74:environment:Release%3Aprod", environment: identity.environment, event_name: "workflow_dispatch",
+      runner_environment: "github-hosted", run_id: "25", run_attempt: "1", ref: "refs/heads/main", ref_type: "branch",
+      sha: identity.workflowSha, workflow_sha: identity.workflowSha, workflow_ref: "Publisher/Studio/.github/workflows/slop-native.yml@refs/heads/main",
+    }
+    const verify = (patch: object, header?: object) => Effect.tryPromise(async () => verifyNativeWorkflow(await issue({ ...claims, ...patch }, header), identity, keys))
+    assert.isTrue(try verify({}))
+    assert.isTrue(try verify({ sub: "repo:Publisher/Studio:environment:Release%3Aprod" }))
+    for (const changed of [
+      { iss: "https://example.invalid" }, { aud: "another approval" }, { sub: "repo:Publisher/Studio:ref:refs/heads/main" },
+      { run_id: "26" }, { run_attempt: "2" }, { ref: "refs/heads/release" }, { event_name: "push" },
+      { sha: "a".repeat(40) }, { workflow_sha: "a".repeat(40) }, { workflow_ref: claims.workflow_ref.replace("native", "other") },
+      { job_workflow_ref: "other/action@main" }, { repository_id: "75" }, { environment: "dev" }, { repository_visibility: "public" },
+      { runner_environment: "self-hosted" }, { exp: now }, { nbf: now + 120 }, { iat: now + 120 },
+    ]) assert.isFalse(try verify(changed))
+    assert.isFalse(try verify({}, { alg: "HS256" }))
+    assert.isFalse(try verify({}, { kid: "not-listed", jku: "https://example.invalid" }))
+    provide startTwins(["githubusercontent"]) {
+      const second = try Twins
+      assert.isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims, {}, second.endpoints.githubusercontent), identity, keys)))
+    }
+    assert.isFalse(try Effect.tryPromise(() => verifyNativeWorkflow("invalid", identity, keys)))
+  }
+})

@@ -1,5 +1,6 @@
 // spec/models/index.md, "Story: Record every model call"; spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Clean up after me"
 import { assert, it } from "@effect/vitest"
+import { cellName, ids, nativeBudget, nativeKey, nativePrices, nativeSettlement } from "@vc/kit"
 import { NAMESPACE_HEADER, Twins, startTwins } from "../src/index.ts"
 
 module node {
@@ -76,7 +77,7 @@ it.live(`Record every model call: the model twin answers only the gateway's Open
 
     const noKey = try promise(() => http("POST", chat, { headers: nsA, body: { model: "claude-sonnet-5.5", messages: [{ role: "user", content: "hi" }] } }))
     const models = try promise(() => http("GET", `${llm}/v1/models`, { headers: keyA }))
-    const untrusted = try promise(() => http("POST", chat, { headers: keyA, body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "hi" }] } }))
+    const untrusted = try promise(() => http("POST", chat, { headers: keyA, body: { model: "gpt-6.1-terra", messages: [{ role: "user", content: "hi" }] } }))
     const vendorRoute = try promise(() => http("POST", `${llm}/anthropic/v1/messages`, { headers: { "x-api-key": "inf_twin_chat", "anthropic-version": "2023-06-01", ...nsA }, body: { model: "claude-sonnet-5.5", max_tokens: 64, messages: [{ role: "user", content: "hi" }] } }))
     const echoed = try ask(keyA, "Hello gateway")
     try same(
@@ -89,7 +90,7 @@ it.live(`Record every model call: the model twin answers only the gateway's Open
       },
       {
         auth: [401, "invalid_api_key"],
-        models: [200, "list", ["deepseek-v4.1-flash", "claude-haiku-5.5", "claude-sonnet-5.5", "claude-opus-5.5"]],
+        models: [200, "list", ["gpt-6.2-sol", "gpt-6.3-astra", "deepseek-v4.1-flash", "claude-haiku-5.5", "claude-sonnet-5.5", "claude-opus-5.5"]],
         untrusted: [404, "no_sellers_for_model"],
         vendorRoute: 404,
         echoed: [200, "Echo: Hello gateway", true, true],
@@ -320,5 +321,44 @@ it.live(`Boat emulator isolates namespaces and subprocesses, forks with idempote
         faultAndCleanup: [503, 200, false],
       },
     )
+  }
+})
+
+it.live(`Recover a lost native build receipt only for its payer and project (spec/builds/index.md, "Native work requires authoritative pricing and an enforceable credit budget on every operating system")`, () => effect {
+  provide startTwins(["runners"]) {
+    const { endpoints } = try Twins
+    const namespace = "runner-recovery"
+    const token = "runner-recovery-token"
+    const headers = { [NAMESPACE_HEADER]: namespace }
+    const secrets = { RUNNERS_URL: JSON.stringify({ linux: endpoints.runners }), RUNNERS_API_TOKEN: token, TWIN_NAMESPACE: namespace }
+    const settings = { endpoints, secrets }
+    const control = (action: string, body: unknown) => promise(() => http("POST", endpoints.runners + "/__control/" + action, { headers, body }))
+    try same((try control("tokens", { token })).status, 201)
+    try same((try control("loseAcknowledgement", { id: "build" })).status, 200)
+    const person = ids.make("PersonId")
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const source = cellName({ kind: "project", org, project })
+    const ref = "a".repeat(40)
+    const appId = "tech.slop.recovery"
+    const clientReference = JSON.stringify([org, project, "android", appId, 1, ref])
+    const key = nativeKey({ person, clientReference, action: "build", retry: "" })
+    const identity = JSON.stringify([nativePrices.tariff, "build", key])
+    const budget = nativeBudget("build", identity)
+    const request = identity + "/attempt/1"
+    const hold = { source, id: source + "/" + request, kind: "Compute", final: false, reserved: nativePrices.build.reserveUnits, request: "" }
+    try same(try nativeSettlement(hold, person, settings), undefined)
+    const result = try promise(() => http("POST", endpoints.runners + "/v1/jobs", {
+      headers: { ...headers, authorization: "Bearer " + token, "idempotency-key": key },
+      body: { org, project, target: "android", platform: "linux", clientReference, build: 1, ref, appId, unsigned: false,
+        version: "1.0.1", files: [{ path: "index.html", base64: "aGk=" }], budget },
+    }))
+    try same(result.status, 502)
+    const other = cellName({ kind: "project", org, project: ids.make("ProjectId") })
+    try same(try nativeSettlement({ ...hold, source: other, id: other + "/" + request }, person, settings), undefined)
+    try same(try nativeSettlement(hold, ids.make("PersonId"), settings), undefined)
+    try same(try nativeSettlement({ ...hold, reserved: 1 }, person, settings), undefined)
+    try same(try nativeSettlement(hold, person, { ...settings, secrets: { ...secrets, RUNNERS_API_TOKEN: "invalid" } }), undefined)
+    try same(try nativeSettlement(hold, person, settings), { request, buyerMicro: budget.buyerMicro, final: true })
   }
 })

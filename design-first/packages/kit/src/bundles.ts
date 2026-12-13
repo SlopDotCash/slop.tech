@@ -1,5 +1,5 @@
 import { Option, Schema } from "effect"
-import type { Endpoints, OrgId, ProjectId } from "./kit.ts"
+import type { Endpoints, OrgId, ProjectId, StorageBucket } from "./kit.ts"
 import { type S3Keys, s3KeySecrets, s3KeysOf, signS3 } from "./s3.ts"
 
 const AppFile = Schema.Struct({ path: Schema.String, base64: Schema.String })
@@ -14,10 +14,17 @@ export type AppBundle = typeof AppBundle.Type
 
 const KeptSource = Schema.Struct({ source: Schema.Array(AppFile) })
 
-export interface BundleStore {
+type HttpStore = {
   readonly bucket: string
   readonly keys: S3Keys
   readonly namespace?: string
+}
+
+export type BundleStore = HttpStore | { readonly storage: StorageBucket }
+
+/** @throws {never} */
+export function storageReady(endpoints: Endpoints): boolean {
+  return endpoints.storage !== undefined || endpoints.r2 !== ""
 }
 
 export type BundleStoreWiring =
@@ -41,6 +48,7 @@ export const bundleStoreSecrets: ReadonlyArray<string> = [...s3KeySecrets, "R2_C
 
 /** @throws {never} */
 export function bundleStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): BundleStoreWiring {
+  if (endpoints.storage) return { kind: "wired", store: { storage: endpoints.storage } }
   const keys = s3KeysOf(secrets)
   const bucket = secrets.R2_CACHE_BUCKET ?? ""
   const missing = [...(endpoints.r2 === "" ? ["VC_ENDPOINTS.r2"] : []), ...(keys === undefined ? s3KeySecrets : []), ...(bucket === "" ? ["R2_CACHE_BUCKET"] : [])]
@@ -76,7 +84,7 @@ export function sourceOfBundle(key: string): string {
 }
 
 /** @throws {never} */
-export async function sendS3(store: BundleStore, method: string, url: string, body?: string | Uint8Array<ArrayBuffer>, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
+export async function sendS3(store: HttpStore, method: string, url: string, body?: string | Uint8Array<ArrayBuffer>, extra: Readonly<Record<string, string>> = {}): Promise<Response> {
   const signed = await signS3(store.keys, method, url, body, extra)
   return fetch(signed.url, {
     method,
@@ -90,14 +98,18 @@ function refusedBy(status: number, what: string): BundleRefused {
 }
 
 async function putText(store: BundleStore, key: string, body: string): Promise<void> {
+  if ("storage" in store) {
+    await store.storage.put(key, body)
+    return
+  }
   const response = await sendS3(store, "PUT", `${store.bucket}/${key}`, body, { "content-type": "application/json" })
   if (!response.ok) throw refusedBy(response.status, "keeping the built app")
 }
 
 async function getText(store: BundleStore, key: string): Promise<string | undefined> {
-  const response = await sendS3(store, "GET", `${store.bucket}/${key}`)
-  if (response.status === 404) return undefined
-  if (!response.ok) throw refusedBy(response.status, "reading the built app")
+  const response = "storage" in store ? await store.storage.get(key) : await sendS3(store, "GET", `${store.bucket}/${key}`)
+  if (response === null || ("status" in response && response.status === 404)) return undefined
+  if ("ok" in response && !response.ok) throw refusedBy(response.status, "reading the built app")
   return response.text()
 }
 
@@ -137,9 +149,31 @@ export async function keepSource(store: BundleStore, from: string, to: string): 
   if (source !== undefined) await putText(store, sourceOfBundle(to), JSON.stringify({ source }))
 }
 
+export async function* storagePages(storage: StorageBucket, prefix: string) {
+  let cursor: string | undefined
+  do {
+    const page = await storage.list({ prefix, cursor })
+    yield page.objects.map(({ key }) => key)
+    cursor = page.truncated ? page.cursor : undefined
+  } while (cursor)
+}
+
+export async function storageKeys(storage: StorageBucket, prefix: string) {
+  const keys: string[] = []
+  for await (const page of storagePages(storage, prefix)) keys.push(...page)
+  return keys
+}
+
 const listRounds = 50
 
 async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<string>): Promise<void> {
+  if ("storage" in store) {
+    for await (const page of storagePages(store.storage, prefix)) {
+      const keys = page.filter((key) => !keeps.has(key))
+      if (keys.length) await store.storage.delete(keys)
+    }
+    return
+  }
   for (let round = 0; round < listRounds; round++) {
     const listed = await sendS3(store, "GET", `${store.bucket}?${new URLSearchParams({ prefix }).toString()}`)
     if (listed.status === 404) return
@@ -152,6 +186,7 @@ async function dropUnder(store: BundleStore, prefix: string, keeps: ReadonlySet<
 }
 
 async function dropKey(store: BundleStore, key: string): Promise<void> {
+  if ("storage" in store) return store.storage.delete(key)
   const dropped = await sendS3(store, "DELETE", `${store.bucket}/${key}`)
   if (!dropped.ok && dropped.status !== 404) throw refusedBy(dropped.status, "deleting the built app")
 }

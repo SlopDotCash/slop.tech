@@ -1,3 +1,4 @@
+import { parsePktLines } from "./git-wire.platform.ts";
 import { repoName } from "@vc/kit";
 import type { ClockShape, OrgId, PermitWindow, ProjectId } from "@vc/kit";
 
@@ -128,20 +129,6 @@ export function gitRouteOf(method: string, url: URL, rest: string): GitRoute | u
 /** @throws {never} */
 export function isPushRoute(route: GitRoute): boolean {
   return route.service === "git-receive-pack";
-}
-
-function parsePktLines(bytes: Uint8Array): { readonly lines: ReadonlyArray<Uint8Array>; readonly flushed: boolean } {
-  const lines: Array<Uint8Array> = [];
-  let at = 0;
-  while (at + 4 <= bytes.byteLength) {
-    const size = Number.parseInt(decoder.decode(bytes.subarray(at, at + 4)), 16);
-    if (Number.isNaN(size)) return { lines, flushed: false };
-    if (size === 0) return { lines, flushed: true };
-    if (size < 4 || at + size > bytes.byteLength) return { lines, flushed: false };
-    lines.push(bytes.subarray(at + 4, at + size));
-    at += size;
-  }
-  return { lines, flushed: false };
 }
 
 function parseCommands(lines: ReadonlyArray<Uint8Array>): ParsedCommands | undefined {

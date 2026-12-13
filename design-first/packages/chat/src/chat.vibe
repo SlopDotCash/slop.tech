@@ -1,5 +1,5 @@
-// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
-import { CellStore, Clock, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, s3KeySecrets, s3KeysOf, samePage, sendTrace, shownBy } from "@vc/kit"
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
+import { CellStore, Clock, migrateSizes, HelperChange, Peers, Progress, WholeChange, accept, ask, attemptOf, bindTools, functionTool, defineArea, emit, gatewayBase, host, ids, keptId, keptIdsIn, replyOf, s3KeySecrets, s3KeysOf, samePage, sendTrace, shownBy } from "@vc/kit"
 import type { Acting, CellRef, ChangeStep, ChangeStory, GenMachine, TurnMessage, InstanceKey, Job, Lens, OrgId, ProjectId, SendIn, Shown, SqlDriver, Tally, ToolError } from "@vc/kit"
 import type { Sender as Signed } from "../gen/_machine.ts"
 import * as Chat from "../gen/chat.effect.vibe"
@@ -41,22 +41,22 @@ export const chatMachine: GenMachine<Conversation, Event, Signed<Sender>, Proof>
       |> Effect.map(%, (state) => ({ state: state as unknown as Conversation, event }))
       |> Effect.mapError(%, () => ({ kind: "Rejected" as const })),
   decodeEvent: Chat.decodeEvent,
-  decodeState: Chat.decodeState,
+  decodeState: (raw) => Chat.decodeState(migrateSizes(raw)),
 }
 
-const decodeConversation = Schema.decodeUnknownOption(Schema.fromJsonString(Chat.Schemas.Conversation))
-const decodeTurn = Schema.decodeUnknownOption(Schema.fromJsonString(Chat.Schemas.Turn))
+const decodeConversation = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeTurn = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 function liveAt(store: SqlDriver, key: InstanceKey): Conversation | undefined {
   const [row] = store.rows<{ readonly state: string }>("select state from machine where area = ? and key = ?", area, key)
-  return row === undefined ? undefined : Option.getOrElse(decodeConversation(row.state), () => Chat.initial)
+  return row === undefined ? undefined : Option.getOrElse(Option.flatMap(decodeConversation(row.state), (raw) => Schema.decodeUnknownOption(Chat.Schemas.Conversation)(migrateSizes(raw))), () => Chat.initial)
 }
 
 function conversationAt(store: SqlDriver, key: InstanceKey, since = 0): Conversation {
   const live = liveAt(store, key)
   if (live === undefined) return Chat.initial
   const finished = store.rows<{ readonly body: string }>("select body from row where area = ? and kind = 'turn' and cast(id as integer) >= ? order by cast(id as integer)", area, since)
-  return { ...live, done: finished.flatMap((each) => Option.toArray(decodeTurn(each.body))) }
+  return { ...live, done: finished.flatMap((each) => Option.toArray(Option.flatMap(decodeTurn(each.body), (raw) => Schema.decodeUnknownOption(Chat.Schemas.Turn)(migrateSizes(raw))))) }
 }
 
 const chatLens: Lens<Conversation, Proof, ChatDetail | undefined> = {
@@ -157,7 +157,7 @@ function askedFor(turn: Turn, shown: Shown, draft: StoryDraft | undefined): stri
 
 const changeTool = functionTool("change_design", "Change the design and its stories together, as one new version.", HelperChange)
 
-const outputBudget: Readonly<Record<Turn["modelSize"], number>> = { Tiny: 8192, Small: 32000, Medium: 32000, Large: 32000 }
+const outputBudget: Readonly<Record<Turn["modelSize"], number>> = { Normal: 32000, High: 32000 }
 
 function promptFor(c: Conversation, turn: Turn, shown: Shown, draft: StoryDraft | undefined): ReadonlyArray<Readonly<Record<string, unknown>>> {
   const before = c.done.filter((t) => t.id < turn.id && t.text !== "" && (t.phase === "Applied" || t.phase === "AskedBack")).slice(-remembered).flatMap((t) => [
@@ -227,7 +227,7 @@ function sameStory(was: Shown["doc"]["stories"][number], story: ChangeStory): bo
 
 const unnamed = -1
 
-const unchangedReply = "That leaves the design as it is, so nothing changed and no call was used."
+const unchangedReply = "The design is unchanged."
 
 function touchedBy(shown: Shown, change: WholeChange): { readonly screens: Array<number>; readonly stories: Array<number> } {
   const screens = change.screens.flatMap((screen) => {
@@ -335,7 +335,7 @@ effect function asking(turn: Turn, index: number, body: Readonly<Record<string, 
     shown = said
     try progress.report([{ type: "progress", turn: turn.id, reply: said } satisfies Event])
   }
-  const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch) catch () => undefined
+  const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(turn.modelSize), body, watch, { person: turn.who, operation: attemptOf(call, 1), kind: "SurplusChat", reserveUnits: turn.modelSize === "High" ? 6000000 : 2000000 }) catch () => undefined
   const ended = try clock.now
   const stopped = !Chat.runs(liveIn(store), turn.id, "Asked")
   const tally = asked?.tally
@@ -678,5 +678,5 @@ export const chat = defineArea({
   webhooks: [],
   secrets: ["GATEWAY_CHAT_KEY", ...s3KeySecrets],
   providers: (secrets, endpoints) =>
-    Layer.succeed(ChatGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_CHAT_KEY ?? "", kept: endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
+    Layer.succeed(ChatGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_CHAT_KEY ?? "", kept: endpoints.storage !== undefined || endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
 })

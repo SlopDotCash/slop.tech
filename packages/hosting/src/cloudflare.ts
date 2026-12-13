@@ -155,6 +155,7 @@ export async function uploadStaticAssets(
   config: DispatchConfig,
   scriptName: string,
   assets: readonly StaticAsset[],
+  signal?: AbortSignal,
 ): Promise<string> {
   const manifest: Record<string, { readonly hash: string; readonly size: number }> = {};
   const byHash = new Map<string, { readonly bytes: Uint8Array; readonly contentType: string }>();
@@ -171,6 +172,7 @@ export async function uploadStaticAssets(
   }
   const sessionUrl = `${scriptBaseUrl(config, scriptName)}/assets-upload-session`;
   const sessionRes = await fetch(sessionUrl, {
+    signal,
     method: "POST",
     headers: cfHeaders(config, { "content-type": "application/json" }),
     body: JSON.stringify({ manifest }),
@@ -191,6 +193,7 @@ export async function uploadStaticAssets(
       form.append(hash, new File([toBase64(entry.bytes)], hash, { type: entry.contentType || "application/octet-stream" }));
     }
     const uploadRes = await fetch(uploadUrl, {
+      signal,
       method: "POST",
       headers: {
         authorization: `Bearer ${session.jwt}`,
@@ -207,9 +210,10 @@ export async function uploadStaticAssets(
 export async function uploadDispatchWorker(
   config: DispatchConfig,
   input: WorkerUploadInput,
+  signal?: AbortSignal,
 ): Promise<WorkerUploadResult> {
   const assets = input.assets ?? [];
-  const completionJwt = assets.length > 0 ? await uploadStaticAssets(config, input.scriptName, assets) : undefined;
+  const completionJwt = assets.length > 0 ? await uploadStaticAssets(config, input.scriptName, assets, signal) : undefined;
   const baseBindings = [...(input.bindings ?? [])];
   if (completionJwt !== undefined && !baseBindings.some((b) => b.type === "assets")) {
     baseBindings.push({ type: "assets", name: "ASSETS" });
@@ -238,6 +242,7 @@ export async function uploadDispatchWorker(
     form.append(mod.name, new File([copy], mod.name, { type: mod.contentType ?? "application/javascript+module" }));
   }
   const response = await fetch(scriptBaseUrl(config, input.scriptName), {
+    signal,
     method: "PUT",
     headers: cfHeaders(config),
     body: form,
@@ -249,6 +254,7 @@ export async function uploadDispatchWorker(
     readonly migration_tag?: string;
   }>(response, "upload worker");
   const versionsRes = await fetch(`${scriptBaseUrl(config, input.scriptName)}/versions`, {
+    signal,
     method: "GET",
     headers: cfHeaders(config),
   });
@@ -266,9 +272,10 @@ export async function uploadDispatchWorker(
   };
 }
 
-export async function deleteDispatchWorker(config: CloudflareConfig, scriptName: string): Promise<boolean> {
+export async function deleteDispatchWorker(config: DispatchConfig, scriptName: string): Promise<boolean> {
   const response = await fetch(scriptBaseUrl(config, scriptName), {
     method: "DELETE",
+    redirect: "manual",
     headers: cfHeaders(config),
   });
   if (response.status === 404) return false;
@@ -276,14 +283,27 @@ export async function deleteDispatchWorker(config: CloudflareConfig, scriptName:
   return true;
 }
 
-export async function verifyDispatchWorker(config: DispatchConfig, artifact: { readonly scriptName: string; readonly etag: string }): Promise<boolean> {
-  const response = await fetch(scriptBaseUrl(config, artifact.scriptName), { headers: cfHeaders(config) });
-  if (response.status === 404) return false;
+export async function inspectDispatchWorker(config: DispatchConfig, scriptName: string) {
+  const response = await fetch(scriptBaseUrl(config, scriptName), { headers: cfHeaders(config), redirect: "manual" });
+  if (response.status === 404) {
+    Schema.decodeUnknownSync(Schema.Struct({
+      success: Schema.Literal(false),
+      errors: Schema.Tuple([Schema.Struct({ code: Schema.Literal(10007) })]),
+    }))(await response.json());
+    return undefined;
+  }
   const result = await parseEnvelope<unknown>(response, "inspect worker");
-  const metadata = Schema.decodeUnknownSync(Schema.Struct({
-    script: Schema.Struct({ etag: Schema.NonEmptyString }),
-  }))(result);
-  return metadata.script.etag === artifact.etag;
+  return Schema.decodeUnknownSync(Schema.Struct({
+    script: Schema.Struct({
+      id: Schema.optional(Schema.String),
+      etag: Schema.NonEmptyString,
+      tags: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  }))(result).script;
+}
+
+export async function verifyDispatchWorker(config: DispatchConfig, artifact: { readonly scriptName: string; readonly etag: string }): Promise<boolean> {
+  return (await inspectDispatchWorker(config, artifact.scriptName))?.etag === artifact.etag;
 }
 
 export async function rollbackDispatchWorker(

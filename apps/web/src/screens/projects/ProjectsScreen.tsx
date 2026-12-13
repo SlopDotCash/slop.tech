@@ -17,7 +17,8 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { ids, type OrgId } from "@vc/kit"
+import { ModelPicker } from "../../ModelPicker.tsx"
+import { ids, type OrgId, type SurplusTier } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -74,6 +75,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
   const { toast } = useToast()
   const [name, setName] = useState("")
   const [prompt, setPrompt] = useState("")
+  const [tier, setTier] = useState<SurplusTier>("Normal")
   const [repoUrl, setRepoUrl] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -94,6 +96,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
       source,
       name: cleanName,
       prompt: trimmedPrompt || undefined,
+      tier,
       repoUrl: source === "github" ? repoUrl.trim() : undefined,
     })
     setBusy(false)
@@ -106,9 +109,9 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
     navigate(
       source === "github" ? to.spine(where.org, outcome.id, "build") : to.chat(where.org, outcome.id),
       outcome.threadStarted && trimmedPrompt
-        ? { kept: { sentTurn: { text: trimmedPrompt, attachments: [] } } }
+        ? { kept: { sentTurn: { text: trimmedPrompt, tier, attachments: [] } } }
         : trimmedPrompt || outcome.threadError
-          ? { kept: { ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
+          ? { kept: { tier, ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
           : {},
     )
   }
@@ -138,6 +141,7 @@ function NewProjectDialog({ where, pauseReason, open, onOpenChange, source }: Ne
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
               />
+              <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} />
             </div>
           ) : (
             <div className="flex flex-col gap-1.5">
@@ -168,6 +172,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
   const [quickPrompt, setQuickPrompt] = useState(() => loadHomeDraft().prompt)
   const [quickAttachments, setQuickAttachments] = useState<ReadonlyArray<PromptAttachment>>(() => loadHomeDraft().attachments)
+  const [quickTier, setQuickTier] = useState<SurplusTier>(() => loadHomeDraft().tier ?? "Normal")
   const [quickBusy, setQuickBusy] = useState(false)
   const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource }>({ open: false, source: "prompt" })
   const [restoring, setRestoring] = useState<string>()
@@ -194,6 +199,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       org: where.org,
       source: "prompt",
       prompt: trimmed,
+      tier: quickTier,
       attachments: carried,
     })
     setQuickBusy(false)
@@ -202,12 +208,12 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       return
     }
     const sentTurn = outcome.threadStarted && (trimmed || carried.length > 0)
-      ? { text: trimmed, attachments: carried }
+      ? { text: trimmed, tier: quickTier, attachments: carried }
       : undefined
     if (outcome.threadStarted) {
       setQuickPrompt("")
       setQuickAttachments([])
-      clearSubmittedDraft({ prompt: trimmed, attachments: carried })
+      clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
       toast({ title: `Started ${outcome.name}`, variant: "success" })
     }
     navigate(
@@ -215,7 +221,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       sentTurn
         ? { kept: { sentTurn } }
         : trimmed || carried.length > 0 || outcome.threadError
-          ? { kept: { ...(trimmed ? { prompt: trimmed } : {}), ...(carried.length > 0 ? { attachments: carried } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
+          ? { kept: { tier: quickTier, ...(trimmed ? { prompt: trimmed } : {}), ...(carried.length > 0 ? { attachments: carried } : {}), ...(outcome.threadError ? { threadError: outcome.threadError } : {}) } }
           : {},
     )
   }
@@ -252,7 +258,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       {canBuild ? (
         <section aria-label="Start a project" className="flex max-w-2xl flex-col gap-2">
           <form
-            className="flex items-center gap-2"
+            className="flex flex-wrap items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault()
               void startFromPrompt()
@@ -265,10 +271,14 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               disabled={blocked || quickBusy}
               onChange={(e) => {
                 setQuickPrompt(e.target.value)
-                saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, attachments: quickAttachments })
+                saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, tier: quickTier, attachments: quickAttachments })
               }}
-              className="flex-1"
+              className="min-w-44 flex-1"
             />
+            <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || quickBusy} side="bottom" onChange={(tier) => {
+              setQuickTier(tier)
+              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier, attachments: quickAttachments })
+            }} />
             <Button type="submit" disabled={blocked || quickBusy} loading={quickBusy}>Start</Button>
             <Button
               variant="outline"
@@ -283,7 +293,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
             onRemove={(id) => {
               const next = quickAttachments.filter((item) => item.id !== id)
               setQuickAttachments(next)
-              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, attachments: next })
+              saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier: quickTier, attachments: next })
             }}
           />
           <div className="flex flex-wrap gap-4 pl-1 text-xs text-muted-foreground">

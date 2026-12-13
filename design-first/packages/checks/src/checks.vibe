@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
-import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, headOf, host, makeOneOff, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
+import { BoatRefused, BundleRefused, CellStore, PACKAGE_SOURCES, RepoRefused, accept, bindTools, boatOf, bundleStoreOf, bundleStoreSecrets, defineArea, dropOneOff, emit, headOf, host, openPaidMachine, closePaidMachine, openRepo, putBundle, readRepoFile, readied, repoStoreOf, repoStoreSecrets, runBundle, runIn, taskBranch } from "@vc/kit"
 import type { AppBundle, AreaModule, BoatRan, CellRef, Endpoints, GenMachine, InstanceKey, OrgId, ProjectId, RepoAt } from "@vc/kit"
 import {
   acceptIdentityStopChecks,
@@ -57,14 +57,20 @@ export interface ShipTo {
   readonly pin: Pin
 }
 
+interface Machine {
+  readonly sandbox: string
+  readonly operation?: string
+  readonly person?: string
+}
+
 export service ChecksRunner {
   pin(runKey: string, trigger: Trigger, repo: RepoAt): (Pin | undefined)!ChecksRunnerError
   lookup(entry: string): CacheProbe!ChecksRunnerError
-  machine(runKey: string, repo: RepoAt, pin: Pin): string!ChecksRunnerError
+  machine(runKey: string, repo: RepoAt, pin: Pin): Machine!ChecksRunnerError
   current(repo: RepoAt, pin: Pin): boolean!ChecksRunnerError
   execute(sandbox: string, stage: Stage, command: string, shipTo: ShipTo | undefined): (StageExecution | { readonly superseded: true; readonly seconds: number })!ChecksRunnerError
   keep(entry: string, trusted: boolean, body: string): KeptStage!ChecksRunnerError
-  release(sandbox: string): void!ChecksRunnerError
+  release(machine: Machine): void!ChecksRunnerError
 }
 
 export interface StageStatus {
@@ -104,6 +110,8 @@ schema PinRow {
   sha: string
   app: { kind: "files" } | { kind: "package"; scripts: string[] }
   sandbox?: string
+  operation?: string
+  person?: string
 }
 
 const checksSelf = Effect.succeed("checks" as unknown)
@@ -235,6 +243,11 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
   const bundles = bundleStoreOf(secrets, endpoints)
   const boat = boatOf(secrets, endpoints.boat)
   const unwired = (what: string, missing: ReadonlyArray<string>) => new ChecksRunnerError({ retryable: false, message: `${what} is not wired: ${missing.join(", ")} missing` })
+  const creditError = (failure: { readonly retryable: boolean }) => new ChecksRunnerError({ retryable: failure.retryable, message: "Compute credits are unavailable or a receipt is pending" })
+  const release = ({ sandbox, operation, person }: Machine) =>
+    boat === undefined ? Effect.fail(unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"]))
+      : operation === undefined ? Effect.promise(() => dropOneOff(boat, sandbox))
+      : closePaidMachine(boat, sandbox, operation, person) |> Effect.mapError(%, creditError)
   const ranIn = (sandbox: string, command: string, timeoutSeconds: number = quickSeconds, env: Readonly<Record<string, string>> = {}, reaches: ReadonlyArray<string> = []) =>
     effect {
       if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
@@ -296,24 +309,24 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
       effect {
         if (boat === undefined) throw unwired("checks", ["VC_ENDPOINTS.boat or BOAT_API_KEY"])
         if (store.kind === "unwired") throw unwired("checking a build's work", store.missing)
-        if (pin.sandbox !== undefined && (try stateOf(pin.sandbox)) === "ready") return pin.sandbox
+        if (pin.sandbox !== undefined) {
+          const previous = { ...pin, sandbox: pin.sandbox }
+          if ((try stateOf(pin.sandbox)) === "ready") return previous
+          try release(previous)
+        }
         const opened = try Effect.tryPromise({ try: () => openRepo(store.store, repo, "read"), catch: runnerFailed })
         const repoHost = new URL(opened.remote).hostname
-        const sandbox = try Effect.tryPromise({
-          try: () => makeOneOff(boat, { name: `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 40) || "run"}-${pin.sha.slice(0, 8)}`, ttlSeconds: runSeconds, labels: { role: "check" }, reaches: [...PACKAGE_SOURCES, repoHost] }),
-          catch: runnerFailed,
-        })
-        const state = try stateOf(sandbox)
-        if (state !== "ready") {
-          try Effect.promise(() => dropOneOff(boat, sandbox))
-          throw new ChecksRunnerError({ retryable: true, message: `the check machine is ${state}, not ready` })
+        const work = `check:${repo.org}/${repo.project}/${runKey}:${pin.sha}`
+        const machine = try (openPaidMachine(boat, { name: `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 40) || "run"}-${pin.sha.slice(0, 8)}`, ttlSeconds: runSeconds, labels: { role: "check", org: repo.org, project: repo.project }, reaches: [...PACKAGE_SOURCES, repoHost] }, work) |> Effect.mapError(%, creditError))
+        const { sandbox } = machine
+        const checkout = effect {
+          const state = try stateOf(sandbox)
+          if (state !== "ready") throw new ChecksRunnerError({ retryable: true, message: `the check machine is ${state}, not ready` })
+          const fetched = try ranIn(sandbox, checkoutScript, quickSeconds, { ...opened.env, REMOTE: opened.remote, REF: pin.ref, SHA: pin.sha }, [repoHost])
+          if (fetched.exitCode !== 0) throw new ChecksRunnerError({ retryable: true, message: `the repository could not be fetched: ${fetched.output.slice(0, 2000)}` })
+          return machine
         }
-        const fetched = try ranIn(sandbox, checkoutScript, quickSeconds, { ...opened.env, REMOTE: opened.remote, REF: pin.ref, SHA: pin.sha }, [repoHost])
-        if (fetched.exitCode !== 0) {
-          try Effect.promise(() => dropOneOff(boat, sandbox))
-          throw new ChecksRunnerError({ retryable: true, message: `the repository could not be fetched: ${fetched.output.slice(0, 2000)}` })
-        }
-        return sandbox
+        return try Effect.onError(checkout, () => Effect.orDie(release(machine)))
       },
     execute: (sandbox, stage, command, shipTo) =>
       effect {
@@ -345,8 +358,7 @@ export function makeChecksRunner(secrets: Readonly<Record<string, string>>, endp
       bundles.kind === "unwired"
         ? Effect.fail(unwired("the stage cache", bundles.missing))
         : Effect.tryPromise({ try: () => keepStage(bundles.store, entry, trusted, body), catch: runnerFailed }),
-    release: (sandbox) =>
-      boat === undefined ? Effect.void : Effect.promise(() => dropOneOff(boat, sandbox)),
+    release,
   }
 }
 
@@ -407,10 +419,11 @@ const runStageJob = {
       if (cached?.hit === true && (!trusted || !trustSensitive(stage) || cached.trusted)) {
         return [{ event: { type: "reuseStage" as const, trustedResult: cached.trusted }, detail }]
       }
-      const sandbox = runner.machine(key, repo, pin) catch effect (err) => { throw { retryable: err.retryable } }
-      if (sandbox !== pin.sandbox) try keepPin(key, { ...pin, sandbox })
+      const machine = runner.machine(key, repo, pin) catch effect (err) => { throw { retryable: err.retryable } }
+      const { sandbox } = machine
+      if (sandbox !== pin.sandbox) try keepPin(key, { ...pin, ...machine })
       if (!(try stillAt(key, accepted.position))) {
-        runner.release(sandbox) catch () => undefined
+        runner.release(machine) catch effect (err) => { throw { retryable: err.retryable } }
         try forgetPin(key)
         return []
       }
@@ -437,7 +450,7 @@ const releaseJob = {
       const pin = try pinned(key)
       if (pin?.sandbox !== undefined) {
         const runner = try ChecksRunner
-        runner.release(pin.sandbox) catch () => undefined
+        runner.release({ ...pin, sandbox: pin.sandbox }) catch effect (err) => { throw { retryable: err.retryable } }
       }
       try forgetPin(key)
       return []

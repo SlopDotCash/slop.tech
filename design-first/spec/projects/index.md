@@ -494,3 +494,140 @@ pure val toolRestoreProject: T::Tool = {
   surfaces: Set(T::Web), machine: reflected
 }
 ```
+
+## Story: Use GitHub as the source of truth
+
+> As the project owner, I can connect a GitHub App, keep work in both places,
+> run my existing workflow on GitHub, and return to internal source without
+> losing my work or confusing external CI with a checked Slop release.
+
+The default remains the internal Artifacts Git repository, durable design
+history, checked app bundles, hosting and explicit native release approvals.
+The Export dialog offers source connection management to the active owner.
+Connecting requires a short-lived, single-use OAuth state bound to that
+person, project and current connection epoch. An invalid workflow or repository
+does not reserve the binding. Connecting, disconnecting or revoking rotates
+the epoch, so older OAuth callbacks and in-flight transfers cannot restore
+a discarded connection. GitHub must confirm that the person administers the
+private repository and that the installation grants them access to it.
+Control checks visibility again on every token grant. A public repository
+cannot receive Slop source or authorize checks. The installation
+ID is discovered with the configured App credential; the person never supplies
+an installation token or installation ID. The connection view links to that
+App's verified installation page. OAuth returns to the same project's App tab. The App signs
+installation-token requests on the server. Tokens are restricted to the
+immutable repository ID and are never returned to the browser. Repository,
+installation, branch and optional workflow identity cannot be swapped on an
+existing project, including after revocation. A repository branch belongs to
+at most one project. Names are checked against the immutable repository ID
+on each access. Credentials and endpoints belong to deployment configuration,
+not to project input. Control reads GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY
+(PKCS#8), GITHUB_APP_CLIENT_ID, GITHUB_APP_CLIENT_SECRET,
+GITHUB_WEBHOOK_SECRET and VC_ORIGIN. The App needs repository contents and
+workflows write permission for Git transfer, and Actions write permission
+when a workflow is selected. Its OAuth callback is
+/api/v1/source/callback and signed webhooks go to /hooks/github. The App
+subscribes to push, installation and installation_repositories events.
+POST /api/v1/source accepts owner-scoped read, connect, sync, disconnect,
+revoke, actions, run and artifact operations; no client-supplied token,
+repository ID or successful execution claim is accepted.
+
+### Synchronizing advances only a single changed side and preserves divergent work
+
+The binding records the last synchronized Git commit. Synchronization reads
+both branch tips anew. If only one side has advanced, complete Git objects
+are transferred, keeping the original SHA. GitHub is authoritative for new
+external changes; they become the internal main branch only if internal main
+still equals the recorded base. A local change is first kept on an immutable
+slop-sync branch, and only a GitHub non-force ref update can advance the
+bound branch. A rewritten GitHub history or two independently changed tips
+requires reconciliation. Neither is discarded. Internal ref updates carry
+the exact expected old SHA. A concurrent write therefore refuses the update.
+The durable base changes only after confirmed transfer, with a compare-and-set.
+An interrupted transfer is recoverable by rereading both tips. Empty branches
+are admitted only when importing or exporting the first history. Transfers
+over 32 MiB fail closed without replacing a branch.
+
+```quint
+type SyncChoice = AlreadySynced | ImportGitHub | ExportInternal | SourceConflict
+pure def sourceSync(base: str, internal: str, github: str): SyncChoice =
+  if (internal == github) AlreadySynced
+  else if (internal == base) ImportGitHub
+  else if (github == base) ExportInternal
+  else SourceConflict
+
+pure def lawDivergencePreservesBoth(base: str, internal: str, github: str): bool =
+  (internal != github and internal != base and github != base) implies sourceSync(base, internal, github) == SourceConflict
+pure def lawImportNeedsUnchangedInternal(base: str, internal: str, github: str): bool =
+  sourceSync(base, internal, github) == ImportGitHub implies internal == base
+pure def lawExportNeedsUnchangedGitHub(base: str, internal: str, github: str): bool =
+  sourceSync(base, internal, github) == ExportInternal implies github == base
+```
+
+A signed Artifacts delivery to /hooks/artifacts requests synchronization when the
+configured account and namespace match the project's repository. Set
+ARTIFACTS_WEBHOOK_SECRET to the signing secret. Helpers can write only to
+their assigned task branch. A session cannot push directly to main through
+the helper endpoint or mint a repository token. A GitHub push must have a valid SHA-256 HMAC over
+its original body and match the immutable installation, repository and branch.
+Its claimed head is never used as authority: live branch tips are read again.
+Replaying or reordering a delivery cannot rewind a branch. Installation
+suspension, deletion and repository removal revoke the binding. An owner can
+revoke immediately, retaining the last internal copy; syncing and returning
+to internal first imports the current GitHub head and refuses unresolved
+conflicts. Reconnecting requires the same verified binding. Revocation does
+not silently erase work that exists only on GitHub.
+
+### External workflow evidence belongs to the bound repository, workflow and exact SHA
+
+The owner can bind an existing workflow at connection or add one later,
+including after exporting to an empty repository. Adding the workflow
+requires fresh authorization for the same repository and branch. Its filename
+and ID are fixed once selected. Without one, the project uses Slop checks.
+With one, a repository push never starts the
+paid internal checks. Artifacts and GitHub webhooks synchronize first. Only a main revision confirmed at both
+tips can request automatic CI. Other branches wait for merge. A stale
+delivery cannot run an old SHA. A durable claim per project, repository,
+workflow ID and SHA prevents duplicate automatic dispatch across retries or
+concurrent deliveries. The owner can explicitly run the workflow again.
+A missing App, a disconnected installation, conflicting histories or a
+disabled or replaced workflow stops external CI without switching to paid
+checks. Explicitly returning to internal source or revoking the connection
+restores Slop checks. Selecting a workflow never certifies Slop stages.
+
+Running the workflow
+creates a revision branch for the exact synchronized SHA and dispatches the
+GitHub workflow. This path performs no model generation, Boat allocation,
+Slop runner allocation or billing operation; its Slop charge is zero. GitHub's
+own usage terms still apply. A dispatch acknowledgement means requested, never
+passed. Refresh reads GitHub's API; an absent run stays absent. Only push or
+workflow_dispatch runs of the bound workflow with matching repository ID,
+head repository ID, branch and SHA are shown. Results of pull requests,
+foreign forks, other workflows and older SHAs cannot provide approval.
+Completed success is displayed only from the GitHub run's own conclusion.
+Artifacts must be nonexpired and carry matching run/SHA provenance and a
+SHA-256 digest, with creation time at or after the current attempt's start.
+An owner can download an artifact only after refreshing its run provenance;
+the server accepts only GitHub's signed HTTPS object-storage redirect without
+forwarding its installation token, verifies the complete archive's digest and
+size, and rechecks revocation before returning it. Offline tests use a
+configured loopback GitHub twin and accept its expiring download URL only
+on the same local origin and download path. Artifact metadata and the
+authenticated GitHub run link are shown together. No external artifact is automatically published, executed,
+used for native signing, or treated as a Slop checked preview.
+
+```quint
+pure def sourceEvidenceMatches(repository: int, expectedRepository: int, workflow: int, expectedWorkflow: int, sha: str, expectedSha: str, ownHead: bool): bool =
+  repository == expectedRepository and workflow == expectedWorkflow and sha == expectedSha and ownHead
+pure def sourcePassed(matches: bool, completed: bool, success: bool): bool = matches and completed and success
+pure def lawNoUnconfirmedGreen(matches: bool, completed: bool, success: bool): bool =
+  sourcePassed(matches, completed, success) implies matches and completed and success
+pure val externalActionsCredits = 0
+pure def lawExternalActionsAreFree(p: Project): bool = p.phase == Active implies externalActionsCredits == 0
+```
+
+Existing design version restore, app rollback and export retain their original
+immutable bundles and source SHAs. A source sync does not rewrite the design
+history or a released app. Restoring a published version still requires the
+existing explicit approval; changing source is a separate operation. A source
+conflict cannot be resolved by silently rolling either side back.

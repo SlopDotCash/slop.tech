@@ -1,10 +1,10 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { CellStore, ids, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
 import { planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
-import { atMost } from "../gen/billing__prices.effect.vibe"
+import { atMost, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
   Approval, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
-  PlanAdjustment, CreditGrant, type BuilderPlanSchema, type Reduction, type Seat,
+  PlanAdjustment, CreditGrant, type BuilderPlanSchema, type InvoiceSummary, type Reduction, type Seat,
 } from "./plan.ts"
 import { StripeBilling } from "./providers.vibe"
 import { checkoutAllowed } from "./refunds.vibe"
@@ -87,6 +87,18 @@ function initialCredit(adjustments: ReadonlyArray<Adjustment>) {
   return state === "reversed" ? "Forfeited" as const : state === "dispute" ? "Held" as const : "Spendable" as const
 }
 
+function refundedAmount(adjustments: ReadonlyArray<Adjustment>) {
+  return adjustments.reduce((total, item) => item.kind === "refund" ? Math.max(total, item.affectedAmount) : total, 0)
+}
+
+function refundedCredit(granted: number, amount: number, adjustments: ReadonlyArray<Adjustment>) {
+  return reversedGrant(granted, amount, refundedAmount(adjustments))
+}
+
+function legacyGrant(amount: number) {
+  return Math.floor(amount / 5)
+}
+
 function spendable(grant: Grant) {
   const status = disposition(grant)
   return status !== "reversed" && status !== "dispute"
@@ -117,7 +129,7 @@ function settleUsage(credits: ReadonlyArray<Grant>, available: number) {
 const AdjustmentDetail = Schema.Struct({
   orgId: Schema.NonEmptyString, adjustments: Schema.Array(PlanAdjustment), termEnd: Schema.Int, credits: Schema.Array(CreditGrant),
 })
-const StoredInvoice = Schema.fromJsonString(Schema.Struct({ receipt: PaidInvoice }))
+const StoredInvoice = Schema.fromJsonString(Schema.Struct({ receipt: PaidInvoice, granted: Schema.optional(Schema.Int) }))
 const StoredAdjustment = Schema.fromJsonString(PlanAdjustment)
 
 function adjustmentId(adjustment: Adjustment) {
@@ -145,6 +157,38 @@ function applyAdjustment(prior: ReadonlyArray<Adjustment>, adjustment: Adjustmen
   return [...prior.filter((item) => item.reference !== adjustment.reference), adjustment]
 }
 
+export effect function invoiceRows(key: InstanceKey) {
+  if (key !== "") return []
+  const db = try CellStore
+  const invoices = db.rows<{ body: string }>("select body from row where area='billing' and kind='paidInvoice' order by rowid desc")
+  if (!invoices.length) return []
+  const changes = new Map<string, Array<Adjustment>>()
+  for (const row of db.rows<{ body: string }>("select body from row where area='billing' and kind='adjustment' order by rowid")) {
+    const item = try orDie(Schema.decodeUnknownEffect(StoredAdjustment)(row.body))
+    const list = changes.get(item.invoice)
+    if (list) list.push(item)
+    else changes.set(item.invoice, [item])
+  }
+  const summaries: Array<InvoiceSummary> = []
+  for (const row of invoices) {
+    const { receipt, granted } = try orDie(Schema.decodeUnknownEffect(StoredInvoice)(row.body))
+    const adjustments = (changes.get(receipt.invoice) ?? []).filter((item) => samePayment(receipt, item))
+      .reduce(applyAdjustment, receipt.adjustments ?? [])
+    const state = disposition({ adjustments })
+    const refundedCents = refundedAmount(adjustments)
+    const original = granted ?? (receipt.elapsed ? 0 : legacyGrant(receipt.amount))
+    summaries.push({
+      kind: "planInvoice", id: receipt.invoice, totalCents: receipt.amount, refundedCents,
+      periodStart: receipt.periodStart * second, periodEnd: receipt.periodEnd * second,
+      creditHundredths: state === "reversed" ? 0 : original - reversedGrant(original, receipt.amount, refundedCents),
+      status: state === "reversed" ? refundedCents === receipt.amount ? "refunded" : "reversed" :
+        state === "dispute" ? "disputed" : state === "review" ? "partial" :
+        adjustments.some((item) => item.status === "won") ? "restored" : "paid",
+    })
+  }
+  return summaries.sort((a, b) => b.periodStart - a.periodStart)
+}
+
 export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
   const prior = try paidReceipt(invoice.invoice)
   if (prior) {
@@ -170,6 +214,7 @@ export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
     event: invoice.elapsed ? { type: "archivePlan" as const, termEnd: invoice.periodEnd * second } : {
       type: "payPlan" as const, paidSeats: invoice.builders - invoice.previousBuilders,
       amount: invoice.amount, termEnd: invoice.periodEnd * second, creditState: initialCredit(adjustments),
+      reversedCredit: refundedCredit(planCredit(invoice.amount), invoice.amount, adjustments),
     },
     detail: { ...invoice, adjustments },
   }]
@@ -208,9 +253,11 @@ effect function reconcileAdjustments(receipt: typeof PaidInvoice.Type, adjustmen
   const affected = credits.find((grant) => grant.invoice === receipt.invoice)
   if (!affected) return []
   const revised = adjustments.reduce(applyAdjustment, affected.adjustments)
-  if (revised === affected.adjustments) return deliver(0, 0, [])
-  const updated = { ...affected, adjustments: revised }
-  const delta = (active: (grant: Grant) => boolean) => (Number(active(updated)) - Number(active(affected))) * affected.remaining
+  if (revised === affected.adjustments && affected.granted !== undefined) return deliver(0, 0, [])
+  const granted = affected.granted ?? legacyGrant(receipt.amount)
+  const removed = refundedCredit(granted, receipt.amount, revised) - (affected.granted === undefined ? 0 : refundedCredit(granted, receipt.amount, affected.adjustments))
+  const updated = { ...affected, granted, remaining: Math.max(0, affected.remaining - removed), adjustments: revised }
+  const delta = (active: (grant: Grant) => boolean) => Number(active(updated)) * updated.remaining - Number(active(affected)) * affected.remaining
   return deliver(delta(spendable), delta((grant) => disposition(grant) === "dispute"), credits.map((item) => item === affected ? updated : item))
 }
 
@@ -393,9 +440,11 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       if (archive !== (receipt.elapsed === true) || archive !== (event.termEnd <= now)) throw stale
       const adjustments = receipt.adjustments ?? []
       const creditState = initialCredit(adjustments)
-      if (event.type === "payPlan" && (event.paidSeats !== newlyPaid.length || event.amount !== receipt.amount || event.creditState !== creditState)) throw stale
+      const granted = planCredit(receipt.amount)
+      const reversedCredit = refundedCredit(granted, receipt.amount, adjustments)
+      if (event.type === "payPlan" && (event.reversedCredit !== reversedCredit || event.paidSeats !== newlyPaid.length || event.amount !== receipt.amount || event.creditState !== creditState)) throw stale
       const db = try CellStore
-      db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action }))
+      db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted: archive ? 0 : granted }))
       const verified = { checkout, subscription, item, price, customer, attempt, periodEnd, seats }
       if (archive) {
         const next: WorkspacePlan = { roster, action: ready, contract: { ...verified, expired: true, credits: [] } }
@@ -403,11 +452,11 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
         const probe = renewalProbe(next)
         return probe && contract?.periodEnd !== periodEnd ? { kind: "run" as const, input: { probe, started: now } } : skip
       }
-      const remaining = planCredit(receipt.amount)
+      const remaining = granted - reversedCredit
       const previous = accepted.included - (creditState === "Spendable" ? remaining : 0)
       const prior = receipt.reason === "subscription_update" ? settleUsage(contract?.credits ?? [], previous) : []
       const credits = [...prior, {
-        invoice: receipt.invoice, seats: newlyPaid, remaining, adjustments,
+        invoice: receipt.invoice, seats: newlyPaid, granted, remaining, adjustments,
       }]
       const reduction = receipt.reason === "subscription_cycle" ? pendingReduction(action) : undefined
       return try savePlan({ roster, contract: { ...verified, credits, expired: false }, action: ready }, now, reduction)

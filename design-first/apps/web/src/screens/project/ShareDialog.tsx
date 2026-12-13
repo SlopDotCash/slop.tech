@@ -76,7 +76,7 @@ function PartShare({ runtime, card, owner, part, label, share, grantees, teams, 
   const addable = teams.filter((t) => !invitedTeams.has(t.org))
   const sharedLink = part === "Design"
     ? linkShown(share) ? `${window.location.origin}${to.shared(org, project, share.link)}` : undefined
-    : previewLinkShown(share, app) ? `https://${app}--preview.slop.tech` : undefined
+    : previewLinkShown(share, app) ? `https://${app}` : undefined
   const id = `share-${part}`
   return (
     <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3">
@@ -164,7 +164,7 @@ export function ShareDialog({ runtime, viewer, card, owner, first, onClose }: { 
                 share={part === "Design" ? sharing.value.design : sharing.value.preview}
                 grantees={grantees.kind === "value" ? grantees.value.filter((g) => g.part === part) : []}
                 teams={teams}
-                app={app.kind === "value" ? app.value.name.name : ""}
+                app={app.kind === "value" ? app.value.name.addresses?.preview ?? "" : ""}
               />
             ))}
           </div>

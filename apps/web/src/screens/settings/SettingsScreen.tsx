@@ -17,7 +17,6 @@ import {
   Label,
   Select,
   SelectOption,
-  Switch,
   Table,
   TableBody,
   TableCell,
@@ -30,6 +29,8 @@ import {
   TabsTrigger,
   useToast,
 } from "@repo/ui"
+import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
+import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
 import { type AskId, cellName, type IdemKey, ids, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -37,15 +38,20 @@ import { type Watch, watched } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { usd } from "../../money.ts"
+import { credits } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { connectGitHub, callTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { releaseAsk } from "../ship/release.vibe"
 import { SourceHistoryPanel } from "./SourceHistoryPanel.tsx"
+
+const workflows = [
+  { name: "slop-checks.yml", source: checksWorkflow },
+  { name: "slop-native.yml", source: nativeWorkflow },
+].map(({ name, source }) => ({ name, href: "data:application/yaml;charset=utf-8," + encodeURIComponent(source.join("\n")) }))
 
 const SecretNames = Schema.Struct({
   productionSecrets: Schema.Array(Schema.String),
@@ -85,6 +91,10 @@ const SettingsFrameSchema = Schema.Struct({
   mirrored: Schema.Boolean,
   cloneUrl: Schema.optional(Schema.String),
   githubRepo: Schema.optional(Schema.String),
+  githubCI: Schema.optional(Schema.Boolean),
+  nativeCI: Schema.optional(Schema.Boolean),
+  environment: Schema.optional(Schema.String),
+  publisherKey: Schema.optional(Schema.String),
   cacheHitPercent: Schema.optional(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
   containers: Schema.optional(Schema.Array(ContainerSchema)),
   sweeps: Schema.optional(Schema.Array(SweepSchema)),
@@ -296,7 +306,7 @@ function MachinesSection({
         </Card>
         <Card className="gap-1 p-4">
           <span className="text-xs text-muted-foreground">Cleaned-up savings</span>
-          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : usd(totalSaved)}</strong>
+          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : credits(totalSaved)}</strong>
         </Card>
       </div>
       <Card className="p-0">
@@ -322,7 +332,7 @@ function MachinesSection({
                     </div>
                   </TableCell>
                   <TableCell><Badge variant={box.state === "busy" ? "info" : "success"} dot>{box.state}</Badge></TableCell>
-                  <TableCell className="text-right tabular-nums">{usd(box.rateCentsPerHour)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{credits(box.rateCentsPerHour)}</TableCell>
                   <TableCell className="text-right">
                     {canBuild && box.role !== "Warm spare" && box.state === "ready" ? (
                       <div className="flex justify-end gap-1">
@@ -358,7 +368,7 @@ function MachinesSection({
             {sweeps.map((entry) => (
               <div key={entry.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <span>{entry.what}</span>
-                <span className="text-ok tabular-nums">{usd(entry.savedCents)}</span>
+                <span className="text-ok tabular-nums">{credits(entry.savedCents)}</span>
               </div>
             ))}
           </Card>
@@ -401,6 +411,10 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
   const [nameDraft, setNameDraft] = useState<string>()
   const [localContainers, setLocalContainers] = useState<ReadonlyArray<ContainerRow> | undefined>(undefined)
+  const [releaseEnvironment, setReleaseEnvironment] = useState<string>()
+  const [publisherKey, setPublisherKey] = useState<string>()
+  const environment = (releaseEnvironment ?? live?.environment ?? "").trim()
+  const verificationKey = (publisherKey ?? live?.publisherKey ?? "").trim()
   const [githubRepo, setGithubRepo] = useState(live?.githubRepo ?? "")
   const [busy, setBusy] = useState(false)
 
@@ -413,6 +427,13 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const githubSync = live?.mirrored ?? false
   const newName = nameDraft?.trim()
   const canRename = active && canBuild && !busy && !!newName && newName !== projectName
+
+  const connect = async () => {
+    setBusy(true)
+    const result = await attempt(where.runtime, connectGitHub(where.org, projectId, githubRepo.trim()))
+    setBusy(false)
+    if (result.kind === "failed") toast({ title: "GitHub setup could not start", description: result.error, variant: "danger" })
+  }
 
   const rename = async () => {
     if (!canRename) return
@@ -508,14 +529,10 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
               <div className="flex items-center justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
                   <Label htmlFor="settings-github-sync">Sync to GitHub</Label>
-                  <span className="text-xs text-muted-foreground">Use a private, empty repository connected to this project’s GitHub App. Checks sync branches and tags without overwriting history.</span>
+                  <span className="text-xs text-muted-foreground">Connect a new or empty private repository. Slop copies every branch and tag, then GitHub owns main. Signed pushes sync back automatically.</span>
                 </div>
-                <Switch
-                  id="settings-github-sync"
-                  checked={githubSync}
-                  disabled={!active || busy || (!githubSync && !githubRepo.trim())}
-                  onCheckedChange={(checked) => void runTool(checked ? "projects_startMirror" : "projects_stopMirror", checked ? { repo: githubRepo.trim() } : {}, checked ? "GitHub sync enabled" : "GitHub sync paused")}
-                />
+                {githubSync ? <Button disabled={!active || busy} variant="outline" onClick={() => void runTool("projects_stopMirror", {}, "Slop is the source of truth")}>Move back to Slop</Button>
+                  : <Button id="settings-github-sync" disabled={!active || busy || !githubRepo.trim()} onClick={() => void connect()}>Connect GitHub App</Button>}
               </div>
               {githubSync && live?.githubRepo && /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(live.githubRepo) ? (
                 <a className="self-start text-sm underline" href={`https://github.com/${live.githubRepo}/pulls`} target="_blank" rel="noreferrer">Review on GitHub</a>
@@ -524,6 +541,56 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                 <Label htmlFor="settings-github-repo">GitHub repository</Label>
                 <Input id="settings-github-repo" placeholder="acme/harbor" value={githubSync ? live?.githubRepo ?? githubRepo : githubRepo} disabled={!active || githubSync || busy} onChange={(e) => setGithubRepo(e.target.value)} className="font-mono" />
               </div>
+              <div className="flex flex-col gap-3 border-t pt-4">
+                <div>
+                  <h3 className="font-medium">Builds and checks</h3>
+                  <p className="text-sm text-muted-foreground">{live?.githubCI
+                    ? "GitHub Actions runs checks for new commits. GitHub may bill for runner time. Slop charges 0 credits for these runs."
+                    : "Slop runs checks and builds using workspace credits. Paid work pauses when you run out or reach a cap."}</p>
+                </div>
+                {githubSync ? (
+                  <>
+                    <p className="text-sm">{live?.nativeCI ? "GitHub builds for iOS, Android, macOS, Windows and Linux." :
+                      live?.githubCI ? "Native builds are paused until a protected release environment is connected." : "GitHub manages reviews and merges."}</p>
+                    {canManage ? (
+                      <>
+                        <details className="group">
+                          <summary className="cursor-pointer text-sm font-medium">{live?.githubCI ? "Configure GitHub Actions" : "Use GitHub Actions"}</summary>
+                          <div className="mt-3 flex flex-col gap-3 text-sm">
+                            <p>Commit <code>slop-checks.yml</code> to <code>.github/workflows/</code> on main and enable GitHub Actions. Add <code>slop-native.yml</code> for native builds.</p>
+                            <div className="flex flex-wrap gap-2">
+                              {workflows.map(({ name, href }) => (
+                                <Button key={name} asChild variant="outline" size="sm"><a href={href} download={name}>Download {name}</a></Button>
+                              ))}
+                            </div>
+                            <p>For native builds, configure the publisher secrets and require reviewers on the GitHub release environment. Leave both fields empty for checks only.</p>
+                            <Label htmlFor="ci-environment">GitHub release environment</Label>
+                            <Input id="ci-environment" autoComplete="off" value={releaseEnvironment ?? live?.environment ?? ""} onChange={(e) => setReleaseEnvironment(e.target.value)} />
+                            <Label htmlFor="ci-key">Ed25519 public key in base64</Label>
+                            <Input id="ci-key" autoComplete="off" value={publisherKey ?? live?.publisherKey ?? ""} onChange={(e) => setPublisherKey(e.target.value)} />
+                            <Button className="self-start" disabled={busy || !active || !!environment !== !!verificationKey} onClick={() => void runTool("projects_chooseRunner", {
+                              githubCI: true, ...(environment ? { environment, publisherKey: verificationKey } : {}),
+                            }, "GitHub Actions selected for new revisions")}>Verify and use GitHub Actions</Button>
+                          </div>
+                        </details>
+                        {live?.githubCI ? <Button className="self-start" variant="outline" disabled={!active || busy} onClick={() => void runTool("projects_chooseRunner", { githubCI: false }, "New runs will use workspace credits")}>Use Slop runners and spend credits</Button> : null}
+                      </>
+                    ) : <p className="text-sm text-muted-foreground">An Owner or Admin can change runners.</p>}
+                  </>
+                ) : <p className="text-sm text-muted-foreground">Connect GitHub to run checks with GitHub Actions.</p>}
+              </div>
+              {!githubSync ? (
+                <details>
+                  <summary className="cursor-pointer text-sm font-medium">Resume or cancel an unfinished connection</summary>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button variant="outline" disabled={!active || busy || !githubRepo.trim()} onClick={() => void runTool("projects_startMirror", { repo: githubRepo.trim() }, "GitHub is the source of truth")}>Retry authorized synchronization</Button>
+                    <Button variant="ghost" disabled={!active || busy} onClick={() => void runTool("projects_stopMirror", {}, "Pending connection canceled")}>Cancel pending connection</Button>
+                  </div>
+                </details>
+              ) : null}
+              <span className="text-xs text-muted-foreground">{githubSync
+                ? "Moving back syncs accessible branches and tags. If access was revoked, Slop retains the last synchronized copy. Future internal checks use credits."
+                : "New repositories are private with main as the default branch. Choose repository access on GitHub, then authorize the App."}</span>
             </Card>
           ) : null}
           {active && (canBuild || role === "Billing") ? (

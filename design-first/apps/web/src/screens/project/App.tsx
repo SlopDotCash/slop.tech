@@ -7,7 +7,7 @@ import { costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
-import { answersAt, bringsBackATakedown, buildDetailOn, callsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -38,7 +38,7 @@ const refusalSaid: Readonly<Record<Exclude<Refusal, "Free">, string>> = {
 
 const primarySaid: Readonly<Record<Exclude<Primary, "NoAction">, string>> = { CreateTheApp: "Create app", BuildingIt: "Building…", UpdateTheApp: "Update app", PublishIt: "Publish", OpenTheApp: "Open app" }
 
-const costSaid = (work: Work) => `${work === "CreateApp" ? "Create app" : "Update app"} · ${usesSaid(costOf(work, "Large"))}`
+const costSaid = (work: Work) => `${work === "CreateApp" ? "Create app" : "Update app"} · ${usesSaid(costOf(work, "High"))}`
 
 const minutesSaid = (minutes: number) => (minutes === 1 ? "about a minute" : `about ${minutes} minutes`)
 
@@ -60,7 +60,7 @@ function SeePlans({ project, size }: { readonly project: string; readonly size: 
 function Short({ project, work, account }: { readonly project: string; readonly work: Work; readonly account: Account }) {
   return (
     <p className="text-sm text-muted-foreground">
-      {`Needs ${usesSaid(costOf(work, "Large"))}. You have ${leftSaid(callsLeft(account))}. `}
+      {`Needs ${usesSaid(costOf(work, "High"))}. You have ${leftSaid(creditsLeft(account))}. `}
       <Link to={to.plansFrom(project)}>See plans</Link>
     </p>
   )
@@ -106,7 +106,7 @@ export function BuildNotice({ place, view, onApp, opensPreview, onOpen }: { read
   const created = view.build.builds.current.kind === "Create"
   return (
     <Alert variant="destructive" role="alert" className="m-2 flex items-center gap-2">
-      <span className="grow">{`The app could not be ${created ? "created" : "updated"}. No calls were used.`}</span>
+      <span className="grow">{`The app could not be ${created ? "created" : "updated"}. Actual usage is charged.`}</span>
       <Button size="sm" variant="outline" onClick={() => onOpen(created ? "create" : "update")}>Try again</Button>
       {dismiss}
     </Alert>
@@ -174,7 +174,7 @@ function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Pl
       <Stages build={build} />
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold tracking-tight">Something went wrong.</h2>
-        <p className="text-sm text-muted-foreground">{`No calls were used${built ? ", and your preview and published app are as they were" : ""}. Our team has been told.`}</p>
+        <p className="text-sm text-muted-foreground">{`Actual usage is charged${built ? ", and your preview and published app are as they were" : ""}. Our team has been told.`}</p>
       </div>
       {canEdit ? (
         <div className="flex gap-2">
@@ -187,7 +187,7 @@ function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Pl
 }
 
 const refusedSaid: Readonly<Record<string, string>> = {
-  OutOfCalls: "The build did not start: there are not enough calls left.",
+  OutOfCalls: "The build did not start: there are not enough credits left.",
   NotOnPlan: "The build did not start: app builds come with the paid plans.",
   Closed: "The build did not start: this account is closed.",
 }
@@ -261,7 +261,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
           ) : (
             <>
               <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
-              <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. It uses no calls.`}</p>
+              <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. Publishing has no separate credit charge.`}</p>
               {canEdit ? (
                 <div className="flex flex-wrap gap-2">
                   {canRepublish(app, "Owner") ? publishAgain : null}
@@ -338,7 +338,7 @@ function Facts({ facts }: { readonly facts: ReadonlyArray<readonly [string, stri
 
 const stageWords: Readonly<Record<Stage, string>> = { NotStarted: "not started", Planning: "planning", Building: "building", Checking: "checking", PreviewReady: "preview ready", Failed: "failed", Stopped: "stopped", Refused: "refused" }
 
-const whyWords: Readonly<Record<Why, string>> = { NoReason: "", OutOfCalls: "not enough calls", NotOnPlan: "not on the plan", Closed: "the account is closed", Unplanned: "no plan was made", Broken: "a step kept failing", Halted: "stopped by slop.tech" }
+const whyWords: Readonly<Record<Why, string>> = { NoReason: "", OutOfCalls: "not enough credits", NotOnPlan: "not on the plan", Closed: "the account is closed", Unplanned: "no plan was made", Broken: "a step kept failing", Halted: "stopped by slop.tech" }
 
 const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Working: "working", Repairing: "being repaired", Done: "done" }
 
@@ -486,13 +486,13 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
   )
 }
 
-function NameField({ name, onName, refused }: { readonly name: string; readonly onName: (name: string) => void; readonly refused: NameRefused | undefined }) {
+function NameField({ domain, name, onName, refused }: { readonly domain: string; readonly name: string; readonly onName: (name: string) => void; readonly refused: NameRefused | undefined }) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor="app-name">Address</Label>
       <span className="flex items-center gap-1">
         <Input id="app-name" value={name} aria-invalid={refused !== undefined} onChange={(event) => onName(event.target.value)} />
-        <span className="text-muted-foreground">.slop.tech</span>
+        <span className="text-muted-foreground">.{domain}</span>
       </span>
       {refused === undefined || refused.refusal === "Free" ? null : (
         <p role="alert" className="text-sm">
@@ -505,6 +505,7 @@ function NameField({ name, onName, refused }: { readonly name: string; readonly 
 }
 
 interface NamingProps {
+  readonly domain: string
   readonly title: string
   readonly start: string
   readonly submit: string
@@ -516,7 +517,7 @@ interface NamingProps {
   readonly onDone: () => void
 }
 
-function Naming({ title, start, submit, note, disabled = false, runtime, run, onClose, onDone }: NamingProps) {
+function Naming({ domain, title, start, submit, note, disabled = false, runtime, run, onClose, onDone }: NamingProps) {
   const [name, setName] = useState(start)
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState<NameRefused | undefined>(undefined)
@@ -536,7 +537,7 @@ function Naming({ title, start, submit, note, disabled = false, runtime, run, on
         <DialogTitle>{title}</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void go() }}>
           {problem === undefined ? null : <Alert variant="destructive">{problem}</Alert>}
-          <NameField name={name} onName={(next) => { setName(next); setRefused(undefined) }} refused={refused} />
+          <NameField domain={domain} name={name} onName={(next) => { setName(next); setRefused(undefined) }} refused={refused} />
           {note}
           <div className="flex justify-end gap-2">
             <DialogClose asChild><Button type="button" variant="ghost">Cancel</Button></DialogClose>
@@ -559,14 +560,15 @@ export function AppDialogs({ place, view, shown, account, name, open, onClose }:
     const run = (chosen: string) => createApp(place.org, place.project, chosen, held)
     return (
       <Naming
+        domain={view.name.domain ?? "slop.tech"}
         title="Create app"
         start={held === "" ? slugOf(name) : held}
         submit={costSaid("CreateApp")}
         disabled={!granted || (shown?.view.doc.screens.length ?? 0) === 0}
         note={(
           <>
-            {held === "" ? null : <p className="text-sm text-muted-foreground">{`${held}.slop.tech is already this app's. Another address lets that one go.`}</p>}
-            <p className="text-sm text-muted-foreground">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
+            {held === "" ? null : <p className="text-sm text-muted-foreground">{`${addressesOf(view).published} is already this app's. Another address lets that one go.`}</p>}
+            <p className="text-sm text-muted-foreground">It is built from your design and stories as they are now. You pay for actual model and compute usage as the build runs.</p>
             {account !== undefined && !granted ? <Short project={place.project} work="CreateApp" account={account} /> : null}
           </>
         )}
@@ -582,6 +584,7 @@ export function AppDialogs({ place, view, shown, account, name, open, onClose }:
     const { published, preview } = addressesOf(view)
     return (
       <Naming
+        domain={view.name.domain ?? "slop.tech"}
         title="Change the app's address"
         start={view.name.name}
         submit="Change address"
@@ -644,7 +647,7 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
   const [busy, setBusy] = useState(false)
   const stop = async () => {
     setBusy(true)
-    const ok = await done(place, stopBuild(place.org, place.project), "Stopped. No calls were used.")
+    const ok = await done(place, stopBuild(place.org, place.project), "Stopped. Actual usage is charged.")
     setBusy(false)
     if (ok) onClose()
   }
@@ -652,7 +655,7 @@ function StopBuild({ place, onClose }: { readonly place: Place; readonly onClose
     <Dialog open onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent>
         <DialogTitle>Stop building?</DialogTitle>
-        <p>No calls are used, and your preview and published app stay as they are. You can start again whenever you like.</p>
+        <p>You pay for usage so far. Your preview and published app stay as they are. You can start again whenever you like.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild><Button type="button" variant="ghost">Keep going</Button></DialogClose>
           <Button variant="destructive" loading={busy} disabled={busy} onClick={() => void stop()}>Stop</Button>

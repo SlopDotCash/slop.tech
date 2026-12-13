@@ -68,6 +68,15 @@ export const PlanAdjustment = Schema.Union([
     reportedAmount: Schema.optional(positive),
   }),
 ])
+export const InvoiceSummary = Schema.Struct({
+  kind: Schema.Literal("planInvoice"), id: Schema.NonEmptyString,
+  periodStart: positive, periodEnd: positive,
+  totalCents: positive, refundedCents: nonnegative, creditHundredths: nonnegative,
+  status: Schema.Literals(["paid", "partial", "refunded", "disputed", "restored", "reversed"]),
+}).check(Schema.makeFilter((invoice) => invoice.periodStart < invoice.periodEnd && invoice.periodEnd <= 8_640_000_000_000_000 &&
+  invoice.refundedCents <= invoice.totalCents))
+export type InvoiceSummary = typeof InvoiceSummary.Type
+
 export const PaidInvoice = Schema.Struct({
   ...Subscription, orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NonEmptyString,
   paid: Schema.Literal(true), reason: Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"]),
@@ -76,7 +85,7 @@ export const PaidInvoice = Schema.Struct({
 })
 export const CreditGrant = Schema.Struct({
   invoice: Schema.NonEmptyString,
-  seats: Schema.Array(Seat), remaining: nonnegative, adjustments: Schema.Array(PlanAdjustment),
+  seats: Schema.Array(Seat), granted: Schema.optional(nonnegative), remaining: nonnegative, adjustments: Schema.Array(PlanAdjustment),
 })
 const Contract = Schema.Struct({
   credits: Schema.Array(CreditGrant),

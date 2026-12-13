@@ -45,7 +45,8 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
   const { route, kept } = here
   const landing = route?.place === "home" || route?.place === "connect"
   const needsWorkspace = !landing && route?.place !== "review" && route?.place !== "reviewStop"
-  const session = useLive(runtime, landing ? "identity" : "unopened", () => landing ? identity : Stream.never)
+  const [check, checkAgain] = useReducer((previous: number) => previous + 1, 0)
+  const session = useLive(runtime, landing ? `identity/${check}` : "unopened", () => landing ? identity : Stream.never)
   const account = useLive(runtime, needsWorkspace ? "viewer" : "unopened", () => needsWorkspace ? viewer : Stream.never)
   const title = route?.title ? `${route.title} · slop.tech` : "slop.tech"
   if (landing) {
@@ -53,7 +54,7 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
     return (
       <PublicLayout place={route.place} signinMode={null} viewer={person ? { id: person } : undefined}>
         <title>{title}</title>
-        {route.place === "home" ? <Home runtime={runtime} person={person} kept={kept} /> : <Connect agent={route.query.get("agent")} />}
+        {route.place === "home" ? <Home runtime={runtime} person={person} kept={kept} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
       </PublicLayout>
     )
   }

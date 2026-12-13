@@ -64,10 +64,7 @@
 }
 `);
 
-  const price = (cents) => {
-    const [whole, part] = (cents / 100).toFixed(4).replace(/0+$/, "").split(".");
-    return `<span class="money">$${whole}.${part.padEnd(2, "0")}</span>`;
-  };
+  const price = (cents) => ui.credits(cents, 5);
   const pct = (rate) => `${+(rate * 100).toFixed(1)}%`;
   const pays = (row, t) => {
     const cents = row.provider * 100;
@@ -105,12 +102,12 @@
       if (line.pay) rows.set(name, line);
       bill = next;
     }));
-    return { rows: [...rows.values()], provider: costs.provider, markup: bill.markup, rounding: bill.rounding, usage: bill.spend + bill.allowance, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.total };
+    return { rows: [...rows.values()], provider: costs.provider, markup: bill.markup, rounding: bill.rounding, usage: bill.spend + bill.allowance, free: bill.allowance + bill.included, planCents: bill.plan, total: bill.spend + bill.allowance };
   };
 
   const applied = (s) => {
     const key = keyOf(s);
-    return `<div class="row small">${ui.dot("ok", "example deal key applied")}<span class="grow">Example · <strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.dollars(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
+    return `<div class="row small">${ui.dot("ok", "example deal key applied")}<span class="grow">Example · <strong class="mono">${esc(key.code || key.label)}</strong> <span class="quiet">${key.kind === "unlimited" ? `no plan fee, no markup, ${ui.credits(key.capCents)} of usage a month` : `${key.percent}% off the plan and the markup`}</span></span>${ui.btn("", "remove-key", { kind: "ghost icon sm", icon: "x", label: "Remove the deal key" })}</div>`;
   };
 
   ui.deal = {
@@ -126,11 +123,11 @@
     const start = s.me.signedIn ? "" : `<div class="push">${ui.btn("Start free", "signin-mode", { data: { mode: "join" } })}</div>`;
     return `<div class="pricing-plans">
       <div class="card"><strong>Trial</strong>
-        <div class="row base"><span class="huge">$5</span><span class="quiet">of usage</span></div>
-        <ul><li>Sign in for 30 days of trial access</li><li>No card</li></ul>${start}</div>
+        <div class="row base"><span class="huge">5 credits</span><span class="quiet">to try Slop</span></div>
+        <ul><li>Sign in for 30 days of trial access</li><li>No card. Generation and internal compute use trial credits.</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.dollars(builder.includedCents)} in shared infrastructure credit</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>App generation included with Surplus Intelligence</li></ul>${start}</div>
+        <ul><li>${ui.credits(builder.includedCents)} each month. Subscriptions, proration and top-ups grant 1.5 credits per $1 paid; one credit has $1 face value.</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>Surplus generation uses credits at 2.5× actual provider cost (150% markup). Prices vary by model and request; fractions carry forward.</li><li>Slop runners and Boat compute on Linux, macOS and Windows use credits. GitHub Actions costs 0 credits to Slop; GitHub may bill separately.</li><li>Your own model key has no Slop generation charge.</li><li>Paid work pauses at zero or the cap. A $25 top-up adds 37.50 credits; it does not raise a cap or start a subscription.</li></ul>${start}</div>
     </div>`;
   };
 
@@ -140,7 +137,7 @@
   const presets = (s) => PRESETS.map(([name, per, set], i) => {
     const full = { ...ZERO, ...set };
     const on = Object.keys(ZERO).every((k) => s.ui.calc[k] === full[k]);
-    return `<button type="button" class="card pick" data-act="pricing-preset" data-n="${i}" aria-pressed="${on}"><span class="small">${name}</span><span class="big">${ui.money(quote(s, full).total)}</span><span class="tiny quiet">${per}</span></button>`;
+    return `<button type="button" class="card pick" data-act="pricing-preset" data-n="${i}" aria-pressed="${on}"><span class="small">${name}</span><span class="big">${ui.credits(quote(s, full).total)}</span><span class="tiny quiet">${per}</span></button>`;
   }).join("");
 
   const headline = (s) => {
@@ -148,13 +145,14 @@
     const t = terms(s);
     const paid = q.usage ? (q.usage - q.free) / q.usage : 0;
     const first = Object.keys(ZERO).every((k) => s.ui.calc[k] === { ...ZERO, ...PRESETS[0][2] }[k]);
-    return `<div class="row between base"><span class="quiet">${first ? "To build, with the plan" : "A month"}</span><span class="huge">${ui.money(q.total)}</span></div>
-      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Provider price" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }, { value: q.planCents, tone: "s5", label: "Builder plan" }], "Monthly costs with included usage outlined")}
+    return `<div class="row between base"><span class="quiet">${first ? "Credits to build" : "Monthly usage"}</span><span class="huge">${ui.credits(q.total)}</span></div>
+      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Base credits" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }], "Monthly costs with included usage outlined")}
       <div class="stack tight">
-        <div class="line"><span class="swatch s1"></span><span>Provider price</span>${ui.money(q.provider)}</div>
-        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.money(q.markup)}</div>
-        ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.money(q.rounding)}</div>` : ""}
-        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.money(-q.free)}</div>
+        <div class="line"><span class="swatch s1"></span><span>Base credits</span>${ui.credits(q.provider)}</div>
+        <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.credits(q.markup)}</div>
+        ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.credits(q.rounding)}</div>` : ""}
+        <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.credits(-q.free)}</div>
+        <div class="line"><span>Top-up credits needed</span>${ui.credits(q.total - q.free)}</div>
         <div class="line"><span class="swatch s5"></span><span>Builder plan</span><span>${was(ui.money(s.plans.find((p) => p.id === "builder").price * 100), ui.money(q.planCents))}</span></div>
       </div>`;
   };
@@ -162,15 +160,15 @@
   const lines = (s) => {
     const q = quote(s, s.ui.calc);
     if (!q.rows.length) return `<span class="small quiet">Nothing yet</span>`;
-    const line = (l) => `<div class="line small"><span class="clip">${esc(l.name)}</span><span class="quiet pricing-provider">${ui.money(l.total)}</span>${ui.money(l.pay)}</div>`;
-    return `<div class="line tiny quiet"><span class="pricing-provider">Provider</span><span>You pay</span></div>
+    const line = (l) => `<div class="line small"><span class="clip">${esc(l.name)}</span><span class="quiet pricing-provider">${ui.credits(l.total)}</span>${ui.credits(l.pay)}</div>`;
+    return `<div class="line tiny quiet"><span class="pricing-provider">Base credits</span><span>Credits used</span></div>
       ${q.rows.map(line).join("")}<p class="tiny quiet">We round the hourly rate up once and bill by the second. Other items use whole cents of markup per item.</p>`;
   };
 
   const estimate = (s) => `<section class="pricing-est" aria-label="Estimate">
       <div class="stack loose">
         <div class="pricing-presets" data-tick="pricing-presets" role="group" aria-label="Examples">${presets(s)}</div>
-        ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Every 12 minutes costs one cent. Leftover seconds count toward your next run.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
+        ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Fractional usage carries toward your next run. Generation is additional and varies with actual Surplus cost.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
           <label class="row between" for="pricing-postgres"><span>Postgres</span><input type="checkbox" class="switch" id="pricing-postgres" data-model="ui.calc.postgres"${s.ui.calc.postgres ? " checked" : ""}></label></div>`)}
       </div>
       <div class="card stack pricing-receipt" aria-label="Receipt">
@@ -184,13 +182,13 @@
     const t = terms(s);
     const row = (p) => {
       const cents = p.provider === null ? null : p.provider * 100;
-      const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>${ui.money(0)}</strong>`]
-        : cents === null ? [`<span class="quiet">list price</span>`, `<strong>list +${pct(t.rate)}</strong>`]
+      const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>0 credits to Slop</strong>`]
+        : cents === null ? [`<span class="quiet">Varies by model and request</span>`, `<strong>2.5× actual Surplus cost in credits</strong>`]
         : [price(cents), `<strong>${price(pays(p, t))}</strong>`];
       return `<tr><td><span>${esc(nameOf(p.item))}</span> ${cents !== null && !p.own ? `<span class="small quiet unit nowrap">${esc(unitOf(p.unit))}</span>` : ""}</td>${cells.map((c) => `<td class="r nowrap">${c}</td>`).join("")}</tr>`;
     };
     const table = `<div class="stack"><span class="small quiet">We add ${pct(VC_MARKUP)} to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once before discounts and bill by the second.</span>
-      <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Provider</th><th class="r">You pay</th></tr></thead>
+      <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Base credits</th><th class="r">Credits used</th></tr></thead>
       ${GROUPS.map(([g, label]) => `<tbody><tr><th colspan="3" scope="rowgroup">${label}</th></tr>${s.prices.filter((p) => p.group === g).map(row).join("")}</tbody>`).join("")}</table></div></div>`;
     return ui.disclosure("pricing-list", "Full price list", table);
   };

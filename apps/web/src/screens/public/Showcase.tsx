@@ -3,7 +3,7 @@ import { useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { dollars } from "../../money.ts"
+import { credits, dollars } from "../../money.ts"
 import { spine } from "../../routes.ts"
 import { builder, trial } from "./catalog.ts"
 
@@ -76,8 +76,8 @@ function Walkthrough() {
 }
 
 const offers = [
-  ["Trial", dollars(trial.cents) + " infrastructure credit", "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
-  ["Builder", dollars(builder.cents) + " per builder / month", "App generation and " + dollars(builder.includedCents) + " monthly infrastructure credit included."],
+  ["Trial", credits(trial.cents, 0), "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
+  ["Builder", dollars(builder.cents) + " per builder / month", credits(builder.includedCents) + " each month for generation, compute and hosting."],
 ]
 
 export function Showcase() {

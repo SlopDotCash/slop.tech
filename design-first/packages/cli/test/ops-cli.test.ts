@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
-import { Option } from "effect";
+import { NativeJob, nativeBudget, nativePrices } from "@repo/native";
+import { Option, Schema } from "effect";
 import { Socket } from "node:net";
 import { checkSettings, digest, host, stageClient, type Build } from "../src/native-host.ts";
 import fs from "node:fs";
@@ -542,6 +543,7 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
   await expect(stageClient(invalid, path.join(dir, "invalid"))).rejects.toThrow();
   expect(fs.existsSync(path.join(dir, "escaped"))).toBe(false);
   const input = { ...identity, platform: host, ref: "a".repeat(40), version: "1.0.2", build: 2,
+    budget: nativeBudget("build", JSON.stringify([nativePrices.tariff, "build", "build-2"])),
     unsigned: true, clientReference: "review-2", files: invalid, signingSecrets: signing };
   const id = digest("/v1/jobs\nbuild-2");
   const callbackKey = "a-different-verified-webhook-key-for-testing";
@@ -563,11 +565,20 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
   try {
     expect((await fetch(runner.url + "/v1/jobs/" + id)).status).toBe(401);
     expect((await runner.call("jobs", { ...input, project: "another" })).status).toBe(400);
+    expect(await (await runner.call("pricing")).json()).toEqual(nativePrices);
+    expect((await runner.call("jobs", { ...input, budget: undefined })).status).toBe(400);
+    expect((await runner.call("jobs", { ...input, budget: { ...input.budget, maxSeconds: 1801 } })).status).toBe(400);
+    expect((await runner.call("jobs", { ...input, budget: { ...input.budget, buyerMicro: 0 } })).status).toBe(400);
+    expect((await runner.call("jobs", { ...input, budget: { ...input.budget, operation: "another" } })).status).toBe(400);
     const created = await runner.call("jobs", input);
     expect(created.status).toBe(202);
-    expect(await created.json()).toEqual({ ...identity, id, platform: host, clientReference: input.clientReference,
+    const createdJob = Schema.decodeUnknownSync(Schema.Struct({
+      ...NativeJob.fields, version: Schema.String, startedAt: Schema.Int, deadlineAt: Schema.Int,
+    }))(await created.json());
+    expect(createdJob).toMatchObject({ ...identity, id, platform: host, clientReference: input.clientReference,
       ref: input.ref, build: 2, unsigned: true, version: input.version, billedSeconds: 0, secretReleased: false,
-      artifacts: [], status: "running" });
+      artifacts: [], status: "running", budget: input.budget });
+    expect(createdJob.deadlineAt - createdJob.startedAt).toBe(1_800_000);
     expect((await runner.call("jobs", { ...input, files })).status).toBe(409);
     expect((await runner.call("release-status", {})).status).toBe(401);
     await vi.waitFor(async () => expect(await (await runner.call("jobs/" + id)).json()).toMatchObject({ id, status: "failed", artifacts: [] }), { timeout: 15000 });
@@ -661,7 +672,7 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     const sha256 = digest(frame);
     const job: Build = { ...input, target: host, platform: host };
     const lookup = () => Option.some({ ...job, status: "succeeded", artifacts: [{ name, sha256, url: config.origin + "/" + name }] });
-    const preview = { target: host, platform: "desktop", clientReference: input.clientReference, jobId: id, artifactName: name, sha256, idleTimeoutSeconds: 60 };
+    const preview = { budget: nativeBudget("preview", "preview-first"), target: host, platform: "desktop", clientReference: input.clientReference, jobId: id, artifactName: name, sha256, idleTimeoutSeconds: 60 };
     await expect(sessions.open("invalid", { ...preview, sha256: "invalid" }, lookup)).rejects.toThrow();
     const session = await sessions.open("first", preview, lookup);
     expect((await sessions.open("first", preview, lookup)).streamUrl).toBe(session.streamUrl);
@@ -690,3 +701,26 @@ it('Run an authenticated packaging host and replay one immutable job (spec/build
     expect(sessions.current(id)).toBeUndefined();
   }
 }, 30_000);
+
+it('Install native Actions, verify the file and protect local edits (spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits")', async () => {
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "slop-workflow-")));
+  const cli = (...flags: string[]) => execCli(["github-actions", "--directory", project, "--json", ...flags]);
+  const file = path.join(project, ".github/workflows/slop-native.yml");
+  try {
+    fs.writeFileSync(path.join(project, "package.json"), "{}");
+    expect((await cli("--check")).code).not.toBe(0);
+    expect(fs.existsSync(file)).toBe(false);
+    expect((await cli()).json).toMatchObject({ ok: true, data: [{ created: true, path: file }] });
+    expect((await cli("--check")).code).toBe(0);
+    const previous = fs.readFileSync(file);
+    fs.appendFileSync(file, "\n");
+    expect((await cli()).code).not.toBe(0);
+    expect(fs.readFileSync(file)).toEqual(Buffer.concat([previous, Buffer.from("\n")]));
+    fs.rmSync(path.join(project, ".github"), { recursive: true });
+    fs.symlinkSync(project, path.join(project, ".github"), "dir");
+    expect((await cli()).code).not.toBe(0);
+    expect(fs.existsSync(path.join(project, "workflows"))).toBe(false);
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});

@@ -56,7 +56,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c072c44613dc937107f32af345bce1ce261f2d20a1c95072ccd2c2b1a07c9290",
+      "contractHash": "9c0ef2454128193f59a9635d0a98bc6301fe18117bf8c9d297791efaec3a6cb2",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -107,15 +107,23 @@
       "files": [
         "packages/twins/src/github.vibe"
       ],
-      "status": "verified",
-      "contractHash": "28e5a984b14252fa29fe78bf6a39c5382b353dfe3621279965a1d6f2698175e7",
-      "notes": "GitHub REST, GitHub Apps, repository mirror, PR, and signed webhook delivery emulator (mounted at /github).",
-      "verifiedAt": "2026-12-06T11:42:25.669Z",
-      "verifiedEndpoints": [
-        "GET /repos/lalalune/vibecloud",
-        "GET /repos/lalalune/vibecloud/git/ref/heads/main"
+      "status": "unverified",
+      "contractHash": "51de2fcd93e8e7db20d9952d603a72fb82cc1433c855cc04642c35b8bed393bf",
+      "capturesDir": "emulators/captures/github",
+      "notes": "Real smart HTTP Git and RS256 App authentication at /github. OAuth App-user installation discovery and state-preserving setup redirect via setup_installation in the OAuth control fixture; selected repositories and permission narrowing; signed push and replay. Actions workflows are registered with /__control/github/workflow and must exist in real Git on the default and selected refs. Dispatch snapshots the workflow ref SHA, independent of inputs.sha/request/branch; 2026-03-10 returns 200 with workflow_run_id, legacy returns 204. /__control/github/workflow-run completes an exact run_attempt; /__control/github/artifact builds immutable ZIP bytes from files for that attempt. Artifact downloads use authenticated 302 redirects valid for 60 seconds and return 410 on expiry. Releases require contents permission. The two historical GitHub captures remain in capturesDir; expanded behavior is not live-provider verified. pnpm cli twin parity github executes @emulators/github@0.15.0 as an independent REST oracle. Vercel implements legacy 204 dispatch and does not replace the real smart Git backend."
+    },
+    {
+      "service": "githubusercontent",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "GITHUBUSERCONTENT_BASE_URL",
+      "docsUrl": "https://docs.github.com/en/actions/reference/security/oidc",
+      "files": [
+        "packages/twins/src/github.vibe"
       ],
-      "capturesDir": "emulators/captures/github"
+      "status": "unverified",
+      "contractHash": "51de2fcd93e8e7db20d9952d603a72fb82cc1433c855cc04642c35b8bed393bf",
+      "notes": "GitHub Actions OIDC signing keys at /.well-known/jwks with isolated RSA key pairs per namespace. The control endpoint issues signed test claims. No live runner attestation."
     },
     {
       "service": "harness",
@@ -127,7 +135,7 @@
         "packages/twins/src/harness.vibe"
       ],
       "status": "unverified",
-      "contractHash": "841830c2abb8abfea3fd6beec095a7a7a2f804adecce51cd073c53d451b0e413",
+      "contractHash": "fcf7aedb3ebed02861558f5944853ab131eecee98409645e9f72d8cefc88e266",
       "notes": "Coding agent harness emulator covering device-code auth, Streamable HTTP MCP pairing, git push, and usage limits (mounted at /harness)."
     },
     {
@@ -140,7 +148,7 @@
         "packages/twins/src/llm.vibe"
       ],
       "status": "unverified",
-      "contractHash": "00f4e10af55678fdf61a9a6043a27d63e16a3287a00d368d39256b59ff81b0ed",
+      "contractHash": "cd5b45a04bac43d924e1726da774b05c586c586808e2c6c5be6537a5c636073c",
       "notes": "Surplus Intelligence Messages at /anthropic/v1/messages, plus OpenAI Responses/Chat, Gemini generateContent, SSE streaming, token usage, and strict QA mode (mounted at /llm)."
     },
     {
@@ -232,7 +240,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c7f6ccf31fc40dd05267b99a29d51b95b3feb4164e013907e28ca20b3a5e4436",
+      "contractHash": "1e0d954ca3cabd78053143202e6e8f16d1348713cc9cebb2c54e2f5230fbb8a2",
       "notes": "Stripe Billing, Checkout Sessions, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {

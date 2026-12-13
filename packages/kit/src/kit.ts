@@ -45,6 +45,8 @@ export interface BuildIdentity {
   readonly owner: BuildOwner
 }
 export interface BuildRequest extends BuildIdentity {
+  readonly resumePublication?: true
+  readonly project?: string
   readonly kind: "editor" | "revision"
   readonly operation: string
   readonly ttlSeconds: number
@@ -65,8 +67,16 @@ interface EditorReceipt {
   readonly sandboxId: string
 }
 type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
+export interface BoatMeter {
+  readonly open: (box: { readonly org: string; readonly project: string; readonly sandbox: string; readonly ttlSeconds: number; readonly owner?: string; readonly person?: string }) => BuildEffect<void>
+  readonly wake: (sandbox: string, ttlSeconds: number) => BuildEffect<void>
+  readonly find: (owner: string) => BuildEffect<{ readonly org: string; readonly project: string; readonly sandbox: string } | undefined>
+  readonly close: (sandbox: string) => BuildEffect<void>
+}
 export interface ActiveBuilds {
-  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | undefined>
+  readonly boatMeter?: BoatMeter
+  readonly recoverPush: (publication: EditorPublication) => BuildEffect<EditorReceipt | "changed" | undefined>
+  readonly declineEditor: (reservation: BuildReservation) => BuildEffect<void>
   readonly recordPush: (publication: EditorPublication, receipt: EditorReceipt) => BuildEffect<void>
   readonly reserve: (request: BuildRequest) => BuildEffect<BuildReservation>
   readonly attach: (reservation: BuildReservation, sandbox: { readonly id: string; readonly name: string; readonly labels?: { readonly slop?: string } }) => BuildEffect<void>
@@ -268,6 +278,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly module: string
   readonly cell: CellKind
   readonly lens: Lens<S, Proof, Detail>
+  /** @throws {never} */ readonly recoverPurge?: (stored: unknown) => { readonly event: Ev; readonly accepted: Proof } | undefined
   readonly apply: (current: S, event: Ev, by: By) => Effect.Effect<Proof, { readonly kind: "Rejected" }>
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
@@ -281,7 +292,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   /** @throws {never} */ readonly redact: (event: Ev) => Ev
 }
 
-export interface JobContext {
+export interface JobContext extends Pick<ProviderInputsShape, "boatMeter" | "admitUsage" | "usage"> {
   readonly cell: CellRef
   readonly currentState: Effect.Effect<unknown>
   readonly input?: unknown
@@ -315,6 +326,7 @@ export type JobCompletion<Ev> = void | { readonly kind: "stale" } | {
 
 export interface Job<Ev, Proof, R = never> {
   readonly name: string
+  readonly keepsTrying?: true
   /** @throws {never} */ readonly when: (accepted: Proof, event: Ev) => boolean
   readonly prepare?: (context: JobPreparation<Ev, Proof>) => Effect.Effect<JobPlan, ToolError, CellStore>
   readonly readForDelivery?: (key: InstanceKey) => Effect.Effect<unknown, never, CellStore>
@@ -331,10 +343,7 @@ export interface GenMachine<S, Ev, By, Proof> {
 }
 
 /** @throws {never} */
-export const host: <S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
-  gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
-) => Host<S, Ev, By, Proof, Detail, R> = hosting
+export const host: typeof hosting = hosting
 
 export interface AreaModule<Name extends string> {
   readonly name: Name
@@ -354,7 +363,53 @@ export interface AreaDraft<Name extends string, R> extends Omit<AreaModule<Name>
 /** @throws {never} */
 export const defineArea: <Name extends string, R>(area: AreaDraft<Name, R>) => AreaModule<Name> = defining
 
+export type UsageReading = {
+  readonly org: string
+  readonly project: string
+  readonly receipt: string
+} & (
+  | { readonly kind: "boat" | "runner"; readonly seconds: number; readonly platform?: string }
+  | {
+    readonly kind: "surplus"
+    readonly model: SurplusAttempt["model"]
+    readonly buyerCostMicro: number
+    readonly inputTokens: number
+    readonly outputTokens: number
+  }
+)
+
+const tokenCount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+export const SurplusAttempt = Schema.Struct({
+  key: Schema.NonEmptyString,
+  org: Schema.NonEmptyString,
+  project: Schema.NonEmptyString,
+  model: Schema.Literals(["gpt-6.2-sol", "gpt-6.3-astra"]),
+})
+export type SurplusAttempt = typeof SurplusAttempt.Type
+export const SurplusEntry = Schema.Struct({
+  ...SurplusAttempt.fields,
+  receipt: Schema.NonEmptyString,
+  requestId: Schema.NonEmptyString,
+  inputTokens: tokenCount,
+  outputTokens: tokenCount,
+  buyerCostMicro: Schema.optional(tokenCount),
+})
+export type SurplusEntry = typeof SurplusEntry.Type
+export interface SurplusJournal {
+  readonly begin: (attempt: SurplusAttempt) => BuildEffect<void>
+  readonly record: (entry: SurplusEntry) => BuildEffect<void>
+  readonly finish: (key: string, outcome: "settled" | "declined") => BuildEffect<void>
+}
+
+export interface UsageSink {
+  (reading: UsageReading): BuildEffect<void>
+  readonly surplus?: SurplusJournal
+}
+
 export interface ProviderInputsShape {
+  readonly admitUsage?: (org: string, project: string, person?: string) => BuildEffect<void>
+  readonly boatMeter?: BoatMeter
+  readonly usage?: UsageSink
   readonly secrets: Readonly<Record<string, string>>
   readonly endpoints: Endpoints
 }

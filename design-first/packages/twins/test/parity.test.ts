@@ -36,6 +36,8 @@ const smokeProbes: Readonly<Record<TwinName, SmokeProbe>> = {
   cloudflare: { method: "GET", subPath: "/client/v4/accounts/acc_1/workers/dispatch/namespaces" },
   dns: { method: "GET", subPath: "/dns-query?name=www.shop.example&type=CNAME" },
   email: { method: "POST", subPath: "/client/v4/accounts/acc_1/email/send", body: {} },
+  github: { method: "GET", subPath: "/repos/acme/app" },
+  githubusercontent: { method: "GET", subPath: "/.well-known/jwks" },
   llm: { method: "GET", subPath: "/v1/models" },
   oauth: { method: "GET", subPath: "/google/.well-known/openid-configuration" },
   r2: { method: "GET", subPath: "/client/v4/accounts/acc_1/r2/buckets" },

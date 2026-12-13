@@ -18,6 +18,20 @@ replay that result. A different input with the same key is refused before
 any list or wallet update. Another caller has a separate key space.
 Read requests always see current state.
 
+A provider callback can arrive before the work that caused it finishes.
+The receiver acknowledges a verified callback after committing its events.
+If the local runner is already sending work, that sender picks up any new
+outbox rows on its next pass. The callback must not wait on the sender
+that is waiting for its acknowledgement.
+
+A terminal purge wins over replay. A thread keeps only the fact of its
+erasure. A purged project still answers the project status read, delivers
+its remaining charges and finishes cleanup. Other tools cannot recover a
+stored reply, old messages are acknowledged without applying them, and
+a late result cannot restore work removed from the outbox. Existing
+subscriptions to erased content end and new ones are refused. These
+restrictions survive a restart.
+
 For a complete membership or billing roster snapshot from the sign-in
 service, the cell remembers the latest committed revision for that listener
 and key. An older or repeated snapshot is acknowledged without overwriting
@@ -85,7 +99,19 @@ pure def commitStep(d: Delivery): Delivery =
 ### An outbox row is sent again until it is acknowledged
 
 The emitting cell's pump puts a copy of any row still in its outbox on the
-network, as often as it runs.
+network, as often as it runs. While a row is being sent, that cell can
+start another delivery and wake its timers without starting a second
+attempt on the same row. A separate wake within fifteen minutes lets a
+restarted cell find unfinished work. Its alarm can return while work runs.
+After delivery, the cell projects the resulting state and schedules its
+next wake, including work queued during delivery.
+
+A message attempt lasts at most two minutes. A provider job gets up to
+one hour per attempt so the longest build, including checks and deployment,
+can finish. A timeout follows the same backoff and idempotency rules as a
+temporary failure. An ordinary job stops after eight unsuccessful attempts.
+Cleanup that must finish continues to retry temporary failures at the
+capped backoff.
 
 ```quint
 pure def canPumpRow(d: Delivery, id: int): bool = not(d.senderDown) and d.outbox.contains(id)

@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Option } from "effect";
-import { Clock, ProviderInputs } from "@vc/kit";
+import { BoatRefused, boatOf, boatUsage, imageOf, Clock, ProviderInputs } from "@vc/kit";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 import { taskLaunch, type TaskStart } from "./box.ts";
 
@@ -41,12 +41,7 @@ export interface BoatCommandResult {
   readonly refusalReason?: string;
 }
 
-export interface BoatUsageResult {
-  readonly sandboxId: string;
-  readonly seconds: number;
-  readonly dollars: number;
-  readonly running: boolean;
-}
+export type BoatUsageResult = NonNullable<ReturnType<typeof boatUsage>>;
 
 export interface BoatSavedSnapshotInfo {
   readonly name: string;
@@ -100,6 +95,7 @@ export interface ExecCommandInput {
 
 export interface BoatProviderShape {
   readonly taskImage: string;
+  readonly imageReady: Effect.Effect<boolean, { readonly retryable: boolean }>;
   readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly createTaskSandbox: (input: Omit<CreateSandboxInput, "type" | "from">) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean; readonly reason?: string }>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
@@ -274,10 +270,6 @@ function trimSlash(url: string): string {
   return url.replace(/\/+$/, "");
 }
 
-function classifyRetryable(status: number): boolean {
-  return status >= 500 || status === 429 || status === 409 || status === 408;
-}
-
 function parseSandbox(raw: unknown): BoatSandboxInfo {
   const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const inner = (typeof obj.sandbox === "object" && obj.sandbox !== null ? obj.sandbox : obj) as Record<string, unknown>;
@@ -297,6 +289,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const apiKey = secrets.BOAT_API_KEY ?? "";
   const controlOrigin = trimSlash(secrets.VC_ORIGIN ?? "");
   const runSecret = (secrets.AUTH_SECRET ?? "").trim();
+  const boat = boatOf(secrets, baseUrl);
   const taskImage = (secrets.BOAT_TASK_IMAGE ?? "").trim();
   const network = machineNetwork(controlOrigin);
   const controlEnv: Readonly<Record<string, string>> = gatewayHostOf(controlOrigin) === undefined ? {} : { VC_CONTROL_URL: controlOrigin };
@@ -307,6 +300,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
   const baseHeaders: Record<string, string> = {
     "content-type": "application/json",
     ...(apiKey !== "" ? { authorization: `Bearer ${apiKey}` } : {}),
+    ...(secrets.TWIN_NAMESPACE ? { "x-vibestack-namespace": secrets.TWIN_NAMESPACE } : {}),
   };
 
   function requestJson(
@@ -326,15 +320,12 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         const text = await response.text();
         const parsed = text.trim() === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
         if (!response.ok && !allowStatuses.includes(response.status)) {
-          throw Object.assign(new Error(`boat ${method} ${path} failed (${response.status})`), {
-            retryable: classifyRetryable(response.status),
-          });
+          throw BoatRefused.fromReply(`boat ${method} ${path} failed (${response.status})`, response.status, parsed);
         }
         return { status: response.status, data: parsed };
       },
       catch: (error) => {
-        const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-        return { retryable };
+        return error instanceof BoatRefused ? error : { retryable: true };
       },
     });
   }
@@ -354,17 +345,24 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
         network,
       },
       input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
-    ).pipe(Effect.map(({ data }) => parseSandbox(data)));
+    ).pipe(Effect.flatMap(({ data }) => {
+      const sandbox = parseSandbox(data);
+      return sandbox.id ? Effect.succeed(sandbox) : Effect.fail({ retryable: false });
+    }));
 
   const shape: BoatProviderShape = {
     taskImage,
+    imageReady: !boat || !taskImage ? Effect.succeed(false) : Effect.tryPromise({
+      try: async () => (await imageOf(boat, taskImage)) === "ready",
+      catch: (error) => error instanceof BoatRefused ? error : { retryable: true },
+    }),
     createSandbox,
 
     createTaskSandbox: (input) =>
       taskImage === ""
         ? Effect.fail({ retryable: false, reason: "task machines are not wired: BOAT_TASK_IMAGE missing" })
         : createSandbox({ ...input, from: taskImage }).pipe(
-            Effect.mapError((error) => (error.retryable ? error : { retryable: false, reason: `Boat made no task machine from the image ${taskImage}` })),
+            Effect.mapError((error) => (error.retryable ? error : { ...error, retryable: false, reason: `Boat made no task machine from the image ${taskImage}` })),
           ),
 
     forkSandbox: (input) =>
@@ -464,12 +462,10 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       if (untilIso !== undefined) params.set("until", untilIso);
       const suffix = params.toString() === "" ? "" : `?${params.toString()}`;
       return requestJson("GET", `/sandboxes/${encodeURIComponent(sandboxId)}/usage${suffix}`).pipe(
-        Effect.map(({ data }) => ({
-          sandboxId: str(data.sandboxId, sandboxId),
-          seconds: typeof data.seconds === "number" ? data.seconds : 0,
-          dollars: typeof data.dollars === "number" ? data.dollars : 0,
-          running: data.running === true,
-        })),
+        Effect.flatMap(({ data }) => {
+          const usage = boatUsage(sandboxId, data);
+          return usage ? Effect.succeed(usage) : Effect.fail({ retryable: true });
+        }),
       );
     },
 

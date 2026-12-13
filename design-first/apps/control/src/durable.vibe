@@ -1,9 +1,12 @@
-// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/review/index.md, "Story: Share the design"
+// spec/system/index.md, "Story: Work runs only while the team may work"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import { DisconnectedSource, SourceControl } from "./source.vibe"
+import { GitHubSource } from "./github.platform.ts"
+import { ids, openRepo } from "@vc/kit"
 import * as Cloudflare from "@alchemy.run/cloudflare"
 import type { RawWebSocket } from "@alchemy.run/cloudflare"
 import type { FunctionContext } from "alchemy/Runtime/Function"
 import { RuntimeContext } from "alchemy/RuntimeContext"
-import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, SignInsShape, Signal, SqlDriver } from "@vc/kit"
+import type { StorageBucket, AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, PersonId, Policies, ProjectorShape, ProviderInputsShape, Reply, SignInsShape, Signal, SqlDriver } from "@vc/kit"
 import { CellStore, Clock, Courier, Projector, ProviderInputs, SignIns, cellName, cellsOf, parseCellName, repoStoreOf, repoStoreSecrets, serveCell, unwiredEndpoints } from "@vc/kit"
 import { Cells, firstFrame, sure } from "./cells.vibe"
 import { followed, systemClock, twinClock, twinPollMs } from "./clock.vibe"
@@ -71,6 +74,7 @@ schema Wired {
   readonly oauth?: string; readonly clock?: string
   readonly email?: string; readonly llm?: string; readonly turnstile?: string; readonly r2?: string
   readonly registrar?: string; readonly dns?: string
+  readonly github?: string; readonly runners?: string
 }
 
 const controlSecretNames: ReadonlyArray<string> = [
@@ -88,6 +92,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "PUSH_BODY_LIMIT",
   "RUNNERS_API_TOKEN",
   "RUNNERS_URL",
+  "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET", "GITHUB_WEBHOOK_SECRET",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
   "APPLE_CLIENT_ID",
@@ -113,11 +118,20 @@ type Namespaces = Effect.Success<ReturnType<typeof cellNamespaces>>
 
 interface Reach { namespaces: Namespaces | undefined; lists: ListsStore | undefined; forget: ((person: PersonId) => Promise<void>) | undefined }
 
+function isStorage(value: unknown): value is StorageBucket {
+  return typeof value === "object" && value !== null && "get" in value && typeof value.get === "function" &&
+    "put" in value && typeof value.put === "function" && "delete" in value && typeof value.delete === "function" &&
+    "head" in value && typeof value.head === "function" && "list" in value && typeof value.list === "function"
+}
+
 effect function wiring(areas: ReadonlyArray<AreaModule<string>>) {
   const configured = try Effect.orDie(Config.option(Config.String("VC_ENDPOINTS")))
-  const endpoints: Endpoints = Option.isNone(configured)
-    ? unwiredEndpoints
-    : { ...unwiredEndpoints, ...(try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))) }
+  const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
+  const endpoints: Endpoints = {
+    ...unwiredEndpoints,
+    ...(Option.isNone(configured) ? {} : try Effect.orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Wired))(configured.value))),
+    ...(isStorage(env?.STORAGE) ? { storage: env.STORAGE } : {}),
+  }
   const secrets: Record<string, string> = {}
   for (const name of new Set([...areas.flatMap((area) => area.secrets), ...controlSecretNames])) {
     const secret = try Effect.orDie(Config.option(Config.String(name)))
@@ -168,6 +182,11 @@ function reaching(reach: Reach): Reaching {
 
 function courierOver(reach: Reach): CourierShape {
   return {
+    command: (cell, command) => effect {
+      if (reach.namespaces === undefined) return { kind: "refused", why: { kind: "NotPermitted", needs: "Nothing" } } as const
+      const { name, stub } = try stubOf(reach.namespaces, cell)
+      return try stub.command(name, command)
+    },
     deliver: toOwnProjects(() => reach.lists, (signal: Signal) => effect {
       const namespaces = reach.namespaces
       if (namespaces === undefined) throw { kind: "Unreachable" as const }
@@ -459,6 +478,26 @@ export function controlWorker(
     }
     if (gitConfig !== undefined) {
       handler = Effect.provideService(handler, GitEdge, { config: gitConfig })
+    }
+    const secrets = wired.inputs.secrets
+    const repo = repoStoreOf(secrets, wired.inputs.endpoints)
+    if (repo.kind === "wired" && secrets.GITHUB_APP_ID && secrets.GITHUB_APP_PRIVATE_KEY && secrets.GITHUB_APP_CLIENT_ID && secrets.GITHUB_APP_CLIENT_SECRET && secrets.GITHUB_WEBHOOK_SECRET && secrets.VC_ORIGIN) {
+      const github = try Effect.sync(() => new GitHubSource(db, {
+        appId: secrets.GITHUB_APP_ID, privateKey: secrets.GITHUB_APP_PRIVATE_KEY,
+        clientId: secrets.GITHUB_APP_CLIENT_ID, clientSecret: secrets.GITHUB_APP_CLIENT_SECRET,
+        webhookSecret: secrets.GITHUB_WEBHOOK_SECRET, origin: secrets.VC_ORIGIN.replace(/\/$/, ""),
+        openInternal: async (at) => {
+          const org = ids.parse("OrgId", at.org)
+          const project = ids.parse("ProjectId", at.project)
+          if (!org || !project) throw new Error("Invalid source project")
+          const opened = await openRepo(repo.store, { org, project }, "write")
+          const header = opened.env.GIT_CONFIG_VALUE_0 ?? ""
+          return { remote: opened.remote, authorization: header.replace(/^Authorization: /, "") }
+        },
+      }))
+      handler = Effect.provideService(handler, SourceControl, { github })
+    } else {
+      handler = Effect.provideService(handler, DisconnectedSource, { db })
     }
     return { fetch: handler }
   }, cellLayers(areas, reach)))

@@ -1,8 +1,13 @@
 // spec/models/index.md, "A record is stored after its call ended, so the reply never waits for it"; spec/models/index.md, "A deleted project's calls are forgotten"; spec/models/index.md, "Only staff read a record, and each opening of one is recorded once"; spec/models/index.md, "Only what masking leaves alone is kept"
-import { s3KeysOf, signS3, type Endpoints, type S3Keys } from "@vc/kit"
+import { buyerCost, migrateSizes, storageKeys, s3KeysOf, signS3, type Endpoints, type S3Keys } from "@vc/kit"
 import type { Call } from "../gen/models.effect.vibe"
 import { Schemas } from "../gen/models.effect.vibe"
 import { Schemas as SizeSchemas, modelOf } from "../gen/models__sizes.effect.vibe"
+
+export function costInResponse(response: string): number | undefined {
+  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ usage: Schema.Struct({ buyer_cost_micro: Schema.optional(Schema.Number) }) })))(response)
+  return Option.isSome(parsed) ? buyerCost(parsed.value.usage.buyer_cost_micro) : undefined
+}
 
 const storedCall = Schema.Struct({
   org: Schema.String,
@@ -16,7 +21,7 @@ const storedCall = Schema.Struct({
   phase: Schemas.Phase,
   request: Schema.String,
   response: Schema.String,
-  usage: Schema.Struct({ input: Schema.Number, output: Schema.Number, cached: Schema.Number }),
+  usage: Schema.Struct({ input: Schema.Number, output: Schema.Number, cached: Schema.Number, buyerCostMicro: Schema.optional(Schema.Int) }),
   opened: Schema.Number,
   began: Schema.Number,
   ended: Schema.Number,
@@ -88,7 +93,7 @@ export function storedOf(place: CallPlace, state: Call): StoredCall {
     phase: state.phase,
     request: state.request,
     response: state.response,
-    usage: { input: state.input, output: state.output, cached: state.cached },
+    usage: { input: state.input, output: state.output, cached: state.cached, buyerCostMicro: costInResponse(state.response) },
     opened: state.opened,
     began: state.began,
     ended: state.ended,
@@ -110,12 +115,13 @@ function failed(status: number): Failure {
   return { retryable: status === 429 || status >= 500 }
 }
 
-export interface CallsStore {
+export type CallsStore = { readonly storage: NonNullable<Endpoints["storage"]> } | {
   readonly bucket: string
   readonly keys: S3Keys
 }
 
 export function callsStoreOf(secrets: Readonly<Record<string, string>>, endpoints: Endpoints): CallsStore | undefined {
+  if (endpoints.storage) return { storage: endpoints.storage }
   const keys = s3KeysOf(secrets)
   return endpoints.r2 === "" || keys === undefined ? undefined : { bucket: `${endpoints.r2.replace(/\/+$/, "")}/${secrets.CALLS_BUCKET ?? callsBucket}`, keys }
 }
@@ -124,9 +130,9 @@ type Method = "GET" | "PUT" | "DELETE"
 
 export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
   const store = callsStoreOf(secrets, endpoints)
-  const bucket = store?.bucket ?? ""
+  const bucket = store && "bucket" in store ? store.bucket : ""
   effect function sent(method: Method, url: string, body?: string): HttpClientResponse.HttpClientResponse!Failure {
-    if (store === undefined) throw { retryable: false }
+    if (store === undefined || !("keys" in store)) throw { retryable: false }
     const signed = try Effect.promise(() => signS3(store.keys, method, url, body))
     const request = HttpClientRequest.make(method)(signed.url) |> HttpClientRequest.setHeaders(%, signed.headers)
     provide FetchHttpClient.layer {
@@ -136,18 +142,41 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     }
   }
   const folder = (place: CallPlace) => `calls/${[place.org, place.project, place.call].map(encodeURIComponent).join("/")}/`
-  const objectAt = (key: string) => `${bucket}/${key}`
+  const storage = endpoints.storage
+  const objectAt = (key: string) => storage ? key : `${bucket}/${key}`
   const at = (place: AttemptPlace) => objectAt(`${folder(place)}${place.attempt}/record.json`)
   const wholeAt = (place: AttemptPlace, part: Part) => objectAt(`${folder(place)}${place.attempt}/${part}.json`)
   const tracesFolder = (place: ProjectPlace) => `calls/${[place.org, place.project, "traces"].map(encodeURIComponent).join("/")}/`
   const traceFolder = (place: HelperTrace) => `${tracesFolder(place)}${encodeURIComponent(place.trace)}/`
   const helperAt = (place: HelperPlace, part: HelperPart) =>
     objectAt(`${traceFolder(place)}task-${place.task}/${place.attempt}/${place.run}/${part}.json`)
+  effect function stored<A>(work: () => Promise<A>): A!Failure {
+    const answer = Effect.timeoutOption(Effect.tryPromise(work), storeWithin) catch effect () => { throw { retryable: true } }
+    if (Option.isNone(answer)) throw { retryable: true }
+    return answer.value
+  }
+  effect function put(key: string, text: string): void!Failure {
+    if (storage) {
+      try stored(() => storage.put(key, text))
+      return
+    }
+    const response = try sent("PUT", key, text)
+    if (response.status >= 300) throw failed(response.status)
+  }
+  effect function get(key: string): (string | undefined)!Failure {
+    if (storage) return try stored(async () => (await storage.get(key))?.text())
+    const response = try sent("GET", key)
+    if (response.status === 404) return undefined
+    if (response.status >= 300) throw failed(response.status)
+    return response.text catch effect () => { throw { retryable: true } }
+  }
   effect function erased(key: string) {
+    if (storage) return try stored(() => storage.delete(key))
     const response = try sent("DELETE", objectAt(key))
     if (response.status >= 300 && response.status !== 404) throw failed(response.status)
   }
   effect function listed(prefix: string): Listing!Failure {
+    if (storage) return { keys: try stored(() => storageKeys(storage, prefix)), more: false }
     const response = try sent("GET", `${bucket}?${new URLSearchParams({ prefix })}`)
     if (response.status === 404) return { keys: [], more: false }
     if (response.status >= 300) throw failed(response.status)
@@ -163,27 +192,15 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
     }
   }
   return Layer.succeed(CallRecords, {
-    put: (stored) => effect {
-      const response = try sent("PUT", at({ ...stored, attempt: stored.attempts }), JSON.stringify(stored))
-      if (response.status >= 300) throw failed(response.status)
-    },
+    put: (call) => put(at({ ...call, attempt: call.attempts }), JSON.stringify(call)),
     get: (place) => effect {
-      const response = try sent("GET", at(place))
-      if (response.status === 404) return undefined
-      if (response.status >= 300) throw failed(response.status)
-      const body = response.json catch effect () => { throw { retryable: false } }
-      return Schema.decodeUnknownEffect(storedCall)(body) catch effect () => { throw { retryable: false } }
+      const raw = try get(at(place))
+      if (raw === undefined) return undefined
+      const parsed = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(raw) catch effect () => { throw { retryable: false } }
+      return Schema.decodeUnknownEffect(storedCall)(migrateSizes(parsed)) catch effect () => { throw { retryable: false } }
     },
-    putWhole: (place, part, text) => effect {
-      const response = try sent("PUT", wholeAt(place, part), text)
-      if (response.status >= 300) throw failed(response.status)
-    },
-    getWhole: (place, part) => effect {
-      const response = try sent("GET", wholeAt(place, part))
-      if (response.status === 404) return undefined
-      if (response.status >= 300) throw failed(response.status)
-      return response.text catch effect () => { throw { retryable: true } }
-    },
+    putWhole: (place, part, text) => put(wholeAt(place, part), text),
+    getWhole: (place, part) => get(wholeAt(place, part)),
     storedAttempts: (place) => effect {
       const prefix = folder(place)
       const listing = try listed(prefix)
@@ -191,16 +208,8 @@ export function makeCallRecords(secrets: Readonly<Record<string, string>>, endpo
       const attempts = [...objects].flatMap((name) => /^(\d+)\/record\.json$/.exec(name)?.[1] ?? []).map(Number)
       return attempts.filter((attempt) => parts.every((part) => objects.has(`${attempt}/${part}.json`))).sort((a, b) => b - a)
     },
-    putHelper: (place, part, text) => effect {
-      const response = try sent("PUT", helperAt(place, part), text)
-      if (response.status >= 300) throw failed(response.status)
-    },
-    getHelper: (place, part) => effect {
-      const response = try sent("GET", helperAt(place, part))
-      if (response.status === 404) return undefined
-      if (response.status >= 300) throw failed(response.status)
-      return response.text catch effect () => { throw { retryable: true } }
-    },
+    putHelper: (place, part, text) => put(helperAt(place, part), text),
+    getHelper: (place, part) => get(helperAt(place, part)),
     helperRuns: (place) => effect {
       const prefix = traceFolder(place)
       const objects = new Set((try listed(prefix)).keys.map((key) => key.slice(prefix.length)))

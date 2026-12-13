@@ -1,6 +1,7 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
-import { ids, repoName, taskBranch } from "@vc/kit"
+import { billing, decodeAccount } from "@vc/billing"
+import { ids, ownerOfSpace, repoName, taskBranch } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, makeRepo, onMain, pushBranch, sendHttp, startWorkerHttpServer } from "@vc/harness"
 import { Twins } from "@vc/twins"
@@ -61,7 +62,7 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
     const boat = try promise(() => startWorkerHttpServer(observingBoat(endpoints.boat.replace(/\/+$/, ""), after)))
     const store = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: "cf_twin_token" }
     const namespace = `swarm-${ids.make("IdemKey")}`
-    const cells = try (inCells([swarm], {
+    const cells = try (inCells([swarm, billing], {
       schedule: "eager",
       namespace,
       secrets: { BOAT_API_KEY: "boat_twin_swarm", TWIN_NAMESPACE: namespace, ARTIFACTS_API_TOKEN: store.token, CLOUDFLARE_ACCOUNT_ID: accountId, ARTIFACTS_NAMESPACE: store.namespace },
@@ -123,6 +124,11 @@ it.live(`Give a goal and let it run: tasks start, each in a container of its own
       try signal("checksPassSwarm", try checked(0, 0))
       const second = try read
       try same([stagesOf(second), try main("app.txt")], [["Merged", "Working"], "zero\n"])
+      const person = ownerOfSpace(org)
+      const ledger = try cells.at({ kind: "person", person })
+      const frames = try (ledger.watch("billing", "" as InstanceKey, memberOf(org, "Owner", person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const account = try decodeAccount(frames[0]?.state)
+      try same(account.usages.map((line) => [line.kind, line.final, line.pending, line.reserved]), [["Compute", true, false, 0]])
       const next = second.tasks[1]?.container ?? ""
       try same([ids.parse("ContainerId", first) !== undefined, ids.parse("ContainerId", next) !== undefined, first !== next], [true, true, true])
 

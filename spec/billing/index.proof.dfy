@@ -19,7 +19,7 @@ lemma InitialWarned()
 lemma InitialMoneyHolds()
   ensures alwaysMachineUsageIsAccountedFor(initial)
   ensures alwaysDomainHoldIsPaid(initial)
-  ensures alwaysNothingIsNegative(initial) && alwaysMarkupColumnWithinTwentyPercent(initial)
+  ensures alwaysNothingIsNegative(initial) && alwaysMarkupWithinHighestMeterRate(initial)
   ensures alwaysAFeeKeepsItsQuotedPrice(initial) && alwaysIncludedUsageWithinWhatWasPaidFor(initial)
 {
 }
@@ -44,7 +44,7 @@ lemma InitialTrialHolds()
 lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysNothingIsNegative(makeOrganization(w, hadTrial)))
-  ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, hadTrial)))
+  ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysMarkupWithinHighestMeterRate(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysIncludedUsageWithinWhatWasPaidFor(makeOrganization(w, hadTrial)))
   ensures (inv(w) ==> canMakeOrganization(w, hadTrial) ==> alwaysACardIsOnFileForWhatUsesIt(makeOrganization(w, hadTrial)))
@@ -106,7 +106,7 @@ lemma InitialUsage(w: Wallet, hadTrial: bool)
   requires w.builders >= 0 && w.billers == 0 && w.paidFor == 0 && w.paidThroughMs == 0 && w.included == 0 && w.heldIncluded == 0
   ensures alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial))
   ensures alwaysNothingIsNegative(makeOrganization(w, hadTrial))
-  ensures alwaysMarkupColumnWithinTwentyPercent(makeOrganization(w, hadTrial))
+  ensures alwaysMarkupWithinHighestMeterRate(makeOrganization(w, hadTrial))
   ensures alwaysAFeeKeepsItsQuotedPrice(makeOrganization(w, hadTrial))
   ensures alwaysIncludedUsageWithinWhatWasPaidFor(makeOrganization(w, hadTrial))
 {
@@ -199,7 +199,7 @@ lemma InitialAlerts(w: Wallet, hadTrial: bool)
 lemma charge_ensures(w: Wallet, cost: int, meter: billing__prices_Meter, inProject: bool)
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysMachineUsageIsAccountedFor(charge(w, cost, meter, inProject)))
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysNothingIsNegative(charge(w, cost, meter, inProject)))
-  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysMarkupColumnWithinTwentyPercent(charge(w, cost, meter, inProject)))
+  ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysMarkupWithinHighestMeterRate(charge(w, cost, meter, inProject)))
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysAFeeKeepsItsQuotedPrice(charge(w, cost, meter, inProject)))
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysIncludedUsageWithinWhatWasPaidFor(charge(w, cost, meter, inProject)))
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> alwaysACardIsOnFileForWhatUsesIt(charge(w, cost, meter, inProject)))
@@ -247,7 +247,7 @@ lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, i
   requires w.trialCredit >= 0 && w.trialDays >= 0
   ensures stepTrialOnlyRunsDown(w, "charge", charge(w, cost, meter, inProject))
 {
-  if billing__prices_modelCall(meter) {
+  if billing__prices_modelCall(meter) && billing__prices_price(1, meter) == 0 {
     assert charge(w, cost, meter, inProject) == w;
   } else {
     var held := heldFor(w, meter, inProject);
@@ -261,5 +261,24 @@ lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, i
     assert after == takeUsage(taken, line.markup, inProject, w);
     assert after.trialCredit == w.trialCredit - used;
     assert after.trialDays == (if w.trialCredit == used then 0 else w.trialDays);
+  }
+}
+
+lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMilli: int, by_: Role)
+  ensures (lawSettlementStaysWithinBothCaps(w, due, providerMilli, by_) == true)
+{
+  if canSettleUsage(w, due, providerMilli, by_) {
+    var after := settleUsage(w, due, providerMilli, by_);
+    assert machineBudget(w) >= 0;
+    if w.projectPaused || w.buildsPaused || funds(w) <= 0 {
+      assert after.spent == w.spent && funds(after) == funds(w);
+    } else {
+      var paid := billing__prices_atMost(billing__prices_atMost(due, machineBudget(w)), funds(w));
+      assert 0 <= paid <= due && paid <= machineBudget(w);
+      assert after == payQuotedUsage(due, providerMilli, w);
+      assert after.spent == w.spent + paid;
+      assert funds(after) == funds(w) - paid;
+    }
+    assert after.machineProviderMilli == w.machineProviderMilli + providerMilli;
   }
 }

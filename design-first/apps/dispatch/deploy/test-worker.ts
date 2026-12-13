@@ -18,7 +18,7 @@ interface KvWritable {
   readonly delete: (key: string) => Promise<void>;
 }
 
-interface TestDispatchEnv extends Pick<DispatchEnv, "ROUTES_DB" | "PREVIEW_PASS_SECRET"> {
+interface TestDispatchEnv extends Pick<DispatchEnv, "ROUTES_DB" | "PREVIEW_PASS_SECRET" | "CONTROL_ORIGIN" | "DOMAIN"> {
   readonly ROUTES?: KvWritable;
   readonly TENANT?: DispatchWorkerFetcher;
   readonly APP_STORES?: DurableNamespaceLike;
@@ -72,17 +72,18 @@ export default {
           },
         }),
       },
-      CONTROL_ORIGIN: "https://slop.tech",
       CONTROL: {
         fetch: async (asked) => {
           if (asked.headers.has("cookie") || asked.headers.has("authorization")) return json({ error: "unexpected_credentials" }, 403);
           const host = new URL(asked.url).searchParams.get("host") ?? "";
-          return host === "recipe.slop.tech" ? json({ app: "Recipes <3", maker: "Ada", address: host, part: "published" }) : json({ error: "not_found" }, 404);
+          return host === `recipe.${env.DOMAIN}` ? json({ app: "Recipes <3", maker: "Ada", address: host, part: "published" }) : json({ error: "not_found" }, 404);
         },
       },
       ...(env.ROUTES === undefined ? {} : { ROUTE_STORE: kvRouteStore(env.ROUTES) }),
       ROUTES_DB: env.ROUTES_DB,
       PREVIEW_PASS_SECRET: env.PREVIEW_PASS_SECRET,
+      CONTROL_ORIGIN: env.CONTROL_ORIGIN,
+      DOMAIN: env.DOMAIN,
       ...(env.APP_STORES === undefined ? {} : { APP_STORES: env.APP_STORES }),
       ...(env.EMAIL_API === undefined ? {} : { EMAIL_API: env.EMAIL_API }),
       ...(env.CF_EMAIL_TOKEN === undefined ? {} : { CF_EMAIL_TOKEN: env.CF_EMAIL_TOKEN }),

@@ -4,14 +4,16 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
+import { executeNativeWorkflow, reportStoreStatus } from "../native-actions.ts";
 import { defineCommand } from "../runner.ts";
-import { channels, checkSettings, digest, host, packageClient, packages, readiness, release, request, selectProfile, spec, submit, verifySubmission, type Build, type Settings } from "../native-host.ts";
+import { channels, checkSettings, digest, host, packageClient, packages, preview, readiness, release, request, selectProfile, spec, submit, verifySubmission, type Build, type Settings } from "../native-host.ts";
 import { devices } from "../native-device.ts";
+import { GitHubNativePreview, NativeBudget, nativePrices } from "@repo/native";
 
 const artifact = Schema.Struct({ name: Schema.String, size: Schema.Int, sha256: Schema.String, url: Schema.String, signature: Schema.optional(Schema.String) });
 const job = Schema.Struct({
-  ...spec.fields, id: Schema.String, status: Schema.Literals(["running", "cancelled", "succeeded", "failed"]),
+  ...spec.fields, budget: Schema.optional(NativeBudget), startedAt: Schema.optional(Schema.Int), deadlineAt: Schema.optional(Schema.Int), id: Schema.String, status: Schema.Literals(["running", "cancelled", "succeeded", "failed"]),
   artifacts: Schema.Array(artifact), billedSeconds: Schema.Int, secretReleased: Schema.Literal(false),
 });
 type Job = typeof job.Type;
@@ -53,35 +55,77 @@ async function body(req: IncomingMessage): Promise<unknown> {
 const identifier = /^[a-f0-9]{64}$/;
 const seconds = (start: number) => Math.max(0, Math.ceil((Date.now() - start) / 1000));
 
-export async function nativeHost(config: Settings, token: string, webhookKey = "", callback?: string) {
-  if (token.length < 32) throw new Error("A private runner token is required");
-  await mkdir(config.directory, { recursive: true, mode: 0o700 });
+function nativeLedger(config: Settings) {
   const db = new DatabaseSync(join(config.directory, "runner.sqlite"));
   db.exec("CREATE TABLE IF NOT EXISTS request(id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT)");
+  db.exec("UPDATE request SET result=json_set(result,'$.status','ended') WHERE json_extract(result,'$.streamUrl') IS NOT NULL");
   db.exec("UPDATE request SET result=json_set(result,'$.status','failed') WHERE json_extract(result,'$.status')='running'");
   db.exec("CREATE TABLE IF NOT EXISTS submission(id TEXT PRIMARY KEY, jobId TEXT NOT NULL, track TEXT NOT NULL, sha256 TEXT NOT NULL, idempotencyKey TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS metering(operation TEXT PRIMARY KEY, requestId TEXT NOT NULL, buyerMicro INTEGER NOT NULL, maxSeconds INTEGER NOT NULL, startedAt INTEGER NOT NULL)");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS metering_request ON metering(requestId)");
+  const meter = db.prepare("INSERT INTO metering(operation,requestId,buyerMicro,maxSeconds,startedAt) VALUES (?,?,?,?,?)");
+  const accepted = db.prepare(`SELECT m.operation, m.requestId, m.buyerMicro, m.maxSeconds
+    FROM metering m JOIN request r ON m.requestId=r.id
+    WHERE m.requestId=? AND (r.result IS NOT NULL OR EXISTS(SELECT 1 FROM submission s WHERE s.id=r.id))`);
   const record = db.prepare("INSERT INTO submission(id,jobId,track,sha256,idempotencyKey) VALUES (?,?,?,?,?)");
   const submissions = db.prepare("SELECT id,track,sha256,idempotencyKey FROM submission WHERE jobId=? ORDER BY rowid DESC");
   const history = db.prepare("SELECT id FROM request WHERE json_extract(result,'$.org')=? AND json_extract(result,'$.project')=? AND json_extract(result,'$.target')=? ORDER BY rowid DESC");
   const save = db.prepare("UPDATE request SET result=? WHERE id=?");
   const lookup = db.prepare("SELECT fingerprint,result FROM request WHERE id=?");
   const register = db.prepare("INSERT INTO request (id,fingerprint) VALUES (?,?)");
-  const submitting = new Set<string>();
-  const running = new Map<string, AbortController>();
+  const authorized = (id: string, fingerprint: string, budget: NativeBudget, value?: Job) => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      register.run(id, fingerprint);
+      meter.run(budget.operation, id, budget.buyerMicro, budget.maxSeconds, value?.startedAt ?? Date.now());
+      if (value) save.run(JSON.stringify(value), id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  };
+  const decline = (id: string, error: unknown): never => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.prepare("DELETE FROM metering WHERE requestId=? AND EXISTS(SELECT 1 FROM request WHERE id=? AND result IS NULL)").run(id, id);
+      db.prepare("DELETE FROM request WHERE id=? AND result IS NULL").run(id);
+      db.exec("COMMIT");
+    } catch (failure) {
+      db.exec("ROLLBACK");
+      throw failure;
+    }
+    throw error;
+  };
   const find = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(job))(lookup.get(id)?.result);
   const result = (id: string) => Schema.decodeUnknownOption(Schema.fromJsonString(receipt))(lookup.get(id)?.result);
+  const receipts = (jobId: string) => submissions.all(jobId).map((row) => {
+    const prior = result(String(row.id));
+    return { jobId, ...row, ...(prior._tag === "Some" ? prior.value : { status: "unconfirmed" }) };
+  });
+  return { db, meter, accepted, record, submissions, receipts, history, save, lookup, register, authorized, decline, find, result };
+}
+
+export async function nativeHost(config: Settings, token: string, webhookKey = "", callback?: string) {
+  if (token.length < 32) throw new Error("A private runner token is required");
+  await mkdir(config.directory, { recursive: true, mode: 0o700 });
+  const { db, meter, accepted, record, submissions, receipts, history, save, lookup, register, authorized, decline, find, result } = nativeLedger(config);
+  const submitting = new Set<string>();
+  const running = new Map<string, AbortController>();
   const sessions = devices(config);
   async function build(id: string, input: typeof request.Type, initial: Job, controller: AbortController) {
-    const start = Date.now();
+    const start = initial.startedAt ?? Date.now();
     const output = join(config.directory, id);
+    const remaining = Math.max(0, (initial.deadlineAt ?? start + input.budget.maxSeconds * 1000) - Date.now());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)]);
     try {
       await mkdir(output, { mode: 0o700 });
-      const files = await packageClient(input, selectProfile(config, input), output, controller.signal);
+      const files = await packageClient(input, selectProfile(config, input), output, signal);
       const artifacts = files.map((file) => ({ ...file, url: config.origin + "/v1/jobs/" + id + "/artifacts/" + file.name }));
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       save.run(JSON.stringify({ ...initial, artifacts, status: "succeeded", billedSeconds: seconds(start) }), id);
     } catch {
-      save.run(JSON.stringify({ ...initial, status: controller.signal.aborted ? "cancelled" : "failed", billedSeconds: seconds(start) }), id);
+      save.run(JSON.stringify({ ...initial, status: signal.aborted ? "cancelled" : "failed", billedSeconds: seconds(start) }), id);
     } finally {
       running.delete(id);
     }
@@ -96,6 +140,12 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
       if (path.startsWith("/preview/") && req.method === "GET") return await sessions.view(path, res);
       if (!timingSafeEqual(Buffer.from(digest(req.headers.authorization ?? "")), Buffer.from(digest("Bearer " + token)))) {
         return respond(401, { error: "Runner authentication required" });
+      }
+      if (req.method === "GET" && path === "/v1/pricing") return respond(200, nativePrices);
+      const charge = /^\/v1\/metering\/([a-f0-9]{64})$/.exec(path);
+      if (req.method === "GET" && charge) {
+        const stored = accepted.get(charge[1]);
+        return stored ? respond(200, stored) : respond(404, {});
       }
       const post = req.method === "POST";
       if (post && path === "/v1/release-status") {
@@ -147,29 +197,59 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
       }
       if (post && path === "/v1/jobs") {
         const input = Schema.decodeUnknownSync(request)(await body(req));
+        if (input.budget.action !== "build" || input.budget.operation !== JSON.stringify([nativePrices.tariff, "build", key])) return respond(400, { error: "Build budget required" });
         selectProfile(config, input);
         if (input.platform !== host) return respond(409, { error: "Wrong platform host" });
         const metadata: Build = Schema.decodeUnknownSync(spec)(input);
-        const fingerprint = digest(JSON.stringify([metadata, input.files]));
+        const fingerprint = digest(JSON.stringify([metadata, input.files, input.budget]));
         const prior = lookup.get(id);
         if (prior) {
           const found = find(id);
           return found._tag === "Some" && prior.fingerprint === fingerprint ? respond(200, found.value) : respond(409, { error: "Job conflict" });
         }
-        const initial: Job = { ...metadata, id, status: "running", artifacts: [], billedSeconds: 0, secretReleased: false };
-        register.run(id, fingerprint);
-        save.run(JSON.stringify(initial), id);
+        const startedAt = Date.now();
+        const initial: Job = { ...metadata, budget: input.budget, startedAt, deadlineAt: startedAt + input.budget.maxSeconds * 1000, id, status: "running", artifacts: [], billedSeconds: 0, secretReleased: false };
+        authorized(id, fingerprint, input.budget, initial);
         const controller = new AbortController();
         running.set(id, controller);
         void build(id, input, initial, controller);
         return respond(202, initial);
       }
-      if (post && path === "/v1/sessions") return respond(200, await sessions.open(id, await body(req), find));
+      const active = /^\/v1\/sessions\/active\/(gha-[a-f0-9]{64})$/.exec(path);
+      if (req.method === "GET" && active) return respond(200, sessions.current(active[1]) ?? null);
+      if (post && path === "/v1/sessions") {
+        const header = req.headers["x-slop-preview"];
+        const upload = typeof header === "string"
+          ? Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ ...GitHubNativePreview.fields, budget: NativeBudget })))(decodeURIComponent(header))
+          : undefined;
+        if (upload && (upload.build.platform !== host || upload.artifact.size > 2_147_483_648)) return respond(409, {});
+        const raw = Schema.decodeUnknownSync(preview)(upload ? {
+          ...upload, target: upload.build.target, clientReference: upload.build.clientReference,
+          platform: upload.build.target === "ios" || upload.build.target === "android" ? upload.build.target : "desktop",
+          artifactName: upload.artifact.name, sha256: upload.artifact.sha256,
+        } : await body(req));
+        if (raw.budget.action !== "preview" || raw.budget.operation !== JSON.stringify([nativePrices.tariff, "preview", key])) return respond(400, { error: "Preview budget required" });
+        const fingerprint = digest(JSON.stringify(raw));
+        const prior = lookup.get(id);
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) return respond(409, { error: "Conflicting preview" });
+          if (typeof prior.result !== "string") return respond(425, { error: "Preview startup pending" });
+          return respond(200, sessions.get(id) ?? JSON.parse(prior.result));
+        }
+        authorized(id, fingerprint, raw.budget);
+        const opened = await (upload
+          ? sessions.open(id, raw, () => Option.some({ ...upload.build, status: "succeeded", artifacts: [upload.artifact] }), { bytes: req, size: upload.artifact.size })
+          : sessions.open(id, raw, find)).catch((error: unknown) => decline(id, error));
+        save.run(JSON.stringify(opened), id);
+        return respond(200, opened);
+      }
       const stop = /^\/v1\/sessions\/([a-f0-9]{64})\/end$/.exec(path);
       if (post && stop) {
         const raw = await rawBody(req);
         const expected = raw && Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ jobId: Schema.String })))(raw);
-        return respond(200, await sessions.end(stop[1], expected ? expected.jobId : undefined));
+        const ended = await sessions.end(stop[1], expected ? expected.jobId : undefined);
+        save.run(JSON.stringify(ended), stop[1]);
+        return respond(200, ended);
       }
       const [, prefix, resource, jobId, action, name, extra] = path.split("/");
       if (prefix !== "v1" || resource !== "jobs" || !identifier.test(jobId) || extra !== undefined) return respond(404, {});
@@ -177,13 +257,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
       if (stored._tag === "None") return respond(404, {});
       const current = stored.value;
       if (req.method === "GET" && !action) return respond(200, { ...current, preview: sessions.current(jobId) });
-      if (req.method === "GET" && action === "releases" && !name) {
-        const receipts = submissions.all(jobId).map((row) => {
-          const prior = result(String(row.id));
-          return { jobId, ...row, ...(prior._tag === "Some" ? prior.value : { status: "unconfirmed" }) };
-        });
-        return respond(200, { receipts });
-      }
+      if (req.method === "GET" && action === "releases" && !name) return respond(200, { receipts: receipts(jobId) });
       if (post && action === "cancel" && !name) {
         running.get(jobId)?.abort();
         if (current.status === "running") {
@@ -218,6 +292,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
       if (action !== "releases") return respond(404, {});
       if (post && !name) {
         const input = Schema.decodeUnknownSync(release)(await body(req));
+        if (input.budget.action !== "submit" || input.budget.operation !== JSON.stringify([nativePrices.tariff, "submit", key])) return respond(400, { error: "Submission budget required" });
         const file = current.artifacts.find((item) => item.name === input.name);
         if (input.clientReference !== current.clientReference || current.unsigned || !file || !file.name.endsWith(packages[current.target][1]) || input.sha256 !== file.sha256 ||
             channels[input.track] !== current.target || input.version !== current.version || input.appId !== current.appId ||
@@ -227,8 +302,8 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         const prior = previous.find((row) => row.id === reference) ?? previous.find((row) => row.track === input.track);
         if (prior) {
           const known = result(String(prior.id));
-          if (known._tag === "None") return respond(409, { id: prior.id, error: "Verify pending submission before retrying" });
-          if (prior.id === reference || known.value.status !== "rejected") return respond(200, known.value);
+          if (prior.id === reference) return known._tag === "None" ? respond(202, { id: prior.id, status: "unconfirmed" }) : respond(200, known.value);
+          if (known._tag === "None" || known.value.status !== "rejected") return respond(409, { error: "Submission already pending or complete" });
         }
         const testing = input.track === "AppStore" ? "TestFlightExternal" : input.track === "GooglePlay" ? "PlayClosedTesting" : input.track === "SnapStore" ? "SnapCandidate" : undefined;
         const attempt = previous.find((row) => row.track === testing);
@@ -247,6 +322,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         try {
           register.run(reference, jobId);
           record.run(reference, jobId, input.track, file.sha256, key);
+          meter.run(input.budget.operation, reference, input.budget.buyerMicro, input.budget.maxSeconds, Date.now());
           db.exec("COMMIT");
         } catch (error) {
           db.exec("ROLLBACK");
@@ -255,12 +331,12 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
         submitting.add(jobId);
         try {
           const revision = await submit({ ...input, signingSecrets: { ...input.signingSecrets, BUILD_NUMBER: String(current.build) } },
-            profile, artifactPath(file.name), new AbortController().signal, !!beta && beta._tag === "Some" ? beta.value : undefined);
+            profile, artifactPath(file.name), AbortSignal.timeout(input.budget.maxSeconds * 1000), !!beta && beta._tag === "Some" ? beta.value : undefined);
           const outcome = { id: reference, status: "submitted", revision };
           save.run(JSON.stringify(outcome), reference);
           return respond(200, outcome);
         } catch {
-          return respond(409, { id: reference, error: "Submission unconfirmed. Reconcile this receipt before retrying." });
+          return respond(202, { id: reference, status: "unconfirmed" });
         } finally {
           submitting.delete(jobId);
         }
@@ -273,6 +349,7 @@ export async function nativeHost(config: Settings, token: string, webhookKey = "
   });
   server.once("close", () => {
     for (const controller of running.values()) controller.abort();
+    void sessions.close().catch(() => undefined);
     if (!running.size) db.close();
   });
   return server;
@@ -325,7 +402,16 @@ export const nativeCommand = defineCommand({
     if (flags.reconcile) {
       if (flags.serve) return { ok: false, message: "Use --reconcile against a running host" };
       const report = await readFile(resolve(ctx.cwd, flags.reconcile), "utf8");
+      if (process.env.SLOP_NATIVE_RECEIPT_KEY) {
+        const data = await reportStoreStatus(config, resolve(ctx.cwd, flags.reconcile));
+        return { ok: true, data, lines: [JSON.stringify(data)] };
+      }
       const data = await reconcile(port, report, process.env.RUNNERS_API_TOKEN ?? "", process.env.RUNNERS_WEBHOOK_SECRET ?? "");
+      return { ok: true, data, lines: [JSON.stringify(data)] };
+    }
+    if (process.env.SLOP_NATIVE_OPERATION) {
+      if (flags.serve) return { ok: false, message: "GitHub workflows execute one approved operation" };
+      const data = await executeNativeWorkflow(config, process.env.SLOP_NATIVE_OPERATION);
       return { ok: true, data, lines: [JSON.stringify(data)] };
     }
     if (flags.serve) {

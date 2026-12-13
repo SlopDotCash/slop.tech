@@ -2,7 +2,6 @@
 import { ids } from "@vc/kit"
 import { type Account, marginOf } from "../../gen/billing.ts"
 import { isPaid, priceOf } from "../../gen/billing__prices.ts"
-import type { Size } from "../../gen/models__sizes.ts"
 import { type AccountKept, frameEvent, isRecord, json, pageOf, type Person, text, type TwinClock } from "./accountTwin.ts"
 import type { AppKept } from "./appTwin.ts"
 import type { Done } from "./designTwin.vibe"
@@ -43,7 +42,6 @@ interface Twins {
 
 const staffLists = /^\/api\/v1\/(lists\/(margins|calls|reports|failures|builds|find|plans)$|calls\/|support\/)/
 
-const centsPerCall: Readonly<Record<Size, number>> = { Tiny: 1, Small: 4, Medium: 15, Large: 60 }
 
 const namesSub = "platform/hosting__names/"
 
@@ -87,7 +85,7 @@ export function makeStaffTwin(kept: Kept, { now, next, save, tell }: TwinClock, 
   const marginRows = () =>
     Object.entries(kept.accounts).map(([person, a]) => {
       const revenue = isPaid(a.plan) ? priceOf(a.plan) : 0
-      const cost = kept.calls.filter((c) => c.whose === person).reduce((sum, c) => sum + centsPerCall[c.size], 0)
+      const cost = Math.ceil(a.usages.reduce((sum, usage) => sum + usage.buyerMicro, 0) / 10000)
       const named = people().find((p) => p.id === person)
       return { person, name: named?.name ?? "", email: named?.email ?? "", period: a.period, plan: a.plan, startsAt: a.periodStarts, endsAt: a.periodEnds, revenueCents: revenue, costCents: cost, marginCents: marginOf({ revenue, cost }) }
     }).toSorted((x, y) => x.marginCents - y.marginCents)

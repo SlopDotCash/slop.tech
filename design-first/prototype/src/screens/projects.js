@@ -131,7 +131,7 @@
     if (kept) p.draft = prompt;
     Object.assign(v, { prompt: "", problem: false });
     VC.go("project/design");
-    if (kept) VC.toast("You have no calls left, so nothing was sent. Your words are kept in the chat.");
+    if (kept) VC.toast("You have no credits left, so nothing was sent. Your words are kept in the chat.");
   });
 
   VC.dialog("rename-project", {

@@ -373,7 +373,13 @@ export const llmTwinKeys = {
   gemini: "AIzaTwinTestKey",
 } as const
 
+const surplusMarkets = new Map([
+  ["gpt-6.2-sol", { discount_pct: 90, effective_input_per_1m: 200_000, effective_output_per_1m: 1_000_000 }],
+  ["gpt-6.3-astra", { discount_pct: 75, effective_input_per_1m: 2_000_000, effective_output_per_1m: 10_000_000 }],
+])
+
 const seededModels: ReadonlyArray<LlmModelInfo> = [
+  { id: "gpt-6.3-astra", vendor: "openai", displayName: "GPT-6.3 Astra", createdAt: "2026-12-01T00:00:00Z", createdUnix: 1796083200 },
   { id: "claude-sonnet-4-6", vendor: "anthropic", displayName: "Claude Sonnet 4.6", createdAt: "2026-02-17T00:00:00Z", createdUnix: 1771286400 },
   { id: "claude-opus-4-6", vendor: "anthropic", displayName: "Claude Opus 4.6", createdAt: "2026-02-05T00:00:00Z", createdUnix: 1770249600 },
   { id: "claude-haiku-4-5-20251001", vendor: "anthropic", displayName: "Claude Haiku 4.5", createdAt: "2025-10-01T00:00:00Z", createdUnix: 1759276800 },
@@ -436,6 +442,7 @@ interface LlmWorld {
   siwcLimit: boolean
   readonly overloads: Array<OverloadRule>
   readonly allowedKeys: Set<string>
+  readonly messages: Map<string, { readonly request: string; readonly response: Json }>
   readonly storedResponses: Map<string, Json>
   readonly recorded: Array<RecordedCall>
   readonly totals: TokenMeter
@@ -464,6 +471,7 @@ function makeLlmWorld(controls: Controls): LlmWorld {
     siwcLimit: false,
     overloads: [],
     allowedKeys: new Set<string>(Object.values(llmTwinKeys)),
+    messages: new Map(),
     storedResponses: new Map(),
     recorded: [],
     totals: emptyMeter(),
@@ -755,7 +763,7 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
   const version = (header(request, "anthropic-version") ?? "").trim()
   if (version === "") return try anthropicError(400, "invalid_request_error", "anthropic-version header is required.")
   if (rest[0] === "v1" && rest[1] === "models" && request.method === "GET") {
-    const models = seededModels.filter((m) => m.vendor === "anthropic").map((m) => ({ id: m.id, type: "model", display_name: m.displayName, created_at: m.createdAt }))
+    const models = seededModels.filter((m) => m.vendor === "anthropic" || surplusMarkets.has(m.id)).map((m) => ({ id: m.id, type: "model", display_name: m.displayName, created_at: m.createdAt }))
     if (rest.length === 2) return try reply({ data: models, has_more: false, first_id: models[0]?.id ?? null, last_id: models[models.length - 1]?.id ?? null })
     const found = models.find((m) => m.id === rest[2])
     if (found === undefined) return try anthropicError(404, "not_found_error", `model: ${rest[2] ?? ""}`)
@@ -783,6 +791,14 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
     if (model === undefined || maxTokens === undefined || !Number.isInteger(maxTokens) || maxTokens <= 0 || messages === undefined || messages.length === 0) {
       return try anthropicError(400, "invalid_request_error", "model, positive integer max_tokens, and non-empty messages are required.")
     }
+    const operation = header(request, "idempotency-key")
+    const previous = operation ? world.messages.get(operation) : undefined
+    if (previous) {
+      if (previous.request !== JSON.stringify(body)) return try anthropicError(409, "invalid_request_error", "Idempotency key reused for a different message.")
+      return try reply(previous.response)
+    }
+    const market = surplusMarkets.get(model)
+    if (market && market.discount_pct < Number(header(request, "x-min-discount") ?? 0)) return try anthropicError(404, "not_found_error", "No eligible offers.")
     const stream = asBoolean(body.stream) === true
     const tools = extractToolNames(body.tools)
     let lastUserText = ""
@@ -809,7 +825,8 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
     recordUsage(world, "anthropic", model, turn)
     world.recorded.push({ seq: world.seq, id, vendor: "anthropic", path: fullPath, model, stream, store: false, prompt: lastUserText, tools, stopReason, ...usage, at: iso(try world.controls.now) })
     if (stream) return sseResponse(anthropicSse(id, model, turn))
-    return try reply({
+    const buyerCost = market && Math.ceil((turn.inputTokens * market.effective_input_per_1m + turn.outputTokens * market.effective_output_per_1m) / 1_000_000)
+    const response = {
       id,
       type: "message",
       role: "assistant",
@@ -817,8 +834,10 @@ effect function handleAnthropic(world: LlmWorld, request: HttpServerRequest.Http
       content: blocks,
       stop_reason: stopReason,
       stop_sequence: null,
-      usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens },
-    })
+      usage: { input_tokens: turn.inputTokens, output_tokens: turn.outputTokens, cache_creation_input_tokens: 0, cache_read_input_tokens: turn.cachedTokens, buyer_cost_micro: buyerCost },
+    }
+    if (operation) world.messages.set(operation, { request: JSON.stringify(body), response })
+    return try reply(response)
   }
   return try anthropicError(404, "not_found_error", `Unknown Anthropic route: ${request.method} ${fullPath}`)
 }
@@ -1073,6 +1092,11 @@ export const llm: Twin = {
       answer: (request, path) => effect {
         const parts = segments(path)
         if (parts[0] === "__twin") return try handleLlmControl(world, request, parts.slice(1).join("/"))
+        if (parts[0] === "api" && parts[1] === "markets" && request.method === "GET") {
+          const model = parts[2] ?? ""
+          const offer = surplusMarkets.get(model)
+          return try reply({ model, offers: offer ? [{ ...offer, rank: 1, available: true, healthy: true, trusted: true }] : [] })
+        }
         const vendor = parts[0] ?? ""
         const rest = parts.slice(1)
         if (vendor === "anthropic") return try handleAnthropic(world, request, rest, path)

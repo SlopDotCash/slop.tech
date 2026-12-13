@@ -9,7 +9,7 @@ export {
   billingHost,
   billingMachine,
   billingProvidersLayer,
-  callRates,
+  decodeAccount,
   initial,
   left,
   lookupKeyOf,
@@ -25,4 +25,5 @@ export {
   type Party,
   type Plan,
 } from "./billing.vibe";
+export { recoverCharge } from "./providers.vibe";
 export { isPaid } from "../gen/billing__prices.effect.vibe";

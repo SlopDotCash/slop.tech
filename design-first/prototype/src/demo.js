@@ -11,7 +11,7 @@
     model.signUp({ name: "Ada Brandt", email: "ada@example.com" });
     VC.go("projects");
   });
-  VC.demo("last-call", () => "Leave me one call", (s) => s.signedIn && model.callsLeft() > 1, (s) => { s.me.plan.quarters = 4; });
+  VC.demo("last-call", () => "Leave enough for one Normal message", (s) => s.signedIn && model.creditsLeft() > 0.1, (s) => { s.me.plan.units = 200000; });
   VC.demo("fail-send", () => "The next message fails", (s) => !!here(s) && !s.ui.failSend, (s) => { s.ui.failSend = true; VC.toast("The next message will fail"); });
   VC.demo("viewer-comment", () => "A viewer comments on the design", (s) => !!here(s) && !!model.elements(here(s)).length, (s) => {
     const p = here(s);

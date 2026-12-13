@@ -25,13 +25,13 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { includedPerBuilder, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
-import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId } from "@vc/kit"
+import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { type MeterFrame, quoteExpiredAt, type Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
-import { usd } from "../../money.ts"
+import { credits, purchasedCredits, usd } from "../../money.ts"
 import { replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
@@ -80,7 +80,7 @@ const approvalAsk = (href: string) => {
 }
 
 const capAlertOf = (spent: number, cap: number): { readonly variant: "danger" | "warning" | "info" | "neutral"; readonly label: string } => {
-  if (cap <= 0) return { variant: "neutral", label: "No cap" }
+  if (cap <= 0) return { variant: "danger", label: "Paid work paused" }
   const ratio = spent / cap
   if (ratio >= 1) return { variant: "danger", label: "100% cap reached" }
   if (ratio >= 0.8) return { variant: "warning", label: "80% alert" }
@@ -117,7 +117,7 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
       return
     }
     setOpen(false)
-    toast({ title: `Organization cap set to ${usd(cap)}`, variant: "success" })
+    toast({ title: `Organization cap set to ${credits(cap)}`, variant: "success" })
   }
 
   return (
@@ -126,12 +126,12 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
       if (next) setDraft((capCents / 100).toFixed(2))
       setOpen(next)
     }}>
-      <DialogTrigger asChild><Button size="sm" variant="outline">Cap {usd(capCents)}</Button></DialogTrigger>
+      <DialogTrigger asChild><Button size="sm" variant="outline">Cap {credits(capCents)}</Button></DialogTrigger>
       <DialogContent>
         <DialogTitle>{where.orgFrame?.name ?? "Organization"} spend cap</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void saveCap() }}>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cap-amount">Monthly cap (USD)</Label>
+            <Label htmlFor="cap-amount">Monthly cap (credits)</Label>
             <Input id="cap-amount" inputMode="decimal" required value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} />
           </div>
           <CardFooter>
@@ -176,27 +176,27 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
           <TableHeader>
             <TableRow>
               <TableHead>Line</TableHead>
-              <TableHead className="text-right">Provider</TableHead>
+              <TableHead className="text-right">Base credits</TableHead>
               <TableHead className="text-right">{meter.cost?.machineAdjustmentCents ? "Adjustment" : "Markup"}</TableHead>
-              <TableHead className="text-right">You pay</TableHead>
+              <TableHead className="text-right">Credits used</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {lines.map((row) => (
               <TableRow key={row.line}>
                 <TableCell>{row.line}</TableCell>
-                <TableCell className="text-right tabular-nums">{usd(row.providerCents)}</TableCell>
-                <TableCell className="text-right tabular-nums">{usd(row.markupCents)}</TableCell>
-                <TableCell className="text-right tabular-nums">{usd(row.providerCents + row.markupCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{credits(row.providerCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{credits(row.markupCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{credits(row.providerCents + row.markupCents)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
           <TableFooter>
             <TableRow>
               <TableCell>Subtotal</TableCell>
-              <TableCell className="text-right tabular-nums">{usd(providerTotal)}</TableCell>
-              <TableCell className="text-right tabular-nums">{usd(markupTotal)}</TableCell>
-              <TableCell className="text-right tabular-nums">{usd(providerTotal + markupTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{credits(providerTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{credits(markupTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{credits(providerTotal + markupTotal)}</TableCell>
             </TableRow>
           </TableFooter>
         </Table>
@@ -204,6 +204,78 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
     </Card>
   )
 }
+
+const receiptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+const receiptAmount = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })
+
+function resourceUsed(item: UsageReceipt) {
+  if (item.meter === "surplus") {
+    const tier = item.model === surplusModels.Normal.model ? "Normal" : "High"
+    return {
+      name: `${tier} · ${surplusModels[tier].name}`,
+      detail: `${item.inputTokens.toLocaleString()} input · ${item.outputTokens.toLocaleString()} output tokens`,
+    }
+  }
+  const platform = item.platform === "Ios" ? "iOS" : item.platform === "MacOs" ? "macOS" : item.platform
+  return {
+    name: item.meter === "boat" ? "Boat container" : `${platform} · Slop runner`,
+    detail: `${item.seconds.toLocaleString()} ${item.seconds === 1 ? "second" : "seconds"}`,
+  }
+}
+
+function RecentUsage({ receipts, projects }: { readonly receipts: ReadonlyArray<UsageReceipt>; readonly projects: Where["projects"] }) {
+  const [expanded, setExpanded] = useState(false)
+  const names = new Map(projects?.map(({ id, name }) => [id, name]))
+  const rows = expanded ? receipts : receipts.slice(0, 8)
+  return (
+    <Card className="gap-3 p-0">
+      <CardTitle className="px-4 pt-4">Recent usage receipts</CardTitle>
+      <p className="px-4 text-sm text-muted-foreground">
+        The latest 100 receipts can span months. Each project carries fractional credits forward until they total 0.01 credits. A pause or cap can limit the debit.
+      </p>
+      <Table aria-label="Recent usage receipts">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Project and time</TableHead>
+            <TableHead>Usage</TableHead>
+            <TableHead className="text-right">Provider cost</TableHead>
+            <TableHead className="text-right">Before rounding</TableHead>
+            <TableHead className="text-right">Debited</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => {
+            const resource = resourceUsed(row)
+            return (
+              <TableRow key={row.id}>
+                <TableCell>
+                  <div className="max-w-48 truncate" title={row.project}>{names.get(row.project) ?? row.project}</div>
+                  <time className="text-xs text-muted-foreground" dateTime={new Date(row.at).toISOString()}>{receiptDate.format(row.at)}</time>
+                </TableCell>
+                <TableCell>{resource.name}<div className="text-xs text-muted-foreground">{resource.detail}</div></TableCell>
+                <TableCell className="text-right tabular-nums">{usd(row.providerTicks / ticksPerHundredth, 6)}</TableCell>
+                <TableCell className="text-right tabular-nums">{receiptAmount.format(row.creditTicks / ticksPerHundredth / 100)} credits</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {credits(row.charged)}
+                  {row.charged < row.quoted ? <div className="text-xs text-muted-foreground">{credits(row.quoted - row.charged)} covered by Slop</div> : null}
+                </TableCell>
+              </TableRow>
+            )
+          })}
+        </TableBody>
+      </Table>
+      {receipts.length > 8 ? <CardFooter>
+        <Button size="sm" variant="outline" onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `Show all ${receipts.length} receipts`}</Button>
+      </CardFooter> : null}
+    </Card>
+  )
+}
+
+const serviceDate = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" })
+const invoiceStatus = {
+  paid: "Paid", partial: "Partially refunded", refunded: "Refunded",
+  disputed: "Credit on hold", restored: "Dispute won", reversed: "Dispute lost",
+} satisfies Record<InvoiceSummary["status"], string>
 
 function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterFrame, "projectCaps" | "invoices">) {
   return (
@@ -215,7 +287,7 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
             <div key={project.id} className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="truncate font-medium">{project.name}</span>
-                <span className="text-xs text-muted-foreground tabular-nums">{usd(project.spentCents)} / {usd(project.capCents)}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">{credits(project.spentCents)} / {credits(project.capCents)}</span>
               </div>
               <Progress value={project.spentCents} max={Math.max(1, project.capCents)} aria-label={`${project.name} spend cap`} />
             </div>
@@ -223,19 +295,34 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
         </Card>
       ) : null}
       {invoices.length > 0 ? (
-        <Card className="gap-3">
-          <CardTitle>Invoices</CardTitle>
-          <div className="divide-y divide-border">
-            {invoices.map((invoice) => (
-              <div key={invoice.month} className="flex items-center justify-between gap-2 py-2 text-sm">
-                <div>
-                  <span className="font-medium">{invoice.month}</span>
-                  <span className="ml-2 text-xs text-muted-foreground">{invoice.status}</span>
-                </div>
-                <span className="tabular-nums">{usd(invoice.totalCents)}</span>
-              </div>
-            ))}
-          </div>
+        <Card className="gap-3 p-0">
+          <CardTitle className="px-4 pt-4">Builder invoices</CardTitle>
+          <p className="px-4 text-sm text-muted-foreground">Credit grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
+          <Table aria-label="Builder invoices">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Service period (UTC)</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Paid</TableHead>
+                <TableHead className="text-right">Refunded</TableHead>
+                <TableHead className="text-right">Net grant</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {invoices.map((invoice) => (
+                <TableRow key={invoice.id}>
+                  <TableCell>
+                    {serviceDate.formatRange(invoice.periodStart, invoice.periodEnd)}
+                    <div className="text-xs text-muted-foreground">{invoice.id}</div>
+                  </TableCell>
+                  <TableCell>{invoiceStatus[invoice.status]}</TableCell>
+                  <TableCell className="text-right tabular-nums">{usd(invoice.totalCents)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{usd(invoice.refundedCents)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{credits(invoice.creditHundredths)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         </Card>
       ) : null}
     </>
@@ -369,7 +456,8 @@ function WalletPayment({ where, refundCents }: {
                 readOnly={busy || approving}
                 onChange={(event) => setTopUpDollars(event.target.value)}
               />
-              <p id="topup-range" className="text-sm text-muted-foreground">Enter {usd(minimumTopUp)} to $999,999.99. Unused funds stay in your wallet.</p>
+              {validAmount ? <p role="status">{credits(purchasedCredits(approving ? payment.request.action.amount : amountCents(topUpDollars)))} added after Stripe confirms payment.</p> : null}
+              <p id="topup-range" className="text-sm text-muted-foreground">Enter {usd(minimumTopUp)} to $999,999.99. Each $1 adds 1.5 credits, including a 50% bonus. Unused top-up credits stay in your wallet.</p>
             </div>
           )}
           <CardFooter>
@@ -549,7 +637,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
         </Alert>
       ) : null}
       <p className="text-sm">
-        {usd(planPrice)} per builder each month includes app generation and {usd(includedPerBuilder)} in shared infrastructure credit.
+        {usd(planPrice)} per builder each month adds {credits(purchasedCredits(planPrice))} for generation, internal compute and hosting.
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <ul className="space-y-1 text-sm">
@@ -568,10 +656,10 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
           {terms ? <>
             <dt>{terms.periodEnd ? "Prorated charge" : "First month"} · {terms.added} new</dt>
             <dd className="text-right font-semibold">{usd(terms.amount)}</dd>
-            <dt>Shared credit added</dt><dd className="text-right">{usd(terms.credit)}</dd>
+            <dt>Shared credit added</dt><dd className="text-right">{credits(terms.credit)}</dd>
             {terms.periodEnd && !paidThrough ? <><dt>Current term ends</dt><dd className="text-right">{new Date(terms.periodEnd).toLocaleDateString()}</dd></> : null}
             <dt>Renewal after payment · {terms.builders}</dt><dd className="text-right">{usd(planFee(terms.builders))}/mo</dd>
-            <dt>Shared credit at renewal</dt><dd className="text-right">{usd(terms.builders * includedPerBuilder)}</dd>
+            <dt>Shared credit at renewal</dt><dd className="text-right">{credits(purchasedCredits(planFee(terms.builders)))}</dd>
           </> : null}
         </dl>
       </div>
@@ -616,12 +704,14 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
+      <p className="text-sm text-muted-foreground">Credits pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 credits to Slop. GitHub may bill separately. Your own model key has no Slop generation charge. Surplus uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
+      {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero credits or a spending cap. {canTopUp ? "Top up to restore credits, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add credits, raise a reached cap, or pay a declined plan invoice."} A top-up does not change your cap or activate a Builder subscription.</p> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{month} usage</span>
-              <strong className="text-3xl font-semibold tracking-tight tabular-nums">{usd(spentCents)}</strong>
+              <strong className="text-3xl font-semibold tracking-tight tabular-nums">{credits(spentCents)}</strong>
             </div>
             <div className="flex items-center gap-2">
               <Badge variant={capBadge.variant} dot>{capBadge.label}</Badge>
@@ -631,25 +721,25 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           <Progress value={spentCents} max={Math.max(1, capCents)} aria-label="Organization spend cap progress" />
           <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
             <span>Alerts at 50%, 80%, 100%</span>
-            <span>{usd(spentCents)} of {usd(capCents)}</span>
+            <span>{credits(spentCents)} of {credits(capCents)}</span>
           </div>
           {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
-            A pending domain order reserves another {usd(meter.domainHoldCents)} of the spending cap.
+            A pending domain order reserves another {credits(meter.domainHoldCents)} of the spending cap.
           </p> : null}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             {cost === undefined ? null : (
               <>
-                <dt>Provider cost</dt><dd className="text-right">{usd(cost.providerCents)}</dd>
-                <dt>Markup</dt><dd className="text-right">{usd(cost.markupCents)}</dd>
+                <dt>Base credits</dt><dd className="text-right">{credits(cost.providerCents)}</dd>
+                <dt>Markup</dt><dd className="text-right">{credits(cost.markupCents)}</dd>
                 {cost.machineAdjustmentCents === 0 ? null : (
                   <>
-                    <dt>{cost.machineAdjustmentCents < 0 ? "Covered by Slop" : "Machine and device markup with rounding"}</dt>
-                    <dd className="text-right">{usd(cost.machineAdjustmentCents)}</dd>
+                    <dt>{cost.machineAdjustmentCents < 0 ? "Covered by Slop" : "Compute, model and device markup with rounding"}</dt>
+                    <dd className="text-right">{credits(cost.machineAdjustmentCents)}</dd>
                   </>
                 )}
               </>
             )}
-            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{usd(meter.cashSpentCents)}</dd></>}
+            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{credits(meter.cashSpentCents)}</dd></>}
           </dl>
         </Card>
 
@@ -657,7 +747,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">Prepaid wallet</span>
-              <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Wallet balance">{walletCents === undefined ? "—" : usd(walletCents)}</strong>
+              <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Wallet balance">{walletCents === undefined ? "—" : credits(walletCents)}</strong>
             </div>
             {canTopUp ? (
               <WalletPayment where={where} />
@@ -665,14 +755,16 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           </div>
           {meter?.domainHoldCents ? (
             <p role="status" className="text-sm text-muted-foreground">
-              {usd(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
+              {credits(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
             </p>
           ) : canTopUp && walletCents !== undefined && walletCents > 0 ? (
             <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
               {meter.refunds === undefined ? (
                 <p className="text-sm text-muted-foreground">Refund eligibility is unavailable.</p>
-              ) : walletCents === meter.refunds.refundableCents ? (
-                <WalletPayment where={where} refundCents={walletCents} />
+              ) : meter.refunds.refundableCents > 0 && meter.refunds.refundableCents <= walletCents ? (
+                <WalletPayment where={where} refundCents={meter.refunds.refundableCents} />
+              ) : meter.refunds.refundableCents === 0 ? (
+                <p className="text-sm text-muted-foreground">No refundable cash remains. Bonus, trial and included credits are not refundable.</p>
               ) : (
                 <p className="text-sm text-muted-foreground">This balance needs support review before a refund can be requested.</p>
               )}
@@ -688,11 +780,14 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             </p>
           )}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+            {walletCents !== undefined && meter.trialCreditCents !== undefined && meter.includedCents !== undefined ? <>
+              <dt>Total credits remaining</dt><dd className="text-right" aria-label="Total credits remaining">{credits(walletCents + meter.trialCreditCents + meter.includedCents)}</dd>
+            </> : null}
             {meter.trialCreditCents === undefined ? null : <>
               <dt>Trial credit remaining{meter.trialDaysLeft === undefined ? "" : ` · ${meter.trialDaysLeft}d left`}</dt>
-              <dd className="text-right">{usd(meter.trialCreditCents)}</dd>
+              <dd className="text-right">{credits(meter.trialCreditCents)}</dd>
             </>}
-            {meter.includedCents === undefined ? null : <><dt>Included usage remaining</dt><dd className="text-right">{usd(meter.includedCents)}</dd></>}
+            {meter.includedCents === undefined ? null : <><dt>Included credits remaining</dt><dd className="text-right">{credits(meter.includedCents)}</dd></>}
             {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.paidFor === undefined ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
           </dl>
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}
@@ -712,7 +807,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             {meter.paidFor === undefined ? null : <><dt>Seats paid for this term</dt><dd className="text-right">{meter.paidFor}</dd></>}
             {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
             <dt>Monthly price if all builders subscribe</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
-            <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{usd(includedPerBuilder * meter.builders)}</dd>
+            <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{credits(purchasedCredits(planFee(meter.builders)))}</dd>
           </dl>
           <p className="text-sm text-muted-foreground">
             {canTopUp ? "Builder checkout is unavailable right now. Try again later. Wallet top-ups are separate." :
@@ -722,6 +817,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
         </Card>
       ) : null}
       <UsageCard meter={meter} />
+      {meter.receipts?.length ? <RecentUsage key={where.org} receipts={meter.receipts} projects={where.projects} /> : null}
       <ProjectCapsAndInvoices projectCaps={meter.projectCaps} invoices={meter.invoices} />
     </div>
   )

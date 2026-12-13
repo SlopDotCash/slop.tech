@@ -1,8 +1,9 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
 import { emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
-import { StripeBilling, StripePaymentIntentId, StripeRefundId } from "./providers.vibe"
-import { price } from "../gen/billing__prices.effect.vibe"
+import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment } from "./providers.vibe"
+import { recordUsage } from "./usage.vibe"
+import { creditGrant, price, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import { decodeWallet, recordDevicePause, recordMachineCharge } from "./wallet.vibe"
 
 const RefundableCents = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(99_999_999))
@@ -47,9 +48,85 @@ const stripeReplayWindowMs = 23 * 60 * 60 * 1000
 effect function ledger() {
   const store = try CellStore
   store.run("create table if not exists billing_checkout_payment (payment_intent text primary key, wallet text not null, available integer not null check (available >= 0))")
+  const columns = store.rows<{ readonly name: string }>("pragma table_info(billing_checkout_payment)")
+  if (!columns.some((column) => column.name === "credits")) {
+    store.run("alter table billing_checkout_payment add column paid integer not null default 0")
+    store.run("alter table billing_checkout_payment add column granted integer not null default 0")
+    store.run("alter table billing_checkout_payment add column credits integer not null default 0")
+    store.run("update billing_checkout_payment set paid = available, granted = available, credits = available")
+  }
   store.run("create table if not exists billing_wallet_refund (id text primary key, wallet text not null, amount integer not null check (amount > 0), unresolved integer not null check (unresolved >= 0), status text not null)")
   store.run("create table if not exists billing_wallet_refund_leg (request_id text not null, payment_intent text not null, amount integer not null check (amount > 0), status text not null, refund_id text, observed_at integer, primary key (request_id, payment_intent))")
   return store
+}
+
+const Changes = Schema.Struct({ held: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)), notices: Schema.Array(WalletAdjustment) })
+type Adjustment = typeof WalletAdjustment.Type
+type History = typeof Changes.Type
+
+effect function recordedChanges(db: SqlDriver, payment: string): History!! {
+  const [row] = db.rows<{ body: string }>("select body from row where area='billing' and kind='checkoutAdjustments' and id=?", payment)
+  return row ? try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Changes))(row.body)) : { held: 0, notices: [] }
+}
+
+function saveChanges(db: SqlDriver, payment: string, history: History) {
+  db.run("insert or replace into row (area,kind,id,body) values ('billing','checkoutAdjustments',?,?)", payment, JSON.stringify(history))
+}
+
+function reversedCash(paid: number, changes: ReadonlyArray<Adjustment>, pending: boolean) {
+  return changes.reduce((total, item) =>
+    item.status === "won" || (!pending && item.status === "paused") ? total : Math.min(paid, total + item.affectedAmount), 0)
+}
+
+function reduced(granted: number, paid: number, changes: ReadonlyArray<Adjustment>, pending: boolean) {
+  return reversedGrant(granted, paid, reversedCash(paid, changes, pending))
+}
+
+function posting(amount: number, changes: ReadonlyArray<Adjustment>) {
+  const granted = creditGrant(amount)
+  const reversedCredit = reduced(granted, amount, changes, true)
+  const held = reversedCredit - reduced(granted, amount, changes, false)
+  return { granted, held, reversedCredit, credits: granted - reversedCredit }
+}
+
+effect function cashFor(credits: number, paid: number, granted: number, notices: ReadonlyArray<Adjustment>) {
+  if (credits === 0 || granted === 0) return 0
+  if (granted === paid) return credits
+  const reversed = reversedCash(paid, notices, true)
+  const unspent = credits + reversedGrant(granted, paid, reversed)
+  return try orDie(Effect.try(() => Number(BigInt(unspent) * BigInt(paid) / BigInt(granted)) - reversed))
+}
+
+effect function reconcileCheckout(db: SqlDriver, notice: Adjustment) {
+  const { paymentIntent, amount } = notice
+  const prior = try recordedChanges(db, paymentIntent)
+  const previous = prior.notices.find((item) => item.reference === notice.reference)
+  const latest = !previous || previous.status === "paused" ||
+    (previous.status === "refunded" && notice.status === "refunded" && notice.affectedAmount > previous.affectedAmount)
+  const notices = latest ? [...prior.notices.filter((item) => item.reference !== notice.reference), notice] : prior.notices
+  const [source] = db.rows<{ paid: number; granted: number; credits: number }>(
+    "select paid, granted, credits from billing_checkout_payment where payment_intent = ? and wallet = ''", paymentIntent,
+  )
+  if (!source || source.granted === 0) return { history: { notices, held: 0 }, availableChange: 0, payment: undefined }
+  const grant = source.paid === source.granted ? amount : source.granted
+  const forfeited = reduced(grant, amount, notices, false)
+  const left = Math.max(0, source.credits + prior.held - (forfeited - reduced(grant, amount, prior.notices, false)))
+  const held = Math.min(left, reduced(grant, amount, notices, true) - forfeited)
+  const credits = left - held
+  const available = try cashFor(credits, source.paid, source.granted, notices)
+  return { history: { notices, held }, availableChange: credits - source.credits, payment: { credits, available } }
+}
+
+export effect function checkoutEvents(payment: typeof Leg.Type) {
+  const db = try ledger()
+  const changes = try recordedChanges(db, payment.paymentIntent)
+  const { reversedCredit } = posting(payment.amount, changes.notices)
+  return [{ event: { type: "creditCheckout" as const, amount: payment.amount, reversedCredit }, detail: { kind: "paidCheckout" as const, ...payment } }]
+}
+
+export effect function checkoutAdjustmentEvents(detail: Adjustment) {
+  const { availableChange } = try reconcileCheckout(try ledger(), detail)
+  return [{ event: { type: "adjustCheckout" as const, amount: detail.amount, availableChange }, detail }]
 }
 
 export function checkoutAllowed(db: SqlDriver): boolean {
@@ -97,6 +174,19 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       summarize(db, requestId)
       return skip
     }
+    if (event.type === "adjustCheckout") {
+      const notice = Option.getOrUndefined(Schema.decodeUnknownOption(WalletAdjustment)(detail))
+      if (!notice || context.cell.kind !== "org" || context.cell.org !== notice.orgId || key !== "" ||
+          event.amount !== notice.amount || notice.affectedAmount > notice.amount) throw { kind: "Rejected" as const, event: event.type }
+      const db = try ledger()
+      const { history, availableChange, payment } = try reconcileCheckout(db, notice)
+      if (event.availableChange !== availableChange) throw { kind: "Rejected" as const, event: event.type }
+      saveChanges(db, notice.paymentIntent, history)
+      if (payment) db.run("update billing_checkout_payment set credits = ?, available = ? where payment_intent = ?",
+        payment.credits, payment.available, notice.paymentIntent)
+      if ((before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
+      return skip
+    }
     if (event.type === "creditCheckout" || event.type === "returnCheckoutPayment") {
       const payment = Schema.decodeUnknownOption(PaidCheckout)(detail)
       if (!Option.isSome(payment) || key !== "" || (event.type === "creditCheckout" && payment.value.amount !== event.amount)) {
@@ -108,11 +198,26 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
       if (recorded !== undefined) throw { kind: "NotAnInput" as const, issues: "Checkout payment is already recorded" }
       if (event.type === "creditCheckout" && (before as Wallet).projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
-      db.run("insert into billing_checkout_payment (wallet, payment_intent, available) values (?, ?, ?)", key, paymentIntent, event.type === "creditCheckout" ? amount : 0)
-      return event.type === "creditCheckout" ? skip : try scheduleRefund(db, key, amount, 0, [{ paymentIntent, amount }], now)
+      const { notices } = try recordedChanges(db, paymentIntent)
+      const { granted, held, reversedCredit, credits } = posting(amount, notices)
+      const available = try cashFor(credits, amount, granted, notices)
+      const crediting = event.type === "creditCheckout"
+      if (crediting && event.reversedCredit !== reversedCredit) throw { kind: "Rejected" as const, event: event.type }
+      db.run("insert into billing_checkout_payment (wallet, payment_intent, available, paid, granted, credits) values (?, ?, ?, ?, ?, ?)",
+        key, paymentIntent, crediting ? available : 0, amount, crediting ? granted : 0, crediting ? credits : 0)
+      if (notices.length) saveChanges(db, paymentIntent, { notices, held })
+      if (crediting) return skip
+      const unresolved = amount - reversedCash(amount, notices, false) - available
+      return available + unresolved === 0 ? skip : try scheduleRefund(db, key, available + unresolved, unresolved,
+        available > 0 ? [{ paymentIntent, amount: available }] : [], now)
+    }
+    if (event.type === "newMonth") {
+      const store = try CellStore
+      store.run("delete from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key)
     }
     const prior = try orDie(decodeWallet(before))
     if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
+    if (event.type === "settleUsage") try recordUsage(context.cell, key, event, detail, prior, accepted, now)
     if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail)
     if (event.type === "charge" && detail !== undefined) {
       const parsed = Schema.decodeUnknownOption(DomainReading)(detail)
@@ -133,33 +238,47 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     if (spent <= 0) return skip
 
     const db = try ledger()
-    const available = db.rows<{ readonly paymentIntent: string; readonly available: number }>(
-      "select payment_intent as paymentIntent, available from billing_checkout_payment where wallet = ? and available > 0 order by rowid", key,
+    const available = db.rows<{ readonly paymentIntent: string; readonly available: number; readonly paid: number; readonly granted: number; readonly credits: number }>(
+      "select payment_intent as paymentIntent, available, paid, granted, credits from billing_checkout_payment where wallet = ? and credits > 0 order by rowid", key,
     )
+    const tracked = available.reduce((sum, payment) => sum + payment.credits, 0)
+    const refundable = available.reduce((sum, payment) => sum + payment.available, 0)
     if (event.type === "reserveDomain") {
-      if (available.reduce((sum, payment) => sum + payment.available, 0) < prior.balance) {
+      if (tracked < prior.balance) {
         throw { kind: "NotAnInput" as const, issues: "Verify the wallet's original Checkout payments before buying a domain" }
       }
       return skip
     }
     if (event.type === "refund") {
       const requested = Schema.decodeUnknownOption(RequestedRefund)(detail)
-      if (!Option.isSome(requested) || requested.value.amount !== spent) {
-        throw { kind: "NotAnInput" as const, issues: "Wallet balance changed before the refund was approved" }
+      if (!Option.isSome(requested) || requested.value.amount !== refundable) {
+        throw { kind: "NotAnInput" as const, issues: "Refundable cash changed before the refund was approved" }
       }
-      if (available.reduce((total, payment) => total + payment.available, 0) < spent) throw { kind: "NotAnInput" as const, issues: "Part of the wallet balance needs manual refund review" }
+      if (tracked < spent) throw { kind: "NotAnInput" as const, issues: "Part of the wallet balance needs manual refund review" }
     }
     let remaining = spent
+    let cash = 0
     const legs: Array<Schema.Schema.Type<typeof Leg>> = []
     for (const payment of available) {
-      const amount = Math.min(remaining, payment.available)
-      db.run("update billing_checkout_payment set available = available - ? where payment_intent = ?", amount, payment.paymentIntent)
-      legs.push({ paymentIntent: payment.paymentIntent, amount })
-      remaining -= amount
+      const used = Math.min(remaining, payment.credits)
+      const credits = payment.credits - used
+      const { notices } = try recordedChanges(db, payment.paymentIntent)
+      const left = try cashFor(credits, payment.paid, payment.granted, notices)
+      const amount = payment.available - left
+      db.run("update billing_checkout_payment set credits = ?, available = ? where payment_intent = ?", credits, left, payment.paymentIntent)
+      if (amount > 0) legs.push({ paymentIntent: payment.paymentIntent, amount })
+      cash += amount
+      remaining -= used
       if (remaining === 0) break
     }
-    if (!isRefund(event)) return skip
-    return try scheduleRefund(db, key, spent, remaining, legs, now)
+    if (!isRefund(event)) {
+      const bonus = spent - remaining - cash
+      db.run(`insert into row (area, kind, id, body) values ('billing', 'cashBonusSpent', ?, ?)
+        on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, key, String(bonus))
+      return skip
+    }
+    if (cash + remaining === 0) return skip
+    return try scheduleRefund(db, key, cash + remaining, remaining, legs, now)
   },
   perform: (_key, _accepted, _idem, { cell, input, now, lastAttempt }) => effect {
     if (cell.kind !== "org") throw { retryable: false }
@@ -205,15 +324,30 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   },
 }
 
+const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int }))
+
+export function cashBasisWallet(wallet: Wallet, rows: ReadonlyArray<unknown> = []) {
+  const spent = rows.find(isCashBasis)?.cashBonusSpent ?? 0
+  return { ...wallet, cashSpent: wallet.cashSpent - spent }
+}
+
+export effect function readWalletBonus(key: InstanceKey) {
+  const db = try CellStore
+  const [discount] = db.rows<{ readonly amount: number }>(
+    "select cast(body as integer) as amount from row where area = 'billing' and kind = 'cashBonusSpent' and id = ?", key,
+  )
+  return { kind: "walletRefunds" as const, cashBonusSpent: discount?.amount ?? 0 }
+}
+
 export effect function walletRefundRows(key: InstanceKey) {
   const db = try CellStore
   const [present] = db.rows("select name from sqlite_master where type = 'table' and name = 'billing_wallet_refund'")
   const [suspended] = db.rows("select key from machine where area = 'identity' and json_extract(state, '$.suspended') = 1 limit 1")
-  const org = { organizationActive: checkoutAllowed(db), ...(suspended ? { organizationSuspended: true } : {}) }
-  if (present === undefined) return [{ kind: "walletRefunds", refundableCents: 0, ...org }]
+  const org = { ...(try readWalletBonus(key)), organizationActive: checkoutAllowed(db), ...(suspended ? { organizationSuspended: true } : {}) }
+  if (present === undefined) return [{ refundableCents: 0, ...org }]
   const [balance] = db.rows<{ readonly total: number }>(
     "select coalesce(sum(available), 0) as total from billing_checkout_payment where wallet = ? and not exists (select 1 from machine where area = 'billing' and key = ? and json_extract(state, '$.domainHold') > 0)", key, key,
   )
   const [latest] = db.rows<{ readonly amount: number; readonly status: RefundStatus }>("select amount, status from billing_wallet_refund where wallet = ? order by rowid desc limit 1", key)
-  return [{ kind: "walletRefunds", refundableCents: balance?.total ?? 0, latest, ...org }]
+  return [{ refundableCents: balance?.total ?? 0, latest, ...org }]
 }

@@ -37,15 +37,17 @@ does signed in
 > for, signed in by me through the vendor's own flow, so that I pay nothing
 > twice and my logins stay mine.
 
-Slop includes Surplus generation without a per-call charge. Adding a
-personal account offers my computer, my cloud box or my own API key
-where supported. No vendor offers a wallet-funded model option.
+Hosted generation uses the workspace's credits at the
+[chat model rate](../chat/index.md#story-talk-to-one-chat-per-project).
+Adding a personal account offers my computer, my cloud box or my own
+API key where supported. Vendor subscriptions and personal keys stay
+separate from Slop's Surplus account.
 The setup link names only the provider. It guides me through connecting
 my agent. I enter my own key and set its spending limits at the provider.
 Slop never asks for the secret in this setup. I can see my own usage
 when the provider reports it. The organization's usage needs SeeUsage.
 The model's `payAsYouGo` identifies a key metered by the provider.
-Slop covers that cost under the plan. A key that goes, which I remove or
+I pay that provider directly. A key that goes, which I remove or
 VibeCloud deletes when I stop building there, takes only new work off it: a
 thread already open on it goes on as
 [Handoff](../handoff/index.md#story-connect-the-agent-i-already-use) says.
@@ -219,6 +221,9 @@ pure def alwaysCloudBoxOnlyWhereOffered(w: Work): bool =
 
 ### My cloud box is made when I first sign in in it, and goes with its last login
 
+I choose the project that pays for my cloud box when I first sign in.
+The organization must allow me to build there. A sleeping box retains its
+volume and resumes only after another credit and membership check.
 The box is a container that only I sign in to. VibeCloud makes my box in an
 organization when I sign in in it there and have none, and deletes it, with
 its volume, when its last login ends: when I sign out of it, VibeCloud
@@ -626,8 +631,8 @@ pure val eval_witness_sometimesOnMySecondAccount = (
 The local harness exercises these vendor sessions and usage windows.
 Hosted Slop exposes only real authorizations and computer pairing. It
 does not offer the model's vendor sessions or dispatch their events.
-The signed-in builder's Surplus coverage comes from the workspace trial
-or paid seat and is independent of any connected personal agent.
+A signed-in builder needs a trial or paid seat and available workspace
+credits to use Surplus, independent of any connected personal agent.
 
 ```quint
 import wire as W from "../kinds/wire"

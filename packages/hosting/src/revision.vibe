@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
 import type { SourceRevision } from "@vc/kit"
-import { sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
+import { deleteDispatchWorker, inspectDispatchWorker, sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface RevisionAsset {
   readonly path: string
@@ -19,6 +19,15 @@ export interface UploadedRevision {
 }
 
 export error RevisionUploadFailed { readonly retryable: boolean }
+
+export const revisionUploadMs = 15 * 60_000
+type Owner = Pick<SourceRevision, "org" | "project" | "sha">
+export interface RevisionTarget extends DispatchConfig {
+  readonly reserve?: (source: Owner, name: string) => Promise<{
+    readonly claim: string
+    readonly confirm: (etag: string) => Promise<void>
+  }>
+}
 
 const encoder = new TextEncoder()
 const contentTypes = new Map([
@@ -49,7 +58,12 @@ function assetType(path: string): string {
   return contentTypes.get(path.slice(path.lastIndexOf(".") + 1).toLowerCase()) ?? "application/octet-stream"
 }
 
-async function upload(config: DispatchConfig, build: BuiltRevision): Promise<UploadedRevision> {
+async function ownerTag(config: DispatchConfig, owner: Owner, name: string, claim: string) {
+  const proof = [config.accountId, config.dispatchNamespace, owner.org, owner.project, owner.sha, name, claim]
+  return "slop:" + await sha256Hex(encoder.encode(JSON.stringify(proof)))
+}
+
+async function upload(config: RevisionTarget, build: BuiltRevision, signal: AbortSignal): Promise<UploadedRevision> {
   const { revision, assets } = build
   const sorted = [...assets].sort((a, b) => a.path.localeCompare(b.path, "en"))
   const hashes: Array<[string, string, string]> = []
@@ -62,22 +76,38 @@ async function upload(config: DispatchConfig, build: BuiltRevision): Promise<Upl
   } };`
   const identity = await sha256Hex(encoder.encode(JSON.stringify([revision.org, revision.project, content, hashes])))
   const scriptName = `tenant-${revision.sha.slice(0, 12)}-${identity.slice(0, 36)}`
+  const reservation = await config.reserve?.(revision, scriptName)
+  const tags = [`git:${revision.sha}`]
+  if (reservation) tags.push(await ownerTag(config, revision, scriptName, reservation.claim))
   const output = await uploadDispatchWorker(config, {
     scriptName,
     mainModule: "index.mjs",
     modules: [{ name: "index.mjs", content }],
     assets: sorted.map((asset) => ({ ...asset, contentType: assetType(asset.path) })),
     runWorkerFirst: true,
-    tags: [`git:${revision.sha}`],
+    tags,
     message: `Publish pushed commit ${revision.sha}`,
-  })
-  if (output.scriptName !== scriptName) throw new Error("Cloudflare returned a different tenant script")
+  }, signal)
+  if (output.scriptName !== scriptName || !output.etag) throw new Error("Cloudflare did not confirm the tenant script")
+  await reservation?.confirm(output.etag)
   return { revision, scriptName, etag: output.etag }
 }
 
-export effect function uploadRevision(config: DispatchConfig, build: BuiltRevision): UploadedRevision!RevisionUploadFailed {
-  return try Effect.tryPromise({
-    try: () => upload(config, build),
+export effect function uploadRevision(config: RevisionTarget, build: BuiltRevision): UploadedRevision!RevisionUploadFailed {
+  return try (Effect.tryPromise({
+    try: (signal) => upload(config, build, signal),
     catch: () => new RevisionUploadFailed({ retryable: true }),
-  })
+  }) |> Effect.timeoutOrElse(%, { duration: revisionUploadMs, orElse: () => Effect.fail(new RevisionUploadFailed({ retryable: true })) }))
+}
+
+// spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
+export async function retireRevision(config: DispatchConfig, owner: Owner, name: string, claim: string, etag: string | null) {
+  const worker = await inspectDispatchWorker(config, name)
+  if (!worker) return "removed" as const
+  const proof = await ownerTag(config, owner, name, claim)
+  if (worker.id !== name || !worker.tags?.includes(proof) || !worker.tags.includes(`git:${owner.sha}`) ||
+      (etag !== null && etag !== worker.etag)) return "unverified" as const
+  await deleteDispatchWorker(config, name)
+  if (await inspectDispatchWorker(config, name)) throw new Error("Tenant script is still present")
+  return "removed" as const
 }

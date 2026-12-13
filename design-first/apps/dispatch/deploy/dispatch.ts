@@ -19,6 +19,7 @@ export interface DispatchDeployOptions {
   readonly routesDb?: D1.Database;
   readonly meteringUrl?: unknown;
   readonly domain?: string;
+  readonly zoneId?: string;
   readonly env?: Record<string, unknown>;
   readonly stores?: boolean;
 }
@@ -78,6 +79,7 @@ export const dispatch = (options: DispatchDeployOptions = {}) =>
     return Cloudflare.Worker(options.name ?? "Dispatch", {
       main,
       workersDev: true,
+      ...(options.domain && options.zoneId ? { routes: [{ pattern: `*.${options.domain}/*`, zoneId: options.zoneId }] } : {}),
       ...(options.stores !== false ? { crons: [sweepCron] } : {}),
       ...(hasEnv ? { env: env as never } : {}),
     });

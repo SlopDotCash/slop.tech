@@ -56,7 +56,7 @@ async function probeGateway(ctx: CliContext, url: string | undefined, flagKey: s
   if (result === undefined) return { ok: false, message: "The probe did not finish; its output is above.", exitCode: 1 };
   const lines = [
     `${base}`,
-    `  models     ${result.missing === undefined ? "unknown" : result.missing.length === 0 ? "all four sizes offered" : `missing ${result.missing.join(", ")}`}`,
+    `  models     ${result.missing === undefined ? "unknown" : result.missing.length === 0 ? "both model tiers offered" : `missing ${result.missing.join(", ")}`}`,
     `  streaming  ${result.streamed === true ? "yes" : "no"}`,
     `  tool use   ${result.toolUse === true ? "yes" : "no"}`,
   ];

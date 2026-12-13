@@ -3,7 +3,7 @@ import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, Di
 import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId, sendTrace, spaceOf } from "@vc/kit"
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
-import { type Plan, weightOf } from "../../../gen/billing__prices.ts"
+import type { Plan, weightOf } from "../../../gen/billing__prices.ts"
 import type { Stage, StepState, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
 import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
@@ -21,7 +21,7 @@ import { LoadFailed } from "../../shell/Notices.tsx"
 import { appNamed, type BuildRow, buildsOf, buildsTraced, type CallRow, callRecord, callsOf, failuresOf, found, type Found, freeName, type HelperLog, helperLogsOf, type HostedPart, type LinkPart, marginsOf, namesNow, openSupport, ownSpaceOf, personFound, placeOfDomain, plansCost, projectFound, projectSeen, projectsOf, putBackHosted, putBackLink, reinstate, type ReportRow, reportsOf, reserveName, sendOf, staffAccountOf, type SupportSeen, suspend, takeDownHosted, takeDownLink } from "../../staff.vibe"
 import { Refused } from "../../transport.vibe"
 import { priceText } from "../account/words.ts"
-import { domainWords, usesSaid } from "../project/words.ts"
+import { domainWords } from "../project/words.ts"
 
 type Act = (program: Effect.Effect<unknown, unknown, AppServices>, done: string) => Promise<boolean>
 
@@ -68,7 +68,7 @@ const lineOf = (frame: HelperLog["exec"][number]) => (frame.type === "start" ? `
 
 const whySaid: Readonly<Record<Why, string>> = {
   NoReason: "",
-  OutOfCalls: "Out of calls",
+  OutOfCalls: "Out of credits",
   NotOnPlan: "Not on their plan",
   Closed: "The project was closed",
   Unplanned: "The plan could not be made",
@@ -100,7 +100,7 @@ const linkParts: ReadonlyArray<readonly [LinkPart, string]> = [["Design", "Share
 
 const reportedSaid: Readonly<Record<ReportRow["part"], string>> = { Design: "The design", AppPreview: "The preview", PublishedApp: "The published app" }
 
-const isPlan = (plan: string): plan is Plan => plan === "Free" || plan === "P20" || plan === "P100" || plan === "P200"
+const isPlan = (plan: string): plan is Plan => plan === "Free" || plan === "Builder" || plan === "P20" || plan === "P100" || plan === "P200"
 
 const planSaid = (plan: string) => (isPlan(plan) ? (plan === "Free" ? "Free" : `${priceText(plan)} plan`) : plan)
 
@@ -155,7 +155,7 @@ function Cut({ shown, what }: { readonly shown: number; readonly what: string })
 }
 
 const usedSaid = (turn: { readonly phase: Phase; readonly modelSize: Parameters<typeof weightOf>[0] }) =>
-  turn.phase === "Applied" ? usesSaid(weightOf(turn.modelSize)) : turn.phase === "Reserving" || turn.phase === "Asked" || turn.phase === "Applying" ? "Held, not used yet" : "None"
+  turn.phase === "Reserving" || turn.phase === "Asked" || turn.phase === "Applying" ? "Usage pending" : "Actual provider usage"
 
 function Builds({ rows, opening, label, empty, inProject = false }: { readonly rows: ReadonlyArray<BuildRow>; readonly opening: string; readonly label: string; readonly empty: string; readonly inProject?: boolean }) {
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>
@@ -411,7 +411,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
       <Block title="Plan">
         {account.kind === "failed" ? <Unloaded why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
           <>
-            <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.calls).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} calls used this month.`}</p>
+            <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.credits).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} credits used.`}</p>
             {account.value.account.orders.filter((order) => order.stage === "Unrefunded").map((order) => (
               <Alert key={order.id} variant="warn">{`Stripe refused to refund $${(order.amount / 100).toFixed(2)} paid for ${order.name}. Refund payment ${order.payment} in Stripe's dashboard.`}</Alert>
             ))}
@@ -422,8 +422,8 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
         {margins.kind === "failed" ? <Unloaded why={margins.error} retry={margins.retry} subject="Their months" /> : margins.kind === "waiting" ? <Waiting /> : margins.value.length === 0 ? <p className="text-sm text-muted-foreground">No months yet.</p> : (
           <ul className="flex flex-col gap-1">
             {margins.value.map((row) => {
-              const [word, tone] = toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })]
-              return <li key={row.period} className="flex flex-wrap items-center gap-3 text-sm"><span className="grow">{`${monthOf(row.startsAt)}: paid ${money(row.revenueCents)}, cost ${money(row.costCents)}`}</span><Badge variant={tone}>{word}</Badge></li>
+              const [word, tone] = (row.pendingCost ? ["Pending receipts", "neutral"] as const : toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })])
+              return <li key={row.period} className="flex flex-wrap items-center gap-3 text-sm"><span className="grow">{`${monthOf(row.startsAt)}: paid ${money(row.revenueCents)}, cost ${row.pendingCost ? "Pending" : money(row.costCents)}`}</span><Badge variant={tone}>{word}</Badge></li>
             })}
           </ul>
         )}
@@ -559,7 +559,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
       <Block title="Sends">
         {sends.length === 0 ? <p className="text-sm text-muted-foreground">No sends yet.</p> : (
           <Table aria-label="Sends of this project">
-            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Calls used</TableHead><TableHead>Model requests</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Credits used</TableHead><TableHead>Model requests</TableHead></TableRow></TableHeader>
             <TableBody>
               {sends.map((turn) => {
                 const [word, tone] = phaseSaid[turn.phase]
@@ -618,7 +618,7 @@ function CallRecordOf({ runtime, row }: { readonly runtime: AppRuntime; readonly
       <span className="flex flex-wrap items-center gap-3 text-sm">
         <span className="grow font-mono text-xs">{row.call}</span>
         <span>{row.size}</span>
-        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out`}</span>
+        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out · ${usage.buyerCostMicro === undefined ? "Cost pending" : `${(usage.buyerCostMicro * 2.5 / 1000000).toFixed(6)} credits`}`}</span>
         <Badge variant={row.phase === "Answered" ? "success" : row.phase === "Failed" ? "danger" : "neutral"}>{row.phase}</Badge>
         <span className="text-muted-foreground">{when(row.openedAt)}</span>
         {record === undefined ? <Button size="sm" variant="outline" onClick={() => void open()}>{`Open ${row.call}`}</Button> : null}
@@ -694,7 +694,7 @@ function SendOf({ runtime, org, project, turn, opening }: { readonly runtime: Ap
   return (
     <p className="flex flex-wrap items-center gap-2 text-sm">
       <Badge variant={tone}>{word}</Badge>
-      <span>{`${send.value.modelSize}, calls used: ${usedSaid(send.value)}. Sent by`}</span>
+      <span>{`${send.value.modelSize}, credits used: ${usedSaid(send.value)}. Sent by`}</span>
       {sender === undefined ? <span>someone</span> : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "the owner" : "a teammate"}</Link>}
     </p>
   )
@@ -737,14 +737,14 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
           <TableHeader><TableRow><TableHead>Plan</TableHead><TableHead>People</TableHead><TableHead>Paid</TableHead><TableHead>Cost</TableHead><TableHead>Margin</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
             {plans.value.map((row) => {
-              const [word, tone] = toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })]
+              const [word, tone] = (row.pendingCost ? ["Pending receipts", "neutral"] as const : toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })])
               return (
                 <TableRow key={row.plan}>
                   <TableCell>{planSaid(row.plan)}</TableCell>
                   <TableCell className="tabular-nums">{row.people.toLocaleString("en-US")}</TableCell>
                   <TableCell className="tabular-nums">{money(row.revenueCents)}</TableCell>
-                  <TableCell className="tabular-nums">{money(row.costCents)}</TableCell>
-                  <TableCell className="tabular-nums">{money(row.marginCents)}</TableCell>
+                  <TableCell className="tabular-nums">{row.pendingCost ? "Pending" : money(row.costCents)}</TableCell>
+                  <TableCell className="tabular-nums">{row.pendingCost ? "Pending" : money(row.marginCents)}</TableCell>
                   <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
                 </TableRow>
               )
@@ -757,15 +757,15 @@ function Cost({ runtime }: { readonly runtime: AppRuntime }) {
           <TableHeader><TableRow><TableHead>Person</TableHead><TableHead>Month</TableHead><TableHead>Plan</TableHead><TableHead>Paid</TableHead><TableHead>Cost</TableHead><TableHead>Margin</TableHead><TableHead /></TableRow></TableHeader>
           <TableBody>
             {margins.value.map((row) => {
-              const [word, tone] = toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })]
+              const [word, tone] = (row.pendingCost ? ["Pending receipts", "neutral"] as const : toneSaid[toneOf({ revenue: row.revenueCents, cost: row.costCents })])
               return (
                 <TableRow key={`${row.person}/${row.period}`}>
                   <TableCell><Link to={to.staffPerson(row.person)}>{row.name || row.email || row.person}</Link></TableCell>
                   <TableCell className="whitespace-nowrap">{monthOf(row.startsAt)}</TableCell>
                   <TableCell className="whitespace-nowrap">{planSaid(row.plan)}</TableCell>
                   <TableCell className="tabular-nums">{money(row.revenueCents)}</TableCell>
-                  <TableCell className="tabular-nums">{money(row.costCents)}</TableCell>
-                  <TableCell className="tabular-nums">{money(row.marginCents)}</TableCell>
+                  <TableCell className="tabular-nums">{row.pendingCost ? "Pending" : money(row.costCents)}</TableCell>
+                  <TableCell className="tabular-nums">{row.pendingCost ? "Pending" : money(row.marginCents)}</TableCell>
                   <TableCell><Badge variant={tone}>{word}</Badge></TableCell>
                 </TableRow>
               )

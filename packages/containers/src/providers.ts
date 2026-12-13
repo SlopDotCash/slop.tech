@@ -438,12 +438,16 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       if (untilIso !== undefined) params.set("until", untilIso);
       const suffix = params.toString() === "" ? "" : `?${params.toString()}`;
       return requestJson("GET", `/sandboxes/${encodeURIComponent(sandboxId)}/usage${suffix}`).pipe(
-        Effect.map(({ data }) => ({
-          sandboxId: str(data.sandboxId, sandboxId),
-          seconds: typeof data.seconds === "number" ? data.seconds : 0,
-          dollars: typeof data.dollars === "number" ? data.dollars : 0,
-          running: data.running === true,
-        })),
+        Effect.flatMap(({ data }) => {
+          if (data.sandboxId !== sandboxId || typeof data.seconds !== "number" || !Number.isFinite(data.seconds) ||
+              data.seconds < 0 || typeof data.running !== "boolean") return Effect.fail({ retryable: true });
+          return Effect.succeed({
+            sandboxId,
+            seconds: data.seconds,
+            dollars: typeof data.dollars === "number" ? data.dollars : 0,
+            running: data.running,
+          });
+        }),
       );
     },
 

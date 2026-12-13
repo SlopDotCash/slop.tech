@@ -1,7 +1,7 @@
 // spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits"
 import { assert, it } from "@effect/vitest"
 import { inCells, sendHttp } from "@vc/harness"
-import { ids, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, surplusQuote, type Acting, type CellRef, type IdemKey, type InstanceKey } from "@vc/kit"
 import { startTwins } from "@vc/twins"
 import { initial, instances } from "../gen/agents.effect.vibe"
 import {
@@ -69,21 +69,70 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const codex = try provider.pollUsage("codex")
       const agy = try provider.pollUsage("antigravity")
       const muse = try provider.pollUsage("muse")
-      const inf = try provider.runInference("Summarize open approvals")
+      const origin = world.endpoints.llm.replace(/\/llm$/, "")
+      provide FetchHttpClient.RequestInit = { headers: { authorization: "local session" } } {
+        assert.deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
+        assert.deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })
+      }
+      const capture = try tryPromise(() => sendHttp("GET", `${origin}/__control/requests?method=GET`))
+      const log = try Schema.decodeUnknownEffect(Schema.Struct({
+        requests: Schema.Array(Schema.Struct({ path: Schema.String, headers: Schema.Record(Schema.String, Schema.String) })),
+      }))(capture.json)
+      const quotes = log.requests.filter((request) => request.path.startsWith("/llm/api/markets/"))
+      assert.deepStrictEqual(quotes.map(({ path }) => path), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"])
+      for (const { headers } of quotes) {
+        assert.isEmpty(["authorization", "cookie", "x-api-key", "b3", "traceparent"].filter((name) => name in headers))
+      }
+      const generation = { org, project: ids.make("ProjectId"), operation: idem(), usage: world.usage, tier: "High" as const }
+      const unfunded = provider.runInference({ ...generation, usage: undefined }, "Summarize open approvals") catch () => undefined
+      assert.isUndefined(unfunded)
+      const inf = try provider.runInference(generation, "Summarize open approvals")
       assert.strictEqual(claude.ok, true)
       assert.strictEqual(codex.ok, true)
       assert.strictEqual(agy.ok, true)
       assert.strictEqual(muse.ok, true)
       assert.strictEqual(inf.ok, true)
       assert.isAbove(inf.outputTokens, 0)
-      assert.strictEqual(inf.customerChargeCents, 0)
-      const origin = world.endpoints.llm.replace(/\/llm$/, "")
+      assert.strictEqual(inf.credits, (2 * inf.inputTokens + 10 * inf.outputTokens) * 2.5 / 1_000_000)
+      const replay = try provider.runInference(generation, "Summarize open approvals")
+      assert.deepStrictEqual(replay, inf)
+      assert.deepStrictEqual(world.usageReadings().filter((r) => r.kind === "surplus"), [{
+        kind: "surplus", model: "gpt-6.3-astra", receipt: "msg_twin_0001", org, project: generation.project,
+        inputTokens: inf.inputTokens, outputTokens: inf.outputTokens, buyerCostMicro: 2 * inf.inputTokens + 10 * inf.outputTokens,
+      }])
       const fault = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
         body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, body: { type: "error", error: { type: "api_error" } } },
       }))
       assert.strictEqual(fault.status, 200)
-      const invalid = provider.runInference("Summarize open approvals") catch () => undefined
+      const invalid = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
       assert.isUndefined(invalid)
+      const hidden = {
+        id: "msg_hidden", type: "message", model: "gpt-6.3-astra", role: "assistant", stop_reason: "end_turn",
+        content: [{ type: "text", text: "No open approvals" }], usage: { input_tokens: 10, output_tokens: 20 },
+      }
+      const inject = (method: string, path: string, body: unknown, count = 1) => tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
+        body: { method, path: `/llm/${path}`, status: 200, body, count },
+      }))
+      const offer = { trusted: true, healthy: true, available: true, discount_pct: 91, effective_input_per_1m: 10_000, effective_output_per_1m: 70_000 }
+      try inject("GET", "api/markets/gpt-6.3-astra", {
+        model: hidden.model, offers: [{ ...offer, rank: 1, healthy: false }, { ...offer, rank: 2, available: false }, { ...offer, rank: 3, discount_pct: 49.99 }, { ...offer, rank: 4, trusted: false }],
+      })
+      const unavailable = provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals") catch () => undefined
+      assert.isUndefined(unavailable)
+      assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
+      try inject("POST", "anthropic/v1/messages", hidden, 4)
+      const missingPrice = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
+      assert.isTrue(Result.isFailure(missingPrice) && !missingPrice.failure.retryable)
+      for (const wrong of [{ request_id: "msg_other", buyer_cost_micro: 117 }, { buyer_cost_micro: 117, usage: { buyer_cost_micro: 90 } }]) {
+        try inject("GET", "v1/requests/msg_hidden", wrong)
+        const conflict = try Effect.result(provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals"))
+        assert.isTrue(Result.isFailure(conflict) && !conflict.failure.retryable)
+        assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 1)
+      }
+      try inject("GET", "v1/requests/msg_hidden", { request: { id: "msg_hidden", buyer_cost_micro: 117 } })
+      const billed = try provider.runInference({ ...generation, operation: idem() }, "Summarize open approvals")
+      assert.strictEqual(billed.credits, 117 * 2.5 / 1_000_000)
+      assert.strictEqual(world.usageReadings().filter((r) => r.kind === "surplus").length, 2)
       assert.strictEqual(try decryptStoredApiKey(person), "sk-ant-user-secret")
     }
 
@@ -92,7 +141,10 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "offerRotation", offered: true }, id: "ev-rot" })
     try world.settle()
 
-    try tx.tool("agents_signIn", { person, org, vendor: "VendorA", home: "InBoxVolume" }, idem())
+    const noProject = try Effect.result(tx.tool("agents_signIn", { person, org, vendor: "VendorA", home: "InBoxVolume" }, idem()))
+    assert.isTrue(Result.isFailure(noProject))
+    assert.isUndefined(activeCloudBoxOf(person))
+    try tx.tool("agents_signIn", { person, org, project: ids.make("ProjectId"), vendor: "VendorA", home: "InBoxVolume" }, idem())
     try tx.tool("agents_signIn", { person, org, vendor: "VendorB", home: "OnDevice" }, idem())
     try tx.tool("agents_addSecondAccount", { person, org, home: "OnDevice" }, idem())
     try tx.tool("agents_setKeyCap", { person, org, cents: 500 }, idem())
@@ -104,6 +156,10 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try world.settle()
     const boxId = activeCloudBoxOf(person)
     assert.isDefined(boxId)
+    const sandbox = () => tryPromise(() => sendHttp("GET", world.endpoints.boat + "/sandboxes/" + boxId, {
+      headers: { authorization: "Bearer boat_twin_key" },
+    }))
+    assert.strictEqual((try sandbox()).status, 200)
 
     try rt.command({ kind: "outside", type: "agents.turn", body: { action: "startTurn", percent: 100 }, id: "ev-t1" })
     try rt.command({ kind: "outside", type: "agents.platform", body: { action: "endTurn" }, id: "ev-e1" })
@@ -166,6 +222,7 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
     try world.settle()
     assert.strictEqual((try readState(world, cell, me)).builds, false)
     assert.isUndefined(activeCloudBoxOf(person))
+    assert.strictEqual((try sandbox()).status, 404)
     assert.strictEqual(hasEncryptedApiKey(person), false)
 
     try tryPromise(async () => {

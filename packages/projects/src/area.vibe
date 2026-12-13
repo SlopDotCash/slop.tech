@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"
-import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, shown, wholeState } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, SourceRevisionSchema, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, publicGitHubRepo, sealProject, shown, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, SourceRevision, ThreadId, ToolError } from "@vc/kit"
 import * as gen from "../gen/projects.effect.vibe"
 import type { Actor, Event, Project } from "../gen/projects.effect.vibe"
@@ -79,6 +79,22 @@ export const MirrorAuthority = Schema.Struct({
   person: Schema.NonEmptyString, epoch: Schema.NonEmptyString, proof: Schema.NonEmptyString,
 })
 
+const positiveId = Schema.Int.check(Schema.isGreaterThan(0))
+const RunnerSettings = {
+  githubCI: Schema.optional(Schema.Boolean),
+  installationId: Schema.optional(Schema.NonEmptyString),
+  repositoryId: Schema.optional(positiveId),
+  workflowId: Schema.optional(positiveId),
+  nativeWorkflowId: Schema.optional(positiveId),
+  environment: Schema.optional(Schema.NonEmptyString),
+  publisherKey: Schema.optional(Schema.NonEmptyString),
+}
+
+const ChooseRunnerInput = Schema.Struct({
+  ...RunnerSettings, org: Schema.String, project: Schema.String,
+  githubCI: Schema.Boolean, epoch: Schema.optional(Schema.NonEmptyString),
+})
+
 const StartMirrorInput = Schema.Struct({
   org: Schema.String,
   project: Schema.String,
@@ -119,6 +135,7 @@ schema PurgeCronPayload {
 }
 
 const StoredProjectMeta = Schema.Struct({
+  ...RunnerSettings,
   name: Schema.String,
   prompt: Schema.optional(Schema.String),
   createdAt: Schema.Number,
@@ -144,6 +161,8 @@ effect function projectMeta(key: InstanceKey) {
   return row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredProjectMetaJson)(row.body))
 }
 
+schema PreviousPurge { phase: "Purged"; daysDeleted: number; provisioned: number }
+
 const baseProjectsLens = wholeState<Project, Project>(gen.decodeState, gen.initial)
 
 export effect function projectHistory(key: InstanceKey) {
@@ -160,10 +179,25 @@ export effect function projectHistory(key: InstanceKey) {
   }
 }
 
+effect function purgeRecords(key: InstanceKey) {
+  const store = try CellStore
+  store.run("DELETE FROM lease")
+  store.run("DELETE FROM clock")
+  store.run("DELETE FROM machine WHERE area <> 'projects' OR key <> ?", key)
+  store.run(`DELETE FROM log WHERE area <> 'projects' OR key <> ? OR
+    seq < (SELECT MAX(seq) FROM log WHERE area = 'projects' AND key = ?)`, key, key)
+  store.run(`DELETE FROM row WHERE NOT ((area = '~kit' AND kind = 'counter' AND id = 'outbox')
+    OR (area = 'dispatch' AND kind NOT LIKE 'thread-retry:%'))`)
+  store.run(`DELETE FROM outbox WHERE kind <> 'signal' OR COALESCE(json_extract(body, '$.body.wire'), '') NOT IN
+    ('buildsChargeBilling', 'containersChargeBilling', 'hostingChargeBilling')`)
+  try sealProject()
+}
+
 const projectsLens: Lens<Project, Project, ProjectDetail> = {
   load: (key: InstanceKey) => baseProjectsLens.load(key),
   write: (key: InstanceKey, accepted: Project, detail: ProjectDetail) => effect {
     try baseProjectsLens.write(key, accepted, undefined)
+    if (accepted.phase === "Purged") return try purgeRecords(key)
     if (detail === undefined && accepted.name === "") return
     const store = try CellStore
     const existing = try projectMeta(key)
@@ -173,6 +207,11 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
       name: accepted.name !== "" ? accepted.name : (detail?.name ?? existing?.name ?? ""),
       createdAt: existing?.createdAt ?? detail?.createdAt ?? Date.now(),
       importOwner: accepted.phase === "Provisioning" ? detail?.importOwner ?? existing?.importOwner : undefined,
+      ...(!accepted.mirrored || detail?.githubCI !== undefined
+        ? { githubCI: accepted.mirrored && detail?.githubCI === true,
+            installationId: detail?.installationId, repositoryId: detail?.repositoryId, workflowId: detail?.workflowId,
+            nativeWorkflowId: detail?.nativeWorkflowId, environment: detail?.environment, publisherKey: detail?.publisherKey }
+        : {}),
       githubRepo: accepted.mirrored ? detail?.githubRepo ?? existing?.githubRepo : undefined,
       mirrorAuthority: accepted.mirrored ? detail?.mirrorAuthority ?? existing?.mirrorAuthority : undefined,
     }
@@ -275,6 +314,7 @@ const projectJobs: ReadonlyArray<Job<Event, Project, ProjectsProvider>> = [
   provision("provision_step_4_container", 3, (provider, cell) => provider.prepareFirstContainer(cell.project)),
   {
     name: "purge_project_resources",
+    keepsTrying: true,
     when: (_accepted, event) => event.type === "purge",
     perform: (_key, _accepted, _idem, { cell }) => effect {
       if (cell.kind !== "project") throw { retryable: false }
@@ -292,6 +332,7 @@ const projectTools = bindTools(
     rename: gen.toolRenameProject.instance,
     cloneRepository: gen.toolCloneRepository.instance,
     startMirror: gen.toolStartMirror.instance,
+    chooseRunner: gen.toolChooseRunner.instance,
     stopMirror: gen.toolStopMirror.instance,
     exportProject: gen.toolExportProject.instance,
     remove: gen.toolRemoveProject.instance,
@@ -303,6 +344,7 @@ const projectTools = bindTools(
     rename: RenameProjectInput,
     cloneRepository: ProjectRefInput,
     startMirror: StartMirrorInput,
+    chooseRunner: ChooseRunnerInput,
     stopMirror: ProjectRefInput,
     exportProject: Schema.Struct({ org: Schema.String, project: Schema.String, selected: Schema.optional(SourceRevisionSchema.fields.sha), scope: Schema.optional(Schema.Literals(["source", "complete"])) }),
     remove: RemoveProjectInput,
@@ -406,11 +448,35 @@ const projectTools = bindTools(
         return stepped.after
       },
     },
-    stopMirror: {
+    chooseRunner: {
       at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
       run: (acting, input, send) => effect {
+        const key = input.project as InstanceKey
+        const storage = try Effect.serviceOption(CellStore)
+        if (Option.isNone(storage)) throw { kind: "Rejected", event: "chooseRunner" } satisfies ToolError
+        const current = try Effect.provideService(projectMeta(key), CellStore, storage.value)
+        const { githubCI, epoch, installationId, repositoryId, workflowId, nativeWorkflowId, environment, publisherKey } = input
+        if (!current?.mirrorAuthority || current.mirrorAuthority.epoch !== epoch ||
+            (githubCI && (!installationId || !repositoryId || !workflowId || (nativeWorkflowId && (!environment || !publisherKey))))) {
+          throw { kind: "Rejected", event: "chooseRunner" } satisfies ToolError
+        }
+        const detail = githubCI ? { githubCI, installationId, repositoryId, workflowId, nativeWorkflowId, environment, publisherKey } : { githubCI }
+        const stepped = try send(key, { type: "chooseRunner" } satisfies Event, actorFromActing(acting), detail)
+        return stepped.after
+      },
+    },
+    stopMirror: {
+      at: (input) => ({ cell: projectCellOf(input), key: input.project as InstanceKey }),
+      run: (acting, input, send, read) => effect {
         const actor = requireBuilder(acting)
         if (!gen.builds(actor)) throw { kind: "NotPermitted", needs: "Build" } satisfies ToolError
+        const current = gen.parseState((try read).state)
+        if (current?.phase === "Active" && !current.mirrored) {
+          const storage = try Effect.serviceOption(CellStore)
+          if (Option.isNone(storage)) throw { kind: "Rejected", event: "stopMirror" } satisfies ToolError
+          storage.value.run("delete from row where area = 'projects' and kind = 'mirror_setup' and id = ?", input.project)
+          return current
+        }
         const stepped = try send(input.project as InstanceKey, { type: "stopMirror" } satisfies Event, actor)
         return stepped.after
       },
@@ -449,12 +515,24 @@ function sameProjectTarget(from: CellRef, key: InstanceKey): { readonly cell: Ce
   return { cell: from, key }
 }
 
+function firstThread(_msg: unknown, from: CellRef): { readonly cell: CellRef; readonly key: InstanceKey } {
+  if (from.kind !== "project") return { cell: { kind: "platform" }, key: "" as InstanceKey }
+  const thread = `thr_${from.project.replace(/^prj_/, "")}` as ThreadId
+  return { cell: { ...from, kind: "thread", thread }, key: thread as unknown as InstanceKey }
+}
+
 export const projects = defineArea({
   name: "projects",
   hosts: [
     host(projectsMachine(), {
       cell: "project",
       lens: projectsLens,
+      recoverPurge: (stored) => {
+        const previous = Option.getOrUndefined(Schema.decodeUnknownOption(PreviousPurge)(stored))
+        return previous && previous.daysDeleted >= gen.retentionDays && previous.provisioned === 0
+          ? { event: { type: "purge" as const }, accepted: gen.purge(gen.initial, "Sweeper") }
+          : undefined
+      },
       self: succeed("Sweeper" as Actor),
       reads: () => "Nothing",
       clock: projectClock,
@@ -493,20 +571,17 @@ export const projects = defineArea({
     emit(
       gen.emitProjectsHaltChat.instance,
       (_accepted: Project, _before: unknown, _detail: unknown, key: InstanceKey) => ({ why: "Deleted" as const, project: key as string }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        const thread = `thr_${(from.project as string).replace(/^prj_/, "")}` as ThreadId
-        return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
-      },
+      firstThread,
+    ),
+    emit(
+      gen.emitProjectsPurgeChat.instance,
+      () => ({ wire: "projectsPurgeChat" }),
+      firstThread,
     ),
     emit(
       gen.emitProjectsMirrorChat.instance,
       (accepted: Project) => ({ on: accepted.mirrored }),
-      (_msg, from) => {
-        if (from.kind !== "project") return { cell: { kind: "platform" } as CellRef, key: "" as InstanceKey }
-        const thread = `thr_${(from.project as string).replace(/^prj_/, "")}` as ThreadId
-        return { cell: { kind: "thread", org: from.org, project: from.project, thread } as CellRef, key: thread as unknown as InstanceKey }
-      },
+      firstThread,
     ),
     emit(
       gen.emitProjectsMirrorSwarm.instance,
@@ -624,7 +699,8 @@ export const projects = defineArea({
     "CLOUDFLARE_API_TOKEN",
     "CLOUDFLARE_ACCOUNT_ID",
     "CLOUDFLARE_DISPATCH_NAMESPACE",
-    "GITHUB_INSTALLATIONS",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_CLIENT_SECRET",
     "GITHUB_APP_ID",
     "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_WEBHOOK_SECRET",

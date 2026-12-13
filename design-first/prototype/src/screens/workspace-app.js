@@ -20,9 +20,9 @@
     return v;
   };
   const owns = (p) => m.access(p) === "owner";
-  const canPay = (kind) => m.canAfford(m.BUILD_CALLS[kind] * 4);
-  const cost = (kind) => `${kind === "create" ? "Create app" : "Update app"} · ${ui.calls(m.BUILD_CALLS[kind])}`;
-  const short = (kind) => `Needs ${ui.calls(m.BUILD_CALLS[kind])}. You have ${m.callsLeft()}. They return on ${m.renewsOn()}.`;
+  const canPay = (kind) => m.canAfford(m.buildQuote(VC.project()));
+  const cost = (kind) => `${kind === "create" ? "Create app" : "Update app"} · ${m.costWords(m.buildQuote(VC.project()))}`;
+  const short = (kind) => `Needs ${m.costWords(m.buildQuote(VC.project()))}. You have ${m.creditsLeft()}. They return on ${m.renewsOn()}.`;
   const shortNote = (kind) => `<p class="small quiet">${short(kind)} <a href="#pricing" data-go="pricing">See plans</a></p>`;
   const docAt = (p, ver) => { const r = ver && m.rev(p, ver.rev); return r ? r.doc : p.doc; };
   const stamp = (ver, word) => `Version ${ver.n} · ${word} ${ui.ago(ver.minutesAgo)}`;
@@ -31,7 +31,7 @@
   const SORRY = {
     building: () => "The app is already being built",
     plan: () => "App builds come with the paid plans",
-    calls: (out) => `Needs ${ui.calls(out.needs)}. You have ${out.has}.`,
+    credits: (out) => `Needs ${ui.credits(out.needs)}. You have ${out.has}.`,
     name: (out) => out.why,
     paused: () => m.blocked(),
   };
@@ -68,7 +68,7 @@
     const preview = node("Preview", shot(p, "preview", a.preview, "Open the preview"),
       `${address("preview", adr.preview)}<span class="small quiet">${stamp(a.preview, "built")}</span>
         <span class="row tight small quiet">${ui.icon(p.down.preview ? "lock" : who.icon, 14)}<span>${p.down.preview ? "Taken down. Only you can open it" : who.text}</span></span>
-        ${building ? `<span class="small">A newer one is being built.</span>` : ahead ? `<span class="small">The design has changed since.</span>` : ""}`,
+        ${building ? `<span class="normal">A newer one is being built.</span>` : ahead ? `<span class="normal">The design has changed since.</span>` : ""}`,
       `${ahead && !building ? ui.btn(cost("update"), "app-update", { size: "sm", kind: st.key === "update" ? "primary" : "", data: { now: 1 }, disabled: !canPay("update"), dot: st.key === "update" ? st.dot : "" }) : ""}
         ${ui.btn("Open", "app-open", { size: "sm", data: { which: "preview" }, label: "Open the preview" })}${ui.btn("Share", null, { size: "sm", go: "project/app?dialog=share", label: "Share the preview" })}`,
       ahead && !building && !canPay("update") ? shortNote("update") : "");
@@ -78,9 +78,9 @@
       : a.published
       ? node("Published", shot(p, "live", a.published, "Open the published app"),
         `${address("live", adr.live)}<span class="small quiet">${stamp(a.published, "published")}</span>
-          <span class="row tight small quiet">${ui.icon("globe", 14)}<span>Open to anyone</span></span>${behind ? `<span class="small">The preview is newer.</span>` : ""}`,
+          <span class="row tight small quiet">${ui.icon("globe", 14)}<span>Open to anyone</span></span>${behind ? `<span class="normal">The preview is newer.</span>` : ""}`,
         `${behind ? publish(st.key === "publish" ? "primary" : "") : ""}${ui.btn("Open", "app-open", { size: "sm", kind: st.key === "open" ? "primary" : "", data: { which: "live" }, label: "Open the published app" })}${owns(p) ? ui.btn("Stop publishing", "app-unpublish", { size: "sm", kind: "ghost" }) : ""}`)
-      : node("Published", hole("globe"), `<strong>${a.stopped ? "Not published" : "Not published yet"}</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.live)}. It uses no calls.</span>`, publish(st.key === "publish" ? "primary" : ""));
+      : node("Published", hole("globe"), `<strong>${a.stopped ? "Not published" : "Not published yet"}</strong><span class="small quiet ap-wrap">Publishing opens it to anyone at ${esc(adr.live)}. Publishing uses no credits.</span>`, publish(st.key === "publish" ? "primary" : ""));
     return `<ol class="ap-track">${designNode(p)}${arrow(ahead)}${preview}${arrow(behind)}${published}</ol>`;
   };
 
@@ -107,11 +107,14 @@
       ${stages(p, v)}
       <p class="ap-eta" data-tick="build-eta">About ${ui.plural(v.etaMin, "minute")} left</p>
       <ul class="ap-lines">${v.lines.map((l) => `<li data-state="${l.state}">${mark(l.state)}<span>${esc(l.text)}</span></li>`).join("")}</ul>
+      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used · ${m.creditWords(p.build.units - p.build.chargedUnits)} reserved</p>
       <p class="small quiet">Keep designing, or close the tab. An email tells you when the preview is ready.</p>
     </section>`;
   const failure = (s, p, v) => `<section class="card stack loose ap-build" role="alert">
       ${stages(p, v)}
-      <div class="stack tight"><h2>Something went wrong.</h2><p class="quiet">No calls were used${p.app ? ", and your preview and published app are as they were" : ""}. Our team has been told.</p></div>
+      ${p.build.why ? `<p>${esc(p.build.why)}</p>` : ""}
+      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used; unused credits released.</p>
+      <div class="stack tight"><h2>Something went wrong.</h2><p class="quiet">Usage before the failure was charged${p.app ? ", and your preview and published app are as they were" : ""}. Our team has been told.</p></div>
       <div class="row">${ui.btn("Try again", "app-retry")}${ui.btn("Close", "app-dismiss", { kind: "ghost" })}</div>
     </section>`;
 
@@ -161,7 +164,7 @@
     const v = m.buildView(p);
     const top = v && v.state === "running" ? progress(s, p, v) : v && v.state === "failed" ? failure(s, p, v) : "";
     if (!p.app) return wrap(top ? top + technical(s, p) : intro(s, p, st));
-    return wrap(`<h2 class="sr">Your app</h2>${top}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
+    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused credits released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
@@ -173,7 +176,7 @@
   /* A bought domain stays the person's: its renewal and the way to move it out show wherever it is listed. */
   const yearly = (d) => `<div class="stack ap-yearly">
       ${ui.toggle({ id: `app-domain-renew-${m.slug(d.name)}`, label: `Renew every year · ${ui.usd(d.cents)}`, note: d.autoRenew ? `Next on ${d.renews}, at the price it costs us. A reminder comes 30 days and 7 days before.` : `It stops working after ${d.renews} unless you switch this back on.`, act: "app-domain-renew", data: { name: d.name }, on: d.autoRenew })}
-      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="small">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
+      ${ui.disclosure(`app-domain-move-${m.slug(d.name)}`, "Move it to another company", `<p class="normal">It is registered in your name, so you can take it elsewhere at any time, with or without a plan. Give the company you're moving to this code.</p>${ui.copy(transferCode(d), "Copy code")}`)}
     </div>`;
   const domainState = (s, p) => {
     const d = p.domain;
@@ -229,7 +232,7 @@
 
   VC.part("buildNotice", (s, p) => {
     if (!p || VC.tab() === "app") return "";
-    if (p.build && p.build.state === "failed") return `<div class="banner" role="alert">${ui.dot("fail", "Failed")}<span class="grow">The app could not be ${p.build.kind === "create" ? "created" : "updated"}. No calls were used.</span>${ui.btn("Try again", "app-retry", { size: "sm" })}${ui.btn("", "app-dismiss", { kind: "ghost icon", size: "sm", icon: "x", label: "Dismiss" })}</div>`;
+    if (p.build && p.build.state === "failed") return `<div class="banner" role="alert">${ui.dot("fail", "Failed")}<span class="grow">The app could not be ${p.build.kind === "create" ? "created" : "updated"}. Usage before the failure was charged.</span>${ui.btn("Try again", "app-retry", { size: "sm" })}${ui.btn("", "app-dismiss", { kind: "ghost icon", size: "sm", icon: "x", label: "Dismiss" })}</div>`;
     if (p.app && p.notice && !p.notice.seen) return `<div class="banner" role="status">${ui.dot("ok", "Ready")}<span class="grow">Your preview is ready.</span>${ui.btn("Open preview", "app-open", { size: "sm", data: { which: "preview" } })}${ui.btn("", "app-notice-seen", { kind: "ghost icon", size: "sm", icon: "x", label: "Dismiss" })}</div>`;
     return "";
   });
@@ -261,7 +264,7 @@
       const ok = canPay("create");
       return `<form class="stack loose" data-submit="app-start">
         ${nameField(v, bad)}
-        <p class="small quiet">It is built from your design and stories as they are now. The calls are set aside while it builds and used only when the preview is ready.</p>
+        <p class="small quiet">It is built from your design and stories as they are now. The estimate is reserved before work starts. Generation, compute and repairs use credits as they run. Work stops at the estimate or an empty balance; unused credits are released.</p>
         ${ok ? "" : shortNote("create")}
         ${closeRow(ui.btn(cost("create"), null, { kind: "primary", submit: true, disabled: !!bad || !ok }))}
       </form>`;
@@ -308,7 +311,7 @@
   });
   VC.dialog("stop-build", {
     title: "Stop building?",
-    render: () => ui.confirm({ text: "No calls are used and nothing changes. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
+    render: () => ui.confirm({ text: "Work already done uses credits. Stopping releases the unused estimate and keeps your existing preview. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
   });
   VC.dialog("remove-domain", {
     title: "Stop using this domain?",
@@ -370,9 +373,9 @@
   VC.on("app-stop", () => {
     const p = VC.project();
     if (!p) return;
-    m.stopBuild(p.id);
+    const build = m.stopBuild(p.id);
     VC.closeDialog();
-    VC.toast("Stopped. No calls were used.");
+    VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused credits released.`);
   });
   VC.on("app-notice-seen", () => { const p = VC.project(); if (p && p.notice) p.notice.seen = true; });
   VC.on("app-publish", () => {

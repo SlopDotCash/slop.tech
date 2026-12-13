@@ -793,7 +793,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
         assert.deepStrictEqual([merging.length, merging.every((body) => body.includes(fixtureBrief) && body.includes("Resolve those conflicts."))], [3, true])
         assert.deepStrictEqual(
           [calls.length, [...new Set(calls.map((call) => [call.trace, call.size, call.phase].join(" ")))].toSorted(), (twinSaw.json as { readonly totals: { readonly requests: number } }).totals.requests],
-          [fixtureReplies.length + 1, [`${goal} Large Answered`, `${goal} Medium Answered`, `${goal} Medium Failed`], fixtureReplies.length],
+          [fixtureReplies.length + 1, [`${goal} High Answered`, `${goal} Normal Answered`, `${goal} Normal Failed`], fixtureReplies.length],
         )
         assert.deepStrictEqual(ended, [[0, false], [0, true], [1, true]])
         assert.deepStrictEqual(pushes, Array.from({ length: 3 }, () => `git -c -c push -q ${control.url}/git/${org}/${project}.git HEAD:refs/heads/task/${goal}/0`))

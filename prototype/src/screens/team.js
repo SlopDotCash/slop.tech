@@ -207,7 +207,7 @@
     if (!me) return;
     const left = s.org.name;
     const next = (s.orgs || []).find((o) => !o.org.deleted && o.team.some((x) => x.email === s.me.email && !x.pending));
-    if (!next) { s.me.signedIn = false; VC.go("signin?mode=in"); return; }
+    if (!next) return VC.signOut();
     VC.switchOrg(next.org.name);
     s.orgs = s.orgs.filter((o) => o.org.name !== left);
     VC.go("projects");
@@ -242,7 +242,7 @@
       const live = s.projects.filter((p) => VC.records(p.id).envs.some((e) => e.id === "production")).length;
       const text = `${ui.plural(s.projects.length, "project")} and ${ui.plural(machines, "machine")} stop now, and ${ui.plural(live, "app")} go${live === 1 ? "es" : ""} offline. Everything is kept 30 days, then deleted on ${purgeDay(s)}.`;
       const paid = s.billing.trial ? 0 : Math.max(0, VC.wallet(s).balance);
-      const back = paid && s.billing.card ? ` Your ${ui.usd(paid)} balance goes back to ${s.billing.card.replace(/^Card ending /, "card ")} then.` : "";
+      const back = paid && s.billing.card ? ` Your ${ui.usd(Math.floor(paid / 1.5))} balance goes back to ${s.billing.card.replace(/^Card ending /, "card ")} then.` : "";
       const ok = s.ui.orgDraft.trim() === s.org.name;
       return `<form class="stack loose" data-submit="delete-org">
         <p>${esc(text + back)}</p>
@@ -264,7 +264,7 @@
     s.ui.dialog = null;
     const next = s.orgs.find((o) => !o.org.deleted);
     VC.toast(`${name} closed. Restore it within 30 days`);
-    if (!next) { s.me.signedIn = false; VC.go("signin?mode=in"); return; }
+    if (!next) return VC.signOut();
     VC.switchOrg(next.org.name);
     VC.go("projects");
   });

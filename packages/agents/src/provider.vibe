@@ -1,4 +1,4 @@
-import { readSurplusMessage, surplusModel, type Endpoints, type SqlDriver } from "@vc/kit"
+import { generateSurplus, type Generation, type Endpoints, type SqlDriver } from "@vc/kit"
 
 export type HarnessVendor = "claude" | "codex" | "antigravity" | "grok" | "muse"
 export type RunWay = "OnMyMachine" | "InMyCloudBox" | "ByApiKey" | "PayAsYouGo" | "VendorCloud"
@@ -53,14 +53,14 @@ export interface InferenceResult {
   readonly status: number
   readonly inputTokens: number
   readonly outputTokens: number
-  readonly customerChargeCents: 0
+  readonly credits: number
 }
 
 export service AgentsProvider {
   pollUsage(vendor: HarnessVendor): UsagePollResult!{ readonly retryable: boolean }
-  provisionCloudBox(personKey: string, org: string): CloudBoxHandle!{ readonly retryable: boolean }
+  provisionCloudBox(personKey: string, org: string, project: string, key: string, ttlSeconds: number): CloudBoxHandle!{ readonly retryable: boolean }
   destroyCloudBox(sandboxId: string): boolean!{ readonly retryable: boolean }
-  runInference(prompt: string, model?: string): InferenceResult!{ readonly retryable: boolean }
+  runInference(generation: Generation, prompt: string): InferenceResult!{ readonly retryable: boolean }
 }
 
 interface SealedApiKeyRecord {
@@ -191,6 +191,10 @@ export function hasEncryptedApiKey(personKey: string): boolean {
   return encryptedApiKeys.has(personKey)
 }
 
+export function forgetCloudBox(personKey: string) {
+  activeBoxes.delete(personKey)
+}
+
 export function wipePersonCredentials(personKey: string, store?: SqlDriver): void {
   encryptedApiKeys.delete(personKey)
   activeBoxes.delete(personKey)
@@ -249,55 +253,40 @@ export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>
       const usedPercent = typeof five?.utilization === "number" ? Math.round(five.utilization) : 0
       return { vendor, usedPercent, resetInMinutes: 60, ok: res.ok }
     },
-    provisionCloudBox: (personKey, org) => effect {
-      if (endpoints.boat === "") {
-        const sandboxId = `sb_local_${personKey}`
-        activeBoxes.set(personKey, sandboxId)
-        return { sandboxId, ok: true, status: 201 }
-      }
+    provisionCloudBox: (personKey, org, project, key, ttlSeconds) => effect {
+      if (!endpoints.boat || !boatKey) throw { retryable: false }
       const base = endpoints.boat.replace(/\/+$/, "")
       const res = tryPromise(() =>
         requestJson(
           "POST",
           `${base}/sandboxes`,
-          { authorization: `Bearer ${boatKey}` },
-          { size: "small", labels: { owner: personKey, org, kind: "personal-cloud-box" } },
+          { authorization: `Bearer ${boatKey}`, "idempotency-key": key },
+          { type: "default", noEnv: true, ttlSeconds, labels: { owner: personKey, org, project, kind: "personal-cloud-box" } },
         ),
       ) catch effect () => {
         throw { retryable: true }
       }
       if (!res.ok && (res.status === 429 || res.status >= 500)) throw { retryable: true }
-      const sandboxId = typeof res.json?.id === "string" ? res.json.id : `sb_${personKey}`
-      if (res.ok) activeBoxes.set(personKey, sandboxId)
+      const sandboxId = asRec(res.json?.sandbox)?.id
+      if (!res.ok || typeof sandboxId !== "string" || !/^[A-Za-z0-9_-]+$/.test(sandboxId)) throw { retryable: false }
+      activeBoxes.set(personKey, sandboxId)
       return { sandboxId, ok: res.ok, status: res.status }
     },
     destroyCloudBox: (sandboxId) => effect {
       if (endpoints.boat === "") return true
       const base = endpoints.boat.replace(/\/+$/, "")
       const res = tryPromise(() =>
-        requestJson("DELETE", `${base}/sandboxes/${encodeURIComponent(sandboxId)}`, { authorization: `Bearer ${boatKey}` }),
+        requestJson("DELETE", `${base}/sandboxes/${encodeURIComponent(sandboxId)}`, { authorization: `Bearer ${boatKey}`, "x-ascii-confirm-delete": sandboxId }),
       ) catch effect () => {
         throw { retryable: true }
       }
       return res.ok || res.status === 404
     },
-    runInference: (prompt, model = surplusModel) => effect {
-      if (!endpoints.llm || !llmKey) throw { retryable: false }
-      const base = endpoints.llm.replace(/\/+$/, "")
-      const res = tryPromise(() =>
-        requestJson(
-          "POST",
-          `${base}/anthropic/v1/messages`,
-          { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-          { model, max_tokens: 128, messages: [{ role: "user", content: prompt }] },
-        ),
-      ) catch effect () => {
-        throw { retryable: true }
-      }
-      if (!res.ok && (res.status === 429 || res.status === 529 || res.status >= 500)) throw { retryable: true }
-      if (!res.ok) return { ok: false, status: res.status, inputTokens: 0, outputTokens: 0, customerChargeCents: 0 as const }
-      const { inputTokens, outputTokens } = try readSurplusMessage(res.json)
-      return { ok: true, status: res.status, inputTokens, outputTokens, customerChargeCents: 0 as const }
+    runInference: (generation, prompt) => effect {
+      const { inputTokens, outputTokens, credits } = try generateSurplus(generation, {
+        base: endpoints.llm.replace(/\/+$/, ""), apiKey: llmKey, content: prompt, maxTokens: 128,
+      })
+      return { ok: true, status: 200, inputTokens, outputTokens, credits }
     },
   })
 }

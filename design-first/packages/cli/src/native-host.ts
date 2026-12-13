@@ -1,12 +1,12 @@
 // spec/builds/index.md, "Story: Create the app"
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile, lstat, readdir, realpath } from "node:fs/promises";
 import { delimiter, join, isAbsolute, resolve, basename, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { Schema } from "effect";
+import { NativeBudget } from "@repo/native";
 
 const text = Schema.NonEmptyString;
 const integer = Schema.Int.check(Schema.isGreaterThan(0));
@@ -29,21 +29,23 @@ export const spec = Schema.Struct({
 });
 const credentials = Schema.Record(Schema.String, Schema.String);
 export const request = Schema.Struct({
-  ...spec.fields,
+  ...spec.fields, budget: NativeBudget,
   files: Schema.Array(Schema.Struct({ path: text, base64: Schema.String })),
   signingSecrets: Schema.optional(credentials),
 });
 export const release = Schema.Struct({
+  budget: NativeBudget,
   appId: text, clientReference: text, version: text, sha256: text, name: text,
   track: Schema.Literals(["AppStore", "TestFlightExternal", "MacAppStore", "GooglePlay", "PlayClosedTesting", "MicrosoftStore", "SnapCandidate", "SnapStore"]),
   signingSecrets: credentials,
 });
 export const preview = Schema.Struct({
+  budget: NativeBudget,
   platform: Schema.Literals(["ios", "android", "desktop"]), clientReference: text, target,
   jobId: text, artifactName: text, sha256: text, idleTimeoutSeconds: integer,
 });
 export type Build = typeof spec.Type;
-export type Submission = typeof release.Type;
+export type Submission = Omit<typeof release.Type, "budget">;
 export const hosts = { ios: "macos", android: "linux", macos: "macos", windows: "windows", linux: "linux" } as const;
 export const packages = {
   ios: [".app.zip", ".ipa"], android: [".apk", ".aab"],
@@ -156,11 +158,43 @@ export async function stageClient(files: typeof request.Type["files"], destinati
 }
 
 export function tool(executable: string, args: string[], cwd: string, signal: AbortSignal, extra: NodeJS.ProcessEnv = {}) {
+  signal.throwIfAborted();
   const env: NodeJS.ProcessEnv = { ...extra };
   for (const key of ["PATH", "HOME", "USER", "USERPROFILE", "LANG", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "APPDATA", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "RUSTUP_HOME", "CARGO_HOME", "PNPM_HOME", "DISPLAY", "XDG_RUNTIME_DIR"]) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  return promisify(execFile)(executable, args, { cwd, signal, env, maxBuffer: 32 * 1024 * 1024, timeout: 30 * 60_000, windowsHide: true });
+  const child = spawn(executable, args, { cwd, env, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const stop = () => {
+    if (child.pid === undefined) return;
+    if (process.platform === "win32") {
+      execFile("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true }, () => { child.kill("SIGKILL"); });
+    } else {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+    }
+  };
+  const finished = new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let size = 0;
+    const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 32 * 1024 * 1024) stop();
+      else chunks.push(chunk);
+    };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.once("error", reject);
+    child.once("close", (code) => {
+      if (code !== 0 || signal.aborted || size > 32 * 1024 * 1024) reject(new Error("Native command failed or exceeded its budget"));
+      else resolve({ stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() });
+    });
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  }).finally(() => {
+    signal.removeEventListener("abort", stop);
+    if (process.platform !== "win32") stop();
+  });
+  return Object.assign(finished, { child });
 }
 
 async function find(root: string, suffix: string) {
@@ -172,7 +206,7 @@ async function find(root: string, suffix: string) {
   return path;
 }
 
-export async function packageClient(input: typeof request.Type, profile: Profile, output: string, signal: AbortSignal) {
+export async function packageClient(input: Omit<typeof request.Type, "budget">, profile: Profile, output: string, signal: AbortSignal) {
   const work = await mkdtemp(join(tmpdir(), "native-"));
   try {
     const root = join(work, "shell");

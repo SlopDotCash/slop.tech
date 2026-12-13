@@ -1,0 +1,87 @@
+// spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
+import { decodeUtf8, fromBase64Url, toBase64Url } from "./auth.platform.ts"
+
+module platform {
+  export async function githubKeys(fetcher: typeof globalThis.fetch = globalThis.fetch) {
+    const response = await fetcher("https://token.actions.githubusercontent.com/.well-known/jwks", {
+      redirect: "error", signal: AbortSignal.timeout(5_000),
+    })
+    if (response.status !== 200 || response.redirected) return undefined
+    const data: unknown = await response.json()
+    return data
+  }
+
+  export async function verifyRsa(key: { readonly n: string; readonly e: string }, signature: Uint8Array, payload: string) {
+    const algorithm = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }
+    const jwk = { kty: "RSA", alg: "RS256", n: key.n, e: key.e }
+    const publicKey = await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"])
+    return crypto.subtle.verify(algorithm, publicKey, new Uint8Array(signature), new TextEncoder().encode(payload))
+  }
+}
+import { githubKeys, verifyRsa } from platform
+
+interface WorkflowIdentity {
+  readonly audience: string
+  readonly repository: string
+  readonly repositoryId: number
+  readonly workflowSha: string
+  readonly runId: number
+  readonly environment: string
+}
+
+const text = Schema.NonEmptyString
+const sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/))
+const numericId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/))
+const jose = { alg: Schema.Literal("RS256"), kid: text }
+const decodeHeader = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  ...jose, typ: Schema.Literal("JWT"), crit: Schema.optional(Schema.Never), b64: Schema.optional(Schema.Never),
+})))
+const signingKey = Schema.Struct({ ...jose, kty: Schema.Literal("RSA"), use: Schema.Literal("sig"), n: text, e: text })
+const decodeKeys = Schema.decodeUnknownSync(Schema.Struct({ keys: Schema.Array(signingKey) }))
+const claims = Schema.Struct({
+  iss: Schema.Literal("https://token.actions.githubusercontent.com"), aud: text, sub: text, jti: text,
+  nbf: Schema.Int, iat: Schema.Int, exp: Schema.Int, run_id: numericId, run_attempt: Schema.Literal("1"),
+  event_name: Schema.Literal("workflow_dispatch"), environment: text, runner_environment: Schema.Literal("github-hosted"),
+  repository_visibility: Schema.Literal("private"), repository: text, repository_id: numericId, repository_owner_id: numericId,
+  ref: Schema.Literal("refs/heads/main"), ref_type: Schema.Literal("branch"), sha, workflow_sha: sha, workflow_ref: text,
+  job_workflow_ref: Schema.optional(text), job_workflow_sha: Schema.optional(sha),
+})
+const decodeClaims = Schema.decodeUnknownSync(Schema.fromJsonString(claims))
+
+function matchesRun(token: typeof claims.Type, expected: WorkflowIdentity) {
+  const [owner, repo] = token.repository.split("/")
+  const immutable = `${owner}@${token.repository_owner_id}/${repo}@${token.repository_id}`
+  const environment = token.environment.replaceAll(":", "%3A")
+  const workflow = token.repository + "/.github/workflows/slop-native.yml@refs/heads/main"
+  return token.aud === expected.audience && token.environment === expected.environment &&
+    token.repository.toLowerCase() === expected.repository.toLowerCase() && token.repository_id === String(expected.repositoryId) &&
+    (token.sub === `repo:${token.repository}:environment:${environment}` || token.sub === `repo:${immutable}:environment:${environment}`) &&
+    token.run_id === String(expected.runId) && token.sha === expected.workflowSha && token.workflow_sha === token.sha &&
+    token.workflow_ref === workflow && (token.job_workflow_ref ?? workflow) === workflow &&
+    (token.job_workflow_sha ?? token.sha) === token.sha
+}
+
+function segment(value: string) {
+  const data = fromBase64Url(value)
+  return data && toBase64Url(data) === value ? data : undefined
+}
+
+export async function verifyNativeWorkflow(token: string, identity: WorkflowIdentity, fetcher?: typeof globalThis.fetch): Promise<boolean> {
+  try {
+    if (token.length > 16_384) return false
+    const parts = token.split(".")
+    if (parts.length !== 3) return false
+    const [header, body, signature] = parts.map(segment)
+    if (!header || !body || !signature) return false
+    const { kid } = decodeHeader(decodeUtf8(header))
+    const payload = decodeClaims(decodeUtf8(body))
+    if (!matchesRun(payload, identity)) return false
+    const candidates = decodeKeys(await githubKeys(fetcher)).keys.filter((key) => key.kid === kid)
+    const [key] = candidates
+    if (!key || candidates.length !== 1 || !await verifyRsa(key, signature, parts[0] + "." + parts[1])) return false
+    const now = Math.floor(Date.now() / 1000)
+    return payload.nbf <= now && payload.iat <= now && now < payload.exp
+  } catch {
+    return false
+  }
+}

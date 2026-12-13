@@ -1,0 +1,94 @@
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import { ids, type Evidence, type InstanceKey } from "@vc/kit"
+import { Cells } from "./cells.vibe"
+import { acting, permits } from "./edge.auth.vibe"
+import { WebHeaders } from "./auth.platform.ts"
+import type { D1DatabaseLike } from "./db.vibe"
+import { type GitHubSource, sourceBinding, SourceRefused } from "./github.platform.ts"
+
+export service SourceControl { readonly github: GitHubSource }
+export service DisconnectedSource { readonly db: D1DatabaseLike }
+schema Active { readonly phase: "Active" }
+schema SourceTarget { readonly repo: string; readonly branch: string; readonly workflow?: string }
+schema SourceInput {
+  readonly org: string
+  readonly project: string
+  readonly action: "read" | "connect" | "sync" | "disconnect" | "revoke" | "actions" | "run" | "artifact"
+  readonly run?: number
+  readonly artifact?: number
+  readonly target?: SourceTarget
+}
+const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" }
+const denied = (error: string, status: number) => HttpServerResponse.jsonUnsafe({ error }, { status, headers })
+const failure = (cause: unknown) => cause instanceof SourceRefused ? denied(cause.message, cause.status) : denied("Source service is unavailable. No success has been recorded.", 503)
+
+effect function owner(evidence: Extract<Evidence, { kind: "session" }>, orgValue: string, projectValue: string) {
+  const org = ids.parse("OrgId", orgValue)
+  const project = ids.parse("ProjectId", projectValue)
+  if (!org || !project) return undefined
+  const cell = { kind: "project", org, project } as const
+  const who = acting(evidence, cell, "write", "projects") catch () => undefined
+  if (!who || who.role !== "Owner" || !permits(who, "Build", "write")) return undefined
+  const state = try (try Cells).read(cell, "projects", project as unknown as InstanceKey, who)
+  return Schema.is(Active)(state?.state) ? cell : undefined
+}
+
+export effect function sourceRequest(evidence: Extract<Evidence, { kind: "session" }>, raw: unknown) {
+  const input = Option.getOrUndefined(Schema.decodeUnknownOption(SourceInput)(raw))
+  if (!input) return denied("Invalid source request.", 400)
+  const cell = try owner(evidence, input.org, input.project)
+  if (!cell) return denied("Only the active project owner can manage its source.", 403)
+  const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
+  if (!control) return denied("GitHub App is not configured.", 503)
+  if (input.action === "artifact") {
+    if (!Number.isSafeInteger(input.run) || !Number.isSafeInteger(input.artifact) || (input.run ?? 0) <= 0 || (input.artifact ?? 0) <= 0) return denied("Choose an artifact from this revision.", 400)
+    const downloaded = try Effect.result(Effect.tryPromise({ try: () => control.github.artifact(cell, input.run ?? 0, input.artifact ?? 0), catch: cause => cause }))
+    if (Result.isFailure(downloaded)) return failure(downloaded.failure)
+    return HttpServerResponse.uint8Array(new Uint8Array(downloaded.success), { headers: { ...headers, "content-type": "application/zip", "content-disposition": "attachment; filename=github-artifact-" + input.artifact + ".zip" } })
+  }
+  const result = try Effect.result(Effect.tryPromise({
+    try: async () => {
+      const github = control.github
+      switch (input.action) {
+        case "connect": return { url: await github.begin(cell, evidence.person, input.target) }
+        case "sync": return { binding: await github.sync(cell) }
+        case "disconnect": await github.disconnect(cell); return { binding: await github.binding(cell) }
+        case "revoke": await github.revoke(cell); return { binding: await github.binding(cell) }
+        case "actions": return github.actions(cell)
+        case "run": return github.actions(cell, true)
+        case "read": return github.info(cell)
+      }
+    },
+    catch: cause => cause,
+  }))
+  return Result.isFailure(result) ? failure(result.failure) : HttpServerResponse.jsonUnsafe(result.success, { headers })
+}
+
+export effect function sourceCallback(evidence: Extract<Evidence, { kind: "session" }>, url: URL) {
+  const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
+  if (!control) return denied("GitHub App is not configured.", 503)
+  const nonce = url.searchParams.get("state") ?? ""
+  const grant = Effect.tryPromise(() => control.github.grant(nonce, evidence.person)) catch () => undefined
+  if (!grant || !(try owner(evidence, grant.org, grant.project))) return denied("Connection expired or project access changed.", 403)
+  const result = try Effect.result(Effect.tryPromise({ try: () => control.github.connect(nonce, evidence.person, url.searchParams.get("code") ?? ""), catch: cause => cause }))
+  if (Result.isFailure(result)) return failure(result.failure)
+  return HttpServerResponse.redirect("/p/" + encodeURIComponent(grant.project) + "/app", { status: 303, headers: { ...headers, "referrer-policy": "no-referrer" } })
+}
+
+export effect function sourceWebhook(request: HttpServerRequest.HttpServerRequest) {
+  const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
+  if (!control) return denied("GitHub App is not configured.", 503)
+  const body = new Uint8Array(request.arrayBuffer catch () => new ArrayBuffer(0))
+  const result = try Effect.result(Effect.tryPromise({ try: () => control.github.webhook(new WebHeaders(request.headers), body), catch: cause => cause }))
+  return Result.isFailure(result) ? failure(result.failure) : HttpServerResponse.jsonUnsafe({ accepted: true }, { headers })
+}
+
+export effect function syncSource(org: string, project: string, expectedHead?: string) {
+  const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
+  if (control) return try Effect.tryPromise(() => control.github.processPush({ org, project }, expectedHead))
+  const unavailable = Option.getOrUndefined(try Effect.serviceOption(DisconnectedSource))
+  if (!unavailable) return false
+  const current = try Effect.tryPromise(() => sourceBinding(unavailable.db, { org, project }))
+  if (current?.active || current?.suspended) throw { kind: "GitHubNotConfigured" as const }
+  return false
+}

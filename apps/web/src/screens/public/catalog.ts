@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Story: Know what everything costs"
-import { defaultHourlyMillicents, includedPerBuilder, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
+import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
+import { purchasedCredits } from "../../money.ts"
 
 export const vendors = {
   claude: { name: "Claude", harness: "Claude Code", short: "Cl" },
@@ -19,12 +20,13 @@ export const targets = [
   ["Android", "android"],
   ["macOS", "desktop"],
   ["Windows", "desktop"],
+  ["Linux", "desktop"],
 ] as const
 
 export const trial = { cents: trialGrant, days: trialLength } as const
 
-export const builder = { cents: planPrice, includedCents: includedPerBuilder } as const
-export const builderApproval = "The active trial includes generation for signed-in builders. On a paid plan, adding a builder mid-month prorates both the price and the infrastructure credit. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment."
+export const builder = { cents: planPrice, includedCents: purchasedCredits(planPrice) } as const
+export const builderApproval = "Signed-in builders use trial credits for generation. On a paid plan, adding a builder mid-month prorates both the price and the shared credits. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment."
 
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 
@@ -61,7 +63,8 @@ export const prices = [
   { group: "Service or Postgres", item: "Memory", unit: "per GB a month", millicents: 1000000 },
   { group: "Service or Postgres", item: "Disk", unit: "per GB a month", millicents: 15000 },
   { group: "Service or Postgres", item: "Egress", unit: "per GB", millicents: 5000 },
-  { group: "Think", item: "Slop app generation", unit: "", millicents: "included" },
+  { group: "Build", item: "GitHub Actions", unit: "", millicents: "github" },
+  { group: "Think", item: "Slop app generation", unit: "", millicents: "surplus" },
   { group: "Think", item: "Your own agent subscription or API key", unit: "", millicents: "own" },
 ] as const
 

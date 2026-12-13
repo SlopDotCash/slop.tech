@@ -1,6 +1,7 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
 import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
+import type { PaidPlan } from "../../gen/billing__prices.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
@@ -36,7 +37,7 @@ export interface ControlTwin {
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
   readonly failNextRead: () => void
-  readonly stripe: (url: string, picked?: "P20" | "P100" | "P200") => string
+  readonly stripe: (url: string, picked?: PaidPlan) => string
   readonly endSubscription: (email: string) => boolean
   readonly signInElsewhere: (email: string, userAgent: string) => void
   readonly staffRead: (email: string, what: string, about: string, times?: number) => void
@@ -422,6 +423,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       return (at === undefined ? undefined : projectWatch(url.searchParams.get("sub") ?? "", [at], visitor, signal, () => false)) ?? json({ error: "forbidden" }, 403)
     }
     if (who === undefined) return json({ error: "unauthorized" }, 401)
+    if (path === "/api/v1/gateway/prices") return json({ prices: [{ size: "Normal", inputNano: 2000, outputNano: 10000, discount: 90 }, { size: "High", inputNano: 8000, outputNano: 40000, discount: 75 }] })
     if (path === "/auth/passkey/generate-register-options") return passkeyOptions(who)
     if (method === "POST") return staff.posted(path, body, who, headers) ?? passkeyChange(path, body, who) ?? revoke(path, body, who) ?? json({ error: "not found" }, 404)
     const supported = staff.lists(url, who, headers)

@@ -2,8 +2,8 @@
   The prototype's data and every change to it: VC.model. State lives in memory for the session; VC_SEED (at the end) is where it starts.
 
   state = { signedIn, meId, me (the signed-in person), people, teams, invites, projects, outbox, reserved, reports, ui }
-    person  { id, name, email, plan: { id, quarters, day, next, receipts, card, payFailed }, prefs: { advanced }, passkey, domains, suspended: { why } | null }
-            calls are kept in quarters: 4 quarters = 1 call; passkey is true once one is added on this device; domains are the bought ones no project uses,
+    person  { id, name, email, plan: { id, units, day, next, receipts, card, payFailed }, prefs: { advanced }, passkey, domains, suspended: { why } | null }
+            credits are kept in half-microcredits: 2,000,000 units = 1 credit; passkey is true once one is added on this device; domains are the bought ones no project uses,
             each { name, cents, renews, autoRenew }; receipts [{ when, cents, what }], what is "Monthly plan" or the domain's name
     reserved  the app names nobody may take; reports [{ id, project, what: "design" | "preview" | "app", by, text, minutesAgo, state: "open" | "down" | "closed", down }]
     team    { id, name, owner, members: [{ email, pending? }] }
@@ -11,9 +11,9 @@
       down      { design, preview, app }, each null or { why }: what staff took down, and the reason the owner is told
       doc       { theme, screens: [{ id, name, html }], stories: [{ id, title, as, want, so, stale, steps: [{ id, text, screen, els: [elementId] }] }] }
                 Every meaningful element in a screen's html carries data-el="<id>"; data-to="<screenId>" is where a click leads in Use mode.
-      revision  { id, parent, by, kind: "start" | "send" | "edit" | "story" | "delete" | "restore", text, personal, quarters, minutesAgo, doc }
+      revision  { id, parent, by, kind: "start" | "send" | "edit" | "story" | "delete" | "restore", text, personal, units, minutesAgo, doc }
                 cursor is the id of the revision the project shows; redo is the stack Redo walks.
-      message   { id, by: personId | "slop", text, minutesAgo, chips, state: "done" | "waiting" | "streaming" | "question" | "failed", quarters, rev, links: { screens, stories }, suggest }
+      message   { id, by: personId | "slop", text, minutesAgo, chips, state: "done" | "waiting" | "streaming" | "question" | "failed", units, rev, links: { screens, stories }, suggest }
       comment   { id, el, screen, label, text, by, viewer, state: "queued" | "sending" | "done", rev }       the queued ones are the chips in the composer
       share     { design, app }, each { on, mode: "invite" | "link", token, people: [{ email, role: "view" | "edit" }], teams: [{ team, role }] }
       app       { name, n, builtRev, preview: { n, rev, minutesAgo }, published, previous, stopped }         null before the first build; stopped is what was live before Stop publishing
@@ -35,20 +35,21 @@ VC.model = (() => {
   const slug = (t) => String(t).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   const quote = (t) => `'${t}'`;
 
-  const ALL = ["tiny", "small", "medium", "large"];
+  const ALL = ["normal", "high"];
   const PLANS = [
-    { id: "free", name: "Free", price: 0, calls: 10, sizes: ["medium"], builds: false },
-    { id: "p20", name: "$20 a month", price: 20, calls: 300, sizes: ALL, builds: true },
-    { id: "p100", name: "$100 a month", price: 100, calls: 2000, sizes: ALL, builds: true },
-    { id: "p200", name: "$200 a month", price: 200, calls: 5000, sizes: ALL, builds: true },
+    { id: "free", name: "Free", price: 0, credits: 10, sizes: ["normal"], builds: false },
+    { id: "builder", name: "Builder", price: 25, credits: 37.5, sizes: ALL, builds: true },
+    { id: "p100", name: "$100 a month", price: 100, credits: 150, sizes: ALL, builds: true },
+    { id: "p200", name: "$200 a month", price: 200, credits: 300, sizes: ALL, builds: true },
   ];
   const SIZES = [
-    { id: "tiny", name: "Tiny", hint: "Fastest. Good for small fixes.", quarters: 1, model: "DeepSeek V4.1 Flash", gateway: "deepseek-v4.1-flash" },
-    { id: "small", name: "Small", hint: "Quick, for everyday changes.", quarters: 1, model: "Claude Haiku 5.5", gateway: "claude-haiku-5.5" },
-    { id: "medium", name: "Medium", hint: "Best for most things.", quarters: 4, model: "Claude Sonnet 5.5", gateway: "claude-sonnet-5.5" },
-    { id: "large", name: "Large", hint: "For big or tricky changes.", quarters: 12, model: "Claude Opus 5.5", gateway: "claude-opus-5.5" },
+    { id: "normal", name: "Normal", hint: "GPT-6.2 Sol for everyday work.", units: 200000, model: "Surplus Normal", gateway: "gpt-6.2-sol" },
+    { id: "high", name: "High", hint: "GPT-6.3 Astra for difficult work.", units: 600000, model: "Surplus High", gateway: "gpt-6.3-astra" },
   ];
-  const BUILD_CALLS = { create: 25, update: 5 };
+  const CREDIT_UNITS = 2000000;
+  const BUYER_COST_MICRO = 40000;
+  const generationUnits = (buyerCostMicro) => buyerCostMicro * 5;
+  const computeUnits = (costMicro) => Math.ceil(costMicro * 18 / 5);
   const STAGES = ["Planning", "Building", "Checking", "Preview ready"];
   const DOMAIN_WORDS = { "setting-up": "Setting up", active: "Active", attention: "Needs attention", disconnecting: "Disconnecting" };
   const BUILD_SECS = 20;
@@ -60,20 +61,22 @@ VC.model = (() => {
   const byEmail = (email) => S().people.find((x) => x.email === email);
   const planOf = (who = me()) => PLANS.find((x) => x.id === who.plan.id);
   const paid = (who = me()) => planOf(who).price > 0;
-  const size = (id) => SIZES.find((x) => x.id === id) || SIZES[2];
+  const size = (id) => SIZES.find((x) => x.id === id) || SIZES[0];
   const sizeAllowed = (id) => planOf().sizes.includes(id);
-  const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "medium");
+  const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "normal");
   const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
-  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.quarters, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? p.build.quarters : 0), 0);
-  const free = () => Math.max(0, me().plan.quarters - held());
-  const callsLeft = () => Math.floor(free() / 4);
-  const callsHeld = () => Math.ceil(held() / 4);
-  const canAfford = (quarters) => free() >= quarters;
-  const costWords = (quarters) => (quarters >= 4 ? ui.calls(Math.floor(quarters / 4)) : "less than 1 call");
-  const spendCalls = (quarters, who = me()) => {
+  const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
+  const free = () => Math.max(0, me().plan.units - held());
+  const creditsLeft = () => Math.floor(free() / 20000) / 100;
+  const creditsHeld = () => Math.ceil(held() / 20000) / 100;
+  const canAfford = (units) => free() >= units;
+  const creditWords = (units) => ui.credits(units / CREDIT_UNITS);
+  const costWords = (units) => `Est. ${creditWords(units)}`;
+  const spendCredits = (units, who = me()) => {
     const { plan } = who;
-    if (plan.quarters < quarters) return false;
-    plan.quarters -= quarters;
+    if (plan.units < units) return false;
+    plan.units -= units;
+    plan.spentUnits = (plan.spentUnits || 0) + units;
     return true;
   };
   const renewsOn = () => {
@@ -81,12 +84,32 @@ VC.model = (() => {
     const { day } = me().plan;
     return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
   };
+  const topUp = () => {
+    const plan = me().plan;
+    plan.units += 60000000;
+    plan.receipts.unshift({ when: "Today", cents: 2000, what: "Credit top-up" });
+    return { units: 60000000, cents: 2000 };
+  };
+  const planQuote = (id) => {
+    const to = PLANS.find((plan) => plan.id === id);
+    const from = planOf();
+    const now = new Date();
+    const day = me().plan.day;
+    const end = new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day);
+    const start = new Date(end.getFullYear(), end.getMonth() - 1, day);
+    const fraction = from.price ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 1;
+    const cents = Math.round(Math.max(0, to.price - from.price) * 100 * fraction);
+    return { cents, units: cents * 30000 };
+  };
   const choosePlan = (id) => {
     const plan = me().plan;
     const to = PLANS.find((x) => x.id === id);
+    if (id === plan.id) return plan;
     if (to.price < planOf().price) { plan.next = id; return plan; }
-    Object.assign(plan, { id, quarters: to.calls * 4, next: null, day: plan.id === "free" ? new Date().getDate() : plan.day });
-    plan.receipts.unshift({ when: "Today", cents: to.price * 100, what: "Monthly plan" });
+    const quote = planQuote(id);
+    const wasPaid = paid();
+    Object.assign(plan, { id, units: plan.units + quote.units, next: null, day: wasPaid ? plan.day : new Date().getDate() });
+    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : "Monthly plan" });
     return plan;
   };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
@@ -97,7 +120,7 @@ VC.model = (() => {
   const setPasskey = (on) => { me().passkey = !!on; };
   const passkeys = () => S().people.filter((x) => x.passkey);
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
-  const freePlan = () => ({ id: "free", quarters: PLANS[0].calls * 4, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
+  const freePlan = () => ({ id: "free", units: PLANS[0].credits * 2000000, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
   const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
   const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
   const suspend = (id, why) => { person(id).suspended = { why }; };
@@ -105,7 +128,7 @@ VC.model = (() => {
   const signIn = (email) => {
     const s = S();
     Object.assign(s, { signedIn: true, meId: (byEmail(email) || person("u-mara")).id });
-    Object.assign(s.ui, { team: null, size: sizeAllowed(s.ui.size) ? s.ui.size : "medium" });
+    Object.assign(s.ui, { team: null, size: sizeAllowed(s.ui.size) ? s.ui.size : "normal" });
     return me();
   };
   const signUp = ({ name, email }) => {
@@ -126,7 +149,7 @@ VC.model = (() => {
     s.projects = s.projects.filter((p) => p.owner !== who.id);
     s.projects.forEach((p) => ["design", "app"].forEach((k) => { p.share[k].people = p.share[k].people.filter((x) => x.email !== who.email); }));
     Object.assign(who, { plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
-    Object.assign(s.ui, { project: null, team: null, size: "medium" });
+    Object.assign(s.ui, { project: null, team: null, size: "normal" });
     signOut();
   };
 
@@ -303,7 +326,7 @@ VC.model = (() => {
   const project = (id = S().ui.project) => S().projects.find((p) => p.id === id) || null;
   const rev = (p, id = p.cursor) => p.revisions.find((r) => r.id === id) || null;
   const commit = (p, o) => {
-    const r = { id: `r${p.nextRev++}`, parent: p.cursor, by: o.by || S().meId, kind: o.kind, text: o.text, personal: !!o.personal, quarters: o.quarters || 0, minutesAgo: o.minutesAgo || 0, doc: clone(p.doc) };
+    const r = { id: `r${p.nextRev++}`, parent: p.cursor, by: o.by || S().meId, kind: o.kind, text: o.text, personal: !!o.personal, units: o.units || 0, size: o.size || "normal", minutesAgo: o.minutesAgo || 0, doc: clone(p.doc) };
     p.revisions.push(r);
     Object.assign(p, { cursor: r.id, redo: [], changedMin: r.minutesAgo });
     return r;
@@ -358,7 +381,7 @@ VC.model = (() => {
     commit(p, { kind: "start", text: "started the project", personal: true });
     S().projects.unshift(p);
     openProject(p.id);
-    if (prompt && prompt.trim()) send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "medium" });
+    if (prompt && prompt.trim()) send(p.id, { text: prompt.trim(), size: sizeAllowed(S().ui.size) ? S().ui.size : "normal" });
     return p;
   };
   const renameProject = (id, name) => { const p = project(id); if (name.trim()) p.name = name.trim(); return p; };
@@ -717,8 +740,7 @@ VC.model = (() => {
     };
   };
 
-  /* Sending. One send runs in a project at a time; the rest wait. Calls are held while a send runs and spent only when its change lands. */
-  const note = (p, o) => { const m = { id: `m${p.nextId++}`, minutesAgo: 0, chips: [], state: "done", quarters: 0, rev: null, links: null, suggest: [], ...o }; p.messages.push(m); return m; };
+  const note = (p, o) => { const m = { id: `m${p.nextId++}`, minutesAgo: 0, chips: [], state: "done", units: 0, rev: null, links: null, suggest: [], ...o }; p.messages.push(m); return m; };
   const begin = (p) => {
     const item = p.sends[0];
     if (!item || item.plan) return;
@@ -732,15 +754,15 @@ VC.model = (() => {
     const kind = opts.kind || "chat";
     const text = (opts.text ?? p.draft).trim();
     const chips = kind === "chat" ? queue(p) : [];
-    const sizeId = opts.size || s.ui.size;
-    const quarters = size(sizeId).quarters;
+    const sizeId = sizeAllowed(opts.size || s.ui.size) ? opts.size || s.ui.size : "normal";
+    const units = size(sizeId).units;
     if (!canEdit(p)) return { error: "view" };
     if (blocked()) return { error: "paused" };
     if (!text && !chips.length) return { error: "empty" };
-    if (!canAfford(quarters)) return { error: "calls", needs: costWords(quarters), has: callsLeft() };
+    if (!canAfford(units)) return { error: "credits", needs: costWords(units), has: creditsLeft() };
     chips.forEach((c) => { c.state = "sending"; });
     const ask = note(p, { by: s.meId, text, chips: chips.map((c) => ({ label: c.label, text: c.text, by: c.by })), state: p.sends.length ? "waiting" : "done" });
-    const item = { id: `s${p.nextId++}`, by: s.meId, kind, text, story: opts.story || null, chips: chips.map((c) => c.id), size: sizeId, quarters, secs: 0, of: 3 + Math.min(3, chips.length), draft: opts.text == null, ask: ask.id, reply: null, plan: null };
+    const item = { id: `s${p.nextId++}`, by: s.meId, kind, text, story: opts.story || null, chips: chips.map((c) => c.id), size: sizeId, units, secs: 0, of: 3 + Math.min(3, chips.length), draft: opts.text == null, ask: ask.id, reply: null, plan: null };
     if (opts.text == null) p.draft = "";
     p.sends.push(item);
     begin(p);
@@ -769,27 +791,37 @@ VC.model = (() => {
     const at = askId ? p.sends.findIndex((x) => x.ask === askId) : 0;
     const [item] = at < 0 ? [] : p.sends.splice(at, 1);
     if (!item) return null;
+    item.chargedUnits = item.reply ? generationUnits(BUYER_COST_MICRO / 2) : 0;
+    spendCredits(item.chargedUnits, person(item.by));
     back(p, item);
+    if (item.chargedUnits) note(p, { by: "slop", text: "Generation stopped. Your message is kept.", state: "stopped", units: item.chargedUnits, size: item.size, billedTo: item.by });
     begin(p);
     return item;
   };
   const land = (p) => {
     const item = p.sends.shift();
     const reply = p.messages.find((m) => m.id === item.reply);
+    const units = generationUnits(BUYER_COST_MICRO);
+    if (!spendCredits(units, person(item.by))) {
+      back(p, item);
+      note(p, { by: "slop", text: "Not enough credits. Your message is kept; no new work started.", state: "failed", kind: item.kind });
+      begin(p);
+      return;
+    }
     if (S().ui.failSend) {
       S().ui.failSend = false;
       back(p, item);
-      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind });
+      note(p, { by: "slop", text: FAILED, state: "failed", kind: item.kind, units, size: item.size, billedTo: item.by });
     } else if (item.plan.question) {
-      Object.assign(reply, { state: "question", suggest: item.plan.suggest });
+      Object.assign(reply, { state: "question", units, size: item.size, billedTo: item.by, suggest: item.plan.suggest });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) c.state = commentGone(p, c) ? "done" : "queued"; });
     } else {
       const before = parts(p.doc);
       item.plan.run(p.doc);
-      const r = commit(p, { kind: item.kind === "story" ? "story" : "send", text: item.plan.rev, by: item.by, quarters: item.quarters });
-      spendCalls(item.quarters, person(item.by));
+      const r = commit(p, { kind: item.kind === "story" ? "story" : "send", text: item.plan.rev, by: item.by, units, size: item.size });
+
       const changed = before.size ? changedIn(before, parts(p.doc)) : [];
-      Object.assign(reply, { state: "done", quarters: item.quarters, rev: r.id, links: item.plan.links, changed });
+      Object.assign(reply, { state: "done", units, size: item.size, billedTo: item.by, rev: r.id, links: item.plan.links, changed });
       if (p.id === S().ui.project && changed.length) Object.assign(S().ui, { screen: element(p, changed[0]).screen, flash: { ids: changed, secs: 4 } });
       p.comments.forEach((c) => { if (item.chips.includes(c.id)) Object.assign(c, { state: "done", rev: r.id }); });
     }
@@ -832,8 +864,8 @@ VC.model = (() => {
   const appState = (p) => {
     const building = p.build && p.build.state === "running";
     if (building) return { key: "building", label: "Building" };
-    if (!p.app) return { key: "create", label: "Create app", calls: BUILD_CALLS.create, locked: !planOf().builds };
-    if (p.cursor !== p.app.builtRev) return { key: "update", label: "Update app", calls: BUILD_CALLS.update, dot: "The design has changed since the app was built" };
+    if (!p.app) return { key: "create", label: "Create app", credits: buildQuote(p) / CREDIT_UNITS, locked: !planOf().builds };
+    if (p.cursor !== p.app.builtRev) return { key: "update", label: "Update app", credits: buildQuote(p) / CREDIT_UNITS, dot: "The design has changed since the app was built" };
     if (!p.app.published || p.app.published.n < p.app.preview.n) return { key: "publish", label: "Publish", dot: p.app.published ? "The preview is newer than the published app" : "Not published yet" };
     return { key: "open", label: "Open app" };
   };
@@ -888,18 +920,24 @@ VC.model = (() => {
   };
   const minutesFor = (steps) => Math.max(1, Math.ceil((steps.filter((x) => x.state !== "done").reduce((n, x) => n + x.left + x.fix, 0) / HELPERS) * BUILD_SECS / 60));
   const buildMinutes = (p) => minutesFor(buildSteps(p));
+  const buildQuote = (p) => {
+    const steps = buildSteps(p);
+    const attempts = steps.length + steps.filter((step) => step.fix).length;
+    const seconds = steps.reduce((total, step) => total + step.left + step.fix + 1, 0) * BUILD_SECS;
+    return Math.ceil((generationUnits(attempts * BUYER_COST_MICRO) + computeUnits(seconds * 10)) / 20000) * 20000;
+  };
   const startBuild = (pid, opts = {}) => {
     const p = project(pid);
     const kind = p.app ? "update" : "create";
-    const quarters = BUILD_CALLS[kind] * 4;
+    const units = buildQuote(p);
     if (p.build && p.build.state === "running") return { error: "building" };
     if (!planOf().builds) return { error: "plan" };
     if (blocked()) return { error: "paused" };
-    if (!canAfford(quarters)) return { error: "calls", needs: BUILD_CALLS[kind], has: callsLeft() };
+    if (!canAfford(units)) return { error: "credits", needs: units / CREDIT_UNITS, has: creditsLeft() };
     const name = p.app ? p.app.name : slug(opts.name || p.name);
     const bad = !p.app && nameProblem(name, pid);
     if (bad) return { error: "name", ...bad };
-    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, quarters, steps: buildSteps(p), helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
+    p.build = { kind, state: "running", name, by: S().meId, fromRev: p.cursor, units, chargedUnits: 0, buyerCostMicro: 0, computeCostMicro: 0, steps: buildSteps(p), helpers: 0, secs: 0, trace: `tr_${slug(p.id)}_${p.nextId++}` };
     return { build: p.build };
   };
   const stageOf = (b) => { const open = b.steps.find((s) => s.state !== "done"); return open ? open.stage : 3; };
@@ -913,14 +951,19 @@ VC.model = (() => {
       lines: b.steps.filter((s) => s.stage === Math.min(stage, 2)).map((s) => ({ id: s.id, text: s.state === "fixing" ? `Tidying up ${s.text.replace(/^(?:Building|Setting up|Checking that) /, "")}. Nothing for you to do` : (advanced() && s.rules) || s.text, state: s.state })),
     };
   };
+  const archiveBuild = (p) => {
+    const history = p.buildHistory ||= [];
+    if (!history.some((build) => build.trace === p.build.trace)) history.push(clone(p.build));
+  };
   const finish = (p) => {
     const b = p.build;
     b.steps.forEach((s) => { Object.assign(s, { state: "done", left: 0, fix: 0 }); });
     Object.assign(b, { state: "done", helpers: 0 });
-    spendCalls(b.quarters, person(b.by));
     writeRules(p);
     checkRules(p);
     const n = p.app ? p.app.n + 1 : 1;
+    b.version = n;
+    archiveBuild(p);
     p.app = { name: b.name, published: null, previous: null, ...p.app, n, builtRev: b.fromRev, preview: { n, rev: b.fromRev, minutesAgo: 0 } };
     p.notice = { kind: "preview-ready", seen: false };
     S().outbox.unshift({ to: person(b.by).email, subject: `${p.name}: your preview is ready`, go: "project/app", project: p.id });
@@ -928,25 +971,35 @@ VC.model = (() => {
   const advance = (p) => {
     const b = p.build;
     if (!b || b.state !== "running") return false;
-    const before = b.steps.map((s) => s.state).join();
+    const before = b.steps.map((step) => step.state).join();
     const stage = stageOf(b);
-    b.secs += BUILD_SECS;
-    if (stage === 2 && S().ui.failBuild) { S().ui.failBuild = false; Object.assign(b, { state: "failed", helpers: 0 }); return true; }
-    const live = b.steps.filter((s) => s.stage === stage);
-    live.filter((s) => s.state === "working" || s.state === "fixing").forEach((s) => {
-      s.left -= 1;
-      if (s.left > 0) return;
-      if (s.fix) Object.assign(s, { state: "fixing", left: s.fix, fix: 0 });
-      else s.state = "done";
+    const steps = clone(b.steps);
+    const live = steps.filter((step) => step.stage === stage);
+    let attempts = 0;
+    live.filter((step) => step.state === "working" || step.state === "fixing").forEach((step) => {
+      step.left -= 1;
+      if (step.left > 0) return;
+      if (step.fix) { Object.assign(step, { state: "fixing", left: step.fix, fix: 0 }); attempts += 1; }
+      else step.state = "done";
     });
-    live.filter((s) => s.state === "waiting").slice(0, Math.max(0, HELPERS - live.filter((s) => s.state === "working" || s.state === "fixing").length)).forEach((s) => { s.state = "working"; });
-    b.helpers = live.filter((s) => s.state === "working" || s.state === "fixing").length;
+    live.filter((step) => step.state === "waiting").slice(0, Math.max(0, HELPERS - live.filter((step) => step.state === "working" || step.state === "fixing").length)).forEach((step) => { step.state = "working"; attempts += 1; });
+    const buyerCostMicro = b.buyerCostMicro + attempts * BUYER_COST_MICRO;
+    const computeCostMicro = b.computeCostMicro + BUILD_SECS * 10;
+    const chargedUnits = generationUnits(buyerCostMicro) + computeUnits(computeCostMicro);
+    if (chargedUnits > b.units || !spendCredits(chargedUnits - b.chargedUnits, person(b.by))) {
+      Object.assign(b, { state: "failed", helpers: 0, why: "Paid work stopped at the credit balance or build estimate. Add credits before trying again." });
+      archiveBuild(p);
+      return true;
+    }
+    Object.assign(b, { buyerCostMicro, computeCostMicro, chargedUnits, steps, secs: b.secs + BUILD_SECS });
+    if (stage === 2 && S().ui.failBuild) { S().ui.failBuild = false; Object.assign(b, { state: "failed", helpers: 0 }); archiveBuild(p); return true; }
+    b.helpers = live.filter((step) => step.state === "working" || step.state === "fixing").length;
     if (stage === 0 && live.every((s) => s.state === "done")) writeRules(p);
     if (stageOf(b) === 3) finish(p);
     return before !== b.steps.map((s) => s.state).join() || b.state !== "running";
   };
   const finishBuild = (pid) => { const p = project(pid); for (let i = 0; i < 500 && p.build && p.build.state === "running"; i += 1) advance(p); return p.build; };
-  const stopBuild = (pid) => { const p = project(pid); if (p.build && p.build.state === "running") p.build = null; };
+  const stopBuild = (pid) => { const p = project(pid); if (p.build && p.build.state === "running") { const build = p.build; build.state = "stopped"; archiveBuild(p); p.build = null; return build; } return null; };
   const dismissBuild = (pid) => { const p = project(pid); if (p.build && p.build.state !== "running") p.build = null; };
   const publish = (pid) => {
     const p = project(pid);
@@ -1061,6 +1114,37 @@ VC.model = (() => {
     let s = null;
     try { s = JSON.parse(sessionStorage.getItem(KEPT) || "null"); } catch (e) { s = null; }
     if (!s) return null;
+    const legacySize = (id) => id === "large" || id === "high" ? "high" : "normal";
+    for (const who of s.people) {
+      const oldId = who.plan.id;
+      if (oldId === "p20") who.plan.id = "builder";
+      if (who.plan.next === "p20") who.plan.next = "builder";
+      if (who.plan.quarters !== undefined) {
+        const oldTotal = oldId === "free" ? 40 : oldId === "p20" ? 1200 : oldId === "p100" ? 8000 : 20000;
+        who.plan.units = Math.ceil(who.plan.quarters * PLANS.find((plan) => plan.id === who.plan.id).credits * CREDIT_UNITS / oldTotal);
+        delete who.plan.quarters;
+      }
+    }
+    if (s.creditVersion !== 2) {
+      for (const p of s.projects) {
+        for (const item of [...p.sends, ...p.messages, ...p.revisions]) {
+          if (item.quarters !== undefined) { item.units = item.quarters ? generationUnits(BUYER_COST_MICRO) : 0; delete item.quarters; }
+          else if (item.units) item.units = generationUnits(BUYER_COST_MICRO);
+          item.size = legacySize(item.size);
+        }
+        p.sends.forEach((item) => { item.units = size(item.size).units; });
+        if (p.build) {
+          p.build.units = buildQuote(p);
+          p.build.chargedUnits ??= 0;
+          p.build.buyerCostMicro ??= 0;
+          p.build.computeCostMicro ??= 0;
+          delete p.build.quarters;
+        }
+      }
+    }
+    s.creditVersion = 2;
+    s.ui.size = legacySize(s.ui.size);
+    if (s.ui.wantPlan === "p20") s.ui.wantPlan = "builder";
     Object.defineProperty(s, "me", { get() { return this.people.find((x) => x.id === this.meId); }, enumerable: true, configurable: true });
     s.projects.forEach((p) => p.sends.forEach((item) => { if (item.plan) item.plan = script(p, item); }));
     return s;
@@ -1073,12 +1157,11 @@ VC.model = (() => {
   const still = (html) => html.replace(/<(\/?)(?:button|a|label)\b/g, "<$1span").replace(/ data-(?:el|to)="[^"]*"/g, "");
   ui.thumb = (p, screenId, doc) => `<span class="thumb" aria-hidden="true" inert>${still(ui.proto(p, screenId, doc))}</span>`;
 
-  /* Where the session starts: Mara, a designer on the $20 plan, with a restaurant booking app that has no app built yet. */
   const seed = () => {
-    const paidPlan = (id, quarters, day) => ({ ...freePlan(), id, quarters, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
+    const paidPlan = (id, units, day) => ({ ...freePlan(), id, units, day, receipts: [{ when: "18 November", cents: PLANS.find((x) => x.id === id).price * 100, what: "Monthly plan" }] });
     const people = [
-      { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("p20", 848, 18) },
-      { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 5200, 3) },
+      { ...newPerson("Mara Lind", "mara@harbourtable.example"), id: "u-mara", plan: paidPlan("builder", 75000000, 18) },
+      { ...newPerson("Jonas Weber", "jonas@studiofriday.example"), id: "u-jonas", plan: paidPlan("p100", 300000000, 3) },
       { ...newPerson("Priya Raman", "priya@studiofriday.example"), id: "u-priya" },
       { ...newPerson("Tom Okafor", "tom@harbourtable.example"), id: "u-tom" },
     ];
@@ -1126,18 +1209,18 @@ VC.model = (() => {
     const harbour = blank("pr-harbour", "Harbour Table", "u-mara", { theme: "olive", screens: [], stories: [] }, 100);
     const at = (doc, o) => { harbour.doc = doc; return commit(harbour, o); };
     commit(harbour, { kind: "start", by: "u-mara", personal: true, text: "started the project", minutesAgo: 4330 });
-    const r1 = at(d1, { kind: "send", by: "u-mara", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'", quarters: 4, minutesAgo: 4320 });
-    const r2 = at(d2, { kind: "send", by: "u-mara", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'", quarters: 4, minutesAgo: 2900 });
-    const r3 = at(d3, { kind: "send", by: "u-jonas", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'", quarters: 4, minutesAgo: 1460 });
+    const r1 = at(d1, { kind: "send", by: "u-mara", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'", units: 200000, minutesAgo: 4320 });
+    const r2 = at(d2, { kind: "send", by: "u-mara", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'", units: 200000, minutesAgo: 2900 });
+    const r3 = at(d3, { kind: "send", by: "u-jonas", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'", units: 200000, minutesAgo: 1460 });
     at(d4, { kind: "edit", by: "u-jonas", personal: true, text: 'changed "Reserve" to "Book a table"', minutesAgo: 1450 });
     at(now, { kind: "edit", by: "u-mara", personal: true, text: 'changed "Welcome to Harbour Table" to "Dinner by the harbour"', minutesAgo: 35 });
     [
       { by: "u-mara", text: "A booking app for my restaurant, Harbour Table. People pick a date and book a table, and regulars can sign up.", minutesAgo: 4321 },
-      { by: "slop", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'.", minutesAgo: 4320, quarters: 4, rev: r1.id, links: { screens: ["home", "booking", "done", "signup"], stories: ["st-book", "st-regular", "st-find"] } },
+      { by: "slop", text: "Made the home screen, the booking screen, the confirmation screen and the sign up screen, with the stories 'Book a table', 'Become a regular' and 'Find the restaurant'.", minutesAgo: 4320, units: 200000, rev: r1.id, links: { screens: ["home", "booking", "done", "signup"], stories: ["st-book", "st-regular", "st-find"] } },
       { by: "u-mara", text: "Add a menu page people can open from the first screen.", minutesAgo: 2901 },
-      { by: "slop", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'.", minutesAgo: 2900, quarters: 4, rev: r2.id, links: { screens: ["menu", "home"], stories: ["st-menu"] } },
+      { by: "slop", text: "Added the Menu screen, two ways to it from the home screen, and the story 'See the menu'.", minutesAgo: 2900, units: 200000, rev: r2.id, links: { screens: ["menu", "home"], stories: ["st-menu"] } },
       { by: "u-jonas", text: "Ask how many people are coming when they book.", minutesAgo: 1461 },
-      { by: "slop", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'.", minutesAgo: 1460, quarters: 4, rev: r3.id, links: { screens: ["booking"], stories: ["st-book"] } },
+      { by: "slop", text: "Added a choice of how many people to the booking screen and the step 'Say how many people' to 'Book a table'.", minutesAgo: 1460, units: 200000, rev: r3.id, links: { screens: ["booking"], stories: ["st-book"] } },
     ].forEach((m) => note(harbour, m));
     Object.assign(harbour.share.design, { on: true, people: [{ email: mail("u-jonas"), role: "edit" }, { email: mail("u-tom"), role: "view" }] });
     Object.assign(harbour, { changedMin: 35, present: ["u-mara", "u-jonas"] });
@@ -1145,9 +1228,9 @@ VC.model = (() => {
     const made = (id, name, owner, flavour, minutes, text, own = {}) => {
       const ids = { nextId: 1 };
       const p = blank(id, name, owner, starter(name, { ...FLAVOURS.find((f) => f.id === flavour), ...own }, ids), ids.nextId);
-      commit(p, { kind: "send", by: owner, text: madeWords(p.doc), quarters: 4, minutesAgo: minutes });
+      commit(p, { kind: "send", by: owner, text: madeWords(p.doc), units: 200000, minutesAgo: minutes });
       note(p, { by: owner, text, minutesAgo: minutes + 1 });
-      note(p, { by: "slop", text: `${madeWords(p.doc)}.`, minutesAgo: minutes, quarters: 4, rev: p.cursor, links: { screens: p.doc.screens.map((sc) => sc.id), stories: p.doc.stories.map((st) => st.id) } });
+      note(p, { by: "slop", text: `${madeWords(p.doc)}.`, minutesAgo: minutes, units: 200000, rev: p.cursor, links: { screens: p.doc.screens.map((sc) => sc.id), stories: p.doc.stories.map((st) => st.id) } });
       p.changedMin = minutes;
       return p;
     };
@@ -1164,12 +1247,13 @@ VC.model = (() => {
     Object.assign(plants.share.app, { on: true, mode: "link" });
     const old = made("pr-portfolio", "Old Portfolio", "u-mara", "plain", 30240, "A page that shows my work.", { hero: "Things I have made", lede: "Posters, books and the odd website.", items: ["Posters", "Books", "Websites"], verb: "Ask about a project", steps: ["Open the project form", "Say when", "Say what it's about"] });
     old.deletedDays = 12;
-    const trail = made("pr-trail", "Trail Notes", "u-jonas", "class", 600, "A booking page for guided walks.", { theme: "olive", hero: "Walks worth getting up for", lede: "Small groups, good boots, a guide who knows the way.", verb: "Book a walk", choice: "Walk", options: ["Coast path", "Forest loop", "Night walk"], items: ["Coast path", "Forest loop", "Night walk"], want: "book a walk", steps: ["Open the walks", "Pick a day", "Choose a walk"] });
+    const trail = made("pr-trail", "Trail Notes", "u-jonas", "class", 600, "A booking page for guided walks.", { theme: "olive", hero: "Walks worth getting up for", lede: "Normal groups, good boots, a guide who knows the way.", verb: "Book a walk", choice: "Walk", options: ["Coast path", "Forest loop", "Night walk"], items: ["Coast path", "Forest loop", "Night walk"], want: "book a walk", steps: ["Open the walks", "Pick a day", "Choose a walk"] });
     Object.assign(trail.share.design, { on: true, people: [{ email: mail("u-mara"), role: "edit" }] });
     const rota = made("pr-rota", "Studio Rota", "u-priya", "plain", 9000, "A page where the studio asks for time off.", { theme: "sky", hero: "Ask for time off", lede: "Pick the days, and the rota shows who is in.", verb: "Ask for days off", pick: "Days", value: "22 to 24 December", items: ["This week", "Next week", "Holidays"], steps: ["Open the request form", "Pick the days", "Say what it's about"] });
     Object.assign(rota.share.design, { on: true, teams: [{ team: "t-friday", role: "view" }] });
 
     return {
+      creditVersion: 2,
       signedIn: true,
       meId: "u-mara",
       get me() { return this.people.find((x) => x.id === this.meId); },
@@ -1186,13 +1270,13 @@ VC.model = (() => {
         { id: "rp-2", project: "pr-plants", what: "app", by: "A visitor", text: "This uses our shop's name and photos. We are Pocket Plants Ltd and we did not make it.", minutesAgo: 95, state: "open", down: null },
         { id: "rp-1", project: "pr-plants", what: "preview", by: "A visitor", text: "I think this link was sent to me by mistake.", minutesAgo: 1500, state: "open", down: null },
       ],
-      ui: { project: "pr-harbour", side: "canvas", size: "medium", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme: "system", menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false },
+      ui: { project: "pr-harbour", side: "canvas", size: "normal", mode: "use", screen: null, sel: null, hl: [], prompt: "", wantPlan: null, team: null, viewer: { name: "" }, theme: "system", menu: null, dialog: null, dialogArg: null, popover: null, focus: null, reveal: null, open: {}, offline: false, loading: null, failed: null, failNext: false, failSend: false, failBuild: false },
     };
   };
 
   return {
-    PLANS, SIZES, BUILD_CALLS, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
-    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, callsLeft, callsHeld, canAfford, costWords, renewsOn, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
+    PLANS, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
     project, projects, access, canEdit, mayView, openProject, createProject, renameProject, duplicateProject, deleteProject, restoreProject,

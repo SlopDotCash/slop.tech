@@ -1,5 +1,5 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"
-import { readSurplusMessage, surplusModel, type Endpoints, type IdemKey } from "@vc/kit"
+import { generateSurplus, type Generation, type Endpoints, type IdemKey } from "@vc/kit"
 
 export interface PlannedDecomposition {
   readonly summary: string
@@ -13,8 +13,8 @@ export interface WorkerLaunch {
 }
 
 export service SwarmProviders {
-  decompose(goalKey: string, tasks: number): PlannedDecomposition!{ readonly retryable: boolean }
-  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey): WorkerLaunch!{ readonly retryable: boolean }
+  decompose(generation: Generation, goalKey: string, tasks: number): PlannedDecomposition!{ readonly retryable: boolean }
+  dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey, plan: string): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
 
@@ -62,22 +62,19 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
   const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
 
   return Layer.succeed(SwarmProviders, {
-    decompose: (goalKey, tasks) => Effect.provide(effect {
-      if (!llmBase || !llmKey) throw { retryable: false }
-      const raw = try postJson(
-        `${llmBase}/anthropic/v1/messages`,
-        { "x-api-key": llmKey, "anthropic-version": "2023-06-01" },
-        { model: surplusModel, max_tokens: 512, messages: [{ role: "user", content: `Plan DAG for goal ${goalKey} with ${tasks} tasks` }] },
-      )
-      const { text, inputTokens, outputTokens } = try readSurplusMessage(raw)
+    decompose: (generation, goalKey, tasks) => effect {
+      const { text, inputTokens, outputTokens } = try generateSurplus(generation, {
+        base: llmBase, apiKey: llmKey, maxTokens: 512,
+        content: `Plan DAG for goal ${goalKey} with ${tasks} tasks`,
+      })
       return { summary: text, inputTokens, outputTokens }
-    }, FetchHttpClient.layer),
-    dispatchWorker: (vendor, taskKey, branch, idem) => Effect.provide(effect {
+    },
+    dispatchWorker: (vendor, taskKey, branch, idem, plan) => Effect.provide(effect {
       const url = vendor === "grok" ? `${harnessBase}/grok/v1/agents` : `${harnessBase}/codex/v1/handoff`
       const raw = try postJson(
         url,
         { authorization: `Bearer ${harnessToken}`, "idempotency-key": idem },
-        { prompt: `Execute swarm task ${taskKey}`, branch },
+        { prompt: `Execute swarm task ${taskKey} using this project plan:\n${plan}`, branch },
       )
       const parsed = Schema.decodeUnknownEffect(HarnessResponse)(raw) catch effect () => { throw retryable }
       const id = parsed.id ?? parsed.handoff_id

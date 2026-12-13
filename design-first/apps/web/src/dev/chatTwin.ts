@@ -1,6 +1,7 @@
-// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"; spec/billing/index.md, "Story: Use calls"
+// spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"; spec/billing/index.md, "Story: Use credits"
 import { changesSomething, type Conversation, enabled, type Event, initial, type Sender, step, type Turn, type Why } from "../../gen/chat.ts"
 import type { Comment, Doc } from "../../gen/design.ts"
+import { sizes } from "../../gen/models__sizes.ts"
 import { sendTrace } from "@vc/kit"
 import { isRecord, type Person, text, type TwinClock } from "./accountTwin.ts"
 import type { CallKept } from "./appTwin.ts"
@@ -71,7 +72,6 @@ interface Designs {
 
 const unreachable: Helper = () => ({ kind: "fail", why: "Unreachable" })
 
-const sizes = new Set(["Tiny", "Small", "Medium", "Large"])
 const causes = new Set(["Message", "StoryEdit", "StoryUpdate"])
 
 const numbers = (value: unknown) => (Array.isArray(value) ? [...new Set(value.filter((n): n is number => typeof n === "number"))] : [])
@@ -130,7 +130,7 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
     const { change } = script
     const { screens, stories } = touchedBy(designs.shown(at).design, change)
     if (!changesSomething(screens, stories)) {
-      apply(at, { type: "askBack", turn: t.id, reply: "That leaves the design as it is, so nothing changed and no call was used." }, "Helper")
+      apply(at, { type: "askBack", turn: t.id, reply: "The design is unchanged." }, "Helper")
       return settled(at, t, false)
     }
     const reply = change.summary.trim() === "" ? "Changed the design." : change.summary.trim()
@@ -172,9 +172,9 @@ export function makeChatTwin(kept: ChatKept, { now, next, save, tell }: TwinCloc
   }
 
   const sent = (at: Where, input: Record<string, unknown>, who: Person): Conversation | undefined => {
-    const size = text(input.size)
+    const size = sizes.find((each) => each === input.size)
     const cause = text(input.cause) || "Message"
-    if (!sizes.has(size) || !causes.has(cause)) return undefined
+    if (size === undefined || !causes.has(cause)) return undefined
     const shown = designs.shown(at)
     const comments = numbers(input.comments)
     if (comments.some((id) => !shown.comments.some((c) => c.id === id && c.state === "Open"))) return undefined

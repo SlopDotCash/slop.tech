@@ -1,43 +1,33 @@
 # Sizes
 
-The four sizes a caller asks for, and the one table that says which model
-each size is. A caller never names a model: it names a size, and this table
-picks the model the gateway is asked for, so changing a model is one line
-here.
-Why: [PRD, Models and records](../product/prd.md#models-and-records).
+Two explicit Surplus tiers. A caller chooses Normal or High; a failed
+request never falls back to another tier. Stored Tiny, Small and Medium
+choices migrate to Normal; stored Large choices migrate to High.
 
 ## Story: Ask for a size, not a model
 
-> As anyone who calls a model, I want to ask for Tiny, Small, Medium or
-> Large, so that I never pin a vendor's model id and the platform can move
-> every caller to a better model in one place.
+> As a person, I want Normal for everyday work and High for difficult work,
+> with the selected tier held for every attempt.
 
-### A call asks for one of four sizes
+### A call asks for one of two sizes
 
 ```quint
-type Size = Tiny | Small | Medium | Large
-pure val sizes: List[Size] = [Tiny, Small, Medium, Large]
+type Size = Normal | High
+pure val sizes: List[Size] = [Normal, High]
 ```
 
 ### Each size is one model of the gateway
 
-Tiny is DeepSeek's fast model, Small Claude Haiku, Medium Claude Sonnet and
-Large Claude Opus. Each model also has the name a person reads. A deploy
-stops when a model in this table is missing from the gateway's list, and when
-the gateway it would use cannot be asked.
+Normal uses GPT-6.2 Sol and High uses GPT-6.3 Astra. The live
+`GET https://api.surplusintelligence.ai/api/markets` supplies estimates, never
+settlement. Both tiers require trusted providers and at least 50 percent
+marketplace discount. Request 80 percent when available, otherwise the best whole trusted discount. An unavailable offer fails without lowering the floor.
+Deployment stops when the gateway cannot be reached or either selected model is missing from its catalog.
 
 ```quint
-pure def modelOf(s: Size): str =
-  if (s == Tiny) "deepseek-v4.1-flash"
-  else if (s == Small) "claude-haiku-5.5"
-  else if (s == Medium) "claude-sonnet-5.5"
-  else "claude-opus-5.5"
-
-pure def nameOf(s: Size): str =
-  if (s == Tiny) "DeepSeek V4.1 Flash"
-  else if (s == Small) "Claude Haiku 5.5"
-  else if (s == Medium) "Claude Sonnet 5.5"
-  else "Claude Opus 5.5"
+pure def modelOf(s: Size): str = if (s == Normal) "gpt-6.2-sol" else "gpt-6.3-astra"
+pure def nameOf(s: Size): str = if (s == Normal) "Surplus Normal" else "Surplus High"
+pure val minDiscountPct = 50
 ```
 
 ### No two sizes are the same model

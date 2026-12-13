@@ -1,6 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
+import { billing, decodeAccount } from "@vc/billing"
+import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, ownerOfSpace, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } from "@vc/harness"
@@ -58,6 +59,13 @@ effect function ensureR2Bucket(r2Url: string, namespace: string) {
     }),
   )
   try check(res.status === 200, `r2 bucket setup returned ${res.status}`)
+}
+
+effect function creditsOf(cells: Effect.Success<ReturnType<typeof inCells>>, org: OrgId) {
+  const person = ownerOfSpace(org)
+  const runtime = try cells.at({ kind: "person", person })
+  const frames = try (runtime.watch("billing", "" as InstanceKey, builderOf(org, "Owner", person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
+  return try decodeAccount(frames[0]?.state)
 }
 
 function secretsFor(namespace: string) {
@@ -127,7 +135,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       const namespace = `checks-files-${ids.make("RunId")}`
       try ensureR2Bucket(endpoints.r2, namespace)
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
-      const cells = try inCells([checks], { namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const cells = try inCells([checks, billing], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const ref = { kind: "project" as const, org, project }
@@ -179,6 +187,9 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       const raced = (try callReadChecks(cells, org, project, "build-1/task-3-0")).run
       try same([made, raced.result, (try activeMachines(endpoints.boat, namespace)).length], [1, "Cancelled", 0])
 
+      const account = try creditsOf(cells, org)
+      try same(account.usages.map((line) => [line.kind, line.final, line.pending, line.reserved]), Array.from({ length: 3 }, () => ["Compute", true, false, 0]))
+      try same(account.used, account.usages.reduce((sum, line) => sum + line.debited, 0))
       const stranded = ids.make("ProjectId")
       const strandedRef = { kind: "project" as const, org, project: stranded }
       try makeRepo(repos, { org, project: stranded })
@@ -188,6 +199,8 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
       try handIn(cells, strandedRef, "build-1/task-0-0", "Push")
       const strandedRun = (try callReadChecks(cells, org, stranded, "build-1/task-0-0")).run
       try same([strandedRun.result, strandedRun.position, strandedRun.billed, strandedRun.cutOff], ["Cancelled", 9, 0, false])
+      const refused = try creditsOf(cells, org)
+      try same([refused.used, refused.held, refused.usages.slice(account.usages.length).map((entry) => [entry.final, entry.pending])], [account.used, 0, [[true, false]]])
       try cells.close()
     }
   },
@@ -202,7 +215,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const repos = { apiUrl: endpoints.artifacts.replace(/\/+$/, ""), accountId, namespace: "slop", token: artifactsToken }
       const store = bundleStoreOf(secretsFor(namespace), endpoints)
       if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
-      const cells = try inCells([checks, cache], { namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const cells = try inCells([checks, cache, billing], { namespace, webhooks: false, secrets: secretsFor(namespace) })
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const ref = { kind: "project" as const, org, project }
@@ -250,7 +263,10 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       try same([proofsProbe, proofsKept.phase, proofsKept.writer, proofsKept.kind, proofsKept.gb], [{ hit: true, trusted: false }, "Cached", "Run", "ProofResults", 1])
       try check(proofsKept.recorded === proofsKept.digest && proofsKept.digest > 0, "the entry records the hash of what was stored")
 
+      const paid = try creditsOf(cells, org)
+      try same(paid.usages.map((line) => [line.kind, line.final, line.pending, line.reserved]), [["Compute", true, false, 0]])
       try handIn(cells, ref, "build-1/task-0-1", "Push")
+      try same((try creditsOf(cells, org)).usages, paid.usages)
       const again = (try callReadChecks(cells, org, project, "build-1/task-0-1")).run
       try same([again.result, again.reused, again.billed, again.reusedUntrusted], ["Passed", 5, 0, true])
       try same((try cachedEntry(cells, org, proofsEntry)).hits, 1)
@@ -272,7 +288,10 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const sourceOf = (runKey: string) => Effect.tryPromise(() => getSource(store.store, runBundle({ org, project }, runKey)))
       const built = try bundleOf("build-1/main-0")
       const builtSource = try sourceOf("build-1/main-0")
-      const siteObject = try Effect.tryPromise(() => sendS3(store.store, "GET", `${store.store.bucket}/${runBundle({ org, project }, "build-1/main-0")}`).then((response) => response.text()))
+      const bucket = store.store
+      const siteObject = try Effect.tryPromise(() => "bucket" in bucket
+        ? sendS3(bucket, "GET", `${bucket.bucket}/${runBundle({ org, project }, "build-1/main-0")}`).then((response) => response.text())
+        : Promise.reject(new Error("the checks test keeps bundles in the R2 twin")))
       try check(!siteObject.includes("package.json"), "the site's bundle carries no app code, so a deploy never loads it")
       try same([built?.commit, merged.position], [mainSha, 10])
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
@@ -341,7 +360,7 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       const store = bundleStoreOf(secretsFor(namespace), endpoints)
       if (store.kind === "unwired") throw new StageCacheUnwired({ missing: store.missing })
       const dir = scratchDir()
-      const active = try inCells([checks], { dir, namespace, webhooks: false, secrets: secretsFor(namespace) })
+      const active = try inCells([checks, billing], { dir, namespace, webhooks: false, secrets: secretsFor(namespace) })
       const scripts = { ...Object.fromEntries(Object.values(stageScripts).map((name) => [name, "node -e 0"])), generate: "test ! -e generated.html && cp index.html generated.html", model: "test -s generated.html", build: "mkdir -p dist && cp generated.html dist/index.html" }
       const manifest = JSON.stringify({ name: "kayaks", private: true, scripts })
       const files = { "package.json": manifest, "index.html": "<h1>Kayaks</h1>" }
@@ -395,7 +414,7 @@ it.live(`${storyStale} — all ten declared stages run, repeat from cache and st
       try same([rebuilt?.commit, rebuilt?.files.map((file) => [file.path, atob(file.base64)])], [sha, [["index.html", files["index.html"]]]])
       try active.close()
 
-      const cells = try inCells([checks], {
+      const cells = try inCells([checks, billing], {
         schedule: "manual",
         namespace,
         webhooks: false,

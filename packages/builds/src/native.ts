@@ -1,40 +1,14 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Schema } from "effect";
-import { NativeReceiptStatus, NativeTrack } from "@vc/kit";
-export { NativeTrack };
+import { type GitHubNativePreview, NativeReceiptStatus, NativeTrack, NativeJob, NativeArtifact, RunnerError } from "@repo/native";
+export { NativeTrack, NativeJob, NativeArtifact, RunnerError };
 
-const identifier = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/));
-const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const positive = Schema.Int.check(Schema.isGreaterThan(0));
-const os = Schema.Literals(["ios", "android", "macos", "windows", "linux"]);
-const platform = Schema.Literals(["macos", "windows", "linux"]);
+const { id: identifier, billedSeconds: nonnegative } = NativeJob.fields;
+const { sha256 } = NativeArtifact.fields;
 const device = Schema.Literals(["ios", "android", "desktop", "browser"]);
-export const NativeArtifact = Schema.Struct({
-  name: identifier,
-  size: positive,
-  sha256,
-  url: Schema.String,
-  signature: Schema.optional(Schema.String),
-});
-export type NativeArtifact = typeof NativeArtifact.Type;
 export interface NativeStream extends Pick<NativeArtifact, "sha256" | "size"> {
   readonly body: ReadableStream<Uint8Array>;
 }
-
-export const NativeJob = Schema.Struct({
-  id: identifier,
-  clientReference: Schema.String,
-  target: os,
-  platform,
-  ref: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/)),
-  build: positive,
-  billedSeconds: nonnegative,
-  secretReleased: Schema.Boolean,
-  status: Schema.Literals(["queued", "running", "signing", "succeeded", "failed", "cancelled"]),
-  artifacts: Schema.Array(NativeArtifact),
-});
-export type NativeJob = typeof NativeJob.Type;
 
 export const NativeSession = Schema.Struct({
   id: identifier,
@@ -66,8 +40,8 @@ export interface NativeStart {
   readonly org: string;
   readonly project: string;
   readonly files: readonly { readonly path: string; readonly base64: string }[];
-  readonly target: typeof os.Type;
-  readonly platform: typeof platform.Type;
+  readonly target: NativeJob["target"];
+  readonly platform: NativeJob["platform"];
   readonly clientReference: string;
   readonly ref: string;
   readonly build: number;
@@ -78,7 +52,7 @@ export interface NativeStart {
 }
 
 export interface NativePreview {
-  readonly target?: typeof os.Type | "web" | "webapp";
+  readonly target?: NativeJob["target"] | "web" | "webapp";
   readonly platform: typeof device.Type;
   readonly clientReference: string;
   readonly jobId?: string;
@@ -97,16 +71,6 @@ export interface NativeRelease {
   readonly appId: string;
   readonly clientReference: string;
   readonly signingSecrets: Readonly<Record<string, string>>;
-}
-
-export class RunnerError extends Error {
-  readonly status: number;
-  readonly retryable: boolean;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-    this.retryable = status === 429 || status >= 500;
-  }
 }
 
 const suffixes = {
@@ -131,23 +95,29 @@ export function validRunnerUrl(url: string): boolean {
     (parsed.protocol === "https:" || (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)));
 }
 
+type PreviewUpload = { readonly metadata: GitHubNativePreview; readonly body: ReadableStream<Uint8Array> };
+
 export function nativeClient(config: { readonly runners: string; readonly devices: string; readonly token: string }) {
-  const request = async (url: string, key?: string, body?: unknown) => {
+  const request = async (url: string, key?: string, body?: unknown, upload?: PreviewUpload) => {
     if (!config.token.trim() || !validRunnerUrl(url)) throw new RunnerError(400, "Configure a trusted runner endpoint and token");
     const headers = new Headers({ authorization: `Bearer ${config.token}` });
     if (key !== undefined) headers.set("idempotency-key", key);
-    if (body !== undefined) headers.set("content-type", "application/json");
+    if (upload) {
+      headers.set("content-type", "application/octet-stream");
+      headers.set("x-slop-preview", encodeURIComponent(JSON.stringify(upload.metadata)));
+    } else if (body !== undefined) headers.set("content-type", "application/json");
     const response = await fetch(url, {
       method: key === undefined ? "GET" : "POST",
       redirect: "error",
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: upload?.body ?? (body === undefined ? undefined : JSON.stringify(body)),
+      ...(upload ? { duplex: "half" } : {}),
     });
     if (!response.ok) throw new RunnerError(response.status, `Runner request failed (HTTP ${response.status})`);
     return response;
   };
-  const read = async <T>(schema: Schema.Codec<T>, url: string, key?: string, body?: unknown) => {
-    const res = await request(url, key, body);
+  const read = async <T>(schema: Schema.Codec<T>, url: string, key?: string, body?: unknown, upload?: PreviewUpload) => {
+    const res = await request(url, key, body, upload);
     const decoded = Schema.decodeUnknownOption(schema)(await res.json());
     if (decoded._tag === "None") throw new RunnerError(400, "Invalid runner receipt");
     return decoded.value;
@@ -189,8 +159,8 @@ export function nativeClient(config: { readonly runners: string; readonly device
       if (bytes.byteLength !== file.size || hex !== file.sha256) throw new RunnerError(409, "Build artifact integrity check failed");
       return new Uint8Array(bytes);
     },
-    async open(input: NativePreview, key: string) {
-      const session = await read(NativeSession, devices, key, input);
+    async open(input: NativePreview, key: string, upload?: PreviewUpload) {
+      const session = await read(NativeSession, devices, key, input, upload);
       if (session.platform !== input.platform || session.status === "ended" || !validRunnerUrl(session.streamUrl) ||
           (session.artifactUrl && session.artifactUrl !== input.artifactUrl) || (session.url && session.url !== input.url)) {
         await read(NativeSession, devices + "/" + encodeURIComponent(session.id) + "/end", "end-" + session.id);

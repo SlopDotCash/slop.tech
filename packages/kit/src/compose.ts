@@ -27,12 +27,13 @@ export function listenerArea(listener: AnyListener): string | undefined {
 /** @throws {never} */
 export function host<S, Ev extends { readonly type: string }, By, Proof, Detail = void, R = never>(
   gen: GenMachine<S, Ev, By, Proof>,
-  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact">>,
+  options: Pick<Host<S, Ev, By, Proof, Detail, R>, "cell" | "self" | "reads"> & Partial<Pick<Host<S, Ev, By, Proof, Detail, R>, "lens" | "clock" | "jobs" | "lease" | "redact" | "recoverPurge">>,
 ): Host<S, Ev, By, Proof, Detail, R> {
   return {
     module: gen.module,
     cell: options.cell,
     lens: options.lens ?? (wholeState<S, Proof>(gen.decodeState, gen.initial) as unknown as Host<S, Ev, By, Proof, Detail, R>["lens"]),
+    ...(options.recoverPurge === undefined ? {} : { recoverPurge: options.recoverPurge }),
     apply: gen.apply,
     decodeEvent: gen.decodeEvent,
     self: options.self,
@@ -84,13 +85,16 @@ export function defineArea<Name extends string, R>(area: AreaDraft<Name, R>): Ar
     const wrapped: Job<unknown, unknown, Permits | ProviderInputs> = {
       name: job.name,
       when: job.when,
+      keepsTrying: job.keepsTrying,
       prepare: job.prepare,
       readForDelivery: job.readForDelivery,
       complete: job.complete,
       perform: (key: InstanceKey, accepted: unknown, idem: IdemKey, context: JobContext) =>
-        ProviderInputs.use(({ secrets, endpoints }) => {
+        ProviderInputs.use(({ secrets, endpoints, boatMeter, admitUsage, usage }) => {
           const layer = Layer.catch(area.providers(own(secrets), endpoints), () => Layer.effectDiscard(Effect.fail(unbuilt)))
-          const inArea = Effect.provide(job.perform(key, accepted, idem, context), layer) as Effect.Effect<JobOutcome<unknown>, { readonly retryable: boolean }, Permits>
+          const funded = area.name === "agents" || area.name === "checks" || area.name === "containers"
+            ? { ...context, boatMeter, admitUsage } : area.name === "chat" || area.name === "swarm" ? { ...context, usage } : context
+          const inArea = Effect.provide(job.perform(key, accepted, idem, funded), layer) as Effect.Effect<JobOutcome<unknown>, { readonly retryable: boolean }, Permits>
           return Effect.updateContext(inArea, (context: Context.Context<Permits | ProviderInputs>) => Context.omit(ProviderInputs)(context))
         }),
     }

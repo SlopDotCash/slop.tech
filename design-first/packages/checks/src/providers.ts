@@ -11,6 +11,8 @@ export interface Pin {
   readonly sha: string;
   readonly app: App;
   readonly sandbox?: string;
+  readonly operation?: string;
+  readonly person?: string;
 }
 
 export interface CacheProbe {
@@ -262,6 +264,10 @@ export function unpacked(packed: string, batch: ReadonlyArray<SiteFile>): Readon
 }
 
 export async function lookupStage(store: BundleStore, entry: string): Promise<CacheProbe> {
+  if ("storage" in store) {
+    const metadata = (await store.storage.head(entry))?.customMetadata;
+    return { hit: metadata?.passed === "true", trusted: metadata?.trusted === "true" };
+  }
   const response = await sendS3(store, "HEAD", `${store.bucket}/${entry}`);
   if (response.status === 404) return { hit: false, trusted: false };
   if (!response.ok) throw new Error(`the stage cache refused a lookup (${response.status})`);
@@ -270,8 +276,12 @@ export async function lookupStage(store: BundleStore, entry: string): Promise<Ca
 
 /** @throws {Error} */
 export async function keepStage(store: BundleStore, entry: string, trusted: boolean, body: string): Promise<KeptStage> {
-  const response = await sendS3(store, "PUT", `${store.bucket}/${entry}`, body, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" });
-  if (!response.ok) throw new Error(`the stage cache refused a write (${response.status})`);
+  if ("storage" in store) {
+    await store.storage.put(entry, body, { customMetadata: { trusted: String(trusted), passed: "true" } });
+  } else {
+    const response = await sendS3(store, "PUT", `${store.bucket}/${entry}`, body, { "content-type": "application/json", "x-amz-meta-trusted": String(trusted), "x-amz-meta-passed": "true" });
+    if (!response.ok) throw new Error(`the stage cache refused a write (${response.status})`);
+  }
   const hashed = await sha256(body);
   return { digest: hashed.slice(0, 6).reduce((sum, byte) => sum * 256 + byte, 0), bytes: new TextEncoder().encode(body).byteLength };
 }

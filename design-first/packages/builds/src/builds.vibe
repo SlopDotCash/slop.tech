@@ -9,7 +9,7 @@ import { senderOf } from "./sender.auth.vibe"
 
 const area = "builds"
 export const buildsKey = "builds" as InstanceKey
-const planSize = "Large" as const
+const planSize = "High" as const
 
 export interface Proof {
   readonly state: State
@@ -266,7 +266,7 @@ const buildsJobs: ReadonlyArray<Job<Event, Proof, BuildsGateway | CellStore | Cl
       const watch = (_tally: Tally) => effect {
         if (!Builds.planning(liveIn(store), build.number)) throw { retryable: false }
       }
-      const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(planSize), body, watch) catch () => undefined
+      const asked = ask(reach.base, reach.key, attemptOf(call, 1), modelOf(planSize), { ...body, max_tokens: 32000 }, watch, { person: build.who, operation: attemptOf(call, 1), kind: "SurplusBuild", reserveUnits: 6000000 }) catch () => undefined
       const ended = try clock.now
       const tally = asked?.tally
       const stillPlanning = Builds.planning(liveIn(store), build.number)
@@ -620,5 +620,5 @@ export const builds = defineArea({
   webhooks: [],
   secrets: ["GATEWAY_BUILD_KEY", ...bundleStoreSecrets],
   providers: (secrets, endpoints) =>
-    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
+    Layer.succeed(BuildsGateway, { reach: () => succeed({ base: gatewayBase(endpoints), key: secrets.GATEWAY_BUILD_KEY ?? "", kept: endpoints.storage !== undefined || endpoints.r2 !== "" && s3KeysOf(secrets) !== undefined }) }),
 })

@@ -1,0 +1,96 @@
+// spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"
+import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey } from "@vc/kit"
+import type { Event, Wallet } from "../gen/billing.effect.vibe"
+import { providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
+
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const units = count.check(Schema.isLessThanOrEqualTo(10_000_000_000))
+const resource = { org: Schema.NonEmptyString, project: Schema.NonEmptyString, receipt: Schema.NonEmptyString.check(Schema.isMaxLength(512)) }
+const platform = Schema.Literals(["Ios", "Android", "MacOs", "Windows", "Linux"])
+const inference = {
+  model: Schema.Literals(["gpt-6.2-sol", "gpt-6.3-astra"]), buyerCostMicro: units, inputTokens: count, outputTokens: count,
+}
+export const UsageReading = Schema.Union([
+  Schema.Struct({ ...resource, kind: Schema.Literal("boat"), seconds: units }),
+  Schema.Struct({ ...resource, kind: Schema.Literal("runner"), seconds: units, platform }),
+  Schema.Struct({ ...resource, kind: Schema.Literal("surplus"), ...inference }),
+])
+type Reading = typeof UsageReading.Type
+const receipt = {
+  kind: Schema.Literal("usageReceipt"), id: Schema.NonEmptyString, project: resource.project,
+  at: count.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
+  quoted: count, charged: count, providerMilli: count, creditTicks: count, providerTicks: count,
+}
+export const UsageReceiptSchema = Schema.Union([
+  Schema.Struct({ ...receipt, meter: Schema.Literal("surplus"), ...inference }),
+  Schema.Struct({ ...receipt, meter: Schema.Literal("boat"), platform: Schema.Literal("Boat"), seconds: units }),
+  Schema.Struct({ ...receipt, meter: Schema.Literal("runner"), platform, seconds: units }),
+])
+export type UsageReceipt = typeof UsageReceiptSchema.Type
+const storedReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(UsageReceiptSchema))
+const Carry = Schema.fromJsonString(Schema.Struct({
+  creditCarry: count.check(Schema.isLessThan(ticksPerHundredth)), costCarry: count.check(Schema.isLessThan(ticksPerMillicent)),
+}))
+const Mark = Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String, units }))
+
+function rateOf(item: Reading): UsageRate {
+  if (item.kind === "surplus") return "SurplusCost"
+  if (item.kind === "runner") {
+    if (item.platform === "Ios" || item.platform === "MacOs") return "AppleRuntime"
+    if (item.platform === "Windows") return "WindowsRuntime"
+  }
+  return "BoatRuntime"
+}
+
+effect function quote(item: Reading) {
+  const store = try CellStore
+  const id = JSON.stringify([item.kind, item.receipt])
+  const fingerprint = JSON.stringify([item.project, item.kind === "surplus" ? [item.model, item.buyerCostMicro, item.inputTokens, item.outputTokens] : item.kind === "runner" ? item.platform : item.kind])
+  const [previous] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='usageMark' and id=?", id)
+  const mark = previous && (try orDie(Schema.decodeUnknownEffect(Mark)(previous.body)))
+  const [remaining] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='usageCarry' and id=?", item.project)
+  const carry = remaining ? try orDie(Schema.decodeUnknownEffect(Carry)(remaining.body)) : { creditCarry: 0, costCarry: 0 }
+  const total = item.kind === "surplus" ? item.buyerCostMicro : item.seconds
+  const delta = Math.max(0, total - (mark?.units ?? 0))
+  const line = usageLine(rateOf(item), delta, carry.creditCarry, carry.costCarry)
+  return { id, fingerprint, total, delta, line, carry, duplicate: !!mark && delta === 0, conflict: !!mark && fingerprint !== mark.fingerprint }
+}
+
+export effect function usageEvents(detail: Reading) {
+  const { line } = try quote(detail)
+  return [{ event: { type: "settleUsage" as const, due: line.due, providerMilli: line.providerMilli }, detail }]
+}
+
+export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extract<Event, { type: "settleUsage" }>, detail: unknown, prior: Wallet, accepted: Wallet, at: number) {
+  const parsed = Schema.decodeUnknownOption(UsageReading)(detail)
+  if (Option.isNone(parsed) || key !== "" || cell.kind !== "org" || cell.org !== parsed.value.org) throw { kind: "Rejected" as const, event: event.type }
+  const item = parsed.value
+  const { id, fingerprint, total, delta, line, carry, duplicate, conflict } = try quote(item)
+  if (conflict || event.due !== line.due || event.providerMilli !== line.providerMilli) throw { kind: "Rejected" as const, event: event.type }
+  if (duplicate) return
+  const store = try CellStore
+  const charged = accepted.spent - prior.spent
+  const creditCarry = prior.projectPaused || prior.buildsPaused ? carry.creditCarry : charged < line.due ? 0 : line.creditCarry
+  store.run("insert or replace into row (area,kind,id,body) values ('billing','usageMark',?,?)", id, JSON.stringify({ fingerprint, units: total }))
+  store.run("insert or replace into row (area,kind,id,body) values ('billing','usageCarry',?,?)", item.project, JSON.stringify({ creditCarry, costCarry: line.costCarry }))
+  const rate = rateOf(item)
+  const recorded = {
+    kind: "usageReceipt", id: receiptKey([id, String(total)]), project: item.project, at,
+    quoted: line.due, providerMilli: line.providerMilli, charged,
+    creditTicks: retailTicks(rate) * delta, providerTicks: providerTicks(rate) * delta,
+  } as const
+  const row: UsageReceipt = item.kind === "surplus"
+    ? { ...recorded, meter: item.kind, model: item.model, inputTokens: item.inputTokens, outputTokens: item.outputTokens, buyerCostMicro: item.buyerCostMicro }
+    : item.kind === "runner"
+      ? { ...recorded, meter: item.kind, seconds: delta, platform: item.platform }
+      : { ...recorded, meter: item.kind, seconds: delta, platform: "Boat" }
+  store.run("insert into row (area,kind,id,body) values ('billing','usageReceipt',?,?)", row.id, JSON.stringify(row))
+}
+
+export effect function usageRows(key: InstanceKey) {
+  if (key !== "") return []
+  const rows = (try CellStore).rows<{ readonly body: string }>(
+    "select body from row where area='billing' and kind='usageReceipt' order by rowid desc limit 100",
+  )
+  return try orDie(Effect.forEach(rows, ({ body }) => storedReceipt(body)))
+}

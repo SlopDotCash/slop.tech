@@ -1,9 +1,11 @@
 import { execFile, execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { snapshotHost } from "@repo/cli";
+import { nativeWorkflow } from "@vc/builds";
+import { checksWorkflow } from "@vc/checks";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -124,7 +126,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
         SLOP_REPO_URL: work,
         GIT_CONFIG_COUNT: "1",
         GIT_CONFIG_KEY_0: "url." + mirror + ".insteadOf",
-        GIT_CONFIG_VALUE_0: "https://github.com/tidewater/exit-app.git",
+        GIT_CONFIG_VALUE_0: (env.SLOP_GITHUB_URL ?? "https://github.com") + "/tidewater/exit-app.git",
       } });
       return stdout;
     } finally {
@@ -143,6 +145,15 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
     },
     currentMain: () => git("rev-parse", "main"),
     moveMain: (sha: string) => git("branch", "-f", "main", sha),
+    mirrorRefs: () => git("-C", mirror, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"),
+    sourceRefs: () => git("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"),
+    addMirrorRefs: () => {
+      git("-C", mirror, "branch", "github-only", "main");
+      git("-C", mirror, "tag", "github-release", "main");
+    },
+    resetMirror: () => {
+      for (const ref of git("-C", mirror, "for-each-ref", "--format=%(refname)").split("\n").filter(Boolean)) git("-C", mirror, "update-ref", "-d", ref);
+    },
     mirrorMain: () => git("-C", mirror, "rev-parse", "refs/heads/main"),
     mirrorExists: () => !!git("-C", mirror, "branch", "--list", "main"),
     renameDefault: (branch: string) => git("branch", "-m", branch),
@@ -254,13 +265,23 @@ export function stubBoatRevision(
     afterMergeVerification?: () => Promise<void>;
     duringWriteToken?: () => Promise<void>;
     beforeMergePush?: () => void;
+    oauthExchanges: number;
+    githubAdmin: boolean;
+    changedWorkflow?: string;
+    githubInstallation: number;
+    githubExists: boolean;
+    githubRepositoryId: number;
+    githubDefaultBranch: string;
+    githubCreates: number;
     statuses: Array<{ sha: string; state: string }>;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, statuses: [] };
+  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
-    const { hostname, pathname: path } = new URL(request.url);
+    const { hostname, pathname } = new URL(request.url);
+    const emulator = hostname === "127.0.0.1" && pathname.startsWith("/github/");
+    const path = emulator ? pathname.slice("/github".length) : pathname;
     if (repository !== undefined && hostname === `${repository.accountId}.artifacts.cloudflare.net` && path.endsWith("/info/refs")) {
       const line = `${observations.sha} refs/heads/main\n`;
       return new Response(`${(line.length + 4).toString(16).padStart(4, "0")}${line}0000`);
@@ -295,24 +316,81 @@ export function stubBoatRevision(
         },
       });
     }
-    if (repository?.workspace && hostname === "api.github.com") {
+    if (repository?.workspace && (hostname === "github.com" || emulator) && path === "/login/oauth/access_token") {
+      observations.oauthExchanges += 1;
+      return Response.json({ access_token: "github_user", token_type: "bearer" });
+    }
+    if (repository?.workspace && (hostname === "api.github.com" || emulator)) {
+      const installation = { id: observations.githubInstallation, app_id: 123, account: { login: "tidewater", type: "Organization" }, repository_selection: "all", suspended_at: null };
+      const repo = { id: observations.githubRepositoryId, full_name: "tidewater/exit-app", private: true, default_branch: observations.githubDefaultBranch, permissions: { admin: observations.githubAdmin } };
+      if (path === "/app") return Response.json({ slug: "slop-test" });
+      if (path.startsWith("/user/installations?" ) || path === "/user/installations") return Response.json({ installations: [installation] });
+      if (path.endsWith("/installation")) return Response.json(installation);
+      if (path === "/orgs/tidewater/repos" && request.method === "POST") {
+        assert.deepEqual(await request.json(), { name: "exit-app", private: true, auto_init: false });
+        observations.githubExists = true;
+        observations.githubCreates += 1;
+        return Response.json(repo, { status: 201 });
+      }
+      if (path === "/repos/tidewater/exit-app" && !observations.githubExists) return Response.json({ message: "Not Found" }, { status: 404 });
+      if (request.headers.get("authorization") === "Bearer github_user") {
+        if (path.endsWith("/branches")) return Response.json(path.includes("/busy/") ? [{ name: "main" }] : []);
+        return Response.json(repo);
+      }
+      if (request.headers.get("authorization") === "Bearer github_setup") {
+        assert.equal(request.method, "PATCH");
+        assert.deepEqual(await request.json(), { default_branch: "main" });
+        observations.githubDefaultBranch = "main";
+        return Response.json({ ...repo, default_branch: "main" });
+      }
       if (path === "/app/installations/1/access_tokens" && repository.publicKey) {
         const [header, payload, signature] = (request.headers.get("authorization") ?? "").slice("Bearer ".length).split(".");
         assert.isTrue(verify("RSA-SHA256", Buffer.from(header + "." + payload), repository.publicKey, Buffer.from(signature ?? "", "base64url")));
         const scope = Schema.decodeUnknownSync(Schema.Struct({
           repositories: Schema.optional(Schema.Array(Schema.String)),
+          repository_ids: Schema.optional(Schema.Array(Schema.Int)),
           permissions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
         }))(await request.json());
-        if (scope.permissions?.contents === "read") {
-          assert.deepEqual(scope.permissions, { contents: "read" });
-          return Response.json({ token: "github_read" });
+        if (scope.permissions?.actions === "write") {
+          assert.deepEqual(scope.repository_ids, [42]);
+          assert.deepEqual(scope.permissions, { actions: "write", contents: "read" });
+          return Response.json({ token: "github_actions", expires_at: new Date(Date.now() + 3600_000).toISOString() });
         }
-        return Response.json({ token: scope.repositories ? "github_repo" : "github_project" });
+        if (scope.permissions?.contents === "read") {
+          assert.deepEqual(scope.repository_ids, [observations.githubRepositoryId]);
+          assert.deepEqual(scope.permissions, scope.permissions.checks ? { contents: "read", checks: "write", statuses: "write" } : scope.permissions.actions ? { contents: "read", actions: "write" } : { contents: "read" });
+          return Response.json({ token: "github_read", expires_at: new Date(Date.now() + 3600_000).toISOString() });
+        }
+        assert.deepEqual(scope.repository_ids, [observations.githubRepositoryId]);
+        assert.deepEqual(scope.permissions, scope.permissions?.administration ? { administration: "write", contents: "write" } : { contents: "write", workflows: "write", statuses: "write", pull_requests: "write" });
+        return Response.json({ token: scope.permissions?.administration ? "github_setup" : "github_repo", expires_at: new Date(Date.now() + 3600_000).toISOString() });
+      }
+      if (request.headers.get("authorization") === "Bearer github_actions") {
+        assert.equal(request.method, "GET");
+        if (path === "/repos/tidewater/exit-app/git/ref/heads/main") return Response.json({ object: { sha: repository.workspace.mirrorMain() } });
+        const file = /^\/repos\/tidewater\/exit-app\/contents\/\.github\/workflows\/(slop-checks|slop-native)\.yml$/.exec(path);
+        if (file) {
+          assert.equal(new URL(request.url).searchParams.get("ref"), repository.workspace.mirrorMain());
+          const yaml = file[1] === observations.changedWorkflow ? "name: unexpected\n" : file[1] === "slop-checks" ? checksWorkflow : nativeWorkflow;
+          return Response.json({ type: "file", encoding: "base64", content: Buffer.from(yaml).toString("base64") });
+        }
+        if (path === "/repos/tidewater/exit-app/environments/ship") return Response.json({ protection_rules: [{ type: "required_reviewers" }] });
+        if (path === "/repos/tidewater/exit-app/environments/unprotected") return Response.json({ protection_rules: [] });
+        const workflow = /^\/repos\/tidewater\/exit-app\/actions\/workflows\/(slop-checks|slop-native)\.yml$/.exec(path);
+        if (!workflow) return Response.json({}, { status: 404 });
+        return Response.json({ id: workflow[1] === "slop-checks" ? 332 : 333, path: ".github/workflows/" + workflow[1] + ".yml", state: "active" });
       }
       if (request.headers.get("authorization") === "Bearer github_read") {
         assert.equal(request.method, "GET");
+        if (path === "/repos/tidewater/exit-app/branches") {
+          const during = observations.duringMirrorLookup;
+          observations.duringMirrorLookup = undefined;
+          await during?.();
+          return Response.json(repository.workspace.mirrorExists() ? [{ name: "main" }] : []);
+        }
+        if (path === "/repos/tidewater/exit-app/git/ref/heads/main") return Response.json({ object: { sha: repository.workspace.mirrorMain() } });
         assert.equal(path, "/repos/tidewater/exit-app");
-        return Response.json({ full_name: path.slice("/repos/".length), private: true });
+        return Response.json({ ...repo, full_name: path.slice("/repos/".length) });
       }
       if (request.headers.get("authorization") === "Bearer github_repo") {
         if (path === "/repos/tidewater/exit-app/branches") {
@@ -328,14 +406,14 @@ export function stubBoatRevision(
           return Response.json(body, { status: 201 });
         }
         assert.equal(path, "/repos/tidewater/exit-app");
-        return Response.json({ full_name: "tidewater/exit-app", private: true });
+        return Response.json(repo);
       }
       assert.equal(request.headers.get("authorization"), "Bearer github_project");
       if (path.endsWith("/branches")) {
         const hasHistory = path.includes("/busy/") || (path.includes("/exit-app/") && repository.workspace.mirrorExists());
         return Response.json(hasHistory ? [{ name: "main" }] : []);
       }
-      return Response.json({ full_name: path.slice("/repos/".length), private: true });
+      return Response.json({ ...repo, full_name: path.slice("/repos/".length) });
     }
     if (hostname !== "boat.example") return upstreamFetch(input, init);
     const id = /\/sandboxes\/([^/]+)/.exec(path)?.[1];
@@ -362,7 +440,7 @@ export function stubBoatRevision(
       if (repository?.workspace && command.env?.SLOP_TASK) {
         assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
         const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
-        assert.equal(command.env.SLOP_REPO_AUTH, task.kind === "reconcile" ? "scoped-write-token" : "scoped-read-token");
+        assert.equal(command.env.SLOP_REPO_AUTH, (task.kind === "reconcile" || task.kind === "initialize") ? "scoped-write-token" : "scoped-read-token");
         if (task.kind === "verifyMerge") assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_read");
         else if (task.kind === "reconcile") assert.isUndefined(command.env.SLOP_MIRROR_AUTH);
         else if (command.env.SLOP_MIRROR_AUTH) assert.equal(atob(command.env.SLOP_MIRROR_AUTH), "x-access-token:github_repo");
@@ -436,4 +514,78 @@ export function stubBoatRevision(
     return Response.json({ sandbox: { id: sandboxId, ...create, state: "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };
+}
+
+export async function checksInstallation(endpoints: { readonly github: string; readonly clock: string }, workflow: string) {
+  const apiUrl = endpoints.github;
+  const root = apiUrl.replace(/\/github$/, "");
+  const fixture = async (path: string, body?: unknown, authorization?: string) => {
+    const response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok) throw new Error("GitHub fixture returned " + response.status + " on " + path + " " + await response.text());
+    return response.json();
+  };
+  const control = (path: string, body: unknown) => fixture(root + "/__control/github/" + path, body);
+  const { privateKey, publicKey } = githubApp();
+  const repo = "tidewater/ship";
+  await control("app", {
+    id: 1555, public_key: publicKey,
+    installations: [{
+      id: 7666, account: "tidewater", repository_selection: "selected", repositories: [repo],
+      permissions: { contents: "write", metadata: "read", actions: "write", workflows: "write" },
+    }],
+  });
+  const { repository } = Schema.decodeUnknownSync(Schema.Struct({
+    repository: Schema.Struct({ id: Schema.Int, clone_url: Schema.String }),
+  }))(await control("repo", { owner: "tidewater", name: "ship", private: true }));
+  const { now } = Schema.decodeUnknownSync(Schema.Struct({ now: Schema.Number }))(await fixture(endpoints.clock + "/now"));
+  const issued = Math.floor(now / 1000);
+  const part = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
+  const payload = part({ alg: "RS256", typ: "JWT" }) + "." + part({ iss: 1555, iat: issued - 30, exp: issued + 300 });
+  const assertion = payload + "." + sign("RSA-SHA256", Buffer.from(payload), privateKey).toString("base64url");
+  const { token } = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.NonEmptyString }))(
+    await fixture(apiUrl + "/app/installations/7666/access_tokens", {}, "Bearer " + assertion),
+  );
+  const cwd = mkdtempSync(join(tmpdir(), "slop-actions-"));
+  const git = async (...args: string[]) => (await promisify(execFile)("git", args, {
+    cwd, env: { PATH: process.env.PATH, GIT_TERMINAL_PROMPT: "0" },
+  })).stdout.trim();
+  const path = ".github/workflows/slop-checks.yml";
+  const inputs = ["sha", "request", "branch"];
+  try {
+    await git("init", "-q", "-b", "main");
+    await git("config", "user.name", "Actions");
+    await git("config", "user.email", "ci@example.invalid");
+    mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+    writeFileSync(join(cwd, path), workflow);
+    await git("add", path);
+    await git("commit", "-qm", "Install workflow");
+    const main = await git("rev-parse", "HEAD");
+    await git("switch", "-c", "thread/one");
+    writeFileSync(join(cwd, path), "name: Untrusted branch\n");
+    await git("commit", "-qam", "Change thread workflow");
+    const branch = await git("rev-parse", "HEAD");
+    await git("branch", "thread/two");
+    await git("branch", "thread/three");
+    const basic = Buffer.from("x-access-token:" + token).toString("base64");
+    await git("-c", "http.extraHeader=Authorization: Basic " + basic, "push", "--all", repository.clone_url);
+    const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Int }))(
+      await control("workflow", { owner: "tidewater", repo: "ship", path, inputs, required: inputs }),
+    );
+    return {
+      main, branch, token, apiUrl, control,
+      meta: { githubRepo: repo, githubCI: true, mirrorAuthority: { epoch: "one" }, installationId: "7666", repositoryId: repository.id, workflowId: id },
+      runs: async () => Schema.decodeUnknownSync(Schema.Struct({
+        workflow_runs: Schema.Array(Schema.Struct({ id: Schema.Int, display_title: Schema.String, head_sha: Schema.String })),
+      }))(await fixture(apiUrl + "/repos/" + repo + "/actions/runs", undefined, "Bearer " + token)).workflow_runs,
+      archive: (receipt: unknown, manifest?: Uint8Array) => Buffer.concat([
+        Buffer.from(JSON.stringify(receipt) + "\n"), manifest ?? new Uint8Array(),
+      ]).toString("base64"),
+    };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 }

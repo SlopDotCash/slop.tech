@@ -1,5 +1,5 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { dayLine, hourSeconds, machineDue, markup, planFee } from "@vc/billing"
+import { dayLine, hourSeconds, markup, planFee } from "@vc/billing"
 import { builder, defaultMachine, type Price, prices } from "./catalog.ts"
 
 export type Dial = "machineHours" | "checkRuns" | "appleMinutes" | "requestsM" | "dbGb" | "cacheGb" | "filesGb" | "domains"
@@ -69,8 +69,8 @@ export function quote(usage: Usage, builders: number): Quote {
       if (!rate || typeof rate.millicents !== "number") throw new Error(`No unit price for ${item}`)
       const quantity = (once ? 1 : n) * each
       const cost = dayLine(Math.round(rate.millicents * quantity))
-      const added = markup(cost, rate.group === "Build" ? "Building" : "Production")
-      const pay = rate === defaultMachine ? machineDue(0, Math.round(hourSeconds * quantity)) : cost + added
+      const added = markup(cost, "Building")
+      const pay = rate === defaultMachine ? Math.floor(defaultMachine.hourlyCents * Math.round(hourSeconds * quantity) / hourSeconds) : cost + added
       row.provider += cost
       row.pay += pay
       provider += cost
@@ -83,5 +83,5 @@ export function quote(usage: Usage, builders: number): Quote {
   const plan = planFee(builders)
   const credit = builder.includedCents * builders
   const included = Math.min(credit, spend)
-  return { lines: [...amounts.values()], provider, markup: fee, rounding, credit, included, plan, total: plan + (spend - included) }
+  return { lines: [...amounts.values()], provider, markup: fee, rounding, credit, included, plan, total: spend }
 }

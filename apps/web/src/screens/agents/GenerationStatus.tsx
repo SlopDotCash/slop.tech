@@ -1,14 +1,14 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { Button } from "@repo/ui"
 import { Stream } from "effect"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { quoteExpiredAt } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { generationAccess } from "../../session.vibe"
 import { to, type Where } from "../../shell/where.ts"
 
-export function GenerationStatus({ where, compact }: { readonly where: Where; readonly compact?: boolean }) {
+export function GenerationStatus({ where, compact, whenCovered }: { readonly where: Where; readonly compact?: boolean; readonly whenCovered?: ReactNode }) {
   const { runtime, viewer, org } = where
   const [retry, setRetry] = useState(0)
   const result = useLive(runtime, `generation/${viewer.id}/${org}/${retry}`, () => generationAccess(viewer.id, org))
@@ -22,8 +22,8 @@ export function GenerationStatus({ where, compact }: { readonly where: Where; re
   const messages = {
     checking: "Checking generation access…",
     unavailable: "Could not verify generation access.",
-    trial: "Surplus generation is included in your trial.",
-    included: "Your paid seat includes Surplus generation.",
+    trial: "Surplus generation uses your trial credits.",
+    included: "Surplus generation uses your shared credits.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A Builder subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
@@ -32,7 +32,8 @@ export function GenerationStatus({ where, compact }: { readonly where: Where; re
   const review = !covered && status !== "checking"
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
-      <span>{messages[status]}{!compact && covered ? " There’s no charge per model call." : ""}</span>
+      <span>{messages[status]}{!compact && covered ? " Choose Normal or High in Chat to see the current rates." : ""}</span>
+      {covered ? whenCovered : null}
       {review && owner && status !== "unavailable" ? <Link to={to.orgPlace(org, "billing")}>Open billing</Link> : null}
       {review ? <Button size="sm" variant="outline" onClick={() => setRetry((n) => n + 1)}>Check again</Button> : null}
     </div>

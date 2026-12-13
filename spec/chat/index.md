@@ -21,6 +21,28 @@ shows its text, how many of its own tasks are done, and Stop the goal; the
 count and Stop cover only that goal's tasks, never threads started outside it
 or by an earlier goal.
 
+Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
+(GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
+input and output estimates in credits per million tokens. It refreshes
+when opened. Escape closes the picker from its button or either option
+and returns focus to the button. The browser reads the public market
+without credentials or tracing headers. An accepted request keeps its model for retries and automatic
+repairs. A new message can change it. Slop never switches models to fill
+an order. Slop requests at least 80% off the direct reference rate when
+available. Otherwise it requires the best healthy, available offer's
+discount rounded down to a whole percent, with a hard minimum of 50%.
+
+The workspace pays 2.5 times the actual Surplus cost in credits. A provider
+receipt counts once, including a paid response that ends early or is no
+longer needed. Missing prices or an unavailable wallet stop work. A new
+attempt at the same job reuses its Surplus idempotency key. If a model
+reply or its price cannot be confirmed, Slop stops instead of automatically
+placing another order. A wallet retry resubmits only the same receipt.
+The market and price lookups each allow eight seconds for the full
+response. Generation allows three minutes, including the reply body.
+If the provider sends a request ID but the body never arrives, retain
+that ID for price recovery. A timeout never authorizes a new order.
+
 On screen the threads are grouped as Needs you (Waiting on you and Ready for
 review), Working, Waiting on others and Done. Waiting on others holds the open
 threads that wait on something the viewer cannot do, such as another person's
@@ -301,6 +323,12 @@ starts nothing, and neither does restoring the project, which brings its
 threads back as they were left, the closed ones in Done with their branches
 ([Projects](../projects/index.md#an-owner-or-admin-deletes-an-active-project-which-stops-everything-it-runs-at-once-and-keeps-its-repository-its-data-and-its-mirror-setting)).
 
+Once the project's retention period ends, the project's final purge also
+erases each thread, including completed threads. Erase all turns, private
+drafts, file contents, pending commands and saved replies together. Only
+the thread's own project can order this. The thread stays unavailable after
+a restart, a repeated request, or a late result from a job or another area.
+
 ```quint
 type Halt = Suspended | Deleted
 
@@ -509,6 +537,36 @@ again only when its agent stopped twice. Answering puts an agent on the
 thread when none is left running, so the person answers only once the
 project is no longer paused and the thread has a starter, and
 tries again only when the project has a free place.
+
+When a completed reply uses the last credit or reaches a cap, the builder
+can still read that reply. Delivery rechecks the project, organization,
+builder access and current turn. It cannot start another generation,
+write to the repository or launch a build until spending is allowed again.
+
+If a managed Build finishes generating files just as spending stops, keep
+those files private to the waiting turn. Show the summary and let the
+original builder choose Resume saved build once spending is allowed. A
+top-up alone does not publish anything. Resuming answers that exact turn
+without ordering another generation. Recheck the builder’s uninterrupted
+membership, current seat, project, spending limits and Git base. A stale
+answer, a plain retry or a delayed approval cannot reuse the files or
+start a new order. If the branch changed, require a fresh instruction.
+A new instruction identifies the saved turn it replaces. A delayed message
+cannot replace a newer turn. Previous files and preview marks stay behind.
+Closing the thread discards the saved work. When the trial ends or
+publication fails temporarily, keep eligible saved files under a fresh
+confirmation, including a failure on the first attempt to publish. A
+repeated attempt uses the same publication identity and Git base. A
+verified push receipt recovers the existing commit. Only after the
+failed editor is confirmed deleted without a receipt may a resumed
+publication for that builder and project start another machine.
+A machine provider’s explicit payment refusal closes an unfilled
+reservation. A lost connection does not prove the machine was refused.
+If the recorded commit is no longer the branch head, stop and request
+fresh instructions instead of repeatedly offering the saved build.
+A resume cannot include new text, a model change or attachments. If there
+are draft files, keep them and ask the builder to remove them or send a
+new instruction.
 
 ```quint
 pure def canAsk(t: Thread, what: Need, by: Actor): bool =
@@ -1191,13 +1249,18 @@ pure val acceptIdentityMemberLeftChat: W::Wire = {
 }
 pure val acceptBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsHaltChat: W::Wire = {
   name: "projectsHaltChat", side: W::Accept, from: "projects",
   after: Set("remove", "removeWithOrganization", "deleteStoppedProduction"),
   to: "chat", does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
+}
+pure val acceptProjectsPurgeChat: W::Wire = {
+  name: "projectsPurgeChat", side: W::Accept, from: "projects",
+  after: Set("purge"), to: "chat",
+  does: "halt", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorChat: W::Wire = {
   name: "projectsMirrorChat", side: W::Accept, from: "projects",

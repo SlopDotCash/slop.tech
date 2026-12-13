@@ -53,7 +53,7 @@ Lovable or Bolt. Neither gets them to a finished app they understand.
 | Nothing is ever lost: one Undo takes back any change, on both sides, at once and for free | [Revisions and undo](#revisions-and-undo) |
 | The design becomes a real app at its own address, with the person watching roughly what is happening and operating nothing | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | Sharing costs nothing: anyone added can look and comment, with no seats and no limits | [Sharing and teams](#sharing-and-teams) |
-| A price a person can predict: one message is one call, the count left is always in view, and the tool's own failures are free | [Plans and payments](#plans-and-payments) |
+| A visible credit balance, current provider estimates and exact charges for every paid attempt | [Plans and payments](#plans-and-payments) |
 | Rules, states and formal models exist for every app and are seen by nobody who did not ask | [Advanced mode](#advanced-mode) |
 | Every model call is recorded whole, so any result can be explained and any cost measured | [Models and records](#models-and-records) |
 | Leaving is easy: a download of the design, the stories and the app code, and a domain that stays the person's | [Plans and payments](#plans-and-payments), [Preview, publish and domains](#preview-publish-and-domains) |
@@ -73,7 +73,7 @@ Lovable or Bolt. Neither gets them to a finished app they understand.
   or team members, and no feature whose purpose is to make someone upgrade a
   colleague.
 - **Holding work hostage.** Nothing a person made is ever hidden, locked or
-  deleted because a plan ended or calls ran out.
+  deleted because a plan ended or credits ran out.
 
 ## People
 
@@ -153,7 +153,7 @@ flowchart LR
 | Project: Domain | Connect a domain or buy one, inside the App tab | `#project/app/domain` |
 | Project: Version history | Every change in plain words, each restorable | `#project/history` |
 | Share dialog | Who can see the design and the app preview; opens over any project tab | `?dialog=share` on a `#project/…` route; it opens on App preview from the App tab |
-| Plan and billing | The plan, calls used and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
+| Plan and billing | The plan, credits used, reserved and left, receipts (date, what it was for, amount, download), change or cancel; one column as wide as Settings, People and Help | `#billing` |
 | People | Teams and the people in them | `#people` |
 | Settings | Theme, Advanced mode, signed-in devices, download, delete account | `#settings` |
 | Help | Short answers in plain words, and a way to reach a person | `#help` |
@@ -168,7 +168,7 @@ a single browser cannot: a stakeholder opening a link, an email arriving, a
 payment declined.
 
 **The top bar** is on every signed-in page: the logo, which goes to Projects,
-and on the right "N calls left" and the account menu. The account menu holds
+and on the right "N credits left" and the account menu. The account menu holds
 the person's name and email, "Show the projects of" with Just me and each of
 their teams (only when they have a team), Plan and billing, People, Settings,
 Help and Sign out.
@@ -180,7 +180,7 @@ avatars of the other people in the project now, Share, and one primary button.
 Share and the primary button wait until the project has a design. The App
 tab holds its own action, so the primary button is hidden there. On Free the
 primary button is an outlined See plans, and it is outlined, not filled,
-whenever the person has too few calls for it.
+whenever the person has insufficient credits for it.
 
 | The project's state | Primary button | Dot |
 |---|---|---|
@@ -215,17 +215,17 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 
 | # | Journey | Steps | Prototype | Requirements |
 |---|---|---|---|---|
-| 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar reads "9 calls left" | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
+| 1 | **First design from the home prompt** | On Home, type what the app is for and press Start → sign up; the prompt is kept and never asked for again → the project opens on Design with its first screens and their stories, made as one version → the top bar shows the remaining credits after the provider receipt settles | `#home`, `#signin`, `#project/design` | [Projects](#projects), [Workspace and chat](#workspace-and-chat), [Identity](#identity) |
 | 2 | **Comment on elements and send** | In Design, switch to Comment → click the Book button, choose Comment and type "Make this stand out" → it becomes a chip in the composer → comment on a second element → press Send once: both chips go as one call and come back as one version, and both comments are marked done | `#project/design` | [Design canvas and comments](#design-canvas-and-comments) |
 | 3 | **Direct edit and delete, and the story follows** | Click a heading, choose Edit text and retype it: instant, no call → click the Sign up button and choose Delete → a toast says "Removed the Sign up button and the step 'Create an account'", with Undo → Stories shows the step gone | `#project/design`, `#project/stories` | [Design canvas and comments](#design-canvas-and-comments), [Stories and links](#stories-and-links) |
 | 4 | **Edit a story and the design follows** | In Stories, add the step "Pick a time" to "Book a table" → press "Save and update design · 1 call" → the booking screen gains a time picker linked to the new step; or press "Save only", see "Design not updated yet" on the story, and press "Update design · 1 call" later | `#project/stories`, `#project/design` | [Stories and links](#stories-and-links) |
 | 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
 | 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
-| 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return to the project with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
-| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
+| 8 | **Run out of trial credits and choose a plan** | Spend the ten-credit trial → the composer offers See plans; everything stays open, shareable and downloadable → choose Builder for $25 → pay on Stripe's page → return with 37.5 purchased credits and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
+| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · Est. 25 credits" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
 | 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → sign in and save on the preview → press Publish: the app is live at its own address and starts empty → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
-| 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · 5 calls" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
+| 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · Est. 5 credits" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
 | 13 | **Work with a team** | Open People from the account menu → make a team and add people by email → in a project's Share dialog add the team as "Can view" → each member finds the project under "Shared with me" → a member invited as "Can edit" who has no paid plan views and comments, and sees what a plan adds | `#people`, `#project/design?dialog=share`, `#projects/shared` | [Sharing and teams](#sharing-and-teams), [Identity](#identity) |
 | 14 | **Turn on Advanced mode** | In Settings switch on Advanced mode → Stories shows each story's rules, each rule's state and its formal model → App shows technical build detail and "Download app code" → switch it off and all of it is gone | `#settings`, `#project/stories`, `#project/app` | [Advanced mode](#advanced-mode) |
@@ -286,28 +286,16 @@ Spec areas: `chat`, `web`. Prototype: `#project/design`,
    It never shows code or the model's thinking. "Show changes" opens the
    changed screen with what changed briefly highlighted.
 6. While a send runs the reply streams, and the composer shows Stop. Stopping
-   before the change lands leaves the project as it was and uses no call.
+   before the change lands leaves the project as it was and settles actual provider usage.
 7. One send runs in a project at a time. A send made meanwhile waits, labelled
    "Runs after the current change", and can be cancelled until it starts.
-8. A send that fails leaves the project as it was, uses no call, keeps the
-   message and its chips in the composer, and says why in plain words ("slop.tech
-   couldn't reach the design helper, so nothing changed and nothing was
-   used"). The way to try again is the composer's own Send; the failure adds
-   no second button.
-9. A reply that changes nothing and only asks the person a question uses no
-   call.
-10. Each reply shows what it used: "1 call", or "3 calls" at Large.
-11. The size picker offers the sizes of the [Plans](#plans) table as plain
-    sizes, each with its one-line hint. The model's name is secondary text,
-    and no other vendor wording appears.
-12. On Free the picker shows Medium, with the other sizes marked "On paid
-    plans".
-13. The top bar shows the calls left as a whole number, less the calls a
-    running send or build has set aside. The product counts in calls only:
-    the size picker shows what one message at each size uses ("1 call", "3
-    calls", "Less than 1 call"), and nothing converts calls into messages
-    left.
-14. Send shows its cost whenever that is not one call.
+8. A failed send leaves the design unchanged and preserves its message and chips. Any provider usage is charged, including failed and cancelled attempts. Send starts a new paid attempt.
+9. A reply that only asks a question still pays its provider receipt.
+10. Billing shows each attempt's exact credit debit or its pending receipt.
+11. The size picker offers Surplus Normal and Surplus High with model names and current trusted-market input/output estimates per million tokens. If a trusted market price cannot be verified the picker says so and the request waits.
+12. Free permits Normal. High requires a paid plan.
+13. The top bar shows available credits to two decimals, excluding reservations. Sub-cent remainders remain in the wallet, and the ledger shows finer precision.
+14. Send has no fixed per-message price. The server reserves a conservative quote before each provider request and settles actual cost.
 15. Another editor's change appears without a reload, and the top bar shows
     the avatars of the other people in the project now, at most three and
     how many more.
@@ -378,7 +366,7 @@ Spec area: `design`. Prototype: `#project/stories`.
 5. Beside it, the quiet "Save only" saves the story for free as one version,
    marks it "Design not updated yet", and leaves "Update design · 1 call" on
    the story until the design has caught up.
-6. With no calls left, "Save only" still works.
+6. With no credits left, "Save only" still works.
 7. A chat send may add, change or remove stories and steps along with the
    design, as one version.
 8. Deleting an element removes its links. A step whose every element is gone
@@ -405,7 +393,7 @@ route, `#project/history`.
    direct edit, a story edit, a delete, a restore.
 2. Undo takes back the latest version, design and stories together. Redo
    brings it back.
-3. Undo and Redo are instant, free, make no model call and work with no calls
+3. Undo and Redo are instant, free, make no model call and work with no credits
    left.
 4. Undo is per project and shared by its editors: it takes back the project's
    latest change whoever made it, and names whose change it was.
@@ -458,7 +446,7 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
     or see the conversation.
 11. A viewer's comment reaches the project as a chip, and the viewer sees it
     marked done once the change it asked for has landed.
-12. Viewing and commenting never use anyone's calls. A send uses the calls of
+12. Viewing and commenting never use anyone's credits. A send uses the credits of
     the person who pressed Send.
 13. A person who can edit can do everything in the project except delete it,
     change who can edit it, or connect or buy its domain.
@@ -497,32 +485,19 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 `#portal`. The numbers are in
 [Plans](#plans).
 
-1. A plan belongs to a person, not to a team or a project.
-2. Free gives 10 calls a month at Medium, with the whole of design, stories,
-   version history and sharing, and no app builds.
-3. The paid plans cost $20, $100 and $200 a month and give all four sizes, app
-   builds, publishing and domains, with 300, 2,000 and 5,000 calls a month.
-4. One send uses one call at Medium, three at Large and a quarter at Small or
-   Tiny. The count is kept in quarters and shown as whole calls, rounded
-   down.
-5. Create app and Update app use a fixed number of calls, shown on the button
-   before it is pressed: 25 and 5.
-6. A button that would use more calls than the person has is off, and says
-   how many it needs and how many they have.
-7. These are always free: direct edits, Undo and Redo, viewing, commenting,
-   sharing, publishing, a failed or stopped send, a failed build, and the
-   system's own repairs.
-8. Calls return to the plan's full number each month, on the day the plan
-   began, or for Free the day the person signed up. Unused calls do not carry
-   over.
-9. At zero calls sending stops, with one calm prompt that says when the calls
-   return and offers See plans. Everything made stays open, shareable and
-   downloadable, and published apps keep running.
+1. The existing personal organization billing wallet pays for its operations; project membership does not permit spending another person's wallet.
+2. Free retains its equivalent 10-credit trial allowance and Normal access.
+3. Builder costs $25 and grants 37.5 credits. The $100 and $200 subscriptions grant 150 and 300 credits. Paid plans include Normal and High, app builds, publishing and domains.
+4. A credit has $1 face value. Confirmed subscription, proration and top-up dollars grant 1.5 credits per dollar; unpaid status changes grant none.
+5. Surplus settles each attempted generation at 2.5 times actual `usage.buyer_cost_micro`. Half-microcredit precision carries sub-cent remainders. Market estimates never determine settlement.
+6. Reserve before work; refuse work on insufficient credits or unresolved receipts. Boat quotes cost times 1.80, with finite leases and cumulative receipts.
+7. Direct edits, Undo, Redo, viewing, commenting and external GitHub Actions have no Slop usage charge. A user-supplied provider key has no Slop generation charge. Failed, stopped and retried provider attempts still settle their actual cost.
+8. Purchased credits carry over, including reservations crossing period boundaries. Legacy balances migrate once at their remaining proportion of the old paid face value.
+9. At zero credits paid work stops; saved work remains readable, shareable and downloadable. Top-ups use confirmed Stripe payments.
 10. The first subscription is paid on Stripe's hosted Checkout. Changing the
     plan, the card and reading receipts happen in Stripe's Customer Portal,
     opened from Plan and billing.
-11. Moving to a larger plan takes effect at once and gives the larger number
-    of calls at once. Moving to a smaller plan takes effect at the end of the
+11. Moving to a larger plan changes access at once; the verified paid proration invoice grants credits. Moving to a smaller plan takes effect at the end of the
     paid month.
 12. Cancelling takes two clicks from Plan and billing and no conversation.
 13. After cancelling, the paid plan lasts to the end of the paid month.
@@ -541,9 +516,15 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
     owner's plan: the owner downloads both on Free. Someone invited to edit
     downloads them while they are an editor, which takes a paid plan of their
     own.
-18. The product never uses the word credits, never charges for another
-    person's action, and never shows a price for the first time after the
+18. The product shows credits and estimates before work, never charges another person's wallet, and never hides charges until after the
     button is pressed.
+19. When a provider disconnects, the reservation stays open. Billing checks the original request again without repeating the work.
+    A missing Boat ID is recovered from the payer and operation labels. Only a unique match and a stopped meter can settle it.
+    For a missing Surplus ID, staff check the provider log against the operation and name their reason.
+    `pnpm cli staff reconcile <person> --reason <reason> --json` lists unresolved charges.
+    Adding `--operation <operation> --request <provider-id>` verifies that receipt with the provider.
+    Staff cannot enter a price. Surplus must confirm the original payer and operation through the idempotency key.
+    An absent, conflicting, unlinked or unpriced receipt leaves the reservation in place.
 
 ### Models and records
 
@@ -553,9 +534,7 @@ composer, and what is recorded is told on `#privacy`.
 1. Every model call goes through one gateway, surplusintelligence.ai, over
    its OpenAI-compatible interface, and only to providers the gateway marks
    trusted.
-2. One table maps each size to one model: Tiny is `deepseek-v4.1-flash`,
-   Small is `claude-haiku-5.5`, Medium is `claude-sonnet-5.5`, Large is
-   `claude-opus-5.5`. No other file names a model.
+2. One table maps Normal to `gpt-6.2-sol` and High to `gpt-6.3-astra`. No fallback crosses tiers.
 3. A deploy stops when a model in the table is missing from the gateway's
    list.
 4. slop.tech itself records every call: the full input, the output, the usage
@@ -580,8 +559,7 @@ composer, and what is recorded is told on `#privacy`.
     deleted.
 12. Only staff read records, each reading is itself recorded with who, when
     and why, and the person can see that list in Settings.
-13. When the gateway cannot serve a size, the send fails free and says "Our
-    helpers are busy right now. Nothing was used. Try again in a minute."
+13. When the gateway cannot serve a tier, the send fails without changing the design. Actual usage remains billable; an absent receipt is pending, never assumed free.
 14. Chat and builds use separate gateway keys, each with a spending ceiling,
     so a build cannot starve the chat.
 
@@ -593,7 +571,7 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
 1. Before the first build the App tab explains in plain words what Create app
    does, about how long it will take ("about 6 minutes", worked out from
    what this project's build will do) and what it uses, and offers "Create
-   app · 25 calls". On Free it offers See plans instead.
+   app · Est. 25 credits". On Free it offers See plans instead.
 2. Create app asks for one thing, the app's name, which becomes its address,
    and builds from the design and stories as they are at that moment.
 3. A build shows four stages: Planning, Building, Checking, Preview ready.
@@ -612,14 +590,14 @@ under it), `checks`, `containers`, `cache`. Prototype: `#project/app`.
 8. When a build finishes, the person gets an email and a notice in the app: a
    banner in the project and a dot on its card in Projects.
 9. A step that fails is repaired by the system with no action from the
-   person and no extra calls. The list says so calmly, as work in progress:
+   person. Each repair pays its actual provider and compute usage. The list says so calmly, as work in progress:
    "Tidying up the booking screen. Nothing for you to do".
 10. When repair does not succeed, the build ends with "Something went wrong.
-    Try again", uses no calls, leaves the preview and the published app as
+    Try again", retains actual provider charges, leaves the preview and the published app as
     they were, and tells staff. It never shows a stack trace.
 11. A project has one build at a time. The person can stop it; a stopped
-    build uses no calls and leaves the preview and the published app as they
-    were.
+    build stops future work, retains usage already incurred and leaves the
+    preview and published app as they were.
 12. The design stays open for changes while a build runs. Changes made
     meanwhile show afterwards as Update app.
 13. Update app builds what has changed in the design and stories since the
@@ -651,7 +629,7 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
 3. A person invited to a restricted preview signs in to slop.tech once and is
    taken to the preview. Anyone else sees a plain page saying it is private.
 4. Publish makes the preview the published app, at `<name>.slop.tech`, open
-   to anyone. It is one press, uses no calls and needs no second person.
+   to anyone. It is one press, has no separate publication charge and needs no second person.
 5. A dot shows whenever the published app is behind the preview, and Update
    app shows whenever the design is ahead of the app.
 6. "Go back to the previous version" makes the last published version live
@@ -700,7 +678,7 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
 17. With a domain Active, the published app answers on it, and
     `<name>.slop.tech` sends visitors there. Every place that names where the
     app answers, published or not yet, names the domain.
-18. A published app keeps running when calls run out, and after a
+18. A published app keeps running when credits run out, and after a
     cancellation for as long as [Plans and payments](#plans-and-payments)
     says.
 19. "Stop publishing" takes the published app offline in one press: the app
@@ -787,7 +765,7 @@ Spec areas: `identity` (who is staff, and the record of what they did),
 `#staff` and the routes under it in [Product map](#product-map). The console
 is outside the customer product and no customer menu leads to it.
 
-1. Staff find a person or a project and see its plan, calls used, builds and
+1. Staff find a person or a project and see its plan, credits used, builds and
    their outcome.
 2. Staff open the records and logs of one send or one build by its trace id.
    Each opening is recorded with who, when and why, and the person can see it
@@ -804,43 +782,43 @@ is outside the customer product and no customer menu leads to it.
    and pay; nothing new starts until staff reinstate them, and every
    signed-in page says the account is paused and why.
 7. Staff keep the list of reserved app names.
-8. Staff never send a message, publish or spend calls as a customer.
+8. Staff never send a message, publish or spend credits as a customer.
 
 ## Plans
 
-One send at Medium is one call. The calls for each plan, the weight of each
-size and the cost of a build are defaults until real cost is measured
-([Risks and open questions](#risks-and-open-questions)).
+Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
 
-| | Free | $20 a month | $100 a month | $200 a month |
-|---|---|---|---|---|
-| Calls each month | 10 | 300 | 2,000 | 5,000 |
-| Sizes | Medium | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large | Tiny, Small, Medium, Large |
-| Design, stories, direct edits, Undo, Version history | yes | yes | yes | yes |
-| Share the design; viewers comment | yes | yes | yes | yes |
-| Edit a project someone else shared | no | yes | yes | yes |
-| Create app (25 calls) and Update app (5 calls) | no | yes | yes | yes |
-| Preview, Publish, Go back | no | yes | yes | yes |
-| Connect or buy a domain | no | yes | yes | yes |
-| Projects, viewers, team members | no limit | no limit | no limit | no limit |
-| Download design and stories | yes | yes | yes | yes |
+| Plan | Monthly price | Included credits | Generation choices |
+|---|---|---|---|
+| Free | $0 | 10 trial equivalent | Normal |
+| Builder | $25 | 37.5 | Normal, High |
+| Pro | $100 | 150 | Normal, High |
+| Max | $200 | 300 | Normal, High |
 
-| Size | Hint shown | One send uses | Model, as secondary text | Gateway id |
-|---|---|---|---|---|
-| Tiny | "Fastest. Good for small fixes." | a quarter of a call | DeepSeek V4.1 Flash | `deepseek-v4.1-flash` |
-| Small | "Quick, for everyday changes." | a quarter of a call | Claude Haiku 5.5 | `claude-haiku-5.5` |
-| Medium | "Best for most things." | 1 call | Claude Sonnet 5.5 | `claude-sonnet-5.5` |
-| Large | "For big or tricky changes." | 3 calls | Claude Opus 5.5 | `claude-opus-5.5` |
+Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
 
-The interface counts in calls only and never shows a fraction: the calls
-left as a whole number, and what one message at each size uses ("1 call",
-"3 calls", "Less than 1 call"; on Pricing, "4 messages a call" at Small and
-Tiny). Tiny and Small weigh the same; they differ in speed and care.
+| Choice | Model | Gateway id |
+|---|---|---|
+| Surplus Normal | GPT-6.2 Sol | `gpt-6.2-sol` |
+| Surplus High | GPT-6.3 Astra | `gpt-6.3-astra` |
 
-Never charged, on any plan: a direct edit, Undo, Redo, viewing, commenting,
-sharing, publishing, a failed or stopped send, a failed or stopped build, a
-repair the system makes to its own work, and a reply that only asks a
-question.
+Both tiers use the trusted provider route and a minimum 50 percent discount. They never fall back to each other. Market prices are estimates; actual buyer microdollars determine the charge. Missing receipts are visibly pending and block more paid work until reconciliation. Failed work and system retries are paid attempts. Direct edits and external GitHub Actions are free of Slop usage charges.
+
+Slop native runners use the authenticated host's `native-fixed-v1` contract
+on every platform. Builds cost 1.8 credits for up to 30 minutes. A device
+preview costs 0.45 credits for up to ten minutes including startup. A store
+submission costs 0.45 credits for up to five minutes. These prices apply
+a 1.8 multiplier to host costs of $1, $0.25 and $0.25. Control reserves
+the price displayed before dispatch. It charges once when the host accepts
+the attempt, including attempts that later fail or stop early. A refusal
+before work releases the hold. If the response is lost, retry the same
+request to recover its outcome. The operation binds the checked SHA,
+application, project, platform and attempt. A deliberate retry after a
+confirmed failure starts a new paid operation. Charges stop at each
+operation's fixed price and the host enforces its deadline. Empty and fully
+reserved wallets prevent new paid work. GitHub Actions builds and store
+uploads remain available without Slop credits. A hosted device preview
+still costs credits on either runner.
 
 ## Privacy and records
 
@@ -949,8 +927,7 @@ are content-addressed, and that is the cache: Undo, Redo, restore,
 thumbnails and the shared view read stored bytes and never call a model.
 
 **One path for model calls.** The `models` package is the only code that
-calls a model and the only place a call is recorded. A chat send reserves its
-calls, streams through the gateway, applies one revision and settles; a
+calls a model and the only place a call is recorded. A chat send reserves credits for each attempt, streams through the gateway, applies one revision and settles; a
 failure releases the reservation. Build helpers hold no gateway key: their
 machines can reach only the proxy, which adds the key, attaches the build's
 trace id and records the call.
@@ -976,7 +953,7 @@ models and technical build detail; it does not bring any of this back.
 | Telegram and passkey approvals; the publish approval gate | One person owns a project; nobody is there to be the second approver. Publish is one press with a way back. |
 | Secrets and machines settings | A built app gets what it needs without the person naming it. |
 | A preview per thread | A project has one preview and one published app. |
-| Wallet, top-ups, caps and provider-plus-markup lines | A person cannot predict them. A plan is a price and a number of calls. |
+| Hidden or fixed per-call billing | Credits, top-ups, spending limits and actual provider charges are part of the product. |
 | The roles Developer, Billing and Reviewer; organizations with seats | Access is owner, can edit, can view. A team is a list of people and carries no bill. |
 | Postgres and long-running services on Railway | They were a hosting choice with a monthly fee. A built app has storage by default. |
 | The PRD screen with sections linked to stories | Stories linked to elements replace it, in the same place as the design. |
@@ -993,15 +970,15 @@ proposes the tests that go with them.
 
 | Risk | Effect | What we do |
 |---|---|---|
-| The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on Large may not be getting Claude Opus 5.5 | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
-| The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; a failed send is free and says so calmly; decide on a direct-provider fallback |
-| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with Large | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
-| Streaming, tool use and prompt caching on the four models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on all four ids before release 1 |
-| Whether a swarm can build a working app through this gateway is unproven; the planner and helpers have run only against the model and sandbox twins | Create app may not end in a working app | A spike that builds a one-story app end to end before release 3 is planned in detail |
-| Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, free automatic repair, "Try again" at no cost, and a staff alert on every failed build |
-| A model drops or renames element ids | Links and waiting comments break | The server checks every change: an id that vanished without being named as removed triggers one free repair, and otherwise the change is refused as a failed send |
+| The model gateway is a marketplace and does not guarantee that a request is served by the model named | A person on High may not be getting GPT-6.3 Astra | Trusted providers only; say on Pricing that models are supplied through a marketplace; spot-check answers against a direct provider before launch |
+| The gateway has no uptime promise, is prepaid, and may drop a model without notice | Sends and builds stop for everyone | Automatic top-up and a low-balance alarm; retain the draft and show any charge confirmed by the provider |
+| Margins are unmeasured: trusted-route prices move daily and no real send or build has been costed | A plan may lose money, most of all $20 with High | The plan numbers are defaults; measure real sends and builds before the pricing page is final; separate spending ceilings on the chat and build keys |
+| Streaming, tool use and prompt caching on the two models are documented by the gateway and untested by us, from Workers in particular | The chat or the build may need another interface | Authenticated test calls on both tier ids before release 1 |
+| The planner and helpers have been exercised with service emulators. The full paid build path still needs verification against the live gateway | The App tab has nothing real behind it | A spike that builds a one-story app end to end before release 3 is planned in detail |
+| Builds are slow and can fail in ways only a programmer can read | A person waits and then cannot act | Progress, the email, paid repair attempts, "Try again" with a new reservation, and a staff alert on every failed build |
+| A model drops or renames element ids | Links and waiting comments break | The server checks every change: an id that vanished without being named as removed triggers one separately paid repair, and otherwise the change is refused as a failed send |
 | Undo is shared, so one editor's Undo takes back another's change | Surprise between collaborators | Undo names whose change it took back; Redo and Version history lose nothing |
-| Saving a story spends a call | A person spends a call without meaning to | The button states the cost; "Save only" sits beside it |
+| Saving a story spends credits | A person spends credits without meaning to | The button states the cost; "Save only" sits beside it |
 | Every prompt and output is stored | The product's largest privacy liability | Masking, deletion with the project or account, recorded staff reads, a plain privacy page approved before launch |
 | Each call passes through the marketplace and a provider that slop.tech does not control | A provider could keep content | Trusted providers; the gateway's seller-private setting; no promise of zero retention; ask for a data processing agreement |
 | Apps are served under slop.tech, the same registrable domain as the product | A built app could try to read or set the product's cookies, and a page's own script can set a cookie for slop.tech that every other app receives | Host-only session cookies on the product's own host; dispatch strips cookies and sign-in headers and keeps the cookies an app sets in its replies to its own address; before launch slop.tech goes on the Public Suffix List (private section), or apps move to a separate apps domain |
@@ -1022,11 +999,11 @@ change.
 | Question | Default in this document |
 |---|---|
 | Who holds a plan: each person, or a team as one shared pool? | Each person. A team carries no bill. |
-| Is Free 10 calls a month, or 10 once? | 10 a month. |
+| Does the trial value change? | No: ten credits a month, equivalent to the prior ten-call trial. |
 | May Free build an app? | No. Free covers design, stories, sharing and the prototype. |
-| How many calls a month on the paid plans? | 300, 2,000 and 5,000, to be set from measured cost. |
-| What does each size weigh? | Medium 1, Large 3, Small and Tiny a quarter. |
-| What do Create app and Update app use? | 25 and 5 calls, to be set after real builds are measured. |
+| How many credits do payments grant? | 1.5 per dollar received, including proration and top-ups; Builder grants 37.5 for $25. |
+| What does generation cost? | 2.5 times actual Surplus buyer microdollars; no fixed per-tier debit. |
+| What do builds use? | Each generation receipt at 2.5x and compute receipt at 1.80x; buttons show estimates. |
 | What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
 
 ### Defaults this document chose
@@ -1035,10 +1012,10 @@ Not settled by the owner; chosen so the requirements are complete.
 
 | Question | Default |
 |---|---|
-| Is "Deepseek v4.1" the gateway's `deepseek-v4.1-flash`? The gateway lists no plain v4.1. | Yes. |
-| Do unused calls carry over to the next month? | No. |
-| Does a reply that only asks a question use a call? | No. |
-| Does a build the person stops use its calls? | No. |
+| Which tiers are offered? | Surplus Normal and Surplus High. |
+| Do unused credits carry over? | Purchased credits do; unused trial credits expire when the trial refreshes. |
+| Does a reply that only asks a question use credits? | Yes, according to its actual provider receipt. |
+| Does a stopped build use credits? | All provider and machine usage already incurred is paid. |
 | Is GitHub sign-in, which the code has today, kept? | No: Google, Apple and an emailed link. |
 | What sign-in does a built app give its own users? | A link sent to their email. |
 | May a viewer of a shared design read its stories? | Yes. |
@@ -1070,15 +1047,14 @@ Read from surplusintelligence.ai's documents and public catalog on
   concurrency, long requests or use from Cloudflare Workers.
 - Reselling needs an agreement its documents mention and do not show. Whether
   a data processing agreement is offered is unclear.
-- Whether sellers' resale of Anthropic and DeepSeek capacity is within those
-  companies' own terms is left by the marketplace to sellers and buyers.
+- Sellers and buyers must verify the provider terms for model resale.
 
 ### What needs the owner's accounts
 
 | Account | Needed for | Until then |
 |---|---|---|
 | surplusintelligence.ai: an account, a chat key and a build key with ceilings, a funded balance with automatic top-up, the reseller agreement | Every real model call | Sends and builds run against the model twin; nothing about the real gateway is verified |
-| Stripe: live and test keys, the webhook secret, three products with monthly prices of $20, $100 and $200, a configured Customer Portal | Plans and domain payments | Billing is built and tested against the Stripe twin only |
+| Stripe: live and test keys, the webhook secret, three products with monthly prices of $25, $100 and $200, a configured Customer Portal | Plans and domain payments | Billing is built and tested against the Stripe twin only |
 | Cloudflare: Workers for Platforms and Cloudflare for SaaS on the account, an API token, the slop.tech zone with its wildcard addresses | Previews, published apps, connected domains, deploying the product itself | Hosting is verified offline only |
 | Cloudflare R2 with an S3 endpoint in `VC_ENDPOINTS.r2`, the existing bucket in `R2_CACHE_BUCKET` and bucket credentials in `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` | Keeping build results, app bundles and source downloads | Before upgrading, set the previous bucket name explicitly (formerly `vibecloud-cache` by default). The previous `R2_TOKEN` alone cannot sign S3 requests. |
 | A domain registrar reseller account with an API and confirmed resale terms | Buying a domain | Connecting a domain ships; buying stops at its tested twin |
@@ -1088,7 +1064,7 @@ Read from surplusintelligence.ai's documents and public catalog on
 
 ## Release order
 
-Before release 1: authenticated calls to the gateway on all four models with
+Before release 1: authenticated calls to the gateway on both tiers with
 streaming and tool use, and the spike that builds a one-story app through it.
 Either can change the plan numbers and the shape of release 3.
 
@@ -1122,7 +1098,7 @@ Targets, to be confirmed against the first measured weeks.
 
 - From pressing Send on a first prompt to a first design on screen: under 60
   seconds at the median.
-- A send at Medium returns its change in under 45 seconds at the median.
+- A send at Normal returns its change in under 45 seconds at the median.
 - Undo, Redo and a direct edit show in under 200 milliseconds.
 - In a moderated test, 4 of 5 people from the audience complete journeys 1 to
   3 without help.
@@ -1135,6 +1111,45 @@ Targets, to be confirmed against the first measured weeks.
 - Charges for something the person did not press a priced button for: none.
 - Margin on each paid plan after model, hosting and card costs: above 30%,
   once costs are measured.
+
+## Design-first worker configuration
+
+For an independent deployment set the stage's `SLOP_CONTROL_CONFIG` to a JSON
+object of strings. Use this worker's own `AUTH_SECRET`, HTTPS `VC_ORIGIN`
+and an independent random `PREVIEW_PASS_SECRET`. Keep the main Studio's keys
+and databases separate. Add the GitHub App settings in the projects spec to
+enable GitHub. Set `ARTIFACTS_API_TOKEN` and a distinct `ARTIFACTS_NAMESPACE`
+for internal Git. Use the same Cloudflare account as the deployment.
+The stage can provide
+`BOAT_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and a Surplus
+buyer key, `SURPLUS_API_KEY`, separately. Use `GATEWAY_CHAT_KEY` or
+`GATEWAY_BUILD_KEY` for an independent buyer key on that workload.
+Use `VC_ENDPOINTS` as an encoded JSON object for the remaining services.
+The deploy step redacts the values and pins keyed services to their
+production endpoints.
+
+Set `PREVIEW_DOMAIN` to a dedicated domain for tenant apps, such as
+`apps.example.net`. Use a different host for Control, such as
+`studio.example.net`. Set `CLOUDFLARE_ZONE_ID` to the zone containing the
+tenant domain. Configure proxied wildcard DNS and TLS for
+`*.apps.example.net` in that zone. Supply a scoped runtime
+`CLOUDFLARE_API_TOKEN` for tenant script and asset uploads and route KV
+writes. The deployment binds the tenant wildcard route to Dispatch and the
+custom Control hostname to Control. It passes the Control origin and the
+same preview secret to Dispatch, and, when `CF_EMAIL_TOKEN` is set, the mail
+settings Dispatch needs to send an app's sign-in links: the email endpoint,
+`CF_EMAIL_TOKEN`, `CF_ACCOUNT_ID` and `EMAIL_FROM`. Dispatch also gains the
+`AppStore` Durable Object class, which keeps each app address's saved records
+and users, and a sweep every 15 minutes. Never rename or remove the Dispatch
+Worker or that class: either erases every app's saved data. The Cloudflare account, dispatch namespace
+and route KV namespace come from the resources created for this stage.
+
+Control uses its private R2 binding for checked output, source, call records,
+helper logs and cache objects. Each has its own key prefix. Only checked
+site files go to the tenant Worker. No R2 access key or HTTP object gateway
+is needed. Before sharing a release, open the invite-only preview as an
+invited person and as a signed-out visitor, then verify the served version
+and a rollback at the published hostname.
 
 ## Native packaging and release operations
 
@@ -1163,6 +1178,14 @@ choose a build command or supply its own signing shell.
    Use a private `RUNNERS_API_TOKEN` of at least 32 characters on both
    sides. Put the loopback listener behind TLS. Route the authenticated
    `/v1/` API only to Control and the trusted publisher integration.
+   Control verifies `/v1/pricing` before authorizing paid work. Builds,
+   previews and submissions require the matching fixed-price budget;
+   the host rejects missing, mismatched and over-duration budgets. Each
+   request and its fixed-price metering record are committed to SQLite before
+   execution, with a whole-operation deadline.
+   Preview startup consumes the same ten-minute allowance as viewing.
+   A lost response is recovered using the same request identity; never
+   replace an uncertain submission with a new identity.
    Keep `/preview/` URLs private, short lived and out of access logs.
 3. Bind `RUNNERS_URL` in Control to a JSON object mapping `macos`,
    `windows` and `linux` to those HTTPS origins. A single origin also works
@@ -1187,6 +1210,78 @@ on a clean test machine before enrolling a shell. Android verifies the
 release manifest and JAR signature. Signed desktop downloads also require
 a separate update signature. Keep the account's store listing, privacy
 disclosures, pricing, countries and review details current.
+
+### GitHub Actions native publishing
+
+Connect a private repository with an enabled Actions workflow for project
+checks. In a checkout of the project, use
+`pnpm cli github-actions --directory <project> --json` from this Studio to
+install `.github/workflows/slop-native.yml`. Add `--check` to verify its
+contents. Commit it on main alongside `.slop/native/publisher.json`, a JSON
+object with `environment` (the protected environment name) and `publisherKey`
+(the public verification key). Enable required reviewers in that environment
+and set its `SLOP_NATIVE_TOOLS_REPOSITORY` variable to a separate trusted
+publisher repository containing the pinned Studio CLI. Set
+`SLOP_NATIVE_TOOLS_SHA` to its reviewed 40-character commit and
+`SLOP_NATIVE_CONTROL_ORIGIN` to the HTTPS origin of Control without a trailing
+slash. Allow the workflow to request GitHub identity tokens. Open
+**Publish to stores** and confirm that **GitHub Actions** is shown. An unavailable GitHub
+workflow cannot fall back to a paid build.
+
+For private tools, put a read-only token scoped to the publisher repository in
+the environment secret `SLOP_NATIVE_TOOLS_TOKEN`. The signing job checks out
+only these tools. It never runs scripts from the app repository.
+
+1. Keep an Ed25519 private key in PEM format in the protected environment's
+   `SLOP_NATIVE_RECEIPT_KEY` secret. The public key in `publisher.json` is the raw
+   32-byte Ed25519 public key in standard Base64. Keep the private key
+   separate from the Apple, Google, Microsoft and Snap credentials.
+2. Put the JSON array of [publisher profiles](#native-packaging-and-release-operations)
+   in `SLOP_NATIVE_CONFIG`, one per org, project, application ID and target.
+   Each `template` must be a relative path within the publisher checkout.
+   The workflow supplies a fresh host configuration and output directory.
+   Only paid Slop device hosts need the preview device setting.
+3. Commit `.slop/native/provision.sh` in the publisher repository. GitHub runs Bash
+   from the publisher checkout with one argument, the target. Have the script stop
+   on failures, load only the matching profile, fetch its trusted shell at
+   a pinned revision, restore locked dependencies and put its tools on
+   `GITHUB_PATH`. Use temporary files with private permissions for keys and
+   certificates. Keep credentials out of logs and artifacts. Review the
+   provisioner and project commit before granting environment approval.
+4. Follow the [target table](#native-packaging-and-release-operations) for
+   signing settings, shell files and store credentials. On Mac prepare the
+   Keychain, Xcode and Fastlane for `ios`, and the Tauri signing, notarization
+   and installer identities for `macos`. On Ubuntu install Android SDK,
+   Java and the upload keystore for `android`, or Tauri, AppImage tools,
+   Snapcraft and SquashFS for `linux`. On Windows provision Tauri, Windows
+   SDK signing tools and authenticated Partner Center CLI for `windows`.
+   The runner stages the verified client into the shell itself.
+5. Review promptly. The private checked-client link expires 15 minutes
+   after issuance. Slop verifies the owner, the active project, the checked
+   build, the GitHub connection and the protected environment before
+   preparation and again immediately before signing or submitting. Each
+   step requires its own GitHub OIDC token and can be approved only once
+   on the original GitHub-hosted run.
+   If approval, queuing or preparation takes too long,
+   start a fresh build. A rerun cannot sign an earlier approval.
+
+Approval covers the immutable artifact, source, app, version and store track.
+Revoking access, changing the connection or receiving contradictory evidence
+blocks submission. Review the run and reauthorize before retrying.
+
+A store upload remains submitted until confirmed by the publisher. From
+the signed GitHub receipt artifact, decode the `payload` JSON and preserve
+the operation, run and attempt. If the run ended after authorization but
+lost its receipt, download `native-handoff.json` from its private
+`native-handoff-` artifact. This preserves the exact operation for
+reconciliation. Verify the outcome in the publisher account before signing
+any update. A handoff file alone cannot prove submission. Increase
+`sequence`, use the current Unix time in milliseconds for `issuedAt`, and
+set `status` to `in_review`, `released` or `rejected`. Keep the numeric Snap
+revision for promotion. With the receipt key available on the matching
+publisher host, run `pnpm cli native --config host.json --reconcile status.json --json`
+within five minutes. The command signs the new receipt and posts it back
+to Slop. Verify the submission status in Publish to stores.
 
 ### Release confirmation and recovery
 

@@ -226,37 +226,37 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
       event.type === "sleepIdle" ||
       event.type === "sleepStopped" ||
       (event.type === "setStopped" && accepted.halted && accepted.phase === "Hibernated"),
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
-      try boat.stopSandbox(key as string)
+      try boat.stopSandbox(typeof input === "string" ? input : key)
       return []
     },
   },
   {
     name: "boat_resume",
     when: (_accepted, event) => event.type === "wake",
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { input }) => effect {
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
-      try boat.resumeSandbox(key as string)
+      try boat.resumeSandbox(typeof input === "string" ? input : key)
       return []
     },
   },
   {
     name: "boat_destroy",
     when: (_accepted, event) => event.type === "destroy" || event.type === "sweep",
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
-      try boat.deleteSandbox(key as string)
+      try boat.deleteSandbox(typeof input === "string" ? input : key)
       return []
     },
   },
   {
     name: "boat_save_snapshot",
     when: (_accepted, event) => event.type === "saveSnapshot",
-    perform: (key) => effect {
+    perform: (key, _accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
-      try boat.saveSnapshot(key as string, snapshotNameOf(key as string))
+      try boat.saveSnapshot(typeof input === "string" ? input : key, snapshotNameOf(key as string))
       return []
     },
   },
@@ -272,9 +272,9 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   {
     name: "boat_set_trial_network",
     when: (accepted, event) => event.type === "setTrial" && (accepted.phase === "Ready" || accepted.phase === "Busy"),
-    perform: (key, accepted) => effect {
+    perform: (key, accepted, _idem, { input }) => effect {
       const boat = try BoatProvider
-      try boat.setNetworkPolicy(key as string, accepted.onTrial)
+      try boat.setNetworkPolicy(typeof input === "string" ? input : key, accepted.onTrial)
       return []
     },
   },
@@ -284,17 +284,42 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
   {
     name: "pool_warm_spare",
     when: (accepted, event) => event.type === "startThread" && !accepted.stopped && accepted.spares === 0,
-    perform: (key, _accepted, idem, { cell }) => effect {
-      try (try Permits).take("boatStart")
+    perform: (_key, _accepted, idem, { cell, boatMeter, admitUsage }) => effect {
+      if (cell.kind !== "project") throw { retryable: false }
+      const { org, project } = cell
+      const owner = `spare:${org}/${project}`
+      if (admitUsage) try admitUsage(org, project)
       const boat = try BoatProvider
-      const project = cell.kind === "project" ? (cell.project as string) : (key as string)
-      try boat.createSandbox({
+      if (boatMeter) {
+        const previous = try boatMeter.find(owner)
+        if (previous) {
+          const spare = try boat.getSandbox(previous.sandbox)
+          if (spare?.labels?.operation === idem) return [{ type: "warm" as const }]
+          try boatMeter.close(previous.sandbox)
+        }
+      }
+      try (try Permits).take("boatStart")
+      const sandbox = try boat.createSandbox({
         name: `spare-${project}`,
         ttlSeconds: gen.idleLimit,
-        labels: { role: "spare", project },
+        labels: { role: "spare", project, operation: idem },
         idempotencyKey: idem as string,
       })
+      if (boatMeter) boatMeter.open({ org, project, owner, sandbox: sandbox.id, ttlSeconds: gen.idleLimit }) catch effect (error) => {
+        boat.deleteSandbox(sandbox.id) catch () => undefined
+        throw error
+      }
       return [{ type: "warm" as const }]
+    },
+  },
+  {
+    name: "pool_release_spare",
+    when: (_accepted, event) => event.type === "sleepSpare" || (event.type === "setStopped" && event.stopped),
+    perform: (_key, _accepted, _idem, { cell, boatMeter }) => effect {
+      if (cell.kind !== "project" || !boatMeter) return []
+      const spare = try boatMeter.find(`spare:${cell.org}/${cell.project}`)
+      if (spare) try boatMeter.close(spare.sandbox)
+      return []
     },
   },
 ]
@@ -378,12 +403,12 @@ const containerTools = bindTools(
 )
 
 function containersArea(revisionWork?: LeasedRevisionWork) {
-  const jobs = revisionWork === undefined ? containerJobs : [
+  const jobs = [
     ...containerJobs.map((job): Job<Event, Container, BoatProvider | Permits> => ({
       ...job,
       prepare: ({ key, detail }) => legacyContainerJob(key, detail),
     })),
-    ...revisionJobs(revisionWork),
+    ...(revisionWork ? revisionJobs(revisionWork) : []),
   ]
   return defineArea({
   name: "containers",

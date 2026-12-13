@@ -1,0 +1,52 @@
+// spec/billing/index.md, "Story: Settle provider usage in credits"
+import { cellName, ids, verifiedFrom } from "./kit.ts"
+import { nativeDigest } from "@repo/native"
+import type { CellRef, Command, IdemKey, InstanceKey, Reply } from "./kit.ts"
+
+export type CreditKind = "SurplusChat" | "SurplusBuild" | "Compute"
+export interface CreditOperation {
+  readonly person: string
+  readonly operation: string
+  readonly kind: CreditKind
+  readonly reserveUnits: number
+}
+export interface CreditReceipt {
+  readonly granted: boolean
+  readonly released?: boolean
+  readonly reserved: number
+  readonly remaining: number
+  readonly pending: boolean
+  readonly final: boolean
+}
+
+export service Credits {
+  readonly owner: string
+  readonly source: string
+  readonly attempt?: string
+  authorize(input: CreditOperation): CreditReceipt!{ readonly retryable: boolean }
+  settle(input: { readonly person: string; readonly operation: string; readonly buyerMicro: number; readonly request: string; readonly final: boolean }): CreditReceipt!{ readonly retryable: boolean }
+}
+
+schema Receipt { released?: boolean; granted: boolean; reserved: number; remaining: number; pending: boolean; final: boolean }
+
+export function creditsFor(command: ((cell: CellRef, command: Command) => Reply!!) | undefined, source: CellRef, owner = "", attempt?: string): Credits.Shape {
+  const call = (tool: string, input: { readonly person: string; readonly operation: string }) => effect {
+    const person = ids.parse("PersonId", input.person)
+    if (command === undefined || person === undefined) throw { retryable: false }
+    const cause = { cell: source, area: "billing", key: "" as InstanceKey, seq: 0 }
+    const reply = try command({ kind: "person", person }, {
+      kind: "tool", tool: `billing_${tool}`,
+      acting: { principal: verifiedFrom({ kind: "delivered", service: "platform", cause }) },
+      input: { ...input, source: cellName(source), operation: `${cellName(source)}/${input.operation}` },
+      idem: ids.make("IdemKey") as IdemKey,
+    })
+    const decoded = Schema.decodeUnknownOption(Receipt)(reply.kind === "done" ? reply.value : undefined)
+    if (Option.isNone(decoded)) throw { retryable: false }
+    return decoded.value
+  }
+  return { attempt, source: cellName(source), owner: owner.startsWith("person:") ? owner.slice(7) : owner, authorize: (input) => call("authorizeUsage", input), settle: (input) => call("settleUsage", input) }
+}
+
+export function surplusAttempt(person: string, fullOperation: string) {
+  return Effect.promise(() => nativeDigest(JSON.stringify([person, fullOperation])))
+}

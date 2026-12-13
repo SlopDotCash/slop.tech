@@ -1,8 +1,8 @@
-// spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "Send is offered only when billing would hold what it uses, and otherwise the composer says why"; spec/web/index.md, "The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium"; spec/design/index.md, "Story: Comment on an element"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: A send that changes nothing uses nothing"
+// spec/web/index.md, "Story: Send from the workspace"; spec/web/index.md, "Story: Work on the design on its canvas"; spec/web/index.md, "The composer's chips are the open comments no send has taken, in the order they were made, and a chip whose part was deleted says so"; spec/web/index.md, "Nothing is sent until Send, and only one send at a time waits for the server to take it"; spec/web/index.md, "Send is offered only when billing would hold what it uses, and otherwise the composer says why"; spec/web/index.md, "The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal"; spec/design/index.md, "Story: Comment on an element"; spec/chat/index.md, "Story: Design by chatting"; spec/chat/index.md, "Story: Stop or cancel a send"; spec/chat/index.md, "Story: Every attempted generation settles its usage"
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Skeleton, Textarea } from "@repo/ui"
 import { type FormEvent, type ReactNode, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { callsOf, sizeAllowed, weightOf } from "../../../gen/billing__prices.ts"
+import { includedCreditCents, sizeAllowed } from "../../../gen/billing__prices.ts"
 import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
@@ -12,11 +12,13 @@ import { cancelSend, sendMessage, stopSend } from "../../chat.vibe"
 import { dismissComment, rewordComment, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
+import { modelPrices } from "../../account.vibe"
+import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { dayText } from "../account/words.ts"
 import { acted, type Place, sent } from "./acting.tsx"
-import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints, usesSaid } from "./words.ts"
+import { authorSaid, capital, elementIn, endedSaid, offerSaid, partName, type Person, senderSaid, sizeHints } from "./words.ts"
 
 interface ComposerProps {
   readonly place: Place
@@ -123,7 +125,7 @@ function Reply({ place, shown, turn, running }: { readonly place: Place; readonl
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
         {screens.map((s) => <button key={s.id} type="button" aria-label={`Show changes on ${s.name}`} className="flex items-center gap-1 underline" onClick={() => showChanges(s.id)}><Icon name="design" />{s.name}</button>)}
         {stories.map((s) => <Link key={s.id} to={to.tab(place.project, "stories")} className="flex items-center gap-1"><Icon name="story" />{s.title}</Link>)}
-        <span className="text-muted-foreground">{turn.phase === "Applied" ? capital(usesSaid(weightOf(turn.modelSize))) : ended}</span>
+        <span className="text-muted-foreground">{turn.phase === "Applied" ? "Actual usage charged" : ended}</span>
       </div>
     </li>
   )
@@ -144,7 +146,7 @@ interface ComposeProps {
 
 function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, loaded, viewer, people }: ComposeProps) {
   const { state, send } = useMachine(place.runtime)
-  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
+  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Normal")
   const offer = account === undefined ? undefined : offerOf(account, size)
   const typed = state?.typed ?? ""
   const asking = state?.asking ?? "NotAsking"
@@ -160,7 +162,6 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
     inputRef.current?.focus()
   }
   const stop = (turn: Turn) => void sent(place, stopSend(place.org, place.project, turn.id))
-  const weight = weightOf(size)
   return (
     <div className="flex flex-col gap-2 border-t border-border p-3">
       {shown !== undefined && chipsWaiting.length > 0 ? (
@@ -193,7 +194,7 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
             {running === undefined ? null : <Button type="button" variant="ghost" size="sm" onClick={() => stop(running)}><Icon name="close" />Stop</Button>}
             {blocked ? null : (
               <Button type="submit" size="sm" loading={asking === "AskingMessage"} disabled={!canSend}>
-                <Icon name="arrow" />{weight === weightOf("Medium") ? "Send" : `Send · ${usesSaid(weight)}`}
+                <Icon name="arrow" />Send
               </Button>
             )}
           </span>
@@ -207,8 +208,8 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
 function OutOfCalls({ project, account, offer, size }: { readonly project: string; readonly account: Account; readonly offer: Offer; readonly size: Size }) {
   const back = account.periodEnds > 0 ? `They come back on ${dayText(account.periodEnds)}.` : "They come back at the start of next month."
   const title = offer === "AccountClosed" ? "Your account is closed"
-    : offer === "TooFewAtThisSize" ? `Not enough calls left for ${size}`
-    : `You have used your ${callsOf(account.plan).toLocaleString("en-US")} ${account.plan === "Free" ? "free " : ""}calls this month`
+    : offer === "TooFewAtThisSize" ? `Not enough credits left for ${size}`
+    : `You have used your ${(includedCreditCents(account.plan) / 100).toLocaleString("en-US")} ${account.plan === "Free" ? "free " : ""}credits`
   const more = offer === "AccountClosed" ? "Nothing can be sent from it." : offer === "TooFewAtThisSize" ? `A smaller size still works. ${back}` : `${back} Everything you made stays open and shareable, and editing text is still free.`
   return (
     <div role="status" className="flex items-start gap-3 rounded-lg border border-border bg-background p-3 text-sm">
@@ -224,6 +225,7 @@ function OutOfCalls({ project, account, offer, size }: { readonly project: strin
 function SizePicker({ place, account, size }: { readonly place: Place; readonly account: Account | undefined; readonly size: Size }) {
   const { send } = useMachine(place.runtime)
   const plan = account?.plan ?? "Free"
+  const prices = useLive(place.runtime, "generation-prices", modelPrices)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger aria-label={`Size: ${size}. ${sizeHints[size]}`} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
@@ -232,15 +234,20 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
       <DropdownMenuContent side="top" align="start" aria-label="Size" className="w-72">
         {sizes.map((each) => {
           const ok = sizeAllowed(plan, each)
+          const price = prices.kind === "value" ? prices.value.find((row) => row.size === each) : undefined
+          const discount = 1 - (price?.discount ?? 0) / 100
+          const input = ((price?.inputNano ?? 0) * 0.0025 * discount).toFixed(2)
+          const output = ((price?.outputNano ?? 0) * 0.0025 * discount).toFixed(2)
           return (
             <DropdownMenuItem key={each} role="menuitemradio" aria-checked={each === size} disabled={!ok} onSelect={() => void send({ type: "chooseSize", modelSize: each })}>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1 font-medium">{each}{each === size ? <Icon name="check" /> : null}</span>
-                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? capital(usesSaid(weightOf(each))) : "On paid plans"}</span>
+                  <span className="text-xs whitespace-nowrap text-muted-foreground">{ok ? "Usage billed" : "On paid plans"}</span>
                 </span>
                 <span className="text-xs">{sizeHints[each]}</span>
                 <span className="text-xs text-muted-foreground">{nameOf(each)}</span>
+                {ok ? <span className="text-xs text-muted-foreground">{price === undefined ? "Current estimate unavailable" : `${price.discount === undefined ? "Catalog ceiling" : "Estimated"}: ${input} input / ${output} output credits per 1M tokens`}</span> : null}
               </span>
             </DropdownMenuItem>
           )

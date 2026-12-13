@@ -69,7 +69,7 @@ slop-studio[view="showcase"] { position: relative; }
     render: () => `<div class="page home">
         <section class="home-hero">
           <slop-studio view="assembly"></slop-studio><h1 class="display">What will<br>you <span class="tone-brand">build?</span></h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "Describe the app you want to build…", verb: "Start", submit: "home-start" })}
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", tier: "ui.promptTier", attachments: "ui.promptAttachments", attachmentError: "ui.promptAttachmentError", label: "What do you want to build?", placeholder: "Describe the app you want to build…", verb: "Start", submit: "home-start" })}
         </section>
         <slop-studio view="showcase"></slop-studio>
         ${agentDeeplinks()}
@@ -82,7 +82,7 @@ slop-studio[view="showcase"] { position: relative; }
     if (!s.ui.prompt.trim() && !atts.length) { VC.state.ui.focus = "home-prompt"; return; }
     if (!s.me.signedIn) { VC.go("signin?mode=join"); return; }
     if (!VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
-    Object.assign(s.ui, { newProject: { name: "", prompt: s.ui.prompt, attachments: [...atts], attachmentError: "", start: "browser", from: "prompt", repo: null }, prompt: "", promptAttachments: [], promptAttachmentError: "", buildMode: "build" });
+    Object.assign(s.ui, { newProject: VC_PROJECT_DRAFT(s.ui.prompt, atts, s.ui.promptTier), prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", buildMode: "build" });
     VC.act("create-project");
   });
 })();

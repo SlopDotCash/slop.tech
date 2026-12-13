@@ -21,13 +21,14 @@ import {
   TableHeader,
   TableRow,
 } from "@repo/ui"
-import type { ProjectId } from "@vc/kit"
+import { ModelPicker } from "../../ModelPicker.tsx"
+import type { ProjectId, SurplusTier } from "@vc/kit"
 import { useState } from "react"
 import { beginPwaBuild, finishLaunch } from "../../drafts.vibe"
 import { normalizePreviewUrl } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, usd } from "../../money.ts"
+import { agoText, credits } from "../../money.ts"
 import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { to, type Where } from "../../shell/where.ts"
@@ -195,7 +196,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
           <div className="flex flex-wrap items-center gap-2">
             <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={draft} disabled={pending}
               onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
-            <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {usd(canAdd.quotedMonthlyCents)}/month</Button>
+            <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {credits(canAdd.quotedMonthlyCents)}/month</Button>
           </div>
           <p className="text-sm text-muted-foreground">{hostname && !valid ? "Enter a hostname like www.example.com, without a protocol or path." : "The hosting fee starts when the domain goes live and applies once per calendar month. Registration and renewal are separate."}</p>
         </form>
@@ -228,7 +229,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
         {web.services.map((s) => (
           <Card key={s.kind} className="gap-2 p-4">
             <span className="text-sm font-medium">{serviceNames[s.kind]}</span>
-            <span className="text-xs text-muted-foreground">{usd(s.monthCents)} a month</span>
+            <span className="text-xs text-muted-foreground">{credits(s.monthCents)} a month</span>
             {s.state === "on" ? <Badge variant="success" dot className="w-fit">Running</Badge> : canBuild ? (
               <Button size="sm" variant="outline" onClick={() => setQuote(s)}>Start</Button>
             ) : null}
@@ -238,7 +239,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
       <Dialog open={quote !== undefined} onOpenChange={(open) => { if (!open) setQuote(undefined) }}>
         <DialogContent>
           <DialogTitle>Start {quote ? serviceNames[quote.kind] : ""}</DialogTitle>
-          <p className="text-sm text-muted-foreground">Billed at {quote ? usd(quote.monthCents) : ""} a month on top of usage, until it is stopped.</p>
+          <p className="text-sm text-muted-foreground">Billed at {quote ? credits(quote.monthCents) : ""} a month on top of usage, until it is stopped.</p>
           <CardFooter>
             <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
             <Button
@@ -249,7 +250,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
                 void act.run(kind === "postgres" ? "hosting_askForPostgres" : "hosting_startService", { kind }, `${serviceNames[kind]} starting`).then(() => setQuote(undefined))
               }}
             >
-              Start for {quote ? usd(quote.monthCents) : ""} a month
+              Start for {quote ? credits(quote.monthCents) : ""} a month
             </Button>
           </CardFooter>
         </DialogContent>
@@ -266,7 +267,7 @@ function Health({ web }: { readonly web: WebFrame }) {
       <div className="grid grid-cols-3 gap-3">
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Requests</span><strong className="text-xl tabular-nums">{h.requests.toLocaleString("en-US")}</strong></Card>
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Errors</span><strong className={h.errors ? "text-xl text-destructive tabular-nums" : "text-xl tabular-nums"}>{h.errors}</strong></Card>
-        <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{usd(h.costCents)}</strong></Card>
+        <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{credits(h.costCents)}</strong></Card>
       </div>
       {h.logs.length > 0 ? (
         <Disclosure summary="Logs">
@@ -335,20 +336,21 @@ const pwaPrompt = "Make this web app installable while preserving its design. Ad
 export function PwaTarget({ where, project, canBuild }: { readonly where: Where; readonly project: ProjectId; readonly canBuild: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [tier, setTier] = useState<SurplusTier>("Normal")
   const start = async (button: HTMLButtonElement) => {
     if (!canBuild || busy) return
     setBusy(true)
     setError(undefined)
     const from = window.location.href
     const current = () => button.isConnected && window.location.href === from
-    const intent = await attempt(where.runtime, beginPwaBuild(where.viewer.id, where.org, project, pwaPrompt))
+    const intent = await attempt(where.runtime, beginPwaBuild(where.viewer.id, where.org, project, pwaPrompt, tier))
     if (intent.kind === "failed") {
       setError(intent.error ?? "Could not prepare the build. Try again.")
       setBusy(false)
       return
     }
     const { thread, clientId, key, saved } = intent.value
-    const input = buildSendInput("chat_startThread", where.org, project, thread, "build", pwaPrompt, [], clientId)
+    const input = buildSendInput("chat_startThread", where.org, project, thread, "build", pwaPrompt, [], clientId, tier)
     const outcome = await attempt(where.runtime, callTool("chat_startThread", input, clientId))
     const accepted = outcome.kind === "ok" && outcome.value.kind === "done"
     if ((accepted && current()) || confirmedRefusal(outcome)) await attempt(where.runtime, finishLaunch(key, saved))
@@ -357,7 +359,7 @@ export function PwaTarget({ where, project, canBuild }: { readonly where: Where;
       const retry = "Could not confirm the build. Try again to check the same thread."
       setError(replyFailureMessage(outcome, retry) ?? retry)
     } else if (current()) {
-      navigate(to.chat(where.org, project, thread), { kept: { sentTurn: { text: pwaPrompt, attachments: [] } } })
+      navigate(to.chat(where.org, project, thread), { kept: { sentTurn: { text: pwaPrompt, tier, attachments: [] } } })
     }
   }
   return (
@@ -366,7 +368,10 @@ export function PwaTarget({ where, project, canBuild }: { readonly where: Where;
       <p className="text-sm">Start a new Build thread to add or check the manifest, app icons and offline support. Review the changes in Chat, then merge and publish them at your existing web address.</p>
       {error ? <Alert variant="destructive">{error}</Alert> : null}
       {canBuild ? (
-        <Button className="self-start" disabled={busy} loading={busy} onClick={(event) => void start(event.currentTarget)}>Start PWA build</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ModelPicker runtime={where.runtime} tier={tier} disabled={busy} onChange={setTier} />
+          <Button disabled={busy} loading={busy} onClick={(event) => void start(event.currentTarget)}>Start PWA build</Button>
+        </div>
       ) : <p className="text-sm text-muted-foreground">Build access is required to start a thread.</p>}
     </Card>
   )

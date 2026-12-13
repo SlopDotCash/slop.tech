@@ -536,12 +536,18 @@ importers:
       '@repo/design-system':
         specifier: workspace:*
         version: link:../../packages/design-system
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../../packages/native
       '@repo/ui':
         specifier: workspace:*
         version: link:../../packages/ui
       '@vc/billing':
         specifier: workspace:*
         version: link:../../packages/billing
+      '@vc/checks':
+        specifier: workspace:*
+        version: link:../../packages/checks
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit
@@ -714,6 +720,9 @@ importers:
 
   packages/builds:
     dependencies:
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../native
       '@vc/kit':
         specifier: workspace:*
         version: link:../kit
@@ -850,6 +859,12 @@ importers:
 
   packages/cli:
     dependencies:
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../native
+      '@vc/checks':
+        specifier: workspace:*
+        version: link:../checks
       effect:
         specifier: 'catalog:'
         version: 4.1.1
@@ -1100,6 +1115,9 @@ importers:
       '@noble/hashes':
         specifier: 'catalog:'
         version: 2.4.0
+      '@repo/native':
+        specifier: workspace:*
+        version: link:../native
       effect:
         specifier: 'catalog:'
         version: 4.1.1
@@ -1122,6 +1140,19 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+
+  packages/native:
+    dependencies:
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
   packages/prd:
     dependencies:
@@ -1277,6 +1308,12 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@emulators/core':
+        specifier: 0.14.0
+        version: 0.14.0
+      '@emulators/github':
+        specifier: 0.15.0
+        version: 0.15.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -2082,6 +2119,15 @@ packages:
 
   '@emnapi/wasi-threads@2.2.0':
     resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+
+  '@emulators/core@0.14.0':
+    resolution: {integrity: sha512-3XAxtzFh1quWqyFur/Ufcz+Z+kdODWDrfjoxMYtaBiYQrwaa7EWmIQ2W3KjDKiZ7tox+KxRa9F4d7DJoVqHSKw==}
+
+  '@emulators/core@0.15.0':
+    resolution: {integrity: sha512-mfAbjjwUBdi7KC7+YO5epdJtPP865A8wJjp3sk6Y31wlJjPe6jL2YeQNeT/m3vAGz9NBkjOnkqbQLElSFn/Ccw==}
+
+  '@emulators/github@0.15.0':
+    resolution: {integrity: sha512-lFG1hYdK6GrZrJSXSfnUFKkMCAR/FaupODT9tYLGrRvBsc8dIO4QwVxHVQSngSIuFqMCMQiCkpm1kikr2inevg==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -6691,6 +6737,18 @@ snapshots:
     dependencies:
       tslib: 2.9.1
     optional: true
+
+  '@emulators/core@0.14.0':
+    dependencies:
+      jose: 6.2.19
+
+  '@emulators/core@0.15.0':
+    dependencies:
+      jose: 6.2.19
+
+  '@emulators/github@0.15.0':
+    dependencies:
+      '@emulators/core': 0.15.0
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

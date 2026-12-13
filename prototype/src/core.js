@@ -272,6 +272,8 @@ const VC = (() => {
       : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name] || ICONS.box}"/></svg>`),
     usd: (cents, digits = 2) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`,
     money: (cents, opts = {}) => `<span class="money">${ui.usd(cents, opts.precise ? 4 : 2)}</span>`,
+    credits: (cents, digits = 2) => `${cents < 0 ? "−" : ""}${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} credits`,
+    purchasedCredits: (cents) => Math.floor(cents * 1.5),
     dollars: (cents) => `$${Math.round(cents / 100).toLocaleString("en-US")}`,
     cents: (cents) => (cents > 0 && cents < 1 ? "<$0.01" : ui.usd(cents)),
     plural: (n, word) => `${n} ${word}${n === 1 ? "" : /(x|s|ch)$/.test(word) ? "es" : "s"}`,
@@ -348,17 +350,23 @@ const VC = (() => {
         : "";
       return chips + notice;
     },
+    modelName: Studio.modelName,
+    modelPicker: (path, side = "top") => {
+      const scope = [current(), state.me.signedIn && state.me.email, state.org.slug, state.ui.dialog, state.ui.drawer];
+      return `<slop-studio view="model" side="${side}" data-scope="${esc(JSON.stringify(scope))}" data-model="${esc(path)}" value="${esc(get(path) ?? "Normal")}"></slop-studio>`;
+    },
     composer: (o) => {
+      const picker = o.tier ? ui.modelPicker(o.tier, o.line ? "bottom" : "top") : "";
       const value = esc(get(o.model) ?? "");
       const verb = `<button type="submit" class="btn ${o.primary === false ? "" : "primary"}">${o.icon === false ? "" : ui.icon(o.icon || "arrow", 14)}<span>${esc(o.verb || "Send")}</span></button>`;
       const label = `<label class="sr" for="${o.id}">${esc(o.label || o.placeholder)}</label>`;
-      if (o.line) return `<form class="composer line" data-submit="${o.submit}">${label}<input id="${o.id}" data-model="${o.model}" value="${value}" placeholder="${esc(o.placeholder)}" autocomplete="off">${verb}</form>`;
+      if (o.line) return `<form class="composer line" data-submit="${o.submit}">${label}<input id="${o.id}" data-model="${o.model}" value="${value}" placeholder="${esc(o.placeholder)}" autocomplete="off">${picker}${verb}</form>`;
       const attach = o.attachments
         ? `<input type="file" id="${o.id}-files" class="sr" multiple accept="${ATT_ACCEPT}" data-att-input="${esc(o.attachments)}" data-att-err="${esc(o.attachmentError || "")}"><button type="button" class="btn ghost sm composer-attach" data-att-pick="${o.id}-files">${ui.icon("paperclip", 14)}<span>Add files</span></button>`
         : "";
       const dropAttrs = o.attachments ? ` data-drop-attachments="${esc(o.attachments)}" data-drop-error="${esc(o.attachmentError || "")}"` : "";
-      const left = o.mode || attach
-        ? `<div class="row composer-tools">${o.mode ? ui.seg(o.mode, [["plan", "Plan"], ["build", "Build"]], { label: "Mode" }) : ""}${attach}</div>`
+      const left = o.mode || attach || picker
+        ? `<div class="row composer-tools">${o.mode ? ui.seg(o.mode, [["plan", "Plan"], ["build", "Build"]], { label: "Mode" }) : ""}${picker}${attach}</div>`
         : "<span></span>";
       return `<form class="composer" data-submit="${o.submit}"${dropAttrs}>${label}<textarea id="${o.id}" data-model="${o.model}" placeholder="${esc(o.placeholder)}">${value}</textarea>${o.attachments ? ui.composerAttachments(o.attachments, o.attachmentError) : ""}
         <div class="row between wrap composer-foot">${left}${verb}</div></form>`;
@@ -411,7 +419,7 @@ const VC = (() => {
   /* The person's role in the open organization, and the organization places each role may open. */
   const role = () => (state.team.find((m) => m.email === state.me.email && !m.pending) || { role: null }).role;
   const MAY = { agents: ["Owner", "Admin", "Developer"], usage: ["Owner", "Admin", "Billing"], team: ["Owner", "Admin", "Developer"], topUp: ["Owner", "Billing"], caps: ["Owner", "Billing"], build: ["Owner", "Admin", "Developer"], preview: ["Owner", "Admin", "Developer"], deleteProject: ["Owner", "Admin"] };
-  const may = (place) => (place === "admin" ? !!state.me.staff : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
+  const may = (place) => (place === "admin" ? state.me.signedIn && state.me.staff === true : !(state.org.suspended && ["build", "caps", "deleteProject"].includes(place)) && (!MAY[place] || MAY[place].includes(role())) && (place !== "build" || state.me.signedIn));
 
   const SPINE = Studio.spine;
   const ORG_NAV = [
@@ -458,7 +466,7 @@ const VC = (() => {
     const why = ratio >= 1 ? pausedWord(b) : VC.pausedAs(state, { id: null, spentCents: 0 });
     return {
       when: empty ? unfundedLine() : b.trial ? `Trial, ${b.trial.daysLeft}d left` : `${b.month} usage`,
-      label: empty ? `${ui.usd(b.spentCents)} spent. ${unfundedLine()}` : `${ui.usd(b.spentCents)} of ${ui.dollars(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
+      label: empty ? `${ui.credits(b.spentCents)} spent. ${unfundedLine()}` : `${ui.credits(b.spentCents)} of ${ui.credits(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
       bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", b.trial && !b.card ? "Trial credit used" : "Spend against the cap"),
       paused,
       icon: b.stop ? `<span class="tone-fail" role="img" aria-label="${stopsIn(b)}" title="${stopsIn(b)}">${ui.icon("stop", 14)}</span>`
@@ -471,7 +479,7 @@ const VC = (() => {
 
   const accountItems = () => [
     { label: "Your account", go: "prefs" },
-    state.me.staff && { label: "Staff console", go: "admin" },
+    may("admin") && { label: "Staff console", go: "admin" },
     { label: "Sign out", act: "account-sign-out" },
   ].filter(Boolean);
 
@@ -499,7 +507,7 @@ const VC = (() => {
       </div>
       ${name === "usage" || !may("usage") ? "" : `<button type="button" class="card pick rail-meter" data-go="usage" aria-label="${m.label}">
         <span class="row between small"><span class="quiet">${esc(m.when)}</span>${m.icon}</span>
-        <span class="big" data-tick="spend">${ui.money(state.billing.spentCents)}</span>
+        <span class="big" data-tick="spend">${ui.credits(state.billing.spentCents)}</span>
         ${m.bar}
       </button>`}
       <nav class="nav rail-foot" aria-label="Your account">${accountItems().map((x) => (x.go ? `<a href="#${x.go}" data-go="${x.go}">${esc(x.label)}</a>` : `<button type="button" data-act="${x.act}">${esc(x.label)}</button>`)).join("")}</nav>
@@ -514,7 +522,7 @@ const VC = (() => {
   const meterAmount = () => {
     const m = spend();
     const b = state.billing;
-    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${m.label}">${m.icon}<span data-tick="spend">${ui.money(b.spentCents)}</span></a>`;
+    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${m.label}">${m.icon}<span data-tick="spend">${ui.credits(b.spentCents)}</span></a>`;
   };
   const avatarMenu = () => `<div class="avatar-menu">${ui.menu("account", { kind: "plain avatar-btn", button: ui.avatar(state.me.name), label: `${state.me.name}, your account`, items: accountItems() })}</div>`;
   const railButton = `<button type="button" class="btn ghost icon rail-btn" data-act="toggle-rail" aria-label="Menu">${ui.icon("menu")}</button>`;
@@ -625,6 +633,7 @@ const VC = (() => {
     containers: () => "settings/machines",
     cache: () => "settings/machines",
     repo: () => "settings/code",
+    admin: () => state.me.signedIn ? null : "signin?mode=in",
     signin: (r) => (state.me.signedIn && !r.params.code && !r.params.device && !r.params.invite ? "projects" : null),
   };
   const route = () => {
@@ -746,8 +755,8 @@ const VC = (() => {
     return null;
   };
   const enter = () => {
-    const lost = missing(route());
     const shut = barred(route());
+    const lost = !shut && missing(route());
     if (lost) { history.replaceState(null, "", "#projects"); toast(`${lost} not found`); }
     else if (shut) { history.replaceState(null, "", "#projects"); toast(`${shut} is not open to your role`); }
     else if (route().name === "closed" && state.me.signedIn && !state.org.deleted) history.replaceState(null, "", "#projects");
@@ -812,11 +821,21 @@ const VC = (() => {
     state.ui.newProject.from = el.dataset.from || "prompt";
     state.ui.dialog = "new-project";
   });
-  on("account-sign-out", () => {
-    Object.assign(state.ui, { signinMode: "in", menu: null, rail: false, joinKey: null, keyDraft: "" });
+  const clearViewer = () => Object.assign(state.ui, {
+    prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
+    newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
+    menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
+    adminOrg: null, adminFind: "", supportActivity: null,
+  });
+  const signOut = (to = "signin?mode=in") => {
+    clearViewer();
+    Object.assign(state.ui, { signinMode: "in", joinKey: null, keyDraft: "" });
     state.me.signedIn = false;
+    go(to);
+  };
+  on("account-sign-out", () => {
     toast("Signed out");
-    go("signin?mode=in");
+    signOut();
   });
   on("deal-open", (el) => { state.ui.dealOpen = el.dataset.id; state.ui.focus = el.dataset.id; });
   on("banner-top-up", () => {
@@ -891,7 +910,7 @@ const VC = (() => {
     if (paused && (i.kind === "question" || i.kind === "retry")) return `${VC.raiseAction(s, s.projects.find((p) => p.id === i.project), { size: "sm" })}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
     if (i.kind === "question" && left(i)) return `${ui.btn("Continue on my account", "thread-adopt", { size: "sm", data: { project: i.project, id: i.thread } })}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
     if (i.kind === "question") return `${optionsOf(s, i).map((o) => ui.btn(o, "answer", { size: "sm", data: { project: i.project, thread: i.thread, text: o } })).join("")}${ui.btn("Open thread", "inbox-answer", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
-    const verb = i.kind === "spend" ? `Raise to ${ui.dollars(i.capCents)}` : "Approve";
+    const verb = i.kind === "spend" ? `Raise to ${ui.credits(i.capCents)}` : "Approve";
     return `${ui.btn(verb, "approve", { size: "sm", icon: VC.risky(i.approve, i.cents) ? "shield" : "", data: { id: i.id } })}${ui.btn("Decline", "refuse", { kind: "ghost", size: "sm", data: { id: i.id } })}`;
   };
   const EXPIRY_MIN = 1440;
@@ -1140,6 +1159,7 @@ const VC = (() => {
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
   const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
   const generation = (s) => {
+    if (s.ui.offline) return "offline";
     const me = builders(s).find((m) => m.email === s.me.email);
     if (!me || !s.me.signedIn || s.org.suspended || s.org.deleted) return "paused";
     const { term, trial, planDeclined } = s.billing;
@@ -1151,8 +1171,9 @@ const VC = (() => {
   const eligible = (kind) => kind === "trial" || kind === "included";
   const canGenerate = (s) => eligible(generation(s));
   const generationCopy = {
-    trial: "Surplus generation is included in your trial.",
-    included: "Your paid seat includes Surplus generation.",
+    offline: "Reconnect to check generation access.",
+    trial: "Surplus generation uses your trial credits.",
+    included: "Surplus generation uses your shared credits.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A Builder subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
@@ -1160,7 +1181,7 @@ const VC = (() => {
   const generationMessage = (s) => generationCopy[generation(s)];
   ui.generation = (s) => {
     if (!s.me.signedIn || !may("agents")) return "";
-    if (s.ui.offline) return '<p class="small quiet" role="status">Reconnect to check generation access.</p>';
+    if (s.ui.offline) return `<p class="small quiet" role="status">${generationCopy.offline}</p>`;
     const kind = generation(s);
     const manage = !eligible(kind) && may("topUp") && !s.org.suspended;
     return `<div class="small quiet row wrap" role="status"><span>${generationCopy[kind]}</span>${manage ? ui.btn("Open billing", null, { kind: "ghost", size: "sm", go: "usage" }) : ""}</div>`;
@@ -1195,7 +1216,7 @@ const VC = (() => {
     const { included } = subscription(b);
     const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
     const past = b.spentCents - credit - used;
-    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.usd(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
+    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
     return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };
@@ -1221,7 +1242,8 @@ const VC = (() => {
     if (p.fraction < 1) return cents;
     const due = Math.floor(p.fraction);
     p.fraction -= due;
-    const whole = Math.min(due, Math.max(0, wallet(state).funds));
+    const room = Math.min(wallet(state).funds, state.billing.capCents - state.billing.spentCents, VC.capOf(p) - p.spentCents);
+    const whole = Math.min(due, Math.max(0, room));
     if (!whole) return cents;
     p.spentCents += whole;
     state.billing.spentCents += whole;
@@ -1233,7 +1255,7 @@ const VC = (() => {
   return {
     get state() { return state; },
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),

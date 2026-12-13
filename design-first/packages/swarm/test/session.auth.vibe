@@ -2,9 +2,9 @@
 import { ids, verifiedFrom } from "@vc/kit"
 import type { Acting, ContainerId, OrgId, ProjectId } from "@vc/kit"
 
-const person = ids.make("PersonId")
+const member = ids.make("PersonId")
 
-export function memberOf(org: OrgId, role: Acting["role"] = "Editor"): Acting {
+export function memberOf(org: OrgId, role: Acting["role"] = "Editor", person = member): Acting {
   return { principal: verifiedFrom({ kind: "session", person, via: "web" }), org, role }
 }
 

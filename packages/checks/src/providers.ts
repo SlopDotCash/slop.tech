@@ -159,6 +159,7 @@ export async function storeStageCache(
 export async function createBoatSandbox(
   config: ChecksProviderConfig,
   name: string,
+  idempotencyKey: string,
 ): Promise<{ readonly id: string; readonly ready: boolean }> {
   if (config.boatUrl.trim() === "") {
     throw new Error("boat endpoint is not configured");
@@ -167,6 +168,7 @@ export async function createBoatSandbox(
     method: "POST",
     headers: baseHeaders(config, {
       authorization: `Bearer ${config.boatApiKey}`,
+      "idempotency-key": idempotencyKey,
       "content-type": "application/json",
     }),
     body: JSON.stringify({ name, type: "default", ttlSeconds: 600 }),
@@ -230,21 +232,6 @@ export async function executeBoatCommand(
   const passed = response.ok && payload.ok === true && payload.success === true && payload.exitCode === 0;
   const output = [payload.stdout ?? "", payload.stderr ?? ""].filter((s) => s !== "").join("\n").trim();
   return { passed, seconds: elapsedSeconds, output, sandboxId };
-}
-
-export async function runStageInBoat(
-  config: ChecksProviderConfig,
-  runKey: string,
-  stage: Stage,
-  commandOverride?: string,
-): Promise<StageExecution> {
-  const safeName = `chk-${runKey.replace(/[^a-z0-9-]/gi, "").toLowerCase().slice(0, 18) || "run"}-${stage.toLowerCase()}`;
-  const created = await createBoatSandbox(config, safeName);
-  try {
-    return await executeBoatCommand(config, created.id, stage, commandOverride);
-  } finally {
-    await stopBoatSandbox(config, created.id);
-  }
 }
 
 export async function verifyArtifactsReachable(config: ChecksProviderConfig, repo: string): Promise<boolean> {

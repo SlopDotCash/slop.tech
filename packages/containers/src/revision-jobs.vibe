@@ -92,7 +92,8 @@ export effect function writeContainerDetail(
 
 export effect function legacyContainerJob(key: InstanceKey, detail: unknown): JobPlan!never!CellStore {
   if (Schema.is(SourceRevisionSchema)(detail) || Schema.is(RevisionChecksSchema)(detail)) return { kind: "skip" }
-  return Option.isSome(try storedRevision(key)) ? { kind: "skip" } : { kind: "run", input: undefined }
+  if (Option.isSome(try storedRevision(key))) return { kind: "skip" }
+  return { kind: "run", input: (try readContainerDetail(key))?.sandboxId ?? key }
 }
 
 function unreportedChecks(source: SourceRevision): RevisionChecks {

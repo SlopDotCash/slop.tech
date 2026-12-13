@@ -61,16 +61,40 @@ async function showMargins(baseUrl: string, token: string | undefined, person: s
   return { ok: true, data: { margins }, lines };
 }
 
+async function reconcile(baseUrl: string, token: string | undefined, person: string | undefined, reason: string | undefined, operation: string | undefined, request: string | undefined): Promise<CommandResult> {
+  if (!token || !person || !reason?.trim() || Boolean(operation) !== Boolean(request)) {
+    return { ok: false, message: "Use a staff token with pnpm cli staff reconcile <person> --reason <reason> [--operation <operation> --request <provider-id>]", exitCode: 2 };
+  }
+  const response = await requestControl(baseUrl, token, "/api/v1/billing/reconcile", {
+    method: "POST", body: { person, reason, operation, request },
+  });
+  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
+  if (!response.res.ok) return { ok: false, message: formatHttpFailure(response.res.status, response.res.json, "Reconcile credits"), exitCode: 1 };
+  const data = asRecord(response.res.json);
+  if (!data) return { ok: false, message: "Missing reconciliation response", exitCode: 1 };
+  if (operation && data.operation === operation && typeof data.buyerMicro === "number") {
+    return { ok: true, data, lines: [`Settled ${operation} with ${textOf(data.request)} at ${data.buyerMicro} provider microdollars`] };
+  }
+  if (operation || !Array.isArray(data.pending)) return { ok: false, message: "Invalid reconciliation response", exitCode: 1 };
+  const pending = asArray(data.pending);
+  return { ok: true, data, lines: [`Pending charges (${pending.length})`, ...pending.map((row) => {
+    const item = asRecord(row);
+    return `  ${textOf(item?.operation)}  ${textOf(item?.kind)}  ${textOf(item?.request) || "Awaiting receipt ID"}`;
+  })] };
+}
+
 export const staffCommand = defineCommand({
   name: "staff",
-  summary: "Staff operator console: mint a staff token, suspend or reinstate an account, and margins",
-  usage: "pnpm cli staff <token --person <person> [--ttl <minutes>]|suspend <person> --reason <text>|reinstate <person>|margins [--person <person>]> [--url <url>] [--token <token>] [--json]",
+  summary: "Staff tokens, account suspension, margins and credit reconciliation",
+  usage: "pnpm cli staff <token --person <person> [--ttl <minutes>]|suspend <person> --reason <text>|reinstate <person>|margins [--person <person>]|reconcile <person> --reason <reason> [--operation <operation> --request <provider-id>]> [--url <url>] [--token <token>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Staff Bearer token (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
     person: { kind: "string", short: "p", description: "Person whose margins to show" },
-    reason: { kind: "string", short: "r", description: "Why: required to suspend, optional to reinstate, at most 500 characters" },
+    reason: { kind: "string", short: "r", description: "Required to suspend or reconcile, optional to reinstate, at most 500 characters" },
     ttl: { kind: "string", description: "Minutes a minted staff token lasts (default 60, at most 720)" },
+    operation: { kind: "string", description: "Full pending operation from the person's wallet" },
+    request: { kind: "string", description: "Original Surplus request ID or Boat sandbox ID" },
   },
   run: async ({ flags, positionals }) => {
     const baseUrl = resolveUrl(flags.url);
@@ -81,13 +105,14 @@ export const staffCommand = defineCommand({
     const [action, sub] = positionals;
 
     if (action === "token") return mintToken(flags.person ?? sub, flags.ttl);
+    if (action === "reconcile") return reconcile(baseUrl, token, sub ?? flags.person, flags.reason, flags.operation, flags.request);
     if (action === "suspend") return toggleAccount(baseUrl, token, "suspend", sub, flags.reason);
     if (action === "reinstate") return toggleAccount(baseUrl, token, "reinstate", sub, flags.reason);
     if (action === "margins") return showMargins(baseUrl, token, flags.person ?? sub);
 
     return {
       ok: false,
-      message: "Usage: pnpm cli staff <token --person <person>|suspend <person> --reason <text>|reinstate <person>|margins>",
+      message: "Usage: pnpm cli staff <token --person <person>|suspend <person> --reason <text>|reinstate <person>|margins|reconcile <person> --reason <reason>>",
       exitCode: 2,
     };
   },

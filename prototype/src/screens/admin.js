@@ -28,22 +28,27 @@
   });
 
   const TABS = [["organizations", "Organizations"], ["keys", "Keys"], ["cleanup", "Cleanup"]];
-  const SAMPLE = { plan: VC_SEED.billing.planCents, provider: 25000, markup: 5000, included: VC_SEED.billing.planIncludedCents };
+  const { planCents, planIncludedCents, markup } = VC_SEED.billing;
+  const SAMPLE = { plan: planCents, provider: 25000, markup: Math.round(25000 * markup), included: planIncludedCents };
   const usd = ui.usd;
   const discount = (k) => (k.kind === "unlimited" ? `Free usage to ${ui.dollars(k.capCents)} a month` : `${k.percent}% off`);
   const later = (months) => new Date(Date.UTC(2026, 11 + months, 2)).toISOString().slice(0, 10);
   const ends = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
   /* An organization's month as its own Billing would bill it: plan fees for each builder, usage at provider price plus markup, less the usage the plan includes, all under its deal key. A trial pays nothing. */
-  const month = (s, t) => {
-    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
-    if (workspace) { const b = VC.bill(workspace); return { revenue: b.total, cost: b.provider }; }
+  const revenue = ({ plan, total }) => plan + Math.ceil((total - plan) / 1.5);
+  const month = (s, t, workspace) => {
+    if (workspace) { const b = VC.bill(workspace); return { revenue: revenue(b), cost: b.provider, plan: b.plan }; }
     if (t.settled) return t.settled;
     if (t.costCents == null) return null;
-    if (t.plan === "Trial") return { revenue: 0, cost: t.costCents };
+    if (t.plan === "Trial") return { revenue: 0, cost: t.costCents, plan: 0 };
     const key = s.keys.find((k) => k.code === t.key) || null;
-    const b = s.billing;
-    return { revenue: VC.applyKey(key, { plan: b.planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * b.markup), included: b.planIncludedCents * t.builders }).total, cost: t.costCents };
+    const bill = VC.applyKey(key, { plan: planCents * t.builders, provider: t.costCents, markup: Math.round(t.costCents * markup), included: planIncludedCents * t.builders });
+    return { revenue: revenue(bill), cost: t.costCents, plan: bill.plan };
+  };
+  const organization = (s, t) => {
+    const workspace = [s, ...s.orgs].find((o) => o.org.slug === t.slug);
+    return { t, workspace, builders: workspace ? VC.builders(workspace).length : t.builders, bill: month(s, t, workspace) };
   };
   /* An organization's awake machines: this one's from its projects' records, any other's as reported; none while suspended. */
   const awake = (s, t) => (t.suspended ? 0 : t.slug === s.org.slug ? s.projects.reduce((n, p) => n + VC.records(p.id).containers.filter((c) => c.state !== "hibernated").length, 0) : t.containers);
@@ -64,8 +69,8 @@
   const organizations = (s) => {
     const find = (s.ui.adminFind || "").trim().toLowerCase();
     const rows = s.tenants.filter((t) => !find || [t.name, t.slug].some((value) => value.toLowerCase().includes(find)))
-      .map((t) => ({ t, m: month(s, t) }))
-      .sort((a, b) => a.m && b.m ? (a.m.revenue - a.m.cost) - (b.m.revenue - b.m.cost) : Number(!!b.m) - Number(!!a.m));
+      .map((t) => organization(s, t))
+      .sort((a, b) => a.bill && b.bill ? (a.bill.revenue - a.bill.cost) - (b.bill.revenue - b.bill.cost) : Number(!!b.bill) - Number(!!a.bill));
     const none = find && !rows.length ? `<div class="row wrap"><p class="quiet grow">No matching organizations on this page</p>${ui.btn("Clear", "admin-find-clear", { kind: "ghost", size: "sm" })}</div>` : "";
     const identity = (t) => `<div class="stack tight"><strong>${esc(t.name)}</strong><span class="small quiet">${esc(t.slug)} · ${status(t)}</span></div>`;
     return `<div class="admin-head">
@@ -75,11 +80,11 @@
       ${none || `<section class="card flush" aria-label="Organizations">
         <div class="scroll-x"><table class="table admin-table cards">
           <thead><tr><th>Organization</th><th class="r">Builders</th><th class="r">Revenue</th><th class="r">Provider cost</th><th class="r">Margin</th><th class="r">Support</th></tr></thead>
-          <tbody>${rows.map(({ t, m }) => `<tr><td>${identity(t)}</td>
-            <td class="r num">${t.builders}</td><td class="r">${amount(m?.revenue)}</td><td class="r">${amount(m?.cost)}</td><td class="r">${margin(m)}</td><td class="r">${open(t)}</td></tr>`).join("")}</tbody>
+          <tbody>${rows.map(({ t, builders, bill }) => `<tr><td>${identity(t)}</td>
+            <td class="r num">${builders}</td><td class="r">${amount(bill?.revenue)}</td><td class="r">${amount(bill?.cost)}</td><td class="r">${margin(bill)}</td><td class="r">${open(t)}</td></tr>`).join("")}</tbody>
         </table></div>
-        <div class="admin-cards">${rows.map(({ t, m }) => `<div>${identity(t)}<span class="big nowrap"><small class="small quiet">Margin</small> ${margin(m)}</span>
-          <span class="small quiet admin-full">Revenue ${amount(m?.revenue)} · Provider cost ${amount(m?.cost)}</span><span class="small quiet">Builders ${t.builders}</span><span>${open(t)}</span></div>`).join("")}</div>
+        <div class="admin-cards">${rows.map(({ t, builders, bill }) => `<div>${identity(t)}<span class="big nowrap"><small class="small quiet">Margin</small> ${margin(bill)}</span>
+          <span class="small quiet admin-full">Revenue ${amount(bill?.revenue)} · Provider cost ${amount(bill?.cost)}</span><span class="small quiet">Builders ${builders}</span><span>${open(t)}</span></div>`).join("")}</div>
       </section>`}
       ${rows.length ? preview("suspension", `<div class="list">${rows.map(({t}) => `<div class="row wrap"><span class="grow">${esc(t.name)} · ${status(t)}</span>${action(t)}</div>`).join("")}</div>`) : ""}`;
   };
@@ -113,20 +118,36 @@
       </section>`;
   };
 
+  const planOf = (workspace, t) => {
+    if (!workspace) return t.plan;
+    const { term, trial, planDeclined } = workspace.billing;
+    if (planDeclined) return "No plan";
+    if (term) return term.receipts.length ? "Builder" : "No plan";
+    return trial?.daysLeft > 0 && VC.wallet(workspace).trialLeft > 0 ? "Trial" : "No plan";
+  };
+  const supportEntry = (t, entry) => {
+    const staffEvents = ["Slop staff suspended the organization", "Slop staff reinstated the organization", `Slop support opened ${t.name} read-only`];
+    const what = entry.channel === "staff" && staffEvents.includes(entry.what) ? entry.what : "Organization activity";
+    return { what, minutesAgo: entry.minutesAgo };
+  };
   const support = (s) => {
     const t = s.tenants.find((x) => x.slug === s.ui.adminOrg);
     if (!t) return `<p class="quiet">Organization not found</p>`;
-    const here = t.slug === s.org.slug;
-    const facts = [["Plan", esc(t.key ? `Key: ${s.keys.find((k) => k.code === t.key).label}` : t.plan)], ["Builders", t.builders], ["Machines awake", "Unavailable"], ["Paid this month", amount(month(s, t)?.revenue)]];
+    const { workspace, builders, bill } = organization(s, t);
+    const projects = workspace?.projects;
+    const facts = [["Workspace plan", esc(planOf(workspace, t))], ["Builders", builders], ["Machines awake", "Unavailable"],
+      ["Plan charges", amount(bill?.plan)], ["Usage paid from wallet", amount(bill?.plan == null ? undefined : bill.revenue - bill.plan)], ["Paid this month", amount(bill?.revenue)]];
     const activity = s.ui.supportActivity ?? [];
     return `<div class="well row wrap">${ui.icon("eye", 14)}<span class="grow">Support view · read-only for ${esc(t.name)}</span><a href="#admin/organizations" data-go="admin/organizations">Close support view</a></div>
       <p class="small quiet">This visit is recorded in the organization’s Activity.</p>
       <h2>${esc(t.name)} · ${status(t)}</h2>
       <div class="card flush list">${facts.map(([k, v]) => `<div><span class="grow quiet">${k}</span>${v}</div>`).join("")}</div>
-      <section class="stack tight" aria-label="Project spend"><strong class="small">Project spend</strong>
-        ${here ? `<div class="card flush list">${s.projects.map((p) => `<div><span class="grow clip">${esc(p.name)}</span><span class="small quiet">Unavailable</span></div>`).join("")}</div>` : `<span class="small quiet">Unavailable</span>`}
+      <section class="stack tight" aria-label="Projects"><strong class="small">Projects</strong>
+        ${!projects ? `<span class="small quiet">Unavailable</span>` : !projects.length ? `<span class="small quiet">No projects</span>` : `
+          <p class="small quiet">${projects.length > 200 ? "Showing the 200 most recently updated projects. " : ""}Spend by project is unavailable.</p>
+          <div class="card flush list">${projects.slice(0, 200).map((p) => `<div><span class="grow clip">${esc(p.name)}</span></div>`).join("")}</div>`}
       </section>
-      <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${activity.map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${esc(r.by)} · ${ui.ago(r.minutesAgo)}</span></div>`).join("") || '<div class="small quiet">No recent activity</div>'}</div></section>`;
+      <section class="stack tight" aria-label="Recent activity"><strong class="small">Recent activity</strong><div class="card flush list">${activity.map((r) => `<div><span class="grow clip small">${esc(r.what)}</span><span class="small quiet nowrap">${ui.ago(r.minutesAgo)}</span></div>`).join("") || '<div class="small quiet">No recent activity</div>'}</div></section>`;
   };
 
   const BODY = {
@@ -142,7 +163,7 @@
       const slug = r.seg === "org" ? decodeURIComponent(r.segs[1] || "") : null;
       const t = slug && slug !== s.ui.adminOrg && s.tenants.find((x) => x.slug === slug);
       if (t) {
-        s.ui.supportActivity = (t.slug === s.org.slug ? VC.record(s) : activityFor(s, t)).slice(0, 5);
+        s.ui.supportActivity = (t.slug === s.org.slug ? VC.record(s) : activityFor(s, t)).slice(0, 5).map((entry) => supportEntry(t, entry));
         staffNote(s, t, `Slop support opened ${t.name} read-only`, "Slop support");
       }
       s.ui.adminOrg = slug;
@@ -159,11 +180,14 @@
 
   const size = (k) => (k.kind === "percent" ? `${k.percent}% off the plan and markup` : `${ui.dollars(k.capCents)} a month`);
   const sample = (k) => {
-    const before = VC.applyKey(null, SAMPLE).total;
-    const after = VC.applyKey(k, SAMPLE).total;
+    const before = revenue(VC.applyKey(null, SAMPLE));
+    const after = revenue(VC.applyKey(k, SAMPLE));
     return `Sample bill ${usd(before)} → ${usd(after)}`;
   };
-  VC.on("admin-new-key", () => {
+  const onStaff = (name, run) => VC.on(name, (el) => {
+    if (VC.may("admin")) return run(el);
+  });
+  onStaff("admin-new-key", () => {
     const k = VC.state.ui.newKey;
     k.label = "";
     VC.state.ui.dialog = "new-key";
@@ -186,7 +210,7 @@
       </form>`;
     },
   });
-  VC.on("issue-key", () => {
+  onStaff("issue-key", () => {
     const s = VC.state;
     const k = s.ui.newKey;
     if (!(k.uses >= 1)) { VC.toast("A deal key needs at least one use"); return; }
@@ -214,12 +238,12 @@
       return ui.consequence({ text: `Charges already made stay as they are. ${!held ? "No organization holds it." : held === 1 ? "The organization holding it pays list price from the next charge." : `The ${held} organizations holding it pay list price from the next charge.`}`, button: "Revoke", act: "revoke-key", data: { code: k.code } });
     },
   });
-  VC.on("revoke-key", (el) => {
+  onStaff("revoke-key", (el) => {
     const s = VC.state;
     const { code } = el.dataset;
     const { workspaces, tenants } = holders(s, code);
     for (const t of tenants) {
-      t.settled = month(s, t);
+      t.settled = organization(s, t).bill;
       t.key = null;
     }
     for (const o of workspaces) o.billing.key = null;
@@ -241,7 +265,7 @@
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("suspend-org", { slug: t.slug }, `Suspend ${t.name}`, "", { label: "Suspend", kind: "destructive" })}</div></div>`;
     },
   });
-  VC.on("suspend-org", (el) => {
+  onStaff("suspend-org", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     if (t?.suspended !== false) return;
@@ -253,7 +277,7 @@
     s.ui.dialog = null;
     VC.toast(`Suspended ${t.name}`);
   });
-  VC.on("restore-org", (el) => {
+  onStaff("restore-org", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     if (!t?.suspended) return;
@@ -263,8 +287,8 @@
     VC.toast(`Reinstated ${t.name}`);
   });
 
-  VC.on("admin-find-clear", () => { VC.state.ui.adminFind = ""; VC.state.ui.focus = "admin-find"; });
-  VC.on("admin-open", (el) => {
+  onStaff("admin-find-clear", () => { VC.state.ui.adminFind = ""; VC.state.ui.focus = "admin-find"; });
+  onStaff("admin-open", (el) => {
     const s = VC.state;
     const t = s.tenants.find((x) => x.slug === el.dataset.slug);
     VC.go(`admin/org/${encodeURIComponent(t.slug)}`);
@@ -279,7 +303,7 @@
       return ui.consequence({ text: `${x.what} ${x.id} is deleted at ${x.via}. It has no owner at slop.tech.`, button: "Delete", act: "delete-stale", data: { id: x.id } });
     },
   });
-  VC.on("delete-stale", (el) => {
+  onStaff("delete-stale", (el) => {
     const p = VC.state.platform;
     const x = p.stale.find((y) => y.id === el.dataset.id);
     p.stale = p.stale.filter((y) => y !== x);

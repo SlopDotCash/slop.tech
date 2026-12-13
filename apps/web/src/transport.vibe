@@ -1,5 +1,6 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/projects/index.md, "Story: Keep my work mine"
-import { SourceResult, type SourceRequest, type OrgId, type ProjectId, type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
+import { refreshViewer } from "./session.vibe"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -17,6 +18,7 @@ export interface HttpTransportOptions {
 type ToolApproval = { readonly kind: "redirect" } | { readonly kind: "inline" } | { readonly kind: "approved"; readonly ask: AskId }
 
 const HttpApi = Context.Reference<HttpTransportOptions>("web/HttpApi", { defaultValue: () => ({}) })
+const ExpectedPerson = Context.Reference<PersonId | undefined>("web/ExpectedPerson", { defaultValue: () => undefined })
 const Approval = Context.Reference<ToolApproval>("web/ToolApproval", { defaultValue: () => ({ kind: "redirect" }) })
 
 const connectionListeners = new Set<() => void>()
@@ -120,12 +122,14 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
   return Layer.merge(Layer.succeed(HttpApi, options), Layer.succeed(Transport, {
     tool: (fullName: string, input: unknown, idem: IdemKey) => effect {
       const approval = try Approval
+      const person = try ExpectedPerson
       const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
       const headers: Record<string, string> = {
         "content-type": "application/json",
         "idempotency-key": idem,
         accept: "application/json",
       }
+      if (person) headers["x-slop-person"] = person
       if (csrf) headers["x-csrf-token"] = csrf
       if (approval.kind === "approved") headers["x-vibecloud-ask"] = approval.ask
       const response = try Effect.tryPromise({
@@ -282,6 +286,23 @@ export effect function readSource(org: OrgId, project: ProjectId, request: Sourc
   return Schema.decodeUnknownEffect(SourceResult)(payload) catch effect () => { throw issue }
 }
 
+export effect function connectGitHub(org: OrgId, project: ProjectId, repo: string) {
+  const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
+  const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
+  const issue = "Could not start GitHub setup. Retry from Code settings."
+  const response = try Effect.tryPromise({
+    try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/github/connect", {
+      method: "POST", credentials: "include",
+      headers: { "content-type": "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      body: JSON.stringify({ org, project, repo }),
+    }), catch: () => issue,
+  })
+  const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
+  if (!response.ok) throw isRecord(payload) && typeof payload.error === "string" ? payload.error : issue
+  const destination = Schema.decodeUnknownEffect(Schema.Struct({ href: Schema.String }))(payload) catch effect () => { throw issue }
+  Effect.try(() => browserRedirect(destination.href)) catch effect () => { throw issue }
+}
+
 // spec/review/index.md, "A reviewer can stop version emails even after the client link closes"
 export effect function stopReviewEmails(token: string) {
   const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
@@ -307,4 +328,18 @@ export effect function callTool(fullName: string, input: unknown, idem?: IdemKey
   const transport = try Transport
   const command = transport.tool(fullName, input, idem ?? ids.make("IdemKey"))
   return try (approval === undefined ? command : Effect.provideService(command, Approval, approval))
+}
+
+type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat_steer" | "chat_addToGoal"
+  | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments"
+
+export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey) {
+  provide ExpectedPerson = person {
+    const reply = try callTool(name, input, idem)
+    if (reply.kind === "refused" && reply.why.kind === "NotPermitted" && reply.why.needs === "a session") {
+      refreshViewer() catch () => undefined
+      throw reply.why
+    }
+    return reply
+  }
 }

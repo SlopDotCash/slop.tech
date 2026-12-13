@@ -115,6 +115,8 @@ export function makeWebRequest(url: string, method: string, headers: Headers, bo
 }
 
 /** @throws {never} */
+export const WebHeaders = globalThis.Headers;
+
 export function makeJsonWebResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,

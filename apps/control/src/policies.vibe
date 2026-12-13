@@ -1,16 +1,18 @@
-// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/builds/index.md, "While builds are paused no store build, desktop build or device session starts"
+// spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/builds/index.md, "While builds are paused only a free GitHub build can start"
 // spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made"
 import type { ProjectAdmission } from "@vc/chat"
 import { BuilderGrants } from "@vc/billing"
-import { Clock, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
+import { Clock, ids, type ProviderInputsShape, type UsageSink, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
 import { parsePersonId } from "./lists.vibe"
 import { parseProject } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { surplusJournal } from "./surplus-meter.vibe"
 import { edgeViewer, membership } from "./edge.auth.vibe"
 import { generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
-import { mayWork, minute, quantum } from "../gen/system.effect.vibe"
+import { mayDeliverReply, mayWork, minute, quantum } from "../gen/system.effect.vibe"
 
 export const wholeOrg = "" as InstanceKey
 
@@ -31,6 +33,7 @@ const startsPerPlan: Readonly<Record<BoatPlan, { readonly minute: number; readon
 
 type WorkReader = Parameters<Policies["lease"]["mayWork"]>[0]
 type WorkCells = Pick<Cells.Shape, "read" | "membershipCeiling">
+type Operation = Parameters<ProjectAdmission>[1]
 
 const underProjectCap = (wallet: ReturnType<typeof walletOf>) => !wallet?.made || wallet.projectSpent < wallet.projectCap
 
@@ -44,7 +47,7 @@ effect function mayLease(read: WorkReader, project: ProjectId) {
 
 export schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
 
-export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: "infrastructure" | "generation", person?: PersonId) {
+export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Operation, person?: PersonId) {
   const cell = { kind: "org" as const, org }
   const frame = try cells.read(cell, "billing", wholeOrg, edgeViewer)
   const status = Option.getOrUndefined(Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0]))
@@ -52,9 +55,9 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: "infr
   if (!status || !wallet?.made) return undefined
   if (!status.organizationActive || status.organizationSuspended || wallet.dormantClosed) return { kind: "paused" } as const
   const through = wallet.paidThroughMs
-  if (kind === "generation") {
+  if (kind !== "infrastructure") {
     if (!person) return undefined
-    if (!generationIncluded(wallet)) return { kind: "subscriptionRequired" } as const
+    if (kind === "generation" && !generationIncluded(wallet)) return { kind: "subscriptionRequired" } as const
     if (through > 0) {
       const clock = try Effect.serviceOption(Clock)
       if ((Option.isSome(clock) ? try clock.value.now : Date.now()) >= through) return { kind: "subscriptionRequired" } as const
@@ -67,26 +70,63 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: "infr
   }
   const identity = orgOf((try cells.read(cell, "identity", wholeOrg, edgeViewer))?.state)
   if (!identity) return undefined
+  if (kind === "deliverReply") return mayDeliverReply(wallet, identity) ? { kind } as const : { kind: "paused" } as const
   if (!mayWork(wallet, identity)) return { kind: "paused" } as const
   if (kind === "infrastructure") return { kind } as const
   return through > 0 ? { kind: "included", through } as const : { kind: "trial" } as const
 }
 
-export effect function interactiveWork(cells: WorkCells, org: OrgId, project: ProjectId, kind: "infrastructure" | "generation", person?: PersonId) {
+export effect function interactiveWork(cells: WorkCells, org: OrgId, project: ProjectId, kind: Operation, person?: PersonId) {
   const access = try workspaceAccess(cells, org, kind, person)
   if (!access || access.kind === "paused") return "paused" as const
   if (access.kind === "approvalRequired") return "seat" as const
   if (access.kind === "subscriptionRequired") return "subscription" as const
+  if (access.kind === "deliverReply") return "ready" as const
   const frame = try cells.read({ kind: "org", org }, "billing", project as unknown as InstanceKey, edgeViewer)
   return underProjectCap(walletOf(frame?.state)) ? "ready" as const : "paused" as const
 }
 
-effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: "infrastructure" | "generation", person?: string, owner?: BuildOwner) {
+effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, operation: Operation, person?: string, owner?: BuildOwner) {
   const id = person && parsePersonId(person)
   if (!id) return "membership" as const
   const current = try membership(cells, org, id)
   if (!current || !builds(current.role) || current.owner?.tenure !== owner?.tenure || (owner && id !== owner.person)) return "membership" as const
   return try interactiveWork(cells, org, project, operation, id)
+}
+
+export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
+  const deliver: UsageSink = (reading) => effect {
+    const org = ids.parse("OrgId", reading.org)
+    if (!org || !ids.parse("ProjectId", reading.project)) throw { retryable: false }
+    const value = reading.kind === "surplus" ? [reading.model, reading.buyerCostMicro, reading.inputTokens, reading.outputTokens] : [reading.platform, reading.seconds]
+    const id = "usage/v1/" + JSON.stringify([reading.kind, reading.receipt, reading.project, value])
+    const result = try Effect.exit(command({ kind: "org", org }, {
+      kind: "outside", type: "billing.internal_usage", body: reading, id, receipt: id,
+    }))
+    if (Exit.isFailure(result)) throw { retryable: true }
+    if (result.value.kind !== "ack") throw { retryable: false }
+  }
+  return Object.assign(deliver, { surplus: surplusJournal(db) })
+}
+
+export function usageAdmission(cells: WorkCells): NonNullable<ProviderInputsShape["admitUsage"]> {
+  return (organization, workspace, actor) => effect {
+    const org = ids.parse("OrgId", organization)
+    const project = ids.parse("ProjectId", workspace)
+    const person = actor === undefined ? undefined : parsePersonId(actor)
+    if (!org || !project || (actor !== undefined && !person)) throw { retryable: false }
+    const status = try Effect.exit(effect {
+      if (person) {
+        const member = try membership(cells, org, person)
+        if (!member || !builds(member.role)) return false
+        const frame = try cells.read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
+        if (parseProject(frame?.state)?.phase !== "Active") return false
+      }
+      return (try interactiveWork(cells, org, project, "infrastructure", person)) === "ready"
+    })
+    if (Exit.isFailure(status)) throw { retryable: true }
+    if (!status.value) throw { retryable: false }
+  }
 }
 
 export function generationAdmission(cells: WorkCells): GenerationAdmission {

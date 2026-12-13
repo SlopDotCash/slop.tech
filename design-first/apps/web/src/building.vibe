@@ -24,6 +24,7 @@ schema Addresses {
 const NameShape = Schema.Struct({
   name: Schema.String,
   addresses: Schema.optionalKey(Addresses),
+  domain: Schema.optionalKey(Schema.String),
   refusal: Schema.optionalKey(RefusalShape),
   suggestion: Schema.optionalKey(Schema.String),
 })

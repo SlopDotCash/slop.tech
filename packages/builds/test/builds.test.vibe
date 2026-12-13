@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import {
   accept, bindTools, defineArea, emit, host, ids,
-  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type WireInstance,
+  type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type OrgId, type ProjectId, type WireInstance, type UsageReading, type UsageSink,
 } from "@vc/kit"
 import { inCells, sendHttp, toWebHeaders } from "@vc/harness"
 import { makeP8Key, playServiceAccount, startTwins } from "@vc/twins"
@@ -212,6 +212,19 @@ it.live(`Build for every screen: builds conformance driver matches spec oracle o
     [{ type: "inviteTester" }, "Person", "accepted"],
     [{ type: "acceptTesterInvite" }, "Staff", "accepted"],
     [{ type: "removeTester" }, "Person", "accepted"],
+    [{ type: "setPaused", paused: true }, "Staff", "accepted"],
+    [{ type: "startBuild" }, "Person", "refused"],
+    [{ type: "useNativeEngine", engine: "GitHubNative" }, "Person", "refused"],
+    [{ type: "useNativeEngine", engine: "GitHubNative" }, "Staff", "accepted"],
+    [{ type: "openDevice", target: "Ios" }, "Person", "refused"],
+    [{ type: "startBuild" }, "Person", "accepted"],
+    [{ type: "useNativeEngine", engine: "InternalNative" }, "Staff", "refused"],
+    [{ type: "beginSigning" }, "Staff", "accepted"],
+    [{ type: "finishBuild" }, "Staff", "accepted"],
+    [{ type: "addKey" }, "Agent", "refused"],
+    [{ type: "addKey" }, "Person", "accepted"],
+    [{ type: "useNativeEngine", engine: "InternalNative" }, "Staff", "accepted"],
+    [{ type: "startBuild" }, "Person", "refused"],
   ]
   let expected: StoreTarget = oracle.initial
   for (const [ev, by, want] of journey) {
@@ -235,6 +248,12 @@ const native: NativeBuildConfig = {
 }
 const builds = buildsWithSource(native)
 
+function meteredBuilds(admit?: NativeBuildConfig["admit"]) {
+  const readings: UsageReading[] = []
+  const usage: UsageSink = (reading) => Effect.sync(() => { readings.push(reading) })
+  return { area: buildsWithSource({ ...native, usage, admit }), readings }
+}
+
 function fileFor(org: OrgId, project: ProjectId, purpose: "preview" | "store", key = "") {
   const meta = buildsVault.view(org, project, key)
   const job = meta.candidate
@@ -254,7 +273,8 @@ const twinWebhookSecrets = {
 it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey submission, rejection/release, and TestFlight testers (spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Manage store testers")`, () => effect {
   buildsVault.reset()
   provide startTwins(["appstore", "runners", "clock"]) {
-    const cells = try inCells([builds], { secrets: twinWebhookSecrets })
+    const { area, readings } = meteredBuilds()
+    const cells = try inCells([area], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -283,12 +303,14 @@ it.live(`Reach the store: iOS App Store Connect, Mac runner webhooks, passkey su
 
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "running" } }))
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "signing" } }))
+    try cells.advance(2_000)
     const whileSigning = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([whileSigning.build, whileSigning.keyOut], ["Signing", true])
 
     try promise(() => sendHttp("POST", `${twinOrigin}/__control/runners/advance`, { body: { id: jobId, to: "succeeded" } }))
     const afterBuilt = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same([afterBuilt.build, afterBuilt.keyOut, afterBuilt.tracked], ["Built", false, 1])
+    try same(readings, [{ kind: "runner", receipt: "runner:" + jobId, org, project, seconds: 2, platform: "Ios" }])
 
     const submitIdem = ids.make("IdemKey")
     const needsPasskey = (transport.tool("builds_submitForReview", { ...fileFor(org, project, "store"), track: "AppStore" }, submitIdem) |> Effect.map(%, () => "ok")) catch (err) => err
@@ -341,7 +363,7 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
   buildsVault.reset()
   provide startTwins(["play", "runners", "clock"]) {
     let admit: NonNullable<NativeBuildConfig["admit"]> = () => Effect.succeed(true)
-    const android = buildsWithSource({ ...native, admit: (...args) => admit(...args) })
+    const { area: android, readings } = meteredBuilds((...args) => admit(...args))
     const cells = try inCells([android, billingStub, identityStub], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
@@ -406,7 +428,11 @@ it.live(`Reach the store: Android Google Play release, billing pause wire, and i
       { build: 2, status: "cancelled", secretReleased: false },
       { build: 3, status: "queued", secretReleased: false },
     ])
+    const cancelled = buildsVault.view(org, project, "").activeJobId
+    try promise(() => sendHttp("POST", twinOrigin + "/__control/runners/advance", { body: { id: cancelled, to: "running" } }))
+    try cells.advance(3_000)
     try transport.tool("identity_suspend", { org, project }, ids.make("IdemKey"))
+    try same(readings, [{ kind: "runner", receipt: "runner:" + cancelled, org, project, seconds: 3, platform: "Android" }])
     const stoppedByIdentity = try readCellState<StoreTarget>(cells, ref, "builds", "", acting)
     try same(
       {
@@ -668,7 +694,8 @@ it.live(`Build for every screen: multi-tenant key isolation prevents cross-tenan
 it.live(`Signed desktop builds pin verified packages through preview, store approval and direct download (spec/builds/index.md, "Each native platform offers its own store channels")`, () => effect {
   buildsVault.reset()
   provide startTwins(["runners", "devices", "r2", "clock"]) {
-    const cells = try inCells([builds], { secrets: twinWebhookSecrets })
+    const { area, readings } = meteredBuilds()
+    const cells = try inCells([area], { secrets: twinWebhookSecrets })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const person = ids.make("PersonId")
@@ -692,7 +719,9 @@ it.live(`Signed desktop builds pin verified packages through preview, store appr
       for (const to of ["running", "signing", "succeeded"]) {
         const advanced = try promise(() => sendHttp("POST", root + "/__control/runners/advance", { body: { id: job, to } }))
         try same(advanced.status, 200)
+        if (to === "running") try cells.advance(4_000)
       }
+      try same(readings.at(-1), { kind: "runner", receipt: "runner:" + job, org, project, seconds: 4, platform })
       const storeFile = fileFor(org, project, "store", key)
       const installer = fileFor(org, project, "preview", key)
       const read = try transport.tool("builds_readTarget", coord, ids.make("IdemKey"))

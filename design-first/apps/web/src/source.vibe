@@ -1,0 +1,37 @@
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+import { defaultFetch, readCsrfCookie } from "./shell/browser.ts"
+import type { HttpOptions } from "./transport.vibe"
+
+const Binding = Schema.Struct({ repo: Schema.String, branch: Schema.String, head: Schema.String, active: Schema.Literals([0, 1]), suspended: Schema.optional(Schema.Literals([0, 1])), workflow: Schema.String })
+const Artifact = Schema.Struct({ id: Schema.Int, name: Schema.String, digest: Schema.NullOr(Schema.String), size_in_bytes: Schema.Int })
+const Run = Schema.Struct({ id: Schema.Int, head_sha: Schema.String, status: Schema.String, conclusion: Schema.NullOr(Schema.String), html_url: Schema.String, run_attempt: Schema.Int, artifacts: Schema.Array(Artifact) })
+const Response = Schema.Struct({ binding: Schema.optional(Binding), runs: Schema.optional(Schema.Array(Run)), url: Schema.optional(Schema.String), installUrl: Schema.optional(Schema.String), credits: Schema.optional(Schema.Int) })
+export type SourceView = typeof Response.Type
+schema Failure { readonly error: string }
+export error SourceFailed { reason: string }
+service SourceTransport { readonly url: string; readonly fetch: typeof globalThis.fetch }
+export const sourceTransport = (options: HttpOptions) => Layer.succeed(SourceTransport, {
+  url: (options.baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/source", fetch: options.fetch ?? defaultFetch,
+})
+export effect function source(input: { readonly org: string; readonly project: string; readonly action: "read" | "connect" | "sync" | "disconnect" | "revoke" | "actions" | "run"; readonly target?: unknown }) {
+  const server = try SourceTransport
+  const unavailable = () => new SourceFailed({ reason: "Source service unavailable. Refresh before retrying a run." })
+  const response = try Effect.tryPromise({ try: () => server.fetch(server.url, {
+    method: "POST", credentials: "include", redirect: "error", headers: { "content-type": "application/json", "x-csrf-token": readCsrfCookie() ?? "" }, body: JSON.stringify(input),
+  }), catch: unavailable })
+  const raw = try Effect.tryPromise({ try: () => response.json(), catch: unavailable })
+  const parsed = Schema.decodeUnknownOption(Response)(raw)
+  if (response.ok && Option.isSome(parsed)) return parsed.value
+  const failure = Schema.decodeUnknownOption(Failure)(raw)
+  throw new SourceFailed({ reason: Option.isSome(failure) ? failure.value.error : "Could not verify repository access." })
+}
+
+export effect function sourceArtifact(input: { readonly org: string; readonly project: string; readonly run: number; readonly artifact: number }) {
+  const server = try SourceTransport
+  const unavailable = () => new SourceFailed({ reason: "Could not verify this artifact. Refresh the workflow and try again." })
+  const response = try Effect.tryPromise({ try: () => server.fetch(server.url, {
+    method: "POST", credentials: "include", redirect: "error", headers: { "content-type": "application/json", "x-csrf-token": readCsrfCookie() ?? "" }, body: JSON.stringify({ ...input, action: "artifact" }),
+  }), catch: unavailable })
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("application/zip")) throw unavailable()
+  return try Effect.tryPromise({ try: () => response.blob(), catch: unavailable })
+}

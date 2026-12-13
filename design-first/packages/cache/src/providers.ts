@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { BundleRefused, bundleStoreOf, dropBundle, ids, sendS3 } from "@vc/kit";
+import { BundleRefused, bundleStoreOf, dropBundle, ids, sendS3, storageKeys } from "@vc/kit";
 import type { BundleStore, Endpoints } from "@vc/kit";
 import { sha256Hex, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
@@ -77,41 +77,46 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
       if (input.expectedSha256 !== undefined && sha256 !== input.expectedSha256.toLowerCase()) {
         throw new BundleRefused("cache digest mismatch", false);
       }
-      const response = await sendS3(store, "PUT", `${store.bucket}/${key}`, bytes, {
-        "content-type": "application/octet-stream",
+      const customMetadata = {
         "x-amz-meta-sha256": sha256,
         "x-amz-meta-kind": input.kind,
         "x-amz-meta-writer": input.writer ?? "Run",
         ...(input.manifestSignature === undefined ? {} : { "x-amz-meta-manifest-sig": input.manifestSignature }),
-      });
-      requireSuccess(response);
+      };
+      if ("storage" in store) {
+        await store.storage.put("cache/" + key, bytes, { customMetadata });
+      } else {
+        requireSuccess(await sendS3(store, "PUT", `${store.bucket}/${key}`, bytes, { "content-type": "application/octet-stream", ...customMetadata }));
+      }
       return { key, sha256, sizeBytes: bytes.byteLength };
     }),
 
     get: (namespace, kind, hash, expectedSha256) => withStore(async (store) => {
       const key = cacheObjectKey(namespace, kind, hash);
-      const response = await sendS3(store, "GET", `${store.bucket}/${key}`);
-      if (response.status === 404) return undefined;
-      requireSuccess(response);
+      const response = "storage" in store ? await store.storage.get("cache/" + key) : await sendS3(store, "GET", `${store.bucket}/${key}`);
+      if (!response || ("status" in response && response.status === 404)) return undefined;
+      if ("status" in response) requireSuccess(response);
+      const headers = "headers" in response ? response.headers : new Headers({ ...response.customMetadata, ...(response.etag ? { etag: response.etag } : {}) });
       const bytes = new Uint8Array(await response.arrayBuffer());
       const sha256 = await sha256Hex(bytes);
-      const recorded = response.headers.get("x-amz-meta-sha256");
+      const recorded = headers.get("x-amz-meta-sha256");
       if ((expectedSha256 !== undefined && sha256 !== expectedSha256.toLowerCase()) || (recorded !== null && sha256 !== recorded.toLowerCase())) {
         throw new BundleRefused("corrupt cache entry", false);
       }
       const payload: TrustedManifestPayload = {
         namespace, kind, hash, sha256, sizeBytes: bytes.byteLength,
-        writer: response.headers.get("x-amz-meta-writer") ?? "Run",
-        signedAt: Number(response.headers.get("x-amz-meta-signed-at") ?? "0"),
+        writer: headers.get("x-amz-meta-writer") ?? "Run",
+        signedAt: Number(headers.get("x-amz-meta-signed-at") ?? "0"),
       };
-      const signature = response.headers.get("x-amz-meta-manifest-sig");
+      const signature = headers.get("x-amz-meta-manifest-sig");
       const trusted = Number.isFinite(payload.signedAt) && await verifyTrustedManifest(payload, signature, trustedPublicKey);
-      return { key, bytes, sha256, trusted, etag: response.headers.get("etag") ?? undefined };
+      return { key, bytes, sha256, trusted, etag: headers.get("etag") ?? undefined };
     }),
 
-    remove: (key) => withStore((store) => dropBundle(store, key)),
+    remove: (key) => withStore((store) => dropBundle(store, "storage" in store && !key.startsWith("checks/") ? "cache/" + key : key)),
 
     listKeys: (prefix) => withStore(async (store) => {
+      if ("storage" in store) return prefix.startsWith("checks/") ? storageKeys(store.storage, prefix) : (await storageKeys(store.storage, "cache/" + prefix)).map((key) => key.slice("cache/".length));
       const params = new URLSearchParams({ prefix });
       const response = await sendS3(store, "GET", `${store.bucket}?${params.toString()}`);
       if (response.status === 404) return [];

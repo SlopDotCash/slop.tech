@@ -1298,7 +1298,11 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
   }
   if (route === "GET invoice_payments") {
     const invoiceFilter = text(input.invoice)
-    const paid = w.allOf("invoice").filter((inv) => (invoiceFilter === undefined || inv.id === invoiceFilter) && typeof inv.payment_intent === "string")
+    const intent = metadata(input.payment).payment_intent
+    const status = text(input.status)
+    const paid = w.allOf("invoice").filter((inv) => typeof inv.payment_intent === "string" &&
+      (invoiceFilter === undefined || inv.id === invoiceFilter) && (intent === undefined || inv.payment_intent === intent) &&
+      (status === undefined || (inv.status === "paid" ? "paid" : "open") === status))
     return try reply(list(paid.map((inv) => ({ id: `inpay_${inv.id.slice(3)}`, object: "invoice_payment", invoice: inv.id, amount_paid: inv.amount_paid, currency: inv.currency, is_default: true, livemode: false, status: inv.status === "paid" ? "paid" : "open", payment: { type: "payment_intent", payment_intent: inv.payment_intent } })), "/v1/invoice_payments"))
   }
   if (route === "GET subscription_schedules/:id") {
@@ -1422,7 +1426,12 @@ effect function routeStripeV1(w: StripeWorld, catalog: StripeCatalog, subs: Stri
     return try w.idempotent(request, raw, () => payments.confirmed(intent, input, declineOnCue, base))
   }
   if (route === "POST refunds") return try w.idempotent(request, raw, () => payments.refund(input))
-  if (route === "GET disputes") return try reply(list(w.allOf("dispute"), "/v1/disputes"))
+  if (route === "GET charges/:id") {
+    const charge = w.find(id, "charge")
+    return charge === undefined ? try w.missing("charge", id) : try reply(charge)
+  }
+  if (route === "GET disputes") return try reply(list(w.allOf("dispute").filter((item) =>
+    input.payment_intent === undefined || input.payment_intent === item.payment_intent), "/v1/disputes"))
   if (route === "GET disputes/:id") {
     const dispute = w.find(id, "dispute")
     return dispute === undefined ? try w.missing("dispute", id) : try reply(dispute)

@@ -2,7 +2,6 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, EmptyState, Input, Label } from "@repo/ui"
 import { type FormEvent, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { weightOf } from "../../../gen/billing__prices.ts"
 import type { Builds } from "../../../gen/builds.ts"
 import type { Conversation } from "../../../gen/chat.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
@@ -17,7 +16,7 @@ import { to } from "../../routes.ts"
 import { acted, type Place, sent } from "./acting.tsx"
 import { StoryRules } from "./App.tsx"
 import { litDocument } from "./bridge.ts"
-import { capital, elementIn, endedSaid, offerSaid, partName, usesSaid } from "./words.ts"
+import { capital, elementIn, endedSaid, offerSaid, partName } from "./words.ts"
 
 interface StoriesProps {
   readonly place: Place
@@ -44,10 +43,10 @@ const firstLinked = (shown: Shown) => shown.view.doc.stories.flatMap((s) => s.st
 
 export function StoriesPane({ place, shown, talk, account, canEdit, builds }: StoriesProps) {
   const { state, send, can } = useMachine(place.runtime)
-  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Medium")
+  const size = sizeFor(account?.plan ?? "Free", state?.modelSize ?? "Normal")
   const offer = account === undefined ? undefined : offerOf(account, size)
   const why = offer === undefined || account === undefined ? undefined : offerSaid(offer, account, size)
-  const cost: Cost = { size, said: usesSaid(weightOf(size)), sendable: offer === "SendIt" && talk !== undefined && (state?.asking ?? "NotAsking") === "NotAsking", why }
+  const cost: Cost = { size, said: "actual usage", sendable: offer === "SendIt" && talk !== undefined && (state?.asking ?? "NotAsking") === "NotAsking", why }
   const [pointed, setPointed] = useState(0)
   const { doc } = shown.view
   const leads = leadsOf(doc, shown.screens)

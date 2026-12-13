@@ -19,9 +19,10 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
+import { ModelPicker } from "../../ModelPicker.tsx"
 import { DocumentText } from "../../DocumentText.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import {
@@ -43,7 +44,7 @@ import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { callTool, launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   type BuildStep,
@@ -60,6 +61,7 @@ import {
   revisionChecks,
   revisionSource,
   mergeSidebarThreads,
+  modelName,
   planReady,
   projectStateOf,
   reconcileMessages,
@@ -304,6 +306,7 @@ function ChatMessagesCard({
                 {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
                   ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
                   : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
+                {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {modelName(msg.tier)}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
@@ -338,7 +341,7 @@ function ChatMessagesCard({
                     <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
                       View checks
                     </Button>
-                    {canBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
+                    {canBuild && !active.savedBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
                       <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
                         Retry
                       </Button>
@@ -410,6 +413,7 @@ function ChatMessagesCard({
 }
 
 interface ChatComposerProps {
+  readonly modelPicker: ReactNode
   readonly mode: "plan" | "build"
   readonly threadState: Thread["state"]
   readonly draft: string
@@ -429,6 +433,7 @@ interface ChatComposerProps {
 }
 
 function ChatComposer({
+  modelPicker,
   mode,
   threadState,
   draft,
@@ -555,7 +560,8 @@ function ChatComposer({
           </p>
         ) : null}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {modelPicker}
             <Button
               type="button"
               variant="ghost"
@@ -807,6 +813,15 @@ function WaitingBanner({
   if (active.requiresFreshInstruction) {
     return active.error ? null : <Alert variant="warn">The preview changed. Send a new instruction for the latest version.</Alert>
   }
+  if (active.savedBuild) {
+    return (
+      <Alert variant="info">
+        {!active.savedBuild.turnId ? "Only the original builder can resume these saved changes."
+          : active.mode === "build" && mode === "build" ? "Resume to use the saved files." : "Switch to Build to resume the saved files."}
+        {canBuild ? " A new instruction replaces the saved work." : null}
+      </Alert>
+    )
+  }
   if (active.need === "Question" && (active.error || active.buildState?.phase === "failed")) return null
   const ready = mode === "plan" && planReady(active)
   return (
@@ -840,6 +855,7 @@ function WaitingBanner({
 }
 
 interface ChatDraft {
+  readonly tier?: SurplusTier
   readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly url: string }
   readonly text: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
@@ -848,10 +864,12 @@ interface ChatDraft {
   readonly busy?: boolean
   readonly dismissed?: boolean
   readonly retry?: {
+    readonly tier: SurplusTier
     readonly mode: "plan" | "build"
     readonly tool: ReturnType<typeof sendActionFor>["tool"]
     readonly thread: string
     readonly clientId: IdemKey
+    readonly replaceBuild?: string
   }
 }
 
@@ -873,7 +891,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     if (pending && active.messages?.some((message) => message.from === "user" && message.clientId === pending.clientId)) {
       return { text: "", dismissed: true }
     }
-    return stored ?? { text: kept.prompt ?? "", attachments: kept.attachments }
+    return stored ?? { text: kept.prompt ?? "", tier: kept.tier, attachments: kept.attachments }
   }
   const draft = currentDraft(drafts[scope])
   const update = (change: Partial<ChatDraft>) => setDrafts((all) => ({
@@ -887,7 +905,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   const busy = draft.busy === true || active.merging === true
   const stage = async (files: ReadonlyArray<PromptAttachment>, next: ReadonlyArray<PromptAttachment>) => {
     for (const file of files) {
-      const outcome = await attempt(where.runtime, callTool("chat_attachFile", { ...address, ...toAttachmentInput(file) }))
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_attachFile", { ...address, ...toAttachmentInput(file) }, ids.make("IdemKey")))
       if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
         update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: `Could not sync ${file.name}. The files are still in your draft and will be included when you send.` })
         return
@@ -913,7 +931,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     const keepIds = remaining.filter((file) => stagedIds.has(file.id)).map((file) => file.id)
     if (keepIds.length !== stagedIds.size) {
       update({ busy: true })
-      const outcome = await attempt(where.runtime, callTool("chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }))
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }, ids.make("IdemKey")))
       if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
         update({ busy: false, attachError: "Could not update the attached files. Refresh to review the latest draft before removing them again." })
         return
@@ -922,7 +940,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     update({ attachments: remaining, stagedIds: keepIds, busy: false, retry: undefined, attachError: undefined })
   }
   const reset = () => {
-    if (kept.threadError) clearSubmittedDraft({ prompt: kept.prompt ?? "", attachments: kept.attachments ?? [] })
+    if (kept.threadError) clearSubmittedDraft({ person: where.viewer.id, prompt: kept.prompt ?? "", tier: kept.tier ?? "Normal", attachments: kept.attachments ?? [] })
     update({ text: "", mark: undefined, attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
   }
   return {
@@ -937,6 +955,7 @@ function createChatActions(args: {
   readonly projectId: ProjectId
   readonly active: Thread
   readonly mode: "plan" | "build"
+  readonly tier: SurplusTier
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
   readonly markInvalid: boolean
@@ -945,7 +964,7 @@ function createChatActions(args: {
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
   readonly toast: ReturnType<typeof useToast>["toast"]
 }) {
-  const { where, projectId, active, mode, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
+  const { where, projectId, active, mode, tier, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
 
   const followChanges = (from: string) => {
@@ -956,14 +975,19 @@ function createChatActions(args: {
   }
 
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string | ((receipt: unknown) => string | undefined), after?: () => void) => {
-    if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
+    const message = tool === "chat_answer" || tool === "chat_steer"
+    if (message && draftFiles.attachments.length) {
       draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
     }
     setBusy(true)
     const from = window.location.href
-    const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [] } : {}
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
+    const target = { org: where.org, project: projectId }
+    const payload = tool === "chat_answer" && typeof input.resumeBuild === "string"
+      ? { ...target, thread: active.id, resumeBuild: input.resumeBuild }
+      : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
+    const request = message ? launchTool(where.viewer.id, tool, payload, ids.make("IdemKey")) : callTool(tool, payload)
+    const outcome = await attempt(where.runtime, request)
     setBusy(false)
     const failure = replyFailureMessage(outcome, "Action could not be completed")
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
@@ -982,16 +1006,22 @@ function createChatActions(args: {
 
   const handleModeChange = async (next: "plan" | "build") => {
     if (draftFiles.busy) return
+    if (canBuild && ids.parse("ThreadId", active.id)) {
+      setBusy(true)
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setMode", {
+        org: where.org,
+        project: projectId,
+        thread: active.id,
+        mode: next === "plan" ? "Plan" : "Build",
+      }, ids.make("IdemKey")))
+      setBusy(false)
+      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+        const message = "Could not switch mode"
+        toast({ title: replyFailureMessage(outcome, message) ?? message, variant: "danger" })
+        return
+      }
+    }
     setModeByThread((prev) => ({ ...prev, [scope]: next }))
-    if (!canBuild || !ids.parse("ThreadId", active.id)) return
-    const outcome = await attempt(where.runtime, callTool("chat_setMode", {
-      org: where.org,
-      project: projectId,
-      thread: active.id,
-      mode: next === "plan" ? "Plan" : "Build",
-    }))
-    const failure = replyFailureMessage(outcome, "Could not switch mode")
-    if (failure !== undefined) toast({ title: failure, variant: "danger" })
   }
 
   const sendMessage = async () => {
@@ -1009,13 +1039,16 @@ function createChatActions(args: {
     const command = draftFiles.retry ?? {
       tool: active.state === "done" ? "chat_startThread" : sendAction.tool,
       mode,
+      tier,
       thread: active.state === "done" ? ids.make("ThreadId") : active.id,
       clientId: ids.make("IdemKey"),
+      replaceBuild: active.savedBuild ? active.messages?.findLast((entry) => entry.from === "agent" && entry.kind === "summary")?.id : undefined,
     }
-    const { tool, thread, clientId } = command
+    const { tool, thread, clientId, replaceBuild } = command
     const attachments = loaded.value
-    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId)
-    const outcome = await attempt(where.runtime, callTool(tool, mark ? { ...input, expectedSha: mark.sha } : input, clientId))
+    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId, command.tier)
+    const payload = replaceBuild ? { ...input, replaceBuild } : mark ? { ...input, expectedSha: mark.sha } : input
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, payload, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
       const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused")
       if (mark && !refused) followChanges(from)
@@ -1029,7 +1062,7 @@ function createChatActions(args: {
     draftFiles.reset()
     if (thread !== active.id) {
       if (window.location.href === from) {
-        navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, attachments } } })
+        navigate(to.chat(where.org, projectId, thread), { kept: { sentTurn: { text, tier: command.tier, attachments } } })
       }
       return
     }
@@ -1040,6 +1073,7 @@ function createChatActions(args: {
       from: "user",
       text,
       mode: tool === "chat_answer" ? undefined : command.mode,
+      tier: command.tier,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
     setLocalMessages((prev) => ({ ...prev, [scope]: [...(prev[scope] ?? []), nextMsg] }))
@@ -1060,7 +1094,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setBusy(false)
     if (failure) {
       toast({ title: failure, variant: "danger" })
@@ -1150,6 +1184,18 @@ function ThreadRecovery({ where, project, active }: { where: Where; project: Pro
   const sha = active.buildState.sha
   const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
   return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
+}
+
+function ThreadPlanContext({ focus, requirements, back }: { focus: ReturnType<typeof studioFocus>; requirements?: string; back: string }) {
+  if (!focus.section) return null
+  const section = requirements ? outline(requirements).find((part) => part.id === focus.section) : undefined
+  const story = section?.proposals.find((proposal) => proposal.id === focus.story)
+  return (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={back} className="font-medium">{story?.title ?? section?.title ?? "Back to Plan"}</Link>
+      {story ? <DocumentText body={story.body} /> : null}
+    </aside>
+  )
 }
 
 function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction }: {
@@ -1251,10 +1297,13 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
+  const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user")?.tier ?? "Normal"
   const asleepDevice = active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
+  const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction
+    ? active.savedBuild?.turnId : undefined
   const sha = active.buildState?.sha
   const target = canBuild && canMerge && preview.state === "Live" && thread && sha && sendAction.tool === "chat_steer"
     ? { sha, url: preview.url } : undefined
@@ -1263,7 +1312,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
-    where, projectId, active, mode, canBuild, sendAction,
+    where, projectId, active, mode, tier, canBuild, sendAction,
     draftFiles, markInvalid, setModeByThread, setLocalMessages, toast,
   })
 
@@ -1288,16 +1337,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   )
   const reviewingPlan = mode === "plan" && planReady(active)
   const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
-  const selection = focus.section && active.buildState?.requirements
-    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
-    : undefined
-  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
-  const context = focus.section ? (
-    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
-      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
-      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
-    </aside>
-  ) : null
+  const context = <ThreadPlanContext focus={focus} requirements={active.buildState?.requirements} back={go("prd")} />
   if (stale && !showLoadingSkeleton) {
     return (
       <EmptyState title="This build has changed">
@@ -1414,7 +1454,19 @@ export function ChatScreen({ where }: { readonly where: Where }) {
 
         {canBuild && (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id)) ? (
           <>
-            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id} />
+            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id}
+              whenCovered={!savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
+                <span>Remove your draft files to resume, or send them with a new instruction.</span>
+              ) : active.mode !== "build" || mode !== "build" ? (
+                <Button type="button" size="sm" disabled={busy} onClick={() => void handleModeChange("build")}>
+                  Switch to Build
+                </Button>
+              ) : (
+                <Button type="button" size="sm" disabled={busy}
+                  onClick={() => void runAction("chat_answer", { resumeBuild: savedTurn }, "Resuming saved build")}>
+                  Resume saved build
+                </Button>
+              )} />
             {mark ? (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
                 <span role="status" className="min-w-0 flex-1">
@@ -1427,6 +1479,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               </div>
             ) : null}
             <ChatComposer
+              modelPicker={<ModelPicker runtime={where.runtime} tier={tier} disabled={busy || !!draftFiles.retry} onChange={(tier) => draftFiles.update({ tier })} />}
               markInvalid={markInvalid}
               mode={mode}
               threadState={active.state}

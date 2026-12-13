@@ -6,6 +6,7 @@ import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
+import * as Redacted from "effect/Redacted";
 import { expect } from "vitest";
 import { resolveStage } from "vibestack/alchemy";
 import type { AppRoute, DomainRoute, NameRoute } from "../src/index.ts";
@@ -30,7 +31,8 @@ const DispatchStack = Alchemy.Stack(
       entry: "test-worker.ts",
       routes,
       routesDb,
-      env: { TENANT: tenant, PREVIEW_PASS_SECRET: previewSecret, EMAIL_API: mail, CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "00000000000000000000000000000001" },
+      domain: "apps.example.net",
+      env: { TENANT: tenant, PREVIEW_PASS_SECRET: Redacted.make(previewSecret), CONTROL_ORIGIN: "https://control.example.net", EMAIL_API: mail, CF_EMAIL_TOKEN: Redacted.make("cf_twin_token"), CF_ACCOUNT_ID: "00000000000000000000000000000001" },
     });
     return { url: gateway.url };
   }),
@@ -81,7 +83,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   yield* put(url, "named:org_acme/prj_recipe", { name: "recipe", app: "org_acme/prj_recipe" });
   yield* put(url, "app:org_acme/prj_recipe", app);
 
-  const previewRes = yield* visit(url, "recipe--preview.slop.tech", "/hello", {
+  const previewRes = yield* visit(url, "recipe--preview.apps.example.net", "/hello", {
     "x-slop-org": "spoofed-org",
     cookie: "vc_session=secret; theme=dark",
   });
@@ -92,17 +94,18 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     tenant: "workerd-tenant",
     method: "GET",
     pathname: "/hello",
-    forwardedHost: "recipe--preview.slop.tech",
+    forwardedHost: "recipe--preview.apps.example.net",
     slopEnv: "preview",
     spoofedOrg: null,
     cookie: "theme=dark",
   });
 
-  const host = "recipe--preview.slop.tech";
+  const host = "recipe--preview.apps.example.net";
   yield* put(url, "app:org_acme/prj_recipe", { ...app, audience: "Invited", epoch: 2 });
   const request = yield* visit(url, host, "/", { "sec-fetch-dest": "document" });
   expect(request.status).toBe(302);
   const location = new URL(request.headers.get("location") ?? "", url);
+  expect(location.origin).toBe("https://control.example.net");
   const nonce = location.searchParams.get("nonce");
   const cookie = request.headers.get("set-cookie")?.split(";")[0];
   if (!nonce || !cookie) throw new Error("Preview did not request a browser-bound pass");
@@ -114,33 +117,33 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   if (!kept) throw new Error("Successful exchange did not issue a preview cookie");
   expect((yield* visit(url, host, "/", { cookie: kept })).status).toBe(200);
 
-  const publishedRes = yield* visit(url, "recipe.slop.tech", "/menu");
+  const publishedRes = yield* visit(url, "recipe.apps.example.net", "/menu");
   const publishedJson = yield* Effect.promise(() => publishedRes.json() as Promise<Record<string, unknown>>);
   expect([publishedRes.status, publishedJson.slopEnv]).toEqual([200, "production"]);
 
   const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", cookie: "theme=dark", authorization: "Bearer tenant-session" };
-  const page = yield* visit(url, "recipe.slop.tech", "/page", navigation);
+  const page = yield* visit(url, "recipe.apps.example.net", "/page", navigation);
   const pageHtml = yield* Effect.promise(() => page.text());
   const bar = pageHtml.match(/^<html><body><h1>Recipes<\/h1><footer data-slop-bar="" [^>]*>(.*)<\/footer><\/body><\/html>$/)?.[1] ?? "";
   expect([page.status, bar.replace(/<[^>]*>/g, "|").split("|").filter((part) => part !== ""), bar.match(/href="([^"]*)"/)?.[1]]).toEqual([
     200,
-    ["Recipes &lt;3", "by Ada", "recipe.slop.tech", "Report this page"],
-    "https://slop.tech/report?page=recipe.slop.tech",
+    ["Recipes &lt;3", "by Ada", "recipe.apps.example.net", "Report this page"],
+    "https://control.example.net/report?page=recipe.apps.example.net",
   ]);
-  expect([page.headers.get("cache-control"), page.headers.get("content-security-policy")]).toEqual(["private, no-cache", "frame-ancestors 'self' https://slop.tech"]);
+  expect([page.headers.get("cache-control"), page.headers.get("content-security-policy")]).toEqual(["private, no-cache", "frame-ancestors 'self' https://control.example.net"]);
   for (const name of ["last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
   const tag = page.headers.get("etag") ?? "";
-  const again = yield* visit(url, "recipe.slop.tech", "/page", { ...navigation, "if-none-match": tag });
+  const again = yield* visit(url, "recipe.apps.example.net", "/page", { ...navigation, "if-none-match": tag });
   expect([tag.startsWith('W/"'), tag.includes("original"), again.status, yield* Effect.promise(() => again.text())]).toEqual([true, false, 304, ""]);
-  const fetched = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
-  const download = yield* visit(url, "recipe.slop.tech", "/download", navigation);
+  const fetched = yield* visit(url, "recipe.apps.example.net", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
+  const download = yield* visit(url, "recipe.apps.example.net", "/download", navigation);
   for (const untouched of [fetched, download]) {
     expect(yield* Effect.promise(() => untouched.text())).toBe("<html><body><h1>Recipes</h1></body></html>");
     expect(untouched.headers.get("etag")).toBe('"original"');
     expect(untouched.headers.get("cache-control")).toBe("public, max-age=3600");
   }
 
-  const thread = yield* visit(url, "recipe--t42.slop.tech");
+  const thread = yield* visit(url, "recipe--t42.apps.example.net");
   expect(thread.status).toBe(400);
 
   const domain = { host: "recipes.acme.example", bare: "", app: "org_acme/prj_recipe" };
@@ -156,7 +159,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   expect(customJson.slopEnv).toBe("production");
   const unavailable = yield* visit(url, "recipes.acme.example", "/page", navigation);
   const fallback = yield* Effect.promise(() => unavailable.text());
-  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://slop.tech/report?page=recipes.acme.example");
+  expect(fallback.match(/href="([^"]*)"/)?.[1]).toBe("https://control.example.net/report?page=recipes.acme.example");
   expect(fallback).not.toContain("by Ada");
 
   const telemetry = yield* Effect.promise(() =>
@@ -180,7 +183,7 @@ const readJson = (answered: Response) => Effect.promise(() => answered.json() as
 
 test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
-  const host = "soup.slop.tech";
+  const host = "soup.apps.example.net";
   const app: AppRoute = {
     org: "org_acme",
     project: "prj_soup",
@@ -217,7 +220,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
 
   yield* put(url, "app:org_acme/prj_soup", { ...app, published: "tenant-soup-published-2" });
   const afterUpload = yield* readJson(yield* ask(url, host, "GET", "/_slop/mine/bowls", cookie));
-  const previewSees = yield* readJson(yield* ask(url, "soup--preview.slop.tech", "GET", "/_slop/mine/bowls", cookie));
+  const previewSees = yield* readJson(yield* ask(url, "soup--preview.apps.example.net", "GET", "/_slop/mine/bowls", cookie));
 
   yield* put(url, "erase:org_acme/prj_soup", { app: "org_acme/prj_soup", at: 1 });
   const swept = yield* Effect.promise(() => fetch(`${url}/__test/sweep`, { method: "POST" }).then((r) => r.json()));
@@ -236,7 +239,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     afterSweep: afterSweep.error,
   }).toEqual({
     asked: 202,
-    subject: "Sign in to soup.slop.tech",
+    subject: "Sign in to soup.apps.example.net",
     used: [303, "/bowls", true],
     added: 201,
     me: ["ada@soup.test", false],

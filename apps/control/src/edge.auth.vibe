@@ -2,6 +2,7 @@
 import type { D1DatabaseLike } from "./db.vibe"
 import type { Acting, BoundTool, BuildOwner, CellRef, Evidence, InstanceKey, OrgId, PersonId, Principal, ProjectId, Surface, Verified } from "@vc/kit"
 import { Clock, cellName, verifiedFrom } from "@vc/kit"
+import { parseProject } from "@vc/projects"
 import type { Permission } from "../gen/identity.effect.vibe"
 import { Schemas, may, openWhileSuspended, parseState, seated } from "../gen/identity.effect.vibe"
 import { Cells, type MemberRole } from "./cells.vibe"
@@ -184,6 +185,12 @@ export effect function organizationState(cells: Cells.Shape, org: OrgId) {
   return parseState(frame?.state)
 }
 
+// spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
+export effect function projectPhase(read: Cells.Shape["read"], org: OrgId, project: ProjectId) {
+  const frame = try read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
+  return parseProject(frame?.state)?.phase
+}
+
 function duringSuspension(mode: AccessMode, area: string | undefined) {
   if (mode === "read") {
     if (area === "git") return openWhileSuspended("Clone")
@@ -215,6 +222,10 @@ export effect function acting(evidence: Evidence, cell: CellRef, mode: AccessMod
     if (cells.membershipCeiling !== undefined) {
       const state = try organizationState(cells, org)
       if (!state || state.phase !== "Active" || (state.suspended && !duringSuspension(mode, area))) return try outside
+    }
+    if (cell.kind === "thread" || cell.kind === "container" || (cell.kind === "project" && (area === "git" || mode === "read"))) {
+      const phase = try projectPhase(cells.read, cell.org, cell.project)
+      if (phase === "Purged" || (!phase && cells.membershipCeiling)) return try outside
     }
   }
   return viewer
