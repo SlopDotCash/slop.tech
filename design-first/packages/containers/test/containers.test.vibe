@@ -3,7 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { billing, decodeAccount } from "@vc/billing"
 import { Clock, ProviderInputs, ids, ownerOfSpace } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
-import { fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
+import { defaultPolicy, fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
 import {
   BoatProvider,
   box,
@@ -138,7 +138,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
   effect {
     const namespace = `cont-wires-${ids.make("IdemKey")}`
     const secrets = { BOAT_API_KEY: "boat_test_key", TWIN_NAMESPACE: namespace }
-    const cells = try inCells([containers, billing], { schedule: "eager", namespace, secrets })
+    const policy: typeof defaultPolicy = { ...defaultPolicy, permits: { buckets: { ...defaultPolicy.permits.buckets, boatStart: [{ limit: 4, windowMs: 60_000 }] } } }
+    const cells = try inCells([containers, billing], { schedule: "eager", namespace, secrets, policy })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
@@ -183,7 +184,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       })
 
       const pRuntime = try cells.at(projectRef)
-      const fromSwarm = (wire: string, msg: unknown) => effect {
+      const queueSwarm = (wire: string, msg: unknown) => effect {
         const ack = try pRuntime.command({
           kind: "signal",
           signal: {
@@ -196,6 +197,9 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
           },
         })
         try Effect.try(() => assert.strictEqual(ack.kind, "ack"))
+      }
+      const fromSwarm = (wire: string, msg: unknown) => effect {
+        try queueSwarm(wire, msg)
         try cells.settle()
       }
       const boatLayer = try Effect.try(() => makeBoatProviderLayer(secrets, cells.endpoints))
@@ -264,6 +268,19 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const poolAfterIdle = try readPool(cells, projectRef, project)
       try Effect.try(() => assert.strictEqual(poolAfterIdle.spares, 0))
 
+      const group = [ids.make("ContainerId"), ids.make("ContainerId"), ids.make("ContainerId")]
+      for (const [index, container] of group.entries()) {
+        try queueSwarm("swarmStartPool", { container, goal: "g1", task: index + 2 })
+      }
+      try cells.settle()
+      const together = try sandboxesOf("task")
+      const replacement = try sandboxesOf("spare")
+      try Effect.try(() => {
+        assert.deepStrictEqual(together.map((task) => task.labels?.container).sort(), [secondTask, ...group].sort())
+        assert.strictEqual(replacement.length, 1)
+      })
+      for (const container of group) try queueSwarm("swarmReleasePool", { container })
+      try cells.settle()
       const poolStopAck = try pRuntime.command({
         kind: "signal",
         signal: {

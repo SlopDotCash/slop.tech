@@ -193,13 +193,28 @@ function poolClock(state: Pool, last: Instant, now: Instant): { readonly events:
   return nextMs === undefined ? { events } : { events, next: nextMs as Instant }
 }
 
+effect function settledState(boat: BoatProviderShape, sandbox: BoatSandboxInfo | undefined) {
+  let current = sandbox
+  for (let look = 0; look < 40 && current && (current.state === "provisioning" || current.state === "archiving"); look++) {
+    try sleep("250 millis")
+    current = try boat.getSandbox(current.id)
+  }
+  return current?.state
+}
+
+effect function stopMeter(boat: BoatProviderShape, id: string) {
+  try boat.stopSandbox(id)
+  const state = try settledState(boat, try boat.getSandbox(id))
+  if (state !== undefined && state !== "archived") throw { retryable: true }
+}
+
 effect function meterSandbox(boat: BoatProviderShape, sandbox: BoatSandboxInfo, closing: boolean): ("running" | "closed" | "pending")!{ readonly retryable: boolean } {
   const wallet = Option.getOrUndefined(try Effect.serviceOption(Credits))
   const person = sandbox.labels?.billingPerson
   const operation = sandbox.labels?.billingOperation
   const base = Number(sandbox.labels?.billingBaseMicro ?? "0")
   const invalid = !Number.isSafeInteger(base) || base < 0
-  if (closing || invalid || wallet === undefined || person === undefined || operation === undefined) try boat.stopSandbox(sandbox.id)
+  if (closing || invalid || wallet === undefined || person === undefined || operation === undefined) try stopMeter(boat, sandbox.id)
   if (invalid || wallet === undefined || person === undefined || operation === undefined) return "pending"
   const request = `${sandbox.id}|${base}`
   const measure = effect {
@@ -210,7 +225,7 @@ effect function meterSandbox(boat: BoatProviderShape, sandbox: BoatSandboxInfo, 
   const receipt = try measure
   if (receipt.final) return "closed"
   if (!closing && !receipt.pending && receipt.reserved >= boatReserveUnits(HELPER_CHECK_SECONDS)) return "running"
-  try boat.stopSandbox(sandbox.id)
+  try stopMeter(boat, sandbox.id)
   return (try measure).final ? "closed" : "pending"
 }
 
@@ -290,11 +305,11 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
 
 effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: boolean}!(BoatProvider | Permits) {
   const boat = try BoatProvider
+  try (try Permits).take("boatStart")
   const spare = held.spare === "" ? undefined : try boat.getSandbox(held.spare)
   if (spare) {
     if (spare.labels?.role !== "spare" || (try meterSandbox(boat, spare, true)) !== "closed") throw { retryable: false }
   }
-  try (try Permits).take("boatStart")
   const usage = spare ? try boat.getUsage(spare.id) : undefined
   if (usage?.running) throw { retryable: false }
   try startPaidMachine({ allocation: `task:${held.container}/${held.goal}/${held.task}` }, TASK_TTL_SECONDS, (billing) => effect {
@@ -308,17 +323,15 @@ effect function giveContainer(cell: CellRef, held: Held): boolean!{retryable: bo
   return true
 }
 
-effect function readied(sandbox: BoatSandboxInfo): boolean!{retryable: boolean}!BoatProvider {
-  if (sandbox.state === "ready") return true
-  if (sandbox.state !== "provisioning") return false
-  const boat = try BoatProvider
-  for (let look = 0; look < 40; look++) {
-    try sleep("250 millis")
-    const now = try boat.getSandbox(sandbox.id)
-    if (now?.state === "ready") return true
-    if (now?.state !== "provisioning") return false
+effect function assignTask(cell: CellRef, task: Held) {
+  return giveContainer(cell, task) catch effect (error) => {
+    if (error.retryable) throw error
+    return false
   }
-  return false
+}
+
+function spareAllocation(key: InstanceKey, pool: Pool) {
+  return `spare-${key as string}-${pool.warmed}`
 }
 
 effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, sandbox: BoatSandboxInfo, held: Held, now: number): (PoolEvent | undefined)!{retryable: boolean, reason?: string}!BoatProvider {
@@ -326,7 +339,7 @@ effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, 
   const launches = Number(sandbox.labels?.[launchesLabel] ?? "0")
   const marked = (count: number) => boat.relabelSandbox(sandbox.id, { ...sandbox.labels, ...taskLabels(cell, held), [launchesLabel]: String(count), [checkedLabel]: String(now) }, Math.max(1, TASK_TTL_SECONDS - Math.floor((now - Date.parse(sandbox.createdAt ?? new Date(now).toISOString())) / SECOND_MS)))
   if (launches > 0 && now - Number(sandbox.labels?.[checkedLabel] ?? "0") < HELPER_CHECK_SECONDS * SECOND_MS) return undefined
-  if (!(try readied(sandbox))) return undefined
+  if ((try settledState(boat, sandbox)) !== "ready") return undefined
   if (launches > 0 && (try boat.execCommand({ sandboxId: sandbox.id, command: taskRunning, timeoutSeconds: 10 })).exitCode === 0) {
     try marked(launches)
     return undefined
@@ -363,9 +376,33 @@ effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo
 
 const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | CellStore>> = [
   {
+    name: "pool_start",
+    when: (_accepted, event) => event.type === "startTask",
+    perform: (key, accepted, _idem, cell) => effect {
+      const task = accepted.held.at(-1)
+      const current = try currentPool(key, accepted)
+      if (!task || current.stopped || !poolGen.holds(current, task.container)) return []
+      const boat = try BoatProvider
+      const findTask = boat.listSandboxes({ role: "task", project: key as string, container: task.container })
+      let present = try findTask
+      if (present.length === 0) {
+        if (!(try assignTask(cell, task))) return [{ type: "loseTask" as const, container: task.container }]
+        present = try findTask
+      }
+      const live = try currentPool(key, accepted)
+      if (live.stopped || !poolGen.holds(live, task.container)) {
+        for (const sandbox of present) {
+          if ((try meterSandbox(boat, sandbox, true)) === "closed") try boat.deleteSandbox(sandbox.id)
+        }
+        return []
+      }
+      return try launchHeld(cell, present, [task])
+    },
+  },
+  {
     name: "pool_tasks",
     when: (accepted, event) =>
-      event.type === "sleepSpare" || event.type === "startTask" || event.type === "letGo" || event.type === "loseTask" || event.type === "setStopped" ||
+      event.type === "sleepSpare" || event.type === "letGo" || event.type === "loseTask" || event.type === "setStopped" ||
       (event.type === "elapse" && (accepted.held.length > 0 || accepted.spares > 0)),
     perform: (key, accepted, _idem, cell) => effect {
       const boat = try BoatProvider
@@ -377,8 +414,10 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       for (const sandbox of present) {
         const role = sandbox.labels?.role
         if (role !== "task" && role !== "spare") continue
-        if (role === "spare" && !pool.stopped && pool.held.some((h) => h.spare === sandbox.id)) continue
+        if (role === "spare" && !pool.stopped && (pool.held.some((h) => h.spare === sandbox.id) ||
+            (poolGen.active(pool) && pool.spares === 0 && sandbox.labels?.billingOperation === spareAllocation(key, pool)))) continue
         const container = sandbox.labels?.container ?? ""
+        if (role === "task" && held.has(container) && !poolGen.holds(accepted, container)) continue
         const closing = pool.stopped || (role === "spare" ? pool.spare !== sandbox.id : !held.has(container))
         const status = try meterSandbox(boat, sandbox, closing)
         if (status === "closed") try boat.deleteSandbox(sandbox.id)
@@ -388,15 +427,12 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
         }
       }
       if (pool.stopped) return []
-      for (const each of pool.held.filter((h) => !running.has(h.container))) {
-        const given = giveContainer(cell, each) catch effect (error) => {
-          if (error.retryable) throw error
-          return false
-        }
-        if (!given) lost.push({ type: "loseTask", container: each.container })
+      const retained = accepted.held.filter((h) => held.has(h.container))
+      for (const each of retained.filter((h) => !running.has(h.container))) {
+        if (!(try assignTask(cell, each))) lost.push({ type: "loseTask", container: each.container })
       }
       const given = try boat.listSandboxes({ role: "task", project: key as string })
-      return [...lost, ...(try launchHeld(cell, given, pool.held.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container))))]
+      return [...lost, ...(try launchHeld(cell, given, retained.filter((each) => !lost.some((gone) => gone.type === "loseTask" && gone.container === each.container))))]
     },
   },
   {
@@ -404,10 +440,11 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
     when: (accepted, event) => event.type === "startTask" && !accepted.stopped && accepted.spares === 0,
     perform: (key, accepted) => effect {
       const pool = try currentPool(key, accepted)
-      if (pool.stopped || pool.spares > 0) return []
+      if (!poolGen.active(pool) || pool.stopped || pool.spares > 0 || pool.warmed !== accepted.warmed ||
+          pool.held.some((task) => !poolGen.holds(accepted, task.container))) return []
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
-      const name = `spare-${key as string}-${pool.warmed}`
+      const name = spareAllocation(key, pool)
       const { sandbox: spare } = try startPaidMachine({ allocation: name }, gen.idleLimit, (billing) => boat.createSandbox({
         name,
         ttlSeconds: gen.idleLimit,
