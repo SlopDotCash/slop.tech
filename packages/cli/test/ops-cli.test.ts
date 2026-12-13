@@ -292,8 +292,8 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     const goodName = "org:org_" + "0".repeat(26);
     const badName = "org:org_" + "1".repeat(26);
     const directory = [
-      { cell: "platform", status: "active", machines: 2, outboxPending: 0 },
-      { cell: goodName, status: "active", machines: 3, outboxPending: 1 },
+      { cell: "platform", status: "reported", machines: 2, outboxPending: 0, updated_at: 1700000002000 },
+      { cell: goodName, status: "reported", machines: 3, outboxPending: 1, updated_at: 1700000001000 },
     ];
     let secondPage: Record<string, unknown> = {};
     const server = await startServer((call, _req, res) => {
@@ -314,7 +314,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         const offset = Number(query.get("offset"));
         const limit = Math.min(1, Number(query.get("limit")));
         sendJson(res, 200, {
-          kind: "cells", offset, limit, items: directory.slice(offset, offset + limit),
+          kind: "cells", offset, limit, items: directory.slice(offset, offset + limit).map((item) => ({ ...item, data: { notes: ["private"] } })),
           ...(offset === 1 ? secondPage : {}),
         });
         return;
@@ -339,14 +339,16 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
 
     const listed = await execCli(["cells", "list", "--url", server.url, "--token", "staff_secret", "--json"]);
     expect(listed.code).toBe(0);
-    expect(listed.json).toMatchObject({ data: { cells: directory } });
+    expect((listed.json as { data: { cells: unknown[] } }).data.cells).toEqual(directory);
 
     const remote = ["--url", server.url, "--token", "staff_secret", "--json"];
     const inspected = await execCli(["cells", "inspect", "--cell", goodName, ...remote]);
-    expect(inspected).toMatchObject({ code: 0, json: { data: { cell: goodName, machines: 3, outboxPending: 1 } } });
+    expect(inspected).toMatchObject({ code: 0, json: { data: directory[1] } });
     expect((await execCli(["cells", "inspect", "org:org", ...remote])).code).toBe(1);
     for (const invalid of [
       { kind: "orgs" }, { offset: 0 }, { limit: 0 }, { limit: 201 }, { items: directory }, { items: [directory[0]] },
+      { items: [{ ...directory[1], updated_at: -1 }] }, { items: [{ ...directory[1], updated_at: Number.MAX_SAFE_INTEGER }] },
+      { items: [{ ...directory[1], status: "healthy" }] },
     ]) {
       secondPage = invalid;
       expect((await execCli(["cells", "list", ...remote])).code).toBe(1);

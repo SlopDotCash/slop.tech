@@ -7,7 +7,7 @@ import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
-import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver } from "@vc/kit"
 import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -50,7 +50,7 @@ import { drainSurplus } from "../src/surplus-meter.vibe"
 import { managedAreas } from "../src/production.vibe"
 import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
-import { ListsService, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState } from "../src/lists.vibe"
+import { ListsService, cellReporter, organizationListHosts, projectAfterPump, projectListHosts, projectThreadState, reportCell } from "../src/lists.vibe"
 import { memoryD1 } from "./d1.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import {
@@ -2095,6 +2095,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
     const projectAreas = [identity, projects]
     const cells = try inCells(projectAreas, {
       policy: policiesFor("20"), bindHosts: projectLists(lists), webhooks: false,
+      afterPump: (ref, store, at) => reportCell(lists, store, ref, at),
       secrets: { CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: artifactsToken, ARTIFACTS_NAMESPACE: namespace },
     })
     const { admin, team } = try listMembers(cells)
@@ -2394,12 +2395,17 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       name: rename.newName, slug: "native", status: "Active", seq: 1000, updatedAt: now }))
     try promise(() => lists.project({ kind: "activity", op: "upsert", orgId: org, projectId: project,
       eventId: "late", eventKind: "projects_rename", summary: rename.newName, actor: owner, occurredAt: now }))
+    const projectCell = cellName(projectRef)
+    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: projectCell, cellKind: "project", orgId: org,
+      status: "reported", machines: 2, outboxPending: 1, seq: 1000, updatedAt: now }))
+    const directory = try promise(() => lists.query({ kind: "cells", cell: projectCell, limit: 1, offset: 0, now }))
     const lateList = try readList()
     const history = try readList("activity")
     const retained = try promise(() => mem.db.prepare("SELECT summary, data_json FROM lists_activity WHERE org_id = ? AND project_id = ?").bind(org, project).all())
     try Effect.try(() => {
       assert.deepStrictEqual([closed?.[0], noLonger.status, staleCreate.status, staleRename.status, oldGrant.status], ["forbidden", 403, 403, 403, 403])
       assert.deepStrictEqual((lateList.body as { items: unknown[] }).items, [])
+      assert.deepInclude(directory[0], { cell: projectCell, status: "erased", data: {} })
       assert.notInclude(JSON.stringify([staleCreate.body, staleRename.body, history.body]), original.name)
       assert.notInclude(JSON.stringify([staleCreate.body, staleRename.body, history.body]), rename.newName)
       assert.isTrue(retained.results.every((row) => row.summary === "" && row.data_json === "{}"))
@@ -2441,7 +2447,7 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
   }
 })
 
-it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project all seven tables idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
+it.live(`Start a project from a prompt & Know what everything costs: D1 Lists read models project changes idempotently, enforce tenancy and roles on GET /api/v1/lists/:kind, and stream list invalidations on /api/v1/watch (spec/delivery/index.md, "Story: A message between cells is applied once"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"; spec/billing/index.md, "Story: Know what everything costs"; spec/identity/index.md, "Story: Answer a support question"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"; spec/approvals/index.md, "An approval expires after 24 hours, and a question waits as long as it takes")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -2449,15 +2455,26 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const deploy = { org, key: ids.make("AskId"), change: "ProductionDeploy", cents: 0 }
     const personal = ids.make("AskId")
     const minute = 60_000
+    const orgRef = { kind: "org" as const, org }
+    const orgCell = cellName(orgRef)
+    let orgStore: SqlDriver | undefined
+    let cellWrites = 0
     let interrupt = true
     const mem = memoryD1(({ sql, binds }) => {
+      if (sql.includes("INSERT INTO lists_cells") && binds.includes(orgCell)) return ++cellWrites === 1
       if (!interrupt || !sql.includes("INSERT INTO lists_waiting") || !binds.includes(cap.key)) return false
       interrupt = false
       return true
     })
     const lists = d1ListsStore(mem.db)
     const modules = [identity, { ...approvals, hosts: organizationListHosts(approvals.hosts, lists) }]
-    const cells = try inCells(modules, { policy: policiesFor("20"), dir: scratchDir() })
+    const cells = try inCells(modules, {
+      policy: policiesFor("20"), dir: scratchDir(),
+      bindHosts: (ref, store, hosts) => {
+        if (cellName(ref) === orgCell) orgStore = store
+        return hosts
+      },
+    })
     try cells.setClock(Date.UTC(2028, 1, 28, 3, 15))
     const { admin, team } = try listMembers(cells)
     const staffAudit = d1StaffAudit(mem.db)
@@ -2498,21 +2515,40 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const outsiderProjects = try promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${org}`, { headers: { authorization: `Bearer session:${outsider}` } }))
     const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
 
-    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cellName({ kind: "org", org }), cellKind: "org", orgId: org, status: "active", machines: 4, outboxPending: 0, seq: 1, updatedAt: now }))
+    const opened = () => orgStore ? Effect.succeed(orgStore) : Effect.die("Expected the organization cell to be open")
+    const counts = (store: SqlDriver) => ({ machines: store.rows("SELECT area FROM machine").length, outboxPending: store.rows("SELECT id FROM outbox").length })
+    const report = (at: number) => effect {
+      const store = try opened()
+      try reportCell(lists, store, orgRef, at)
+      return counts(store)
+    }
+    const directory = (filter = orgCell, offset = 0) => promise(async () => {
+      const page = await httpCall(handler, `${base}/api/v1/lists/cells?limit=1&offset=${offset}&cell=${encodeURIComponent(filter)}`, { headers: { authorization: `Bearer staff:${owner}` } })
+      assert.strictEqual(page.status, 200)
+      return Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({
+        cell: Schema.NonEmptyString, status: Schema.String, machines: Schema.Int, outboxPending: Schema.Int, seq: Schema.Int, updated_at: Schema.Int, data: Schema.Unknown,
+      })) }))(page.body).items
+    })
+    try report(now)
+    const missed = try directory()
+    try cells.crash(orgRef)
+    const initial = try report(now)
+    const [firstReport] = try directory()
+    if (!firstReport) return try Effect.die("Missing cell report after retry")
+    try report(now)
+    try Effect.try(() => {
+      assert.deepStrictEqual(missed, [])
+      assert.strictEqual(cellWrites, 2)
+      assert.isAbove(initial.machines, 0)
+      assert.deepInclude(firstReport, { cell: orgCell, status: "reported", ...initial, updated_at: now, data: {} })
+    })
     const cacheCell = cellName({ kind: "cache", scope: org })
-    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cacheCell, cellKind: "cache", orgId: org, status: "active", machines: 1, outboxPending: 0, seq: 1, updatedAt: now }))
+    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cacheCell, cellKind: "cache", orgId: org, status: "reported", machines: 1, outboxPending: 0, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orgs", op: "upsert", orgId: org, name: "Acme", slug: "acme", status: "active", suspended: false, balanceCents: 4200, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "keys", op: "upsert", code: "VC-HARBOR-1", keyKind: "Percent", percent: 25, allowance: 0, usesLeft: 5, daysLeft: 30, status: "Active", label: "beta", orgId: org, seq: 1, updatedAt: now }))
 
     const ownerCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells`, { headers: { authorization: `Bearer session:${owner}` } }))
-    const staffCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells?cell=${encodeURIComponent(cellName({ kind: "org", org }))}`, { headers: { authorization: `Bearer staff:${owner}` } }))
-    const cellPage = async (offset: number, filter: string) => {
-      const page = await httpCall(handler, `${base}/api/v1/lists/cells?limit=1&offset=${offset}&cell=${encodeURIComponent(filter)}`, { headers: { authorization: `Bearer staff:${owner}` } })
-      assert.strictEqual(page.status, 200)
-      const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ cell: Schema.NonEmptyString })) }))(page.body)
-      return items.map((item) => item.cell)
-    }
-    const cellPages = try promise(() => Promise.all([cellPage(0, org), cellPage(1, org), cellPage(0, "%")]))
+    const cellPages = (try.all [directory(org), directory(org, 1), directory("%")]).map((page) => page.map((item) => item.cell))
     const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerKeys = try promise(() => httpCall(handler, `${base}/api/v1/lists/keys`, { headers: { authorization: `Bearer session:${owner}` } }))
@@ -2540,8 +2576,20 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       await command(developer, "requestApproval", cap)
       assert.deepStrictEqual(await waiting(payer), [])
     })
-    try cells.crash({ kind: "org", org })
+    const queued = try report(now)
+    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: orgCell, cellKind: "org", orgId: org,
+      status: "reported", ...initial, seq: firstReport.seq, updatedAt: firstReport.updated_at }))
+    const pending = try directory()
+    try cells.crash(orgRef)
     try cells.advance(minute)
+    const settled = try report(now + minute)
+    const drained = try directory()
+    try Effect.try(() => {
+      assert.isAbove(queued.outboxPending, 0)
+      assert.deepInclude(pending[0], queued)
+      assert.strictEqual(settled.outboxPending, 0)
+      assert.deepInclude(drained[0], settled)
+    })
     const idem = ids.make("IdemKey")
     try promise(async () => {
       await command(developer, "requestApproval", deploy, idem)
@@ -2742,6 +2790,33 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual(await waiting(admin, `person=${admin}`), [])
     })
 
+    const store = try opened()
+    const started = try Effect.try(() => Promise.withResolvers<void>())
+    const resume = try Effect.try(() => Promise.withResolvers<void>())
+    const beforeBurst = cellWrites
+    const publish = cellReporter({
+      ...lists,
+      project: async (update) => {
+        started.resolve()
+        await resume.promise
+        await lists.project(update)
+      },
+    }, store, orgRef)
+    const observedAt = try clock.now
+    const writer = fork publish(observedAt)
+    try promise(() => started.promise)
+    for (const offset of [1, 2, 3]) {
+      try promise(() => command(developer, "requestApproval", { ...deploy, key: ids.make("AskId") }))
+      try publish(observedAt + offset)
+    }
+    try Effect.sync(() => resume.resolve())
+    try Fiber.join(writer)
+    const [latest] = try directory()
+    try Effect.try(() => {
+      assert.strictEqual(cellWrites - beforeBurst, 2)
+      assert.deepInclude(latest, { ...counts(store), updated_at: observedAt + 3 })
+    })
+
     const sse = try promise(() => openSse(handler, `${base}/api/v1/watch?sub=${encodeURIComponent(`list:${org}:projects`)}`, { authorization: `Bearer session:${owner}` }))
     try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: org, projectId: project, name: "Alpha v3", slug: "alpha", status: "active", seq: 3, updatedAt: now + 500 }))
     const invalidation = try promise(() => sse.next())
@@ -2761,9 +2836,8 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       })
       assert.deepStrictEqual([ownerActivity.status, devActivity.status, billingActivity.status, billingProjects.status], [200, 403, 403, 403])
       assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 403, 403, 404])
-      assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 200, 403, 200, 403, 200])
-      assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
-      assert.deepStrictEqual(cellPages, [[cacheCell], [cellName({ kind: "org", org })], []])
+      assert.deepStrictEqual([ownerCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 403, 200, 403, 200])
+      assert.deepStrictEqual(cellPages, [[cacheCell], [orgCell], []])
       assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
       assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
       assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 403])

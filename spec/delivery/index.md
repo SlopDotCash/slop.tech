@@ -61,7 +61,18 @@ Staff can list the cell records reported to Control. Pages show the most
 recent updates first, breaking ties by cell name. A filter matches literal
 text. Inspection requires the exact name. The CLI follows every page and
 reports a malformed or repeated page instead of showing an incomplete list.
-This directory describes reported records, not a census of all live cells.
+Each record shows when that cell last reported a change. It includes the
+number of machines, pending outbox entries and whether the cell is erased.
+It excludes the contents of a machine or message. A missing report leaves
+the counts unknown. An empty listing cannot establish that no cells exist.
+
+After commands and message delivery, report changed counts to Control
+without delaying the result. Opening a view does not create a report.
+If reporting fails, try again after the next command or delivery, even
+after restart. A late report cannot replace a newer observation, including
+two changes in the same millisecond. Erasure supersedes all older reports.
+While delivery is slow, keep one report in flight and remember only the
+latest update. A stalled write cannot block reporting indefinitely.
 
 For a complete membership or billing roster snapshot from the sign-in
 service, the cell remembers the latest committed revision for that listener

@@ -1,5 +1,5 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -305,10 +305,13 @@ function listSnapshots(sqlitePath: string, cellFilter?: string): CommandResult {
 }
 
 const directoryRow = Schema.Struct({
-  cell: Schema.String.check(Schema.isPattern(cellName)), status: Schema.String, machines: Schema.Natural, outboxPending: Schema.Natural,
+  cell: Schema.String.check(Schema.isPattern(cellName)), status: Schema.Literals(["reported", "erased"]), machines: Schema.Natural, outboxPending: Schema.Natural,
+  updated_at: Schema.Natural.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
 });
+const reportLine = (item: typeof directoryRow.Type) =>
+  `${item.cell}  ${item.status}  ${new Date(item.updated_at).toISOString()}  machines:${item.machines}  outbox:${item.outboxPending}`;
 const pageSize = 200;
-const isDirectoryPage = Schema.is(Schema.Struct({
+const directoryPage = Schema.decodeUnknownOption(Schema.Struct({
   kind: Schema.Literal("cells"), items: Schema.Array(directoryRow),
   offset: Schema.Natural, limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: pageSize })),
 }));
@@ -325,30 +328,30 @@ async function readDirectory(baseUrl: string, token: string | undefined, action:
     if (!response.ok) return { ok: false, message: response.message };
     const { ok, status, json } = response.res;
     if (!ok) return { ok: false, message: formatErrorMessage(status, json, "Failed to list cells"), data: json };
-    if (!isDirectoryPage(json) || json.offset !== rows.size || json.items.length > json.limit) return invalid;
-    for (const row of json.items) {
+    const decoded = directoryPage(json);
+    if (Option.isNone(decoded)) return invalid;
+    const page = decoded.value;
+    if (page.offset !== rows.size || page.items.length > page.limit) return invalid;
+    for (const row of page.items) {
       if (rows.has(row.cell)) return invalid;
       rows.set(row.cell, row);
     }
-    if (json.items.length < json.limit) break;
+    if (page.items.length < page.limit) break;
   }
   if (action === "inspect") {
     const match = cell && rows.get(cell);
-    if (!match) return { ok: false, message: "No matching cell in the control directory." };
+    if (!match) return { ok: false, message: "Control has no report for that cell." };
     return {
       ok: true,
       data: { ...match, mode: "http", url: baseUrl },
-      lines: [`cell ${match.cell} at ${baseUrl}`, `  machines:${match.machines}  outbox:${match.outboxPending}`],
+      lines: [`Cell report from ${baseUrl}`, reportLine(match)],
     };
   }
   const cells = [...rows.values()];
   return {
     ok: true,
     data: { mode: "http", url: baseUrl, cells },
-    lines: [
-      `cells (${cells.length}) at ${baseUrl}`,
-      ...cells.map((item) => `  ${item.cell}  ${item.status}  machines:${item.machines}  outbox:${item.outboxPending}`),
-    ],
+    lines: [`Cell reports (${cells.length}) from ${baseUrl}`, ...cells.map(reportLine)],
   };
 }
 
