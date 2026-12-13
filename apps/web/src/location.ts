@@ -1,8 +1,9 @@
 import { SurplusTier } from "@vc/kit"
-import { Schema } from "effect"
+import { type Effect, type ManagedRuntime, Schema } from "effect"
 import { useSyncExternalStore } from "react"
-import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment, submittedDraft } from "./attachments.ts"
+import { draftOwner, isPromptAttachment, loadHomeDraft, type PromptAttachment, submittedDraft, subscribeHomeDraft } from "./attachments.ts"
 import { type AliasFacts, canonical, match, type Route } from "./routes.ts"
+import { attempt, type Outcome } from "./run.ts"
 
 export interface SentTurn {
   readonly tier?: SurplusTier
@@ -128,6 +129,27 @@ const snapshot = () => (here ??= read())
 export function trackVisit() {
   const entry = snapshot()
   return () => entry === snapshot()
+}
+
+export async function readWorkspace<A, E, R>(
+  runtime: ManagedRuntime.ManagedRuntime<R, never>,
+  read: Effect.Effect<A, E, R>,
+  person: string | undefined,
+): Promise<Outcome<A, E> | { readonly kind: "left" }> {
+  const controller = new AbortController()
+  const stopVisit = subscribe(() => controller.abort())
+  const stopDraft = subscribeHomeDraft(() => {
+    const next = draftOwner()
+    if (person && next !== person) controller.abort()
+    person ??= next
+  })
+  try {
+    const result = await attempt(runtime, read, controller.signal)
+    return controller.signal.aborted ? { kind: "left" } : result
+  } finally {
+    stopVisit()
+    stopDraft()
+  }
 }
 
 export function useHere(): Here {
