@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import { mkdtempDisposableSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -668,6 +670,20 @@ function workspaceClient(url: string) {
 test("Work as a team and fund the wallet: a founder signs in, disconnects an authorized agent, keeps exactly 15 credits after Stripe retries a $10 payment, and opens the project's Git repository (spec/identity/index.md, \"Story: Work as a team\"; spec/identity/index.md, \"Story: Sign in and stay signed in\"; spec/agents/index.md, \"Story: Bring my own subscriptions\"; spec/keys/index.md, \"Story: Redeem a key\"; spec/billing/index.md, \"Each paid builder includes generation and shared infrastructure credit\"; spec/handoff/index.md, \"Story: Connect the agent I already use\"; spec/approvals/index.md, \"Story: Answer from anywhere\"; spec/billing/index.md, \"A top-up is at least $10\"; spec/projects/index.md, \"Story: Start a project from a prompt\"; spec/projects/index.md, \"Story: Keep my work mine\"; spec/chat/index.md, \"Story: Attach files to a prompt or message\")", Effect.gen(function* () {
   const { control: url } = yield* urls;
   const { origin, post, signIn, createWorkspace } = workspaceClient(url);
+  yield* Effect.promise(async () => {
+    const session = () => fetch(`${url}/auth/get-session`);
+    const leave = new AbortController();
+    const initial = httpRequest(`${url}/auth/get-session`, { signal: leave.signal });
+    const interrupted = once(initial, "error");
+    initial.once("finish", () => leave.abort());
+    initial.end();
+    expect((await interrupted)[0]).toMatchObject({ name: "AbortError" });
+    const concurrent = await Promise.all([session(), session()]);
+    for (const reply of [...concurrent, await session()]) {
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toBeNull();
+    }
+  });
   const email = "checkout-owner@slop.test";
   const cookie = yield* signIn(email);
 

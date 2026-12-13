@@ -38,7 +38,8 @@ export function surplusCredits(buyerCostMicro: number) {
 export function surplusQuote(tier: SurplusTier, base = "https://api.surplusintelligence.ai") {
   return Effect.provide(effect {
     const { model } = surplusModels[tier]
-    const response = Effect.timeout(HttpClient.get(`${base}/api/markets/${model}`), "8 seconds") catch effect () => { throw retryable }
+    const market = HttpClient.get(`${base}/api/markets/${model}`) |> Effect.provideService(%, HttpClient.TracerPropagationEnabled, false)
+    const response = Effect.timeout(market, "8 seconds") catch effect () => { throw retryable }
     if (response.status !== 200) throw retryable
     const body = response.json catch effect () => { throw retryable }
     if (!Schema.is(Book)(body) || body.model !== model) throw terminal
