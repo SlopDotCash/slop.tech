@@ -6,6 +6,7 @@ import { parseDispatchHost, type Part } from "./hostname.ts"
 import { prepareEgressMeasure } from "./metering.ts"
 import {
   appStoresFromEnv,
+  cardCacheFromEnv,
   classifyDispatchFailure,
   clockNow,
   controlFetcherFromEnv,
@@ -25,7 +26,7 @@ import {
 import { passLifeMs, type PreviewPass } from "./pass.ts"
 import { admit, privatePreview, seeMaker } from "./preview.ts"
 import { resolveRoute } from "./routes.ts"
-import { forwardResponse, hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
+import { forwardResponse, framedOnlyHere, hostOnlyCookies, isWebSocketUpgrade, refusalResponse, sanitizeForwardRequest } from "./security.ts"
 
 const notFound = { status: 404, code: "route_not_found", title: "Not Found", detail: "No app is published at this address." }
 const unreadable = { status: 503, code: "route_unavailable", title: "Try Again Soon", detail: "This address could not be looked up just now. Try again in a moment.", retryAfter: 30 }
@@ -43,9 +44,8 @@ effect function redeem(db: DispatchEnv["ROUTES_DB"], pass: PreviewPass, now: num
 
 effect function pageResponse(response: WebResponse, env: DispatchEnv, host: string, part: Part | undefined) {
   const origin = controlFromEnv(env)
-  const lookup = Effect.tryPromise((signal) => cardOf(controlFetcherFromEnv(env), origin, host, part, signal))
-  const card = Effect.timeout(lookup, "1 second") catch () => undefined
-  return try Effect.try(() => withBar(response, origin, host, card))
+  const asking = { control: controlFetcherFromEnv(env), cache: cardCacheFromEnv(env), origin, host, part }
+  return try Effect.try(() => withBar(response, origin, host, cardOf(asking)))
 }
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
@@ -61,7 +61,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   if (resolved.kind === "refuse") return refusalResponse(request, resolved.refusal)
   if (resolved.kind === "forward") return forwardResponse(request, resolved.host)
   if (resolved.kind === "preview") {
-    const admitted = tryPromise(() => admit(request, { host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
+    const admitted = tryPromise(() => admit(request, { app: `${resolved.org}/${resolved.project}`, host: parsed.host, audience: resolved.audience, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) })) catch () => undefined
     if (admitted === undefined) return refusalResponse(request, unreadable)
     if (admitted.kind === "ticket") {
       const accepted = try redeem(env.ROUTES_DB, admitted.pass, clockNow(env))
@@ -70,14 +70,16 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     }
     if (admitted.kind !== "serve") return admitted.response
   }
-  const making = { host: parsed.host, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) }
+  const app = `${resolved.org}/${resolved.project}`
+  const making = { app, host: parsed.host, epoch: resolved.epoch, secret: env.PREVIEW_PASS_SECRET ?? "", control: controlFromEnv(env), now: clockNow(env) }
   const maker = tryPromise(() => seeMaker(request, making)) catch () => undefined
   if (maker === undefined) return refusalResponse(request, unreadable)
   if (maker.kind === "answer") return maker.response
   if (isAppData(requestPath(request))) {
     const answering = {
       stores: appStoresFromEnv(env),
-      address: appAddress(`${resolved.org}/${resolved.project}`, resolved.env === "preview" ? "preview" : "published"),
+      app,
+      address: appAddress(app, resolved.env === "preview" ? "preview" : "published"),
       host: parsed.host,
       maker: maker.maker,
       now: making.now,
@@ -90,7 +92,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const websocket = isWebSocketUpgrade(request)
   const forwarded = sanitizeForwardRequest(request, parsed.host, resolved.env)
   const result = (effect {
-    const served = hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded)))
+    const served = framedOnlyHere(hostOnlyCookies(try tryPromise(() => invokeUserWorker(env, resolved, forwarded))), controlFromEnv(env))
     const part = resolved.kind === "serve" ? "published" : resolved.audience === "Anyone" ? "preview" : undefined
     const output = barred(request, served) ? try pageResponse(served, env, parsed.host, part) : { response: served, readEgress: undefined }
     return { ...output, failed: false as const, logMessage: undefined as string | undefined }

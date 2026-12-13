@@ -102,8 +102,10 @@ function PartShare({ runtime, card, owner, part, label, share, grantees, teams, 
         <li className="flex items-center justify-between gap-2 px-3 py-2 text-sm"><span className="truncate">{owner}</span><span className="text-muted-foreground">Owner</span></li>
         {grantees.map((g) => (
           <li key={g.grantee} className="flex items-center gap-2 px-3 py-2 text-sm">
-            <span className="min-w-0 flex-1 truncate">{whoSaid(g)}</span>
-            <span className="text-right text-muted-foreground">{standing(g)}</span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{whoSaid(g)}</span>
+              <span className="text-xs text-muted-foreground">{standing(g)}</span>
+            </span>
             {offers.includes(g.can === "CanEdit" ? "RemoveEditor" : "RemoveViewer") ? (
               <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${whoSaid(g)}`} onClick={() => void act(uninvite(org, project, part, g.grantee, card.access), `${whoSaid(g)} was removed`)}>Remove</Button>
             ) : null}

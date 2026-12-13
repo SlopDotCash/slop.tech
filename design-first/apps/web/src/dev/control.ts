@@ -91,7 +91,7 @@ const added = (now: ReadonlyArray<{ readonly id: number }>, was: ReadonlyArray<{
 
 const appReads = ["builds_readBuild", "hosting_readHosting", "hosting_checkName", "hosting_readDomain"]
 
-const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "builds_download", "billing_readAccount", "chat_readConversation", "review_readSharing"])
+const readTools = new Set([...reads, ...appReads, "hosting_downloadSource", "billing_readAccount", "chat_readConversation", "review_readSharing"])
 
 const ownerOnly = new Set(["projects_remove", "projects_restore", "review_choose", "review_invite", "review_uninvite"])
 

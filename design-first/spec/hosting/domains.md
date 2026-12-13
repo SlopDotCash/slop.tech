@@ -187,23 +187,24 @@ pure def findProblem(d: Domain, problem: Problem, now: int, by: Sender): Domain 
 pure def whatToDo(d: Domain): str =
   if (d.problem == NoProblem) ""
   else if (d.purchase != NotBought) "We are setting this domain up again. There is nothing for you to do."
-  else if (d.problem == DomainRefused) "This domain can't be used here. Check the spelling or use another domain."
+  else if (d.problem == DomainRefused) "This domain can't be used here. Check the spelling or use another domain. After a day, Slop disconnects it."
   else if (d.problem == RecordMissing) "Add the record shown here at your domain company. At Cloudflare, set its Proxy status to DNS only. After a day, Slop disconnects the domain if DNS confirms the record is missing or incorrect."
   else "The record at your domain company does not match. Change it to the one shown here. After a day, Slop disconnects the domain if DNS confirms the record is missing or incorrect."
 ```
 
-### A domain the person owns that has needed attention for a day is let go, so that whoever owns it can connect it
+### A domain the person owns is let go a day after it needed attention if its record is still missing or wrong, or the domain cannot be used here, so that whoever owns it can connect it
 
 A domain needs attention from the time the Platform finds its problem. After
-a day, the Platform disconnects it only if a fresh DNS lookup confirms that
-the record is still missing or points elsewhere. If the lookup fails,
-the Platform tries again. The app can reconnect with a new record.
-A domain bought here is never let go this way.
+a day, the Platform disconnects it if a fresh DNS lookup confirms that the
+record is still missing or points elsewhere, or if the domain is one that
+cannot be used here, whatever its record says. If the lookup fails, the
+Platform tries again. The app can reconnect with a new record. A domain
+bought here is never let go this way.
 
 ```quint
 pure def canAbandon(d: Domain, token: str, now: int, by: Sender): bool =
   by == Platform and d.purchase == NotBought and d.standing == NeedsAttention and
-  not(pointsHere(d, token)) and now >= d.attentionSince + day
+  (not(pointsHere(d, token)) or d.problem == DomainRefused) and now >= d.attentionSince + day
 pure def abandon(d: Domain, token: str, now: int, by: Sender): Domain = { ...d, standing: Disconnecting, problem: NoProblem }
 
 pure def stepOnlyAnUnseenDomainIsAbandoned(before: Domain, via: str, after: Domain): bool =

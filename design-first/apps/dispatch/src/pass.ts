@@ -12,10 +12,10 @@ export const passLifeMs = 60_000
 export const checkedLifeMs = 600_000
 export const keptLifeMs = 43_200_000
 
-const PreviewPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number, nonce: Schema.String })
+const PreviewPass = Schema.Struct({ app: Schema.String, host: Schema.String, person: Schema.String, epoch: Schema.Number, exp: Schema.Number, nonce: Schema.String })
 export type PreviewPass = typeof PreviewPass.Type
 
-const KeptPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
+const KeptPass = Schema.Struct({ app: Schema.String, host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
 export type KeptPass = typeof KeptPass.Type
 
 export type PassPurpose = "pass" | "maker"

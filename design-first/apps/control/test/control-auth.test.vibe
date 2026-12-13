@@ -110,8 +110,8 @@ module node {
   export function passBody(location: string): unknown {
     try {
       const pass = new URL(location).searchParams.get("pass") ?? ""
-      const body: { readonly host?: unknown; readonly person?: unknown } = JSON.parse(Buffer.from(pass.split(".")[0] ?? "", "base64url").toString("utf8"))
-      return { host: body.host, person: body.person }
+      const body: { readonly app?: unknown; readonly host?: unknown; readonly person?: unknown } = JSON.parse(Buffer.from(pass.split(".")[0] ?? "", "base64url").toString("utf8"))
+      return { app: body.app, host: body.host, person: body.person }
     } catch {
       return undefined
     }
@@ -1630,8 +1630,9 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const previewStaff = `staff:${ids.make("PersonId")}`
     const support = try env.openSupport(previewStaff, org, "Account", "Explain the first build")
     const supportBuild = (try env.toolAs(previewStaff, "builds_readBuild", at, support.opening)).status
-    const supportCode = (try env.toolAs(previewStaff, "builds_download", at, support.opening)).status
-    const codeBeforeBuild = [try env.status("builds_download", ada, at), try env.status("builds_download", bea, at), try env.status("builds_download", dan, at)]
+    const firstSource = { ...at, version: 1, archive: "source" }
+    const supportCode = (try env.toolAs(previewStaff, "hosting_downloadSource", firstSource, support.opening)).status
+    const codeBeforeBuild = [try env.status("hosting_downloadSource", ada, firstSource), try env.status("hosting_downloadSource", bea, firstSource), try env.status("hosting_downloadSource", dan, firstSource)]
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
     const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
@@ -1655,9 +1656,9 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       const bar = /<footer data-slop-bar=""[^>]*>(.*)<\/footer>$/.exec(answered.text)?.[1] ?? ""
       return [answered.text.startsWith("<h1>Menu</h1><footer"), [...bar.matchAll(/>([^<]+)</g)].map((found) => found[1]), /href="([^"]+)"/.exec(bar)?.[1]]
     }
-    const reportAt = (host: string, why: string, receipt: string, authorization = "") => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
+    const reportAt = (host: string, why: string, receipt: string, authorization = "", from: Readonly<Record<string, string>> = { "idempotency-key": "visitor-report-1" }) => promise(() => httpCall(env.handler, `${base}/api/v1/page/report`, {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": "visitor-report-1", ...(authorization === "" ? {} : { authorization }) },
+      headers: { "content-type": "application/json", ...from, ...(authorization === "" ? {} : { authorization }) },
       body: JSON.stringify({ host, why, receipt }),
     }))
     const openPublished = (path: string) => promise(() => httpCall(env.preview, `https://yoga.slop.tech${path}`))
@@ -1677,9 +1678,13 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const publishedReceipt = receiptOf((try cardAt("yoga.slop.tech")).body)
     const publishedReported = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
     const repeatedReport = (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status
+    const scripted: Array<number> = []
+    for (let i = 0; i < 3; i++) scripted.push((try reportAt("yoga.slop.tech", `spam ${i}`, publishedReceipt, "", { "idempotency-key": `script-${i}`, "cf-connecting-ip": `2001:db8:7:7::${i + 1}` })).status)
+    const elsewhere = (try reportAt("yoga.slop.tech", "spam from elsewhere", publishedReceipt, "", { "cf-connecting-ip": "2001:db8:7:8::1" })).status
     const wrongPage = (try reportAt("yoga.slop.tech", reason, previewReceipt)).status
     const byStaff = (try reportAt("yoga.slop.tech", reason, publishedReceipt, `Bearer ${previewStaff}`)).status
     const pageReports = (try env.list(previewStaff, "reports")).items.filter((item) => item.why === "It asks for card numbers").map(({ part, who }) => [part, who])
+    const spamReports = (try env.list(previewStaff, "reports")).items.filter((item) => String(item.why).startsWith("spam")).map((item) => item.why)
     const publishedDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePublished", why: "It asks for card numbers" })).status
     const whilePublishedDown = [(try openPublished("/menu")).status, (try reportAt("yoga.slop.tech", reason, publishedReceipt)).status, (try cardAt("yoga.slop.tech")).status]
     const invitedAgain = (try env.tool("review_choose", ada, { ...at, part: "AppPreview", audience: "Invited" })).status
@@ -1834,8 +1839,9 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
       assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.slop.tech", "Report this page"], `${base}/report?page=yoga.slop.tech`], 200])
       assert.deepStrictEqual(pageReports, [["PublishedApp", "reviewer:yoga.slop.tech"], ["AppPreview", "reviewer:yoga--preview.slop.tech"]])
+      assert.deepStrictEqual([scripted, elsewhere, spamReports.length], [[200, 200, 200], 200, 2])
       assert.deepStrictEqual([publishedDown, whilePublishedDown], [200, [410, 404, 404]])
-      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
+      assert.deepStrictEqual([anyoneOpens, invitedAgain], [[200, 302, { app: `${org}/${project}`, host: "yoga--preview.slop.tech", person: "" }, 302, "/menu", 200, 1], 200])
     })
     try env.stack.close()
   }

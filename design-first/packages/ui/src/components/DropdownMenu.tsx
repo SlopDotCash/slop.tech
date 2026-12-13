@@ -78,7 +78,7 @@ const sideClasses: Record<MenuSide, string> = {
   top: "bottom-full mb-1",
 };
 
-const menuItemSelector = '[role="menuitem"]:not(:disabled)';
+const menuItemSelector = '[role^="menuitem"]:not(:disabled)';
 
 /** An anchored action menu with roving arrow-key navigation: holds a `DropdownMenuTrigger` and a `DropdownMenuContent`. */
 export function DropdownMenu({ open, defaultOpen = false, onOpenChange, children }: DropdownMenuProps) {

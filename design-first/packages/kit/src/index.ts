@@ -15,7 +15,7 @@ export { readied } from "./ready.vibe";
 export type { BoatAt, BoatCommand, BoatFile, BoatOneOff, BoatRan } from "./boat.ts";
 export { RepoRefused, dropRepo, headOf, makeRepo, openRepo, readRepoFile, repoStoreOf, repoStoreSecrets } from "./artifacts.ts";
 export type { OpenedRepo, RepoAt, RepoStore, RepoStoreWiring } from "./artifacts.ts";
-export { AppBundle, BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, putBundle, runBundle, sendS3, versionBundle } from "./bundles.ts";
+export { AppBundle, BundleRefused, bundleStoreOf, bundleStoreSecrets, dropBundle, dropBundles, dropVersionsBut, getBundle, getSource, keepSource, putBundle, runBundle, sendS3, sourceOfBundle, versionBundle } from "./bundles.ts";
 export type { AppAt, AppFile, BundleStore, BundleStoreWiring } from "./bundles.ts";
 export { nativeClient, nativeArtifact, NativeArtifact, NativeJob, NativeReceipt, NativeSession, NativeTrack, validRunnerUrl } from "./native.ts";
 export type { NativeStart, NativeRelease } from "./native.ts";

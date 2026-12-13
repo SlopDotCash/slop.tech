@@ -1,6 +1,6 @@
 # Tool
 
-An external entry point into a VibeCloud area is an action or read offered
+An external entry point into a slop.tech area is an action or read offered
 through the web app, a build or the report page. Every tool is
 declared beside the machine it drives and checked against that machine's
 steps, admitted senders and identity permissions before any code is generated

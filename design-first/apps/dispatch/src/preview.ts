@@ -28,6 +28,7 @@ export type Admission =
   | { readonly kind: "ticket"; readonly pass: PreviewPass; readonly response: Response }
 
 export interface Admitting {
+  readonly app: string
   readonly host: string
   readonly audience: "Invited" | "Anyone"
   readonly epoch: number
@@ -82,6 +83,7 @@ function navigates(request: Request): boolean {
 }
 
 interface Binding {
+  readonly app: string
   readonly host: string
   readonly epoch: number
   readonly secret: string
@@ -98,7 +100,7 @@ async function exchanged(request: Request, url: URL, binding: Binding, purpose: 
   const nonce = cookieOf(request.headers.get("cookie"), named)
   if (nonce === undefined) return { kind: "refused", cookies: [] }
   const cleared = [hostCookie(named, "", 0)]
-  const bound = pass.host === binding.host && passGoodAt(binding.epoch, pass.epoch) && pass.nonce === (await nonceDigest(nonce))
+  const bound = pass.host === binding.host && passGoodAt(binding, pass) && pass.nonce === (await nonceDigest(nonce))
   return bound ? { kind: "bound", pass, cookies: cleared } : { kind: "refused", cookies: cleared }
 }
 
@@ -107,7 +109,7 @@ async function exchange(request: Request, url: URL, admitting: Admitting): Promi
   if (admitting.audience === "Anyone") return answer(redirect(back, []))
   const got = await exchanged(request, url, admitting, "pass")
   if (got.kind === "refused") return answer(refused(request, got.cookies))
-  const kept = await keepPass(admitting.secret, { host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: admitting.now })
+  const kept = await keepPass(admitting.secret, { app: got.pass.app, host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: admitting.now })
   return { kind: "ticket", pass: got.pass, response: redirect(back, [...got.cookies, hostCookie(passCookie, kept, keptLifeMs / 1000)]) }
 }
 
@@ -134,7 +136,7 @@ export async function admit(request: Request, admitting: Admitting): Promise<Adm
   if (admitting.secret === "") return answer(refused(request, []))
   const kept = await openKept(admitting.secret, cookieOf(request.headers.get("cookie"), passCookie))
   const ours = kept !== undefined && kept.host === admitting.host
-  const current = ours && passGoodAt(admitting.epoch, kept.epoch)
+  const current = ours && passGoodAt(admitting, kept)
   if (navigates(request)) return current && admitting.now < kept.checked + checkedLifeMs ? serve : sendForPass(url, admitting)
   if (current && admitting.now < kept.checked + keptLifeMs) return serve
   return answer(ours ? refusalResponse(request, reloadPreview) : refused(request, []))
@@ -156,7 +158,7 @@ async function makerExchange(request: Request, url: URL, making: Making): Promis
   const back = pathBack(url.searchParams.get("back"))
   const got = await exchanged(request, url, making, "maker")
   if (got.kind === "refused") return redirect(back, [...got.cookies, hostCookie(makerCookie, "", 0)])
-  const kept = await keepPass(making.secret, { host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: making.now }, "maker")
+  const kept = await keepPass(making.secret, { app: got.pass.app, host: got.pass.host, person: got.pass.person, epoch: got.pass.epoch, checked: making.now }, "maker")
   return redirect(back, [...got.cookies, hostCookie(makerCookie, kept, keptLifeMs / 1000)])
 }
 
@@ -168,7 +170,8 @@ export async function seeMaker(request: Request, making: Making): Promise<MakerS
     return { kind: "answer", response }
   }
   const kept = await openKept(making.secret, cookieOf(request.headers.get("cookie"), makerCookie), "maker")
-  if (kept === undefined || kept.host !== making.host || !passGoodAt(making.epoch, kept.epoch)) return { kind: "maker", maker: false }
-  if (navigates(request) && making.now >= kept.checked + checkedLifeMs) return { kind: "answer", response: await askControl(`${url.pathname}${url.search}`, making, "maker", true) }
-  return { kind: "maker", maker: making.now < kept.checked + keptLifeMs }
+  if (kept === undefined || kept.host !== making.host || !passGoodAt(making, kept)) return { kind: "maker", maker: false }
+  const fresh = making.now < kept.checked + checkedLifeMs
+  if (navigates(request) && !fresh) return { kind: "answer", response: await askControl(`${url.pathname}${url.search}`, making, "maker", true) }
+  return { kind: "maker", maker: fresh }
 }

@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/builds/index.md, "Story: Download the app's code"; spec/builds/index.md, "Story: Stop a build"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/names.md, "Story: Name my app"
 import { AppBundle, type InstanceKey, type OrgId, type ProjectId, Transport } from "@vc/kit"
-import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolDownload, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
+import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolStop, toolUpdate } from "../gen/builds.effect.vibe"
 import { Schemas as HostingSchemas, toolDownloadSource, toolRestoreRelease, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
 import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
@@ -13,11 +13,6 @@ const HostingShape = Schema.Struct({
   app: HostingSchemas.App,
   takenDown: Schema.Struct({ preview: Schema.String, published: Schema.String }),
 })
-
-schema CodeShape {
-  readonly app: Schema.NonEmptyString
-  readonly files: AppBundle.fields.files
-}
 
 const RefusalShape = Schema.Literals(["Free", "Malformed", "Reserved", "Taken", "LooksLikeABrand"])
 
@@ -100,8 +95,6 @@ export const appViewOf = (org: OrgId, project: ProjectId) =>
   Stream.zipLatest(latest(buildChanges(org, project)) |> Stream.mapEffect(%, () => buildNow(org, project)), latest(hostingChanges(org, project)) |> Stream.mapEffect(%, () => servedNow(org, project)))
     |> Stream.map(%, ([build, served]) => ({ build, ...served }) satisfies AppView)
 
-export const codeOf = (org: OrgId, project: ProjectId) => read(toolDownload.instance.fullName, { org, project }, CodeShape)
-
 export const cardViewOf = (org: OrgId, project: ProjectId) => latest(invalidations(["builds", "hosting"])) |> Stream.mapEffect(%, () => cardNow(org, project))
 
 effect function claimed(org: OrgId, project: ProjectId, fullName: string, name: string) {
@@ -148,7 +141,7 @@ export const restoreRelease = (org: OrgId, project: ProjectId, version: number, 
   Effect.asVoid(asked(toolRestoreRelease.instance.fullName, { org, project, version, expected }))
 const ExportedApp = Schema.Struct({
   ...AppBundle.fields,
-  customerData: Schema.Struct({ status: Schema.Literal("not-provisioned"), hosting: Schema.Literal("static-assets") }),
+  customerData: Schema.Struct({ status: Schema.Literal("kept-on-slop"), addresses: Schema.Tuple([Schema.Literal("preview"), Schema.Literal("published")]), included: Schema.Literal(false) }),
 })
 export const sourceOf = (org: OrgId, project: ProjectId, version: number, archive: "source" | "project") =>
   read(toolDownloadSource.instance.fullName, { org, project, version, archive }, ExportedApp)

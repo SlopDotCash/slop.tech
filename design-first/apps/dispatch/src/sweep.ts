@@ -12,27 +12,33 @@ export interface KvSweepable {
   readonly delete: (key: string) => Promise<void>
 }
 
-async function erasing(kv: KvSweepable, key: string): Promise<string | undefined> {
+export const eraseAfterMs = 120_000
+
+async function erasing(kv: KvSweepable, key: string): Promise<typeof Erasing.Type | undefined> {
   const raw = await kv.get(key, "text")
   try {
-    return Option.getOrUndefined(Schema.decodeUnknownOption(Erasing)(JSON.parse(raw ?? "null")))?.app
+    return Option.getOrUndefined(Schema.decodeUnknownOption(Erasing)(JSON.parse(raw ?? "null")))
   } catch {
     return undefined
   }
 }
 
-export async function sweepErased(kv: KvSweepable, stores: AppStores): Promise<ReadonlyArray<string>> {
+async function swept(kv: KvSweepable, stores: AppStores, key: string, now: number): Promise<string | undefined> {
+  const tombstone = await erasing(kv, key)
+  if (tombstone !== undefined && now < tombstone.at + eraseAfterMs) return undefined
+  if (tombstone !== undefined) await eraseApp(stores, tombstone.app)
+  await kv.delete(key)
+  return tombstone?.app
+}
+
+export async function sweepErased(kv: KvSweepable, stores: AppStores, now: number): Promise<ReadonlyArray<string>> {
   const erased: Array<string> = []
   let cursor: string | undefined = undefined
   for (;;) {
     const page = await kv.list({ prefix: routeKeys.erase(""), ...(cursor === undefined ? {} : { cursor }) })
     for (const { name } of page.keys) {
-      const app = await erasing(kv, name)
-      if (app !== undefined) {
-        await eraseApp(stores, app)
-        erased.push(app)
-      }
-      await kv.delete(name)
+      const app = await swept(kv, stores, name, now).catch(() => undefined)
+      if (app !== undefined) erased.push(app)
     }
     if (page.list_complete || page.cursor === undefined) return erased
     cursor = page.cursor

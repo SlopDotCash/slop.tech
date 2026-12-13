@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { bundleStoreOf, cellName, getBundle, headOf, ids, runBundle, runIn, taskBranch } from "@vc/kit"
+import { bundleStoreOf, cellName, getBundle, getSource, headOf, ids, runBundle, runIn, sendS3, taskBranch } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply } from "@vc/kit"
 import { cache } from "@vc/cache"
 import { inCells, makeRepo, openDatabase, pushBranch, scratchDir, sendHttp } from "@vc/harness"
@@ -269,10 +269,14 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
       const proved = try Effect.tryPromise(() => lookupStage(store.store, provedOnMain))
       try same([rerun, proved, (try cachedEntry(cells, org, provedOnMain)).writer], [{ hit: true, trusted: false }, { hit: true, trusted: true }, "TrustedRun"])
       const bundleOf = (runKey: string) => Effect.tryPromise(() => getBundle(store.store, runBundle({ org, project }, runKey)))
+      const sourceOf = (runKey: string) => Effect.tryPromise(() => getSource(store.store, runBundle({ org, project }, runKey)))
       const built = try bundleOf("build-1/main-0")
+      const builtSource = try sourceOf("build-1/main-0")
+      const siteObject = try Effect.tryPromise(() => sendS3(store.store, "GET", `${store.store.bucket}/${runBundle({ org, project }, "build-1/main-0")}`).then((response) => response.text()))
+      try check(!siteObject.includes("package.json"), "the site's bundle carries no app code, so a deploy never loads it")
       try same([built?.commit, merged.position], [mainSha, 10])
       try same(built?.files.map((file) => [file.path, atob(file.base64)]), [["index.html", "<h1>Kayaks to go</h1>"]])
-      try same(built?.source?.map((file) => [file.path, atob(file.base64)]), [[".gitattributes", files[".gitattributes"]], ["empty.txt", ""], ["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile]])
+      try same(builtSource?.map((file) => [file.path, atob(file.base64)]), [[".gitattributes", files[".gitattributes"]], ["empty.txt", ""], ["index.html", "<h1>Kayaks to go</h1>"], ["package.json", packageJson], ["pnpm-lock.yaml", lockfile]])
       try same(try Effect.tryPromise(() => getBundle(store.store, `previews/${org}/${project}/code.json`)), undefined)
       const restoreEntry = try Effect.promise(() => stageEntry({ org, project }, mainSha ?? "", "Restore", stageCommand("Restore", app) ?? "", false))
       try same((try cachedEntry(cells, org, restoreEntry)).writer, "TrustedRun")
@@ -316,7 +320,7 @@ it.live(`${storyStale} — an app with a package.json runs the scripts it declar
         try same([failed.run.result, failed.run.position, failed.found?.stage, try bundleOf(key)], ["Failed", 9, "Deploy preview", undefined])
         try check(failed.found?.output.includes(reason) === true, `expected ${reason}, got ${failed.found?.output}`)
       }
-      try same((try bundleOf("build-1/main-0"))?.source, built?.source)
+      try same(try sourceOf("build-1/main-0"), builtSource)
       try same(try bundleOf("build-1/main-0"), built)
       try cells.close()
     }

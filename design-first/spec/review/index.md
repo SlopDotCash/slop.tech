@@ -250,8 +250,14 @@ The report page checks access again on submission. A public page needs
 no sign-in. A private page needs the same access as the preview.
 The page and its report carry a receipt for the address, project, part
 and served version. A change of target or preview audience invalidates
-the form. Repeating an interrupted submission with the same key and
-reason counts once. Projects saved before published reports keep their
+the form. One person, or one place while nobody is signed in, reports one
+version of a page once: a repeat, whatever its key or reason, counts once,
+so a script cannot bury staff's Reports or a project's record. One place is
+one IPv4 address or one IPv6 network of 64 bits. The bar is slop.tech's best
+effort: a page's own styles or script can hide it, and a document served as
+anything but HTML carries none. Pages of an app may be framed only by the
+app itself and slop.tech, so another app cannot frame one to trick its
+makers. Projects saved before published reports keep their
 existing grants and start with zero published reports.
 Staff read every report under Reports and on the project's page in the
 staff console, beside Take down.

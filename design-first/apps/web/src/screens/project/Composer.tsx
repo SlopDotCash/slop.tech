@@ -229,7 +229,7 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
       <DropdownMenuTrigger aria-label={`Size: ${size}. ${sizeHints[size]}`} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
         {size}<Icon name="down" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" aria-label="Size" className="w-72">
+      <DropdownMenuContent side="top" align="start" aria-label="Size" className="w-72">
         {sizes.map((each) => {
           const ok = sizeAllowed(plan, each)
           return (

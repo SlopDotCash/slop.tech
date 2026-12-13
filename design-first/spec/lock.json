@@ -119,7 +119,7 @@
     },
     "spec/kinds/tool.md": {
       "@document": [
-        "e9fc8e78a6aa"
+        "17815954e0af"
       ],
       "## A tool on a machine": [
         "e3b0c44298fc"
@@ -401,7 +401,7 @@
       ],
       "Story: Create the app / A build reaches Preview ready once its work is merged and checked and its preview went live, and only then uses its calls and becomes what the app was built from": [
         "b4213ae4f5f6",
-        "bd7995dc9e97",
+        "c778ca0b6d52",
         "64aafb7d0902"
       ],
       "Story: Create the app / A build whose preview does not go live within half an hour of its work being checked ends failed": [
@@ -438,11 +438,11 @@
         "64aafb7d0902"
       ],
       "## Story: Download the app's code": [
-        "134db4d112db"
+        "dcd46b3dd4a4"
       ],
-      "Story: Download the app's code / Download app code is offered once the app was first built, to anyone who may build it, whatever their plan": [
-        "8add74ef93fc",
-        "cfa94b9b0a7e",
+      "Story: Download the app's code / Download app code is offered only once a build made the app's preview": [
+        "d16e665feec9",
+        "c6274250514d",
         "64aafb7d0902"
       ],
       "## Story: Wire and tool bindings for builds": [
@@ -450,7 +450,7 @@
       ],
       "Story: Wire and tool bindings for builds / Builds declares its cross-area wires and tools": [
         "821ddc799861",
-        "3bbcb734aa2e",
+        "617e585fe6f2",
         "a15a689da579"
       ]
     },
@@ -1049,7 +1049,7 @@
         "6a686bc7f6a0"
       ],
       "Story: Clean up after me / Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far": [
-        "fed2833498e8",
+        "8e3a44796aae",
         "2bb5998d0f51"
       ],
       "Story: Clean up after me / The sweeper can delete a container nobody came back to": [
@@ -1696,12 +1696,12 @@
       ],
       "Story: Use a domain I own / A domain whose record goes missing or wrong, or that the provider refuses, needs attention, and says what to do": [
         "211b488d88fa",
-        "b76928a95d9f",
+        "bc35b98b8143",
         "ce381dc154a4"
       ],
-      "Story: Use a domain I own / A domain the person owns that has needed attention for a day is let go, so that whoever owns it can connect it": [
-        "7b9c5401a439",
-        "fd3054f5c91c",
+      "Story: Use a domain I own / A domain the person owns is let go a day after it needed attention if its record is still missing or wrong, or the domain cannot be used here, so that whoever owns it can connect it": [
+        "d01def6cdfab",
+        "732d1e200ea1",
         "5aa42625871f"
       ],
       "Story: Use a domain I own / Disconnecting a domain stops the app answering on it; once the Platform has let it go, a connected domain is gone and a bought one is kept for its buyer": [
@@ -1819,14 +1819,14 @@
         "cc077ac8f14b"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
-        "7b74610e4cd8",
-        "a2fd4123fc19",
+        "16cdca66928d",
+        "d50ccdbeec77",
         "0c220fbf8b30"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "cfe347ae200b"
+        "598421879816"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1857,8 +1857,8 @@
         "cc077ac8f14b"
       ],
       "Story: Publish and go back / A builder can restore any published release while the site is up and the version they saw is still current": [
-        "a6703d7816f0",
-        "b36afca77c2b",
+        "c011a0ef5e4c",
+        "acbe88bfe702",
         "294cf450702f"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
@@ -1895,7 +1895,7 @@
         "6232227d1174"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
-        "f4a20f943193",
+        "3f8ddad5a2e6",
         "b717a1b0289b",
         "cc077ac8f14b"
       ],
@@ -1913,7 +1913,7 @@
         "620e54404069"
       ],
       "Story: Keep what my app's users save / Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them": [
-        "c0e19b44afcd",
+        "a3135d28b36d",
         "116f0f4d4579",
         "cc077ac8f14b"
       ],
@@ -1922,21 +1922,21 @@
         "9d47c2ba7178"
       ],
       "Story: Keep what my app's users save / A maker is someone whose slop.tech account may build the project: its owner and its editors": [
-        "7148e2b3379a",
+        "3bb92f6c6321",
         "8e338643763c",
         "8a9a042a80d7"
       ],
       "Story: Keep what my app's users save / A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out": [
-        "40605a621734",
+        "fcabd3c2d98d",
         "c20486225bf2"
       ],
-      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address": [
-        "3d3dc8a65659",
-        "2cde8ad29877"
+      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account": [
+        "f7bb5d774ed2",
+        "37c6ce9fc034"
       ],
-      "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place": [
-        "e3b0c44298fc",
-        "c4537464c243"
+      "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room": [
+        "07c3e719587d",
+        "13cbd1c128df"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
@@ -2291,7 +2291,7 @@
         "83717f1f75b8"
       ],
       "## Story: Take down what breaks the rules": [
-        "9227b0a9098f"
+        "8bf825a48e63"
       ],
       "Story: Take down what breaks the rules / Anyone who opens a shared part may report it to staff, saying what is wrong": [
         "9520464455e1",
@@ -2573,7 +2573,7 @@
         "6be5bbd4e0d5"
       ],
       "## Story: Find and manage my projects": [
-        "531741defc3c"
+        "7655193377eb"
       ],
       "Story: Find and manage my projects / A card shows its project's name, when it last changed and where it is in its life": [
         "5ca38cd12dd3",
@@ -2743,7 +2743,7 @@
         "9f5d264f5d67"
       ],
       "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium": [
-        "e3b0c44298fc",
+        "0e32be16233c",
         "fd35d8a72a70",
         "40f1b9aa1f8a"
       ],
@@ -2781,7 +2781,7 @@
         "282bae782ea4"
       ],
       "## Story: Share a project and open what is shared": [
-        "356126ae92e9"
+        "c0e794893edb"
       ],
       "Story: Share a project and open what is shared / The Share dialog lets the owner choose who may open each part, invite to view either part or to edit the design, and remove anyone; someone who can edit invites and removes only viewers; someone who can view shares nothing": [
         "c0f621f19008",
@@ -2855,9 +2855,9 @@
         "199f5164571e"
       ],
       "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back": [
-        "a51aa888ac60",
-        "03516e6cde77",
-        "65e3ab4992e1"
+        "7f1bb2305570",
+        "edae5953379f",
+        "af3f0d46e03c"
       ],
       "## Story: Give the app a domain": [
         "0fb625050da4"

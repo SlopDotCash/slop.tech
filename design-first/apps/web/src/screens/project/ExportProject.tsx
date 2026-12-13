@@ -43,7 +43,7 @@ interface ExportProps {
 export function ExportProject({ place, name, owner, design, app, onClose }: ExportProps) {
   const versions = app === undefined ? [] : [...new Set([app.live, ...app.released])].filter((version) => mayExportVersion(app, version, "Editor")).sort((a, b) => b - a)
   const [picked, setPicked] = useState<number>()
-  const version = versions.find((v) => v === picked) ?? versions[0]
+  const version = versions.find((v) => v === picked) ?? versions.find((v) => v === app?.live) ?? versions[0]
   const [copy, setCopy] = useState<Copy>()
   const [busy, setBusy] = useState<"source" | "project">()
   const [problem, setProblem] = useState<string>()
@@ -53,8 +53,12 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
     setProblem(undefined)
     try {
       const built = await attempt(place.runtime, sourceOf(place.org, place.project, version, kind))
-      if (built.kind !== "ok" || built.value.source === undefined || built.value.commit === undefined) {
+      if (built.kind !== "ok") {
         setProblem("Source unavailable for that version. Check your access or build a new preview.")
+        return
+      }
+      if (built.value.source === undefined) {
+        setProblem(`Version ${version} was built before slop.tech kept app code, so it has none to download. Every version built from now on keeps its code.`)
         return
       }
       const { source, files, commit, customerData } = built.value
@@ -103,7 +107,7 @@ export function ExportProject({ place, name, owner, design, app, onClose }: Expo
             {owner ? (
               <p className="text-sm">The project ZIP combines this app’s source and website with the current design and stories. The design may have changed since the build.</p>
             ) : <p className="text-sm">You can download the source. Only the owner can export the full project.</p>}
-            <p className="text-xs text-muted-foreground">This static site has no hosted customer database. Downloads exclude platform credentials, environment files and any data held by external services or browsers.</p>
+            <p className="text-xs text-muted-foreground">What your app's users saved, and their sign-ins, stay on slop.tech with the preview and the published app. They are not in this download. Downloads also leave out platform credentials, environment files and anything held by other services or browsers.</p>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" loading={busy === "source"} disabled={busy !== undefined} onClick={() => void download("source")}>Download source ZIP</Button>
               {owner ? <Button loading={busy === "project"} disabled={busy !== undefined || design === undefined} onClick={() => void download("project")}>Download project ZIP</Button> : null}

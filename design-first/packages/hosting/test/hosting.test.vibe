@@ -271,7 +271,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const projectZip = { ...at, version: 1, archive: "project" }
       try check(!(try call(cells, memberOf(org, "Editor"), "hosting_downloadSource", projectZip)).ok, "a project ZIP requires its owner")
       const exported = try value<AppBundle & { readonly customerData: unknown }>(cells, owner, "hosting_downloadSource", projectZip)
-      try same([atob(exported.files[0]?.base64 ?? ""), exported.customerData], [`<h1>${org} version 1</h1>`, { status: "not-provisioned", hosting: "static-assets" }])
+      try same([atob(exported.files[0]?.base64 ?? ""), exported.customerData], [`<h1>${org} version 1</h1>`, { status: "kept-on-slop", addresses: ["preview", "published"], included: false }])
       try same([source.commit, source.source], ["1".padStart(40, "0"), [{ path: "app.ts", base64: btoa(`${org} source 1`) }]])
       const theirSource = try value<AppBundle>(cells, strangerOwner, "hosting_downloadSource", { org: stranger, project, version: 2 })
       try same(atob(theirSource.source?.[0]?.base64 ?? ""), `${stranger} source 2`)
@@ -294,7 +294,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const unbuilt = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same(
         [keptBuilt, unbuilt.app.published, unbuilt.publishedAnswers, (try scriptTags(endpoints, config, scripts.published)).includes("version:2")],
-        [["versions/1.json", "versions/2.json", "versions/4.json", "versions/5.json"], 5, false, true],
+        [["versions/1.json", "versions/1.source.json", "versions/2.json", "versions/2.source.json", "versions/4.json", "versions/4.source.json", "versions/5.json", "versions/5.source.json"], 5, false, true],
       )
 
       try control(endpoints, config, "fail", { route: "values/app", status: 400, times: 1 })

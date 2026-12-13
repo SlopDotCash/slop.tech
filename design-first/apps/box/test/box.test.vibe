@@ -760,6 +760,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       const staffToken = try promise(() => mintStaffToken({ person: staff, exp: at + 60_000 }, staffSecret))
       const listed = try cli(["calls", "list", "--trace", goal, "--reason", "follow a build", "--url", control.url, "--token", staffToken, "--json"])
       const boxProbe = (try cli(["box", "probe", "--image", published?.image ?? "", ...boatAt])).data as { readonly found?: boolean } | undefined
+      const staleProbe = (try cli(["box", "probe", "--image", "slop-box-000000000000", ...boatAt])).data as { readonly url?: string; readonly current?: boolean; readonly expected?: string } | undefined
       const twinSaw = try promise(() => sendHttp("GET", `${endpoints.llm}/__twin/usage`))
       const asks = effect {
         const db = dbOf(projectRef)
@@ -785,7 +786,7 @@ it.live(`Create app plans one step and a helper builds it: its refused push is h
       const ran = logs.flatMap((log) => log.frames.flatMap((frame) => frame.type === "started" ? [(frame.cmd ?? []).join(" ")] : []))
       const calls = listed.data?.calls ?? []
       try Effect.try(() => {
-        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left, boxProbe?.found], ["Done", "Merged", 1, 0, true])
+        assert.deepStrictEqual([finished?.phase, task?.stage, task?.repairs, left, boxProbe?.found, staleProbe], ["Done", "Merged", 1, 0, true, { url: staleProbe?.url, image: "slop-box-000000000000", current: false, expected: published?.image, found: false }])
         assert.deepStrictEqual([published?.image?.startsWith("slop-box-"), published?.reused, republished], [true, false, { ...published, reused: true }])
         assert.deepStrictEqual(reported, ["Reading", "Writing", "Commanding", "Testing", "Testing", "Writing", "Testing"])
         assert.deepStrictEqual([branch.files, branch.subjects.toSorted(), branch.merges], [["hello.txt", "main.txt"], ["Main moved on", `Task 0 of ${goal}`, `Task 0 of ${goal}`], [`Task 0 of ${goal}`]])

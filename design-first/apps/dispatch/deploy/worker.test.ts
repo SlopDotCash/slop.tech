@@ -106,7 +106,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
   const nonce = location.searchParams.get("nonce");
   const cookie = request.headers.get("set-cookie")?.split(";")[0];
   if (!nonce || !cookie) throw new Error("Preview did not request a browser-bound pass");
-  const pass = yield* Effect.promise(() => mintPass(previewSecret, { host, nonce, person: "per_chef", exp: Date.now() + passLifeMs, epoch: 2 }));
+  const pass = yield* Effect.promise(() => mintPass(previewSecret, { app: "org_acme/prj_recipe", host, nonce, person: "per_chef", exp: Date.now() + passLifeMs, epoch: 2 }));
   const exchange = visit(url, host, `${ticketPath}?pass=${encodeURIComponent(pass)}`, { cookie });
   const answers = yield* Effect.all([exchange, exchange], { concurrency: "unbounded" });
   expect(answers.map((res) => res.status).sort()).toEqual([302, 403]);
@@ -127,7 +127,7 @@ test(`Publish and go back: the Dispatch Worker boots in local workerd with its r
     ["Recipes &lt;3", "by Ada", "recipe.slop.tech", "Report this page"],
     "https://slop.tech/report?page=recipe.slop.tech",
   ]);
-  expect(page.headers.get("cache-control")).toBe("private, no-store");
+  expect([page.headers.get("cache-control"), page.headers.get("content-security-policy")]).toEqual(["private, no-cache", "frame-ancestors 'self' https://slop.tech"]);
   for (const name of ["etag", "last-modified", "digest", "content-digest", "repr-digest", "cdn-cache-control"]) expect(page.headers.has(name)).toBe(false);
   const fetched = yield* visit(url, "recipe.slop.tech", "/page", { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" });
   const download = yield* visit(url, "recipe.slop.tech", "/download", navigation);
@@ -175,7 +175,7 @@ const ask = (url: string, host: string, method: string, path: string, cookie = "
 
 const readJson = (answered: Response) => Effect.promise(() => answered.json() as Promise<Record<string, unknown>>);
 
-test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, signs a user in with the link mailed from slop.tech, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out")`, Effect.gen(function* () {
+test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   const host = "soup.slop.tech";
   const app: AppRoute = {
@@ -192,11 +192,21 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
   yield* put(url, "named:org_acme/prj_soup", { name: "soup", app: "org_acme/prj_soup" });
   yield* put(url, "app:org_acme/prj_soup", app);
 
-  const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", host: "", maker: true, now: 0, from: "", report: "" }) };
+  const spoof = { "x-slop-store": JSON.stringify({ kind: "erase", app: "org_acme/prj_soup", host: "", maker: true, now: 0, from: "", report: "", sent: { app: 0, account: 0 } }) };
   const asked = yield* ask(url, host, "POST", "/_slop/sign-in", "", { email: "ada@soup.test", next: "/bowls" }, spoof);
   const mails = yield* Effect.promise(() => fetch(`${mail}/__twin/messages?to=ada@soup.test`).then((r) => r.json() as Promise<{ readonly messages: ReadonlyArray<{ readonly subject: string; readonly text: string }> }>));
   const link = new URL(mails.messages.at(-1)?.text.match(/https:\/\/\S+\/_slop\/sign-in\?\S+/)?.[0] ?? "https://nowhere.invalid/");
-  const used = yield* ask(url, host, "GET", `${link.pathname}${link.search}`);
+  const opened = yield* ask(url, host, "GET", `${link.pathname}${link.search}`, "", undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" });
+  const page = yield* Effect.promise(() => opened.text());
+  const fields = Object.fromEntries([...page.matchAll(/<input type="hidden" name="([a-z]+)" value="([^"]*)">/g)].map((match) => [match[1] ?? "", match[2] ?? ""]));
+  const used = yield* Effect.promise(() =>
+    fetch(`${url}/_slop/sign-in/link`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "x-test-host": host, "content-type": "application/x-www-form-urlencoded", origin: `https://${host}` },
+      body: new URLSearchParams(fields).toString(),
+    }),
+  );
   const cookie = (used.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
   const added = yield* ask(url, host, "POST", "/_slop/mine/bowls", cookie, { data: { soup: "Leek" } }, spoof);
   const me = yield* readJson(yield* ask(url, host, "GET", "/_slop/me", cookie, undefined, spoof));
@@ -220,7 +230,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     afterUpload: Array.isArray(afterUpload.records) ? afterUpload.records.map((record: { readonly data: unknown }) => record.data) : afterUpload,
     previewSees: previewSees.error,
     swept,
-    afterSweep,
+    afterSweep: afterSweep.error,
   }).toEqual({
     asked: 202,
     subject: "Sign in to soup.slop.tech",
@@ -231,6 +241,6 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     afterUpload: [{ soup: "Leek" }],
     previewSees: "sign_in_needed",
     swept: { erased: ["org_acme/prj_soup"] },
-    afterSweep: { user: null, maker: false },
+    afterSweep: "not_found",
   });
 }));

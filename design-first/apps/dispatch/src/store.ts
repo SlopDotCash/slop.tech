@@ -1,8 +1,9 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room"
 import {
-  inboxAddsPerMinute,
+  inboxFits,
   linkWorks,
   mayAddRecord,
+  mayAddToInbox,
   mayChangeRecord,
   mayMail,
   mayReadRecord,
@@ -40,13 +41,14 @@ export interface Shelved {
   readonly collection: string
 }
 
-export type Refused = "sign_in_needed" | "not_allowed" | "not_found" | "too_many" | "full" | "too_large"
+export type Refused = "sign_in_needed" | "not_allowed" | "not_found" | "too_many" | "full" | "inbox_full" | "too_large"
 
 export type Done<A> = { readonly ok: true; readonly value: A } | { readonly ok: false; readonly refused: Refused }
 
 const hourMs = 3_600_000
 const dayMs = 86_400_000
 const minuteMs = 60_000
+const inboxCountsMs = 2 * minuteMs
 const someoneElse = "\u0001"
 
 const migrations: ReadonlyArray<ReadonlyArray<string>> = [
@@ -98,18 +100,22 @@ function textOf(row: SqlRow | undefined, column: string): string {
 }
 
 /** @throws {never} */
-export function ready(sql: Sql): void {
+export function ready(sql: Sql): boolean {
   sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+  if (sql.exec("SELECT value FROM meta WHERE key = 'erased'").length > 0) return false
   const at = Number(textOf(sql.exec("SELECT value FROM meta WHERE key = 'schema'")[0], "value") || "0")
   migrations.slice(at).forEach((steps, index) => {
     for (const step of steps) sql.exec(step)
     sql.exec("INSERT INTO meta (key, value) VALUES ('schema', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(at + index + 1))
   })
+  return true
 }
 
 /** @throws {never} */
 export function erase(sql: Sql): void {
   for (const table of tables) sql.exec(`DROP TABLE IF EXISTS ${table}`)
+  sql.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+  sql.exec("INSERT INTO meta (key, value) VALUES ('erased', '1')")
 }
 
 /** @throws {never} */
@@ -118,8 +124,8 @@ function counted(sql: Sql, kind: string, subject: string, since: number): number
 }
 
 /** @throws {never} */
-function bump(sql: Sql, kind: string, subject: string, since: number, now: number): void {
-  sql.exec("DELETE FROM limits WHERE kind = ? AND since < ?", kind, now - 2 * dayMs)
+function bump(sql: Sql, kind: string, subject: string, since: number, now: number, keptMs = 2 * dayMs): void {
+  sql.exec("DELETE FROM limits WHERE kind = ? AND since < ?", kind, now - keptMs)
   sql.exec("INSERT INTO limits (kind, subject, since, count) VALUES (?, ?, ?, 1) ON CONFLICT (kind, subject, since) DO UPDATE SET count = count + 1", kind, subject, since)
 }
 
@@ -136,31 +142,60 @@ export async function visitorOf(sql: Sql, session: string | undefined, maker: bo
   return { visitor: { appUser: textOf(row, "account"), appMaker: maker }, email: textOf(row, "email") }
 }
 
-export async function askLink(sql: Sql, asked: { readonly email: string; readonly next: string; readonly host: string; readonly now: number }): Promise<Done<string>> {
+export interface SentToday {
+  readonly app: number
+  readonly account: number
+}
+
+/** @throws {never} */
+export function sentToday(sql: Sql, app: string, now: number): SentToday {
+  const day = startOf(now, dayMs)
+  return { app: counted(sql, "mail-app", app, day), account: counted(sql, "mail-account", "", day) }
+}
+
+/** @throws {never} */
+export function mailed(sql: Sql, app: string, now: number): SentToday {
+  const day = startOf(now, dayMs)
+  bump(sql, "mail-app", app, day, now)
+  bump(sql, "mail-account", "", day, now)
+  return sentToday(sql, app, now)
+}
+
+export async function askLink(sql: Sql, asked: { readonly email: string; readonly next: string; readonly host: string; readonly now: number; readonly sent: SentToday }): Promise<Done<string>> {
   const hour = startOf(asked.now, hourMs)
-  const day = startOf(asked.now, dayMs)
   const token = freshToken()
   const digest = await digestOf(token)
-  if (!mayMail(counted(sql, "mail-email", asked.email, hour), counted(sql, "mail-address", "", day))) return { ok: false, refused: "too_many" }
+  if (!mayMail(counted(sql, "mail-email", asked.email, hour), asked.sent.app, asked.sent.account)) return { ok: false, refused: "too_many" }
   bump(sql, "mail-email", asked.email, hour, asked.now)
-  bump(sql, "mail-address", "", day, asked.now)
   sql.exec("DELETE FROM links WHERE sent < ?", asked.now - dayMs)
   sql.exec("INSERT INTO links (digest, email, host, next, sent, used) VALUES (?, ?, ?, ?, ?, 0)", digest, asked.email, asked.host, asked.next, asked.now)
   return { ok: true, value: token }
 }
 
-export async function useLink(sql: Sql, token: string, host: string, now: number): Promise<{ readonly session: string; readonly next: string } | undefined> {
+export interface LinkSeen {
+  readonly digest: string
+  readonly email: string
+  readonly next: string
+}
+
+export async function peekLink(sql: Sql, token: string, host: string, now: number): Promise<LinkSeen | undefined> {
   const digest = await digestOf(token)
   const link = sql.exec("SELECT email, host, next, sent, used FROM links WHERE digest = ?", digest)[0]
   if (link === undefined || !linkWorks({ linkHost: textOf(link, "host"), linkSentMs: numberOf(link, "sent"), linkUsed: numberOf(link, "used") !== 0 }, host, now)) return undefined
+  return { digest, email: textOf(link, "email"), next: textOf(link, "next") }
+}
+
+export async function useLink(sql: Sql, token: string, host: string, now: number): Promise<{ readonly session: string; readonly next: string } | undefined> {
+  const link = await peekLink(sql, token, host, now)
+  if (link === undefined) return undefined
   const session = freshToken()
   const sessionDigest = await digestOf(session)
-  const email = textOf(link, "email")
-  sql.exec("UPDATE links SET used = 1 WHERE digest = ?", digest)
+  const email = link.email
+  sql.exec("UPDATE links SET used = 1 WHERE digest = ?", link.digest)
   sql.exec("INSERT INTO users (id, email, created) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING", freshId(), email, now)
   const user = textOf(sql.exec("SELECT id FROM users WHERE email = ?", email)[0], "id")
   sql.exec("INSERT INTO sessions (digest, account, started) VALUES (?, ?, ?)", sessionDigest, user, now)
-  return { session, next: textOf(link, "next") }
+  return { session, next: link.next }
 }
 
 export async function endSession(sql: Sql, session: string): Promise<void> {
@@ -168,24 +203,37 @@ export async function endSession(sql: Sql, session: string): Promise<void> {
 }
 
 /** @throws {never} */
-function bytesKept(sql: Sql): number {
-  return Number(textOf(sql.exec("SELECT value FROM meta WHERE key = 'bytes'")[0], "value") || "0")
+function metaNumber(sql: Sql, key: string): number {
+  return Number(textOf(sql.exec("SELECT value FROM meta WHERE key = ?", key)[0], "value") || "0")
 }
 
 /** @throws {never} */
-function keepBytes(sql: Sql, delta: number): void {
-  sql.exec("INSERT INTO meta (key, value) VALUES ('bytes', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(Math.max(0, bytesKept(sql) + delta)))
+function bytesKept(sql: Sql): number {
+  return metaNumber(sql, "bytes")
+}
+
+/** @throws {never} */
+function inboxKept(sql: Sql): number {
+  return metaNumber(sql, "inboxBytes")
+}
+
+/** @throws {never} */
+function keepBytes(sql: Sql, shelf: AppShelf, delta: number): void {
+  const keys = shelf === "InboxShelf" ? ["bytes", "inboxBytes"] : ["bytes"]
+  for (const key of keys) {
+    sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(Math.max(0, metaNumber(sql, key) + delta)))
+  }
 }
 
 /** @throws {never} */
 export function forget(sql: Sql, signed: Signed): void {
   const user = signed.visitor.appUser
-  const freed = numberOf(sql.exec("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS bytes FROM records WHERE owner = ?", user)[0], "bytes")
+  const freed = sql.exec("SELECT shelf, COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS bytes FROM records WHERE owner = ? GROUP BY shelf", user)
   sql.exec("DELETE FROM records WHERE owner = ?", user)
   sql.exec("DELETE FROM sessions WHERE account = ?", user)
   sql.exec("DELETE FROM links WHERE email = ?", signed.email)
   sql.exec("DELETE FROM users WHERE id = ?", user)
-  keepBytes(sql, -freed)
+  for (const row of freed) keepBytes(sql, textOf(row, "shelf") === "InboxShelf" ? "InboxShelf" : "MineShelf", -numberOf(row, "bytes"))
 }
 
 /** @throws {never} */
@@ -249,14 +297,18 @@ export function add(sql: Sql, shelved: Shelved, visitor: AppVisitor, body: strin
   if (!mayAddRecord(shelved.shelf, visitor)) return { ok: false, refused: refusedFor(visitor) }
   const size = encoder.encode(body).length
   if (!recordFits(size, bytesKept(sql))) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
-  if (shelved.shelf === "InboxShelf" && !visitor.appMaker) {
+  if (shelved.shelf === "InboxShelf") {
+    if (!inboxFits(size, inboxKept(sql), bytesKept(sql))) return { ok: false, refused: "inbox_full" }
     const minute = startOf(at.now, minuteMs)
-    if (counted(sql, "inbox", at.from, minute) >= inboxAddsPerMinute) return { ok: false, refused: "too_many" }
-    bump(sql, "inbox", at.from, minute, at.now)
+    if (!visitor.appMaker) {
+      if (!mayAddToInbox(counted(sql, "inbox", at.from, minute), counted(sql, "inbox-all", "", minute))) return { ok: false, refused: "too_many" }
+      bump(sql, "inbox", at.from, minute, at.now, inboxCountsMs)
+      bump(sql, "inbox-all", "", minute, at.now, inboxCountsMs)
+    }
   }
   const id = freshId()
   sql.exec("INSERT INTO records (shelf, collection, id, owner, body, created, changed) VALUES (?, ?, ?, ?, ?, ?, ?)", shelved.shelf, shelved.collection, id, visitor.appUser, body, at.now, at.now)
-  keepBytes(sql, size)
+  keepBytes(sql, shelved.shelf, size)
   const row = rowOf(sql, shelved, id)
   return row === undefined ? { ok: false, refused: "not_found" } : { ok: true, value: wire(row, visitor) }
 }
@@ -276,8 +328,9 @@ export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: stri
   const size = encoder.encode(body).length
   const was = encoder.encode(textOf(found.value, "body")).length
   if (!recordFits(size, bytesKept(sql) - was)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
+  if (shelved.shelf === "InboxShelf" && !inboxFits(size, inboxKept(sql) - was, bytesKept(sql) - was)) return { ok: false, refused: "inbox_full" }
   sql.exec("UPDATE records SET body = ?, changed = ? WHERE shelf = ? AND collection = ? AND id = ?", body, now, shelved.shelf, shelved.collection, id)
-  keepBytes(sql, size - was)
+  keepBytes(sql, shelved.shelf, size - was)
   const row = rowOf(sql, shelved, id)
   return row === undefined ? { ok: false, refused: "not_found" } : { ok: true, value: wire(row, visitor) }
 }
@@ -287,6 +340,6 @@ export function remove(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: stri
   const found = changeable(sql, shelved, visitor, id)
   if (!found.ok) return found
   sql.exec("DELETE FROM records WHERE shelf = ? AND collection = ? AND id = ?", shelved.shelf, shelved.collection, id)
-  keepBytes(sql, -encoder.encode(textOf(found.value, "body")).length)
+  keepBytes(sql, shelved.shelf, -encoder.encode(textOf(found.value, "body")).length)
   return { ok: true, value: { removed: true } }
 }

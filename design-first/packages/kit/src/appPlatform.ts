@@ -16,6 +16,7 @@ export type AppDataRoute =
   | { readonly kind: "me"; readonly method: "GET"; readonly path: "/_slop/me"; readonly says: string }
   | { readonly kind: "signIn"; readonly method: "POST"; readonly path: "/_slop/sign-in"; readonly says: string }
   | { readonly kind: "link"; readonly method: "GET"; readonly path: "/_slop/sign-in?token=&next="; readonly says: string }
+  | { readonly kind: "useLink"; readonly method: "POST"; readonly path: "/_slop/sign-in/link"; readonly says: string }
   | { readonly kind: "signOut"; readonly method: "POST"; readonly path: "/_slop/sign-out"; readonly says: string }
   | { readonly kind: "leave"; readonly method: "DELETE"; readonly path: "/_slop/me"; readonly says: string }
   | { readonly kind: "maker"; readonly method: "GET"; readonly path: "/_slop/maker?next="; readonly says: string }
@@ -28,7 +29,8 @@ export type AppDataRoute =
 export const appDataRoutes = [
   { kind: "me", method: "GET", path: "/_slop/me", says: "who is signed in: {user: {id, email} | null, maker: boolean}" },
   { kind: "signIn", method: "POST", path: "/_slop/sign-in", says: "body {email, next?}: emails a sign-in link from slop.tech; answers 202 {sent: true}, or 429 too_many. next is a path on this address, such as /orders" },
-  { kind: "link", method: "GET", path: "/_slop/sign-in?token=&next=", says: "the emailed link itself: signs the user in for 30 days and goes to next" },
+  { kind: "link", method: "GET", path: "/_slop/sign-in?token=&next=", says: "the emailed link itself: a slop.tech page whose Sign in button signs the user in for 30 days and goes to next" },
+  { kind: "useLink", method: "POST", path: "/_slop/sign-in/link", says: "what that page's Sign in button sends; the app never calls it" },
   { kind: "signOut", method: "POST", path: "/_slop/sign-out", says: "signs the user out" },
   { kind: "leave", method: "DELETE", path: "/_slop/me", says: "deletes the signed-in user and everything they own here" },
   { kind: "maker", method: "GET", path: "/_slop/maker?next=", says: "open this as a page (a link, not fetch) for the app's makers: after slop.tech says they may build the app, me.maker is true and they see and tidy every record" },
@@ -54,6 +56,7 @@ export const appDataErrors = {
   not_found: { status: 404, message: "There is nothing here." },
   too_large: { status: 413, message: "That is too much to save at once. Keep each record under 64 KiB." },
   too_many: { status: 429, message: "That has been asked too often. Try again later." },
+  inbox_full: { status: 507, message: "This inbox has no room for more. Try again after the app's makers tidy it." },
   unavailable: { status: 503, message: "Saving is not open just now. Try again in a moment." },
   full: { status: 507, message: "This app has no room for more. Remove something first." },
 } as const satisfies Readonly<Record<string, { readonly status: number; readonly message: string }>>
@@ -64,7 +67,7 @@ export const appGuide = [
   "How a built app is served, keeps data and signs people in on slop.tech:",
   "- The app is served as the files it builds, at its own address, with no server of its own. With a package.json, its build script writes them to dist, or to the folder package.json names in slop.dist, and a package.json with no build script serves nothing; without a package.json, the repository's own files are served.",
   "- Anything it saves, and any sign-in, goes only through `/_slop/` on its own address. Never add a database, a server, an API key, another sign-in service or a secret, and never ask the person to set one up.",
-  "- Keep every `/_slop` call in one module, `src/slop.ts`, with `fetch` and `credentials: \"same-origin\"`. Send JSON with `content-type: application/json`.",
+  "- Keep every `/_slop` call in one module, `src/slop.ts`, with `fetch` and `credentials: \"same-origin\"`. Send every body as JSON with `content-type: application/json`.",
   "- Each record sits on a shelf, chosen by who should see it:",
   ...shelfNames.map((shelf) => `  - ${shelf}: ${shelfWords[shelf]}.`),
   "- A collection name is lower-case letters, digits, - or _, starting with a letter, at most 40 characters. A record is {id, mine, created, changed, data}, where data is any JSON under 64 KiB and mine says the user owns it.",
@@ -74,6 +77,6 @@ export const appGuide = [
   "- The app works signed out: show what a signed-out visitor may see and a Sign in form that sends the email and says to check the inbox.",
   "- Read records leniently: an older or newer version of the app may have written them. Add new fields with a default when they are missing, and never reshape or rename a collection.",
   "- Retry a failed read once; slop.tech may be restarting.",
-  "- An admin view shows only when me.maker is true, and otherwise offers a link to /_slop/maker for the app's makers.",
+  "- An admin view shows only when me.maker is true, and otherwise offers a link to /_slop/maker for the app's makers. me.maker turns false ten minutes after a maker last opened a page of the app; opening a page again asks slop.tech again.",
   "- /_slop answers only on slop.tech, from the preview on. Tests stand in for it by answering src/slop.ts's calls themselves, the way the API above says.",
 ].join("\n")

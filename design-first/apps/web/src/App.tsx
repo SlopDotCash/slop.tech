@@ -130,7 +130,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
   const viewer = useLive(runtime, "viewer", () => viewerStream)
   const title = titleOf(route)
   return (
-    <ToastProvider scope={href.split("?")[0]}>
+    <ToastProvider scope={href.split("?")[0]} limit={1}>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
       <LearnAdvanced runtime={runtime} />
       {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page runtime={runtime} viewer={viewer.value} route={route} />}

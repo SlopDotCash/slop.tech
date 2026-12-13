@@ -128,10 +128,12 @@ invitation is needed.
 
 A visitor of a preview that needs an invitation is sent to slop.tech, which
 signs them in once and, if they are the owner or invited, sends them back
-with a pass. The pass names the preview's address, the person and the epoch,
-is good for one minute, and works once, only in the browser that was sent
+with a pass. The pass names the app, the preview's address, the person and
+the epoch, is good for one minute, and works once, only in the browser that was sent
 for it, and two pages sent at once each come back with their own. The
-preview address turns it into a pass of its own while the epoch holds.
+preview address turns it into a pass of its own while the epoch holds. A
+pass works only for the app it names, so one kept from an address whose name
+a rename freed opens nothing of the app that takes the name next.
 Opening a page checks with slop.tech again once that pass is ten minutes
 old, so someone whose access ends without a new epoch, by leaving or losing
 a team that was invited, cannot open a page of the preview after ten
@@ -155,6 +157,7 @@ pure def setAudience(a: App, audience: Audience, epoch: int, by: Sender): App =
 pure def mayOpenPreview(a: App, invited: bool): bool =
   previewAnswers(a) and (a.audience == Anyone or invited)
 pure def passStillGood(a: App, epoch: int): bool = epoch >= a.epoch
+pure def passGoodFor(a: App, app: str, passApp: str, epoch: int): bool = passApp == app and passStillGood(a, epoch)
 
 pure def stepTheAudienceMovesOnlyForward(before: App, via: str, after: App): bool =
   after.epoch >= before.epoch and
@@ -242,10 +245,11 @@ The site switches to that release's saved files. A restore leaves the design,
 stories, source, preview and customer data alone. A takedown still applies.
 A builder can export the checked source of a retained release or the
 uploaded preview. Only the owner can request the project archive with
-built files. The current static host provisions no customer database,
-which it reports to the owner. Exports never include data held in browsers
-or external services, platform credentials or signing keys. Purge deletes
-the saved files.
+built files. What the app's users saved, and who of them signed in, stay on
+slop.tech at each address and are in no download; the export dialog and the
+project archive's manifest say so. Exports never include data held in
+browsers or external services, platform credentials or signing keys. Purge
+deletes the saved files.
 
 ```quint
 pure def availableVersion(a: App, version: int): bool =
@@ -256,6 +260,9 @@ pure def availableVersion(a: App, version: int): bool =
 
 pure def mayExportVersion(a: App, version: int, by: Sender): bool =
   mayBuild(by) and availableVersion(a, version)
+
+pure def mayExportProject(a: App, version: int, by: Sender): bool =
+  by == Owner and mayExportVersion(a, version, by)
 
 pure def canRestoreRelease(a: App, version: int, expected: int, by: Sender): bool =
   mayBuild(by) and publishedAnswers(a) and a.published == expected and a.published != version and
@@ -377,7 +384,9 @@ pure def sometimesWithdrawnWhilePublished(a: App): bool = a.withdrawn and a.onli
 
 Both stop for good and their addresses go: what ran them is deleted, and
 nothing brings them back. What both parts' users saved, the users
-themselves and their sign-ins are erased with them, within 15 minutes.
+themselves and their sign-ins are erased with them, within 20 minutes: the
+erase waits two minutes, until no edge still sends the app a request, and an
+erase that fails is tried again without holding up any other.
 
 ```quint
 pure def canForget(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
@@ -453,7 +462,8 @@ people try on the preview never reaches the published app. A new version at
 either address keeps what was saved there. Renaming the app keeps them too,
 though its users sign in again at the new address. The app reaches what it
 keeps only through `/_slop/` on its own address, never a database, server,
-key or sign-in of its own. Who reads and changes each record, how a user
+key or sign-in of its own. An address the purge erased keeps nothing again:
+it answers that there is nothing there. Who reads and changes each record, how a user
 signs in and what limits hold are the rules below.
 
 ```quint
@@ -517,8 +527,11 @@ pure def lawAMakerMayDoAnything(s: AppShelf, someone: str, owner: str): bool =
 
 A maker opens the app's `/_slop/maker` once at an address, which asks
 slop.tech, as an invited preview does, and comes back seeing and tidying
-every record there. Who stops being able to build stops being a maker when
-they next open a page of the app after ten minutes.
+every record there. Their pass names the app, as a preview's does. Who stops
+being able to build stops being a maker within ten minutes: the app's
+requests count someone as a maker only for ten minutes after slop.tech last
+said they may build, and opening a page of the app after that asks slop.tech
+again.
 
 ```quint
 pure def isMaker(r: I::Role): bool = I::may(r, I::Build)
@@ -528,7 +541,12 @@ pure def lawMakersAreTheOwnerAndEditors(r: I::Role): bool = isMaker(r) iff (r ==
 
 ### A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out
 
-A user of the app signs in with an emailed link. Signing out ends the
+A user of the app signs in with an emailed link. Opening the link shows a
+page from slop.tech that names the address and the email, with a Sign in
+button; only pressing it, on that page, uses the link and signs the browser
+in. So a mail scanner that opens the link first neither uses it up nor signs
+in, and a link to someone else's account signs no one in without their
+pressing. Signing out ends the
 session at once, and a user can delete themselves, their sessions and
 everything they own at that address.
 
@@ -565,32 +583,66 @@ pure val sesValues = Set(
 )
 ```
 
-### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address
+### Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account
 
 Its subject is "Sign in to" and the address, and its text says the link
 works once for 15 minutes, to ignore it if you did not ask, and how to
 report the app. Asking to sign in answers the same whether or not a mail
-went, except when the limit is reached.
+went, except when a limit is reached. The preview and the published app
+share their app's 200, and every app of an account shares its 1,000, so
+making more addresses sends no more mail.
 
 ```quint
 pure val mailsPerEmailHour = 5
-pure val mailsPerAddressDay = 200
+pure val mailsPerAppDay = 200
+pure val mailsPerAccountDay = 1000
 
-pure def mayMail(toEmailThisHour: int, fromAddressToday: int): bool =
-  toEmailThisHour < mailsPerEmailHour and fromAddressToday < mailsPerAddressDay
+pure def mayMail(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  toEmailThisHour < mailsPerEmailHour and fromAppToday < mailsPerAppDay and fromAccountToday < mailsPerAccountDay
 
-pure def lawMailStopsAtEitherLimit(toEmailThisHour: int, fromAddressToday: int): bool =
-  mayMail(toEmailThisHour, fromAddressToday) implies (toEmailThisHour < 5 and fromAddressToday < 200)
+pure val toEmailThisHourValues = Set(0, 4, 5, 6)
+pure val fromAppTodayValues = Set(0, 199, 200, 201)
+pure val fromAccountTodayValues = Set(0, 999, 1000, 1001)
+
+pure def lawTheSixthMailAnHourToOneEmailIsRefused(fromAppToday: int, fromAccountToday: int): bool =
+  not(mayMail(5, fromAppToday, fromAccountToday))
+pure def lawThe201stMailADayFromOneAppIsRefused(toEmailThisHour: int, fromAccountToday: int): bool =
+  not(mayMail(toEmailThisHour, 200, fromAccountToday))
+pure def lawThe1001stMailADayFromOneAccountIsRefused(toEmailThisHour: int, fromAppToday: int): bool =
+  not(mayMail(toEmailThisHour, fromAppToday, 1000))
+pure def lawMailUnderEveryLimitGoes(toEmailThisHour: int, fromAppToday: int, fromAccountToday: int): bool =
+  (toEmailThisHour <= 4 and fromAppToday <= 199 and fromAccountToday <= 999) implies mayMail(toEmailThisHour, fromAppToday, fromAccountToday)
 ```
 
-### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place
+### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place, 300 a minute in all and a quarter of the address's room
+
+One place is one IPv4 address or one IPv6 network of 64 bits, so a sender
+that changes addresses within its network is still one place. A flood of
+inbox records therefore fills only the inbox's quarter: Mine, Shared and Site
+keep the rest of the room.
 
 ```quint
 pure val recordBytes = 65536
 pure val addressBytes = 1073741824
+pure val inboxBytes = 268435456
 pure val inboxAddsPerMinute = 30
+pure val inboxAddsPerMinuteInAll = 300
 
 pure def recordFits(bytes: int, kept: int): bool = bytes <= recordBytes and kept + bytes <= addressBytes
+pure def inboxFits(bytes: int, inboxKept: int, kept: int): bool = recordFits(bytes, kept) and inboxKept + bytes <= inboxBytes
+pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int): bool =
+  fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll
+
+pure val bytesValues = Set(0, 1, 65536, 65537)
+pure val inboxKeptValues = Set(0, 268369920, 268435455, 268435456)
+pure val keptValues = Set(0, 268435456, 1073676288, 1073741823)
+pure val fromPlaceThisMinuteValues = Set(0, 29, 30)
+pure val inAllThisMinuteValues = Set(0, 299, 300)
+
+pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: int): bool =
+  inboxFits(bytes, inboxKept, kept) implies inboxKept + bytes < addressBytes
+pure def lawTheInboxStopsAtEitherRate(fromPlaceThisMinute: int, inAllThisMinute: int): bool =
+  (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300) implies not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute))
 ```
 
 ## Story: Wire and tool bindings for hosting

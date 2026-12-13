@@ -8,7 +8,7 @@ type ToasterPosition = "bottom-center" | "bottom-right" | "top-right";
 export type ToastProviderProps = {
   /** Initial toast notifications, useful for server-rendered or story states. */
   initialToasts?: readonly ToastItem[];
-  /** Where the person is now: a toast raised with `local` shows only while the scope stays the one it was raised in. */
+  /** Where the person is now: a toast stays for the place it was raised in and the next one the person moves to, and a toast raised with `local` only for the place it was raised in. */
   scope?: string;
   /** How many of the newest toasts are kept; older ones go. */
   limit?: number;
@@ -33,18 +33,26 @@ const positionClasses: Record<ToasterPosition, string> = {
   "top-right": "top-4 right-4 items-end",
 };
 
+type KeptToast = ToastItem & { readonly raisedIn: string; readonly local: boolean; readonly carried: boolean };
+
 /** Supplies `useToast()` state to its subtree without timers or effects. */
 export function ToastProvider({ initialToasts = [], scope = "", limit = 3, children }: ToastProviderProps) {
   const counterRef = useRef(0);
-  const [kept, setKept] = useState<readonly ToastItem[]>(initialToasts);
-  const current = (item: ToastItem) => item.scope === undefined || item.scope === scope;
-  const toasts = kept.filter(current);
+  const [kept, setKept] = useState<readonly KeptToast[]>(() =>
+    initialToasts.map((item) => ({ ...item, raisedIn: item.scope ?? scope, local: item.scope !== undefined, carried: false })),
+  );
+  const [at, setAt] = useState(scope);
+  if (at !== scope) {
+    setAt(scope);
+    setKept((prev) => prev.filter((item) => item.raisedIn === at && !item.local && !item.carried).map((item) => ({ ...item, raisedIn: scope, carried: true })));
+  }
+  const toasts: readonly ToastItem[] = kept.filter((item) => item.raisedIn === scope);
 
   const toast = ({ local = false, ...input }: ToastInput): string => {
     counterRef.current += 1;
     const id = input.id ?? `toast-${counterRef.current}`;
-    const entry: ToastItem = local ? { ...input, id, scope } : { ...input, id };
-    setKept((prev) => [...prev.filter((item) => item.id !== id && current(item)), entry].slice(-limit));
+    const entry: KeptToast = { ...input, id, raisedIn: scope, local, carried: false };
+    setKept((prev) => [...prev.filter((item) => item.id !== id && item.raisedIn === scope), entry].slice(-limit));
     return id;
   };
 

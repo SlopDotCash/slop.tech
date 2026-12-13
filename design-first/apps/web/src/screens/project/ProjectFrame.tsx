@@ -146,7 +146,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
       <h1 className="sr-only">{card.name}</h1>
       {actions.length > 0 ? (
         <DropdownMenu>
-          <DropdownMenuTrigger aria-label={`${card.name}, project menu`} className="flex min-w-0 items-center gap-1 rounded-md px-2 py-1 text-base font-semibold tracking-tight hover:bg-muted">
+          <DropdownMenuTrigger aria-label={`${card.name}, project menu`} className="flex min-w-16 items-center gap-1 rounded-md px-2 py-1 text-base font-semibold tracking-tight hover:bg-muted">
             <span className="truncate">{card.name}</span>
             <Icon name="down" />
           </DropdownMenuTrigger>
@@ -163,7 +163,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : <span className="min-w-0 truncate px-2 text-base font-semibold tracking-tight">{card.name}</span>}
+      ) : <span className="min-w-16 truncate px-2 text-base font-semibold tracking-tight">{card.name}</span>}
     </>
   )
   const nav = (
@@ -278,7 +278,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
               <Link to={to.plansFrom(place.project)}>See plans</Link>
             </Alert>
           ) : null}
-          {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} onOpen={setAppDialog} /> : null}
+          {canEdit && view !== undefined ? <BuildNotice place={place} view={view} onApp={pane === "app"} opensPreview={preview} onOpen={setAppDialog} /> : null}
           {canvas}
         </div>
       </div>

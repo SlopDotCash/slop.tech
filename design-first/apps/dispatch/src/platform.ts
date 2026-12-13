@@ -20,6 +20,11 @@ export interface DispatchWorkerFetcher {
   readonly fetch: (request: WebRequest) => Promise<WebResponse>
 }
 
+export interface CardCache {
+  readonly match: (request: WebRequest) => Promise<WebResponse | undefined>
+  readonly put: (request: WebRequest, response: WebResponse) => Promise<void>
+}
+
 export interface DispatchNamespaceBinding {
   readonly get: (scriptName: string) => DispatchWorkerFetcher
 }
@@ -53,6 +58,7 @@ export interface DispatchEnv extends StoreEnv {
   readonly DOMAIN?: string
   readonly CONTROL_ORIGIN?: string
   readonly CONTROL?: DispatchWorkerFetcher
+  readonly CARD_CACHE?: CardCache
   readonly PREVIEW_PASS_SECRET?: string
   readonly CLOCK_NOW?: () => number
 }
@@ -75,6 +81,19 @@ export function controlFromEnv(env: DispatchEnv): string {
 /** @throws {never} */
 export function controlFetcherFromEnv(env: DispatchEnv): DispatchWorkerFetcher {
   return env.CONTROL ?? { fetch: (request) => fetch(request) }
+}
+
+/** @throws {never} */
+function isCardCache(found: unknown): found is CardCache {
+  return typeof found === "object" && found !== null && "match" in found && typeof found.match === "function" && "put" in found && typeof found.put === "function"
+}
+
+/** @throws {never} */
+export function cardCacheFromEnv(env: DispatchEnv): CardCache | undefined {
+  if (env.CARD_CACHE !== undefined) return env.CARD_CACHE
+  const storage: unknown = Reflect.get(globalThis, "caches")
+  const found: unknown = typeof storage === "object" && storage !== null ? Reflect.get(storage, "default") : undefined
+  return isCardCache(found) ? found : undefined
 }
 
 /** @throws {never} */

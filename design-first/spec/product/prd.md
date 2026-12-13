@@ -481,8 +481,9 @@ Spec areas: `review` (sharing), `identity`. Prototype: `?dialog=share`,
     version. Only the owner can download the full project ZIP. It adds the
     current design, stories, rendered screens and built website. Its manifest
     identifies the design revision, app version and Git commit separately.
-    The static hosting provider provisions no customer database. The manifest
-    records that explicitly. External services, data saved in browsers,
+    What the app's users saved and their sign-ins stay on slop.tech, at the
+    preview's and the published app's address, and are not in the archive;
+    the dialog and the manifest say so. External services, data saved in browsers,
     account credentials and environment files stay out of the archive.
 20. A link, a preview address and a published app each carry a way to report
     it to staff. A visitor of a published app sees a slim bar naming the app,

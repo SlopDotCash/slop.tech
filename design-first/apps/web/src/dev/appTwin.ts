@@ -175,8 +175,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
       code.push({ path: `screens/${name}.html`, base64 })
       return { path: index === 0 ? "index.html" : `screen-${index}.html`, base64 }
     })
-    kept.bundles[`${at.project}/code`] = { files: code }
-    kept.bundles[`${at.project}/${preview}`] = { files, source: files, commit: digest(JSON.stringify(files)).repeat(5) }
+    kept.bundles[`${at.project}/${preview}`] = { files, source: code, commit: digest(JSON.stringify(files)).repeat(5) }
     hosted(at, { type: "goLive", upTo: preview }, "Owner")
     built(at, { type: "ready", number: b.number }, "Hosting")
   }
@@ -241,11 +240,6 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
   const answered = (tool: string, input: Record<string, unknown>, who: Person, at: Where, role: Role): unknown => {
     const name = text(input.name)
     if (tool === "builds_readBuild") return { builds: buildsOf(at), outOfDate: Builds.outOfDate(buildsOf(at), wholeOf(shownIn(at))) }
-    if (tool === "builds_download") {
-      const code = kept.bundles[`${at.project}/code`]
-      const builds = buildsOf(at)
-      return code && Builds.codeOffered(builds) ? { app: builds.app, files: code.files } : undefined
-    }
     if (tool === "builds_create") return started(at, "create", who)
     if (tool === "builds_update") return started(at, "update", who)
     if (tool === "builds_stop") return built(at, { type: "stop" }, "Person") ? buildsOf(at) : undefined
@@ -263,9 +257,9 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     const by = role === "Owner" ? "Owner" : "Editor"
     if (tool === "hosting_goBack" && ((input.expected !== undefined && input.expected !== appOf(at).published) || (input.version !== undefined && input.version !== appOf(at).previous))) return undefined
     if (tool === "hosting_downloadSource" && typeof input.version === "number" && Hosting.mayExportVersion(appOf(at), input.version, by)) {
-      if (input.archive === "project" && role !== "Owner") return undefined
+      if (input.archive === "project" && !Hosting.mayExportProject(appOf(at), input.version, by)) return undefined
       const bundle = kept.bundles[`${at.project}/${input.version}`]
-      return bundle === undefined ? undefined : { ...bundle, files: input.archive === "project" ? bundle.files : [], customerData: { status: "not-provisioned", hosting: "static-assets" } }
+      return bundle === undefined ? undefined : { ...bundle, files: input.archive === "project" ? bundle.files : [], customerData: { status: "kept-on-slop", addresses: ["preview", "published"], included: false } }
     }
     const event: Hosting.Event | undefined = tool === "hosting_restoreRelease" && typeof input.version === "number" && typeof input.expected === "number"
       ? { type: "restoreRelease", version: input.version, expected: input.expected }

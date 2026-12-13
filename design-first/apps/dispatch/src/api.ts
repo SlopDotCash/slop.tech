@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email, 200 a day per app and 1,000 a day per account"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"
 import { recordBytes, sessionMs, type AppShelf } from "@vc/hosting"
 import {
   RecordSent,
@@ -17,19 +17,23 @@ import { Schema } from "effect"
 import * as Option from "effect/Option"
 import { cookieOf, hostCookie, pathBack } from "./pass.ts"
 import { escapeHtml } from "./security.ts"
-import { add, askLink, change, digestOf, endSession, erase, forget, list, read, ready, remove, useLink, visitorOf, type Done, type Shelved, type Sql } from "./store.ts"
+import { add, askLink, change, digestOf, endSession, erase, forget, list, mailed, peekLink, read, ready, remove, sentToday, useLink, visitorOf, type Done, type SentToday, type Shelved, type Sql } from "./store.ts"
 
 export const appCookie = "__Host-slop_app"
 export const storeHeader = "x-slop-store"
 const storeOrigin = "https://store.invalid"
 
+const Sent = Schema.Struct({ app: Schema.Number, account: Schema.Number })
+
 const StoreAsk = Schema.Struct({
-  kind: Schema.Literals(["answer", "erase"]),
+  kind: Schema.Literals(["answer", "erase", "mail", "mailed"]),
+  app: Schema.String,
   host: Schema.String,
   maker: Schema.Boolean,
   now: Schema.Number,
   from: Schema.String,
   report: Schema.String,
+  sent: Sent,
 })
 export type StoreAsk = typeof StoreAsk.Type
 
@@ -108,11 +112,43 @@ function shelvedOf(params: Readonly<Record<string, string>>): Shelved | undefine
   return shelf === undefined || !collectionPattern.test(collection) ? undefined : { shelf, collection }
 }
 
+const bodyBytes = 2 * recordBytes
+
+type Read = { readonly kind: "read"; readonly text: string } | { readonly kind: "tooLarge" }
+
+const tooLarge: Read = { kind: "tooLarge" }
+
+async function cappedText(request: Request): Promise<Read> {
+  const declared = Number(request.headers.get("content-length") ?? "")
+  if (Number.isFinite(declared) && declared > bodyBytes) return tooLarge
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = request.body?.getReader()
+  if (reader === undefined) return { kind: "read", text: "" }
+  const chunks: Array<Uint8Array> = []
+  let size = 0
+  for (;;) {
+    const next = await reader.read()
+    if (next.done) break
+    size += next.value.length
+    if (size > bodyBytes) {
+      await reader.cancel()
+      return tooLarge
+    }
+    chunks.push(next.value)
+  }
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, at)
+    at += chunk.length
+  }
+  return { kind: "read", text: new TextDecoder().decode(bytes) }
+}
+
 async function bodyOf<A>(request: Request, schema: Schema.Codec<A>): Promise<A | "too_large" | undefined> {
-  const text = await request.text().catch(() => "")
-  if (new TextEncoder().encode(text).length > 2 * recordBytes) return "too_large"
+  const read = await cappedText(request).catch((): Read => ({ kind: "read", text: "" }))
+  if (read.kind === "tooLarge") return "too_large"
   try {
-    return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(JSON.parse(text)))
+    return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(JSON.parse(read.text)))
   } catch {
     return undefined
   }
@@ -142,16 +178,41 @@ function limitOf(raw: string | null): number | undefined {
   return /^\d{1,3}$/.test(raw) && Number(raw) >= 1 && Number(raw) <= 100 ? Number(raw) : undefined
 }
 
+const pageHeaders = {
+  ...plain,
+  "content-type": "text/html; charset=utf-8",
+  "content-security-policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+}
+
 /** @throws {never} */
-function spentLink(back: string): Response {
+function linkPage(title: string, body: string, status: number): Response {
   const html = [
     "<!doctype html>",
     '<html lang="en">',
-    '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in link used up · slop.tech</title></head>',
-    `<body><main><h1>This sign-in link no longer works</h1><p>Each link works once, for 15 minutes. Ask the app for a new one.</p><p><a href="${escapeHtml(back)}">Back to the app</a></p><footer>slop.tech</footer></main></body>`,
+    `<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · slop.tech</title></head>`,
+    `<body><main>${body}<footer>slop.tech</footer></main></body>`,
     "</html>",
   ].join("")
-  return new Response(html, { status: 400, headers: { ...plain, "content-type": "text/html; charset=utf-8" } })
+  return new Response(html, { status, headers: pageHeaders })
+}
+
+/** @throws {never} */
+function spentLink(back: string): Response {
+  return linkPage("Sign-in link used up", `<h1>This sign-in link no longer works</h1><p>Each link works once, for 15 minutes. Ask the app for a new one.</p><p><a href="${escapeHtml(back)}">Back to the app</a></p>`, 400)
+}
+
+/** @throws {never} */
+function confirmLink(host: string, email: string, token: string, next: string): Response {
+  return linkPage(`Sign in to ${host}`, [
+    `<h1>Sign in to ${escapeHtml(host)}</h1>`,
+    `<p>as ${escapeHtml(email)}</p>`,
+    '<form method="post" action="/_slop/sign-in/link">',
+    `<input type="hidden" name="token" value="${escapeHtml(token)}">`,
+    `<input type="hidden" name="next" value="${escapeHtml(next)}">`,
+    '<button type="submit">Sign in</button>',
+    "</form>",
+    "<p>If you did not ask to sign in, close this page.</p>",
+  ].join(""), 200)
 }
 
 /** @throws {never} */
@@ -178,7 +239,7 @@ async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk
   const config = emailConfigFrom({ email: env.EMAIL_API ?? "" }, { ...env })
   if (config === undefined) return problem("unavailable")
   const next = pathBack(body.next ?? "/")
-  const token = await askLink(sql, { email, next, host: asked.host, now: asked.now })
+  const token = await askLink(sql, { email, next, host: asked.host, now: asked.now, sent: asked.sent })
   if (!token.ok) return problem(token.refused)
   const link = new URL(`https://${asked.host}/_slop/sign-in`)
   link.searchParams.set("token", token.value)
@@ -191,11 +252,24 @@ async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk
 export async function answerStore(sql: Sql, env: StoreEnv, request: Request): Promise<Response> {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
-  if (asked.kind === "erase") {
-    erase(sql)
-    return json({ erased: true })
+  switch (asked.kind) {
+    case "erase":
+      erase(sql)
+      return json({ erased: true })
+    case "mail":
+      ready(sql)
+      return json(sentToday(sql, asked.app, asked.now))
+    case "mailed":
+      ready(sql)
+      return json(mailed(sql, asked.app, asked.now))
+    case "answer":
+      break
+    default: {
+      const _exhaustive: never = asked.kind
+      return _exhaustive
+    }
   }
-  ready(sql)
+  if (!ready(sql)) return problem("not_found")
   const url = new URL(request.url)
   const route = routeOf(request.method.toUpperCase(), url.pathname)
   if (route === undefined) return problem("not_found")
@@ -209,8 +283,15 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request): Pr
     case "signIn":
       return signIn(sql, env, request, asked)
     case "link": {
-      const used = await useLink(sql, url.searchParams.get("token") ?? "", asked.host, asked.now)
-      if (used === undefined) return spentLink(pathBack(url.searchParams.get("next")))
+      const token = url.searchParams.get("token") ?? ""
+      const seen = await peekLink(sql, token, asked.host, asked.now)
+      return seen === undefined ? spentLink(pathBack(url.searchParams.get("next"))) : confirmLink(asked.host, seen.email, token, seen.next)
+    }
+    case "useLink": {
+      const read = await cappedText(request).catch((): Read => ({ kind: "read", text: "" }))
+      const form = new URLSearchParams(read.kind === "read" ? read.text : "")
+      const used = await useLink(sql, form.get("token") ?? "", asked.host, asked.now)
+      if (used === undefined) return spentLink(pathBack(form.get("next")))
       const headers = new Headers({ ...plain, location: used.next })
       headers.append("set-cookie", hostCookie(appCookie, used.session, sessionMs / 1000))
       return new Response(null, { status: 303, headers })
@@ -259,18 +340,50 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request): Pr
   }
 }
 
+type BodyKind = "json" | "form" | "none"
+
+const sentBy: Readonly<Record<AppDataRoute["kind"], BodyKind>> = {
+  me: "none", signIn: "json", link: "none", useLink: "form", signOut: "none", leave: "none", maker: "none",
+  list: "none", add: "json", read: "none", change: "json", remove: "none",
+}
+
 /** @throws {never} */
-function sameOrigin(request: Request, host: string): boolean {
+function sameOrigin(request: Request, host: string, sent: BodyKind): boolean {
   const type = (request.headers.get("content-type") ?? "").toLowerCase().split(";")[0]?.trim()
   const site = request.headers.get("sec-fetch-site")
   const origin = request.headers.get("origin")
-  return type === "application/json" && (site === "same-origin" || origin === `https://${host}`)
+  const typed = sent === "none" || type === (sent === "json" ? "application/json" : "application/x-www-form-urlencoded")
+  return typed && (site === "same-origin" || origin === `https://${host}`)
+}
+
+/** @throws {never} */
+function hextets(address: string): ReadonlyArray<string> | undefined {
+  const [head = "", tail, ...extra] = address.split("::")
+  if (extra.length > 0) return undefined
+  const front = head === "" ? [] : head.split(":")
+  const back = tail === undefined || tail === "" ? [] : tail.split(":")
+  const gap = tail === undefined ? 0 : 8 - front.length - back.length
+  const all = [...front, ...Array.from({ length: Math.max(0, gap) }, () => "0"), ...back]
+  return all.length === 8 && all.every((part) => /^[0-9a-f]{1,4}$/.test(part)) ? all.map((part) => part.padStart(4, "0")) : undefined
+}
+
+/** @throws {never} */
+export function placeOf(ip: string): string {
+  const address = ip.trim().toLowerCase()
+  if (!address.includes(":")) return address
+  return hextets(address)?.slice(0, 4).join(":") ?? address
+}
+
+/** @throws {never} */
+function mailCounter(app: string): string {
+  return `${app.split("/")[0] ?? ""}#mail`
 }
 
 const passedOn = ["cookie", "content-type", "accept"]
 
 export interface Answering {
   readonly stores: AppStores | undefined
+  readonly app: string
   readonly address: string
   readonly host: string
   readonly maker: boolean
@@ -278,28 +391,50 @@ export interface Answering {
   readonly report: string
 }
 
+const nothingSent: SentToday = { app: 0, account: 0 }
+
+/** @throws {never} */
+function storeRequest(path: string, asked: StoreAsk, init: { readonly method: string; readonly headers?: Headers; readonly body?: string } = { method: "POST" }): Request {
+  const headers = new Headers(init.headers)
+  headers.set(storeHeader, JSON.stringify(asked))
+  return new Request(new URL(path, storeOrigin), { method: init.method, headers, redirect: "manual", ...(init.body === undefined ? {} : { body: init.body }) })
+}
+
+async function sentFrom(answer: Response): Promise<SentToday | undefined> {
+  return answer.ok ? Option.getOrUndefined(Schema.decodeUnknownOption(Sent)(await answer.json())) : undefined
+}
+
 export async function answerApp(request: Request, answering: Answering): Promise<Response> {
   const method = request.method.toUpperCase()
-  if (method !== "GET" && method !== "HEAD" && !sameOrigin(request, answering.host)) return problem("cross_origin")
-  if (answering.stores === undefined) return problem("unavailable")
   const url = new URL(request.url)
+  const route = routeOf(method, url.pathname)
+  const sent = route === undefined ? "none" : sentBy[route.kind]
+  if (method !== "GET" && method !== "HEAD" && !sameOrigin(request, answering.host, sent)) return problem("cross_origin")
+  const stores = answering.stores
+  if (stores === undefined) return problem("unavailable")
+  const read = sent === "none" ? undefined : await cappedText(request)
+  if (read?.kind === "tooLarge") return problem("too_large")
+  const body = read?.text
   const headers = new Headers()
   for (const name of passedOn) {
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
-  const from = await digestOf(request.headers.get("cf-connecting-ip") ?? "")
-  const asked: StoreAsk = { kind: "answer", host: answering.host, maker: answering.maker, now: answering.now, from, report: answering.report }
-  headers.set(storeHeader, JSON.stringify(asked))
-  const hasBody = method !== "GET" && method !== "HEAD"
-  const body = hasBody ? await request.text() : undefined
-  return answering.stores.at(answering.address).fetch(new Request(new URL(`${url.pathname}${url.search}`, storeOrigin), { method, headers, redirect: "manual", ...(body === undefined ? {} : { body }) }))
+  const from = await digestOf(placeOf(request.headers.get("cf-connecting-ip") ?? ""))
+  const asked: StoreAsk = { kind: "answer", app: answering.app, host: answering.host, maker: answering.maker, now: answering.now, from, report: answering.report, sent: nothingSent }
+  const counter = stores.at(mailCounter(answering.app))
+  const signsIn = route?.kind === "signIn"
+  const counted = signsIn ? await sentFrom(await counter.fetch(storeRequest("/_slop/mail", { ...asked, kind: "mail" }))) : nothingSent
+  if (counted === undefined) return problem("unavailable")
+  const answer = await stores.at(answering.address).fetch(storeRequest(`${url.pathname}${url.search}`, { ...asked, sent: counted }, { method, headers, ...(body === undefined ? {} : { body }) }))
+  if (signsIn && answer.status === 202) await counter.fetch(storeRequest("/_slop/mailed", { ...asked, kind: "mailed" }))
+  return answer
 }
 
 export async function eraseApp(stores: AppStores, app: string): Promise<void> {
-  const asked: StoreAsk = { kind: "erase", host: "", maker: false, now: 0, from: "", report: "" }
+  const asked: StoreAsk = { kind: "erase", app, host: "", maker: false, now: 0, from: "", report: "", sent: nothingSent }
   for (const part of ["preview", "published"] as const) {
-    const answer = await stores.at(appAddress(app, part)).fetch(new Request(new URL("/_slop/erase", storeOrigin), { method: "POST", headers: { [storeHeader]: JSON.stringify(asked) } }))
+    const answer = await stores.at(appAddress(app, part)).fetch(storeRequest("/_slop/erase", asked))
     if (!answer.ok) throw new Error(`the store of ${appAddress(app, part)} was not erased`)
   }
 }

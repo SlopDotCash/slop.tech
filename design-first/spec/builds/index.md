@@ -396,7 +396,7 @@ pure def keptRules(b: Build, bs: Builds): List[Rule] =
   b.rules.concat(bs.rules.select(r => not(b.asked.includes(r.story)) and storiesOf(b.marks).includes(r.story)))
 
 pure def readied(b: Build, bs: Builds): Builds =
-  { ...bs, current: { ...b, stage: PreviewReady }, built: b.revision, marks: b.marks, whole: b.whole, rules: keptRules(b, bs), notice: true }
+  { ...bs, current: { ...b, stage: PreviewReady, previewed: true }, built: b.revision, marks: b.marks, whole: b.whole, rules: keptRules(b, bs), notice: true }
 
 pure def canReady(bs: Builds, number: int, by: Sender): bool = by == Hosting and number >= 1
 pure def ready(bs: Builds, number: int, by: Sender): Builds =
@@ -676,24 +676,28 @@ pure def withdraw(bs: Builds, by: Sender): Builds =
 > As a person who built an app, I want to download its code in Advanced
 > mode, so that leaving slop.tech is easy and the app stays mine.
 
-With Advanced mode on, the App tab offers Download app code, which saves one
-zip of the app's code: the files on main as a run of the checks on main
-last built the app's preview from them
-([Checks](../checks/index.md#story-check-every-change)), each under a folder
-named after the app. The source belongs to the last accepted preview. A run
-that is still building, fails, is cancelled or loses its branch cannot
-replace that download.
+With Advanced mode on, the App tab offers Download app code, a shortcut to
+Export project with the preview's version chosen, which saves that version's
+source ZIP ([Hosting](../hosting/index.md#a-builder-can-restore-any-published-release-while-the-site-is-up-and-the-version-they-saw-is-still-current)):
+the files on main as a run of the checks on main last built the version from
+them ([Checks](../checks/index.md#story-check-every-change)). So the code of
+a preview staff took down, or of a deleted project, is never handed out. A
+run that is still building, fails, is cancelled or loses its branch cannot
+replace that download. A version built before slop.tech kept app code has
+none to download, and the dialog says so and that the next version built
+keeps it.
 
-### Download app code is offered once the app was first built, to anyone who may build it, whatever their plan
+### Download app code is offered only once a build made the app's preview
 
-Owners and people who can edit download it, on Free as on any plan, and while
-their account is paused, as they download the design and its stories. Before
-the app was first built there is no code to download, and it is not offered.
+Owners and people who can edit see it. Before the app was first built there
+is no code to download, and it is not offered; it is first offered when a
+build's preview is ready.
 
 ```quint
 pure def codeOffered(bs: Builds): bool = bs.built >= 0
 
-pure def lawNoCodeBeforeTheFirstBuild(bs: Builds): bool = bs.built < 0 implies not(codeOffered(bs))
+pure def stepCodeIsFirstOfferedWhenAPreviewIsReady(before: Builds, after: Builds): bool =
+  (not(codeOffered(before)) and codeOffered(after)) implies after.current.stage == PreviewReady
 ```
 
 ## Story: Wire and tool bindings for builds
@@ -831,10 +835,6 @@ pure val toolDismiss: T::Tool = {
 pure val toolReadBuild: T::Tool = {
   name: "readBuild", fullName: "builds_readBuild", does: T::Reads, as: Set(),
   needs: "Preview", surfaces: Set(T::Web), machine: reflected
-}
-pure val toolDownload: T::Tool = {
-  name: "download", fullName: "builds_download", does: T::Reads, as: Set(),
-  needs: "Build", surfaces: Set(T::Web), machine: reflected
 }
 pure val toolReadBrief: T::Tool = {
   name: "readBrief", fullName: "builds_readBrief", does: T::Reads, as: Set(),

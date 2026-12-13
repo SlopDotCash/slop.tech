@@ -43,7 +43,10 @@ its project, and a copy is a new private project of the person who made it;
 Delete asks once; Deleted lists what was deleted, each with Restore; Shared
 with me lists the projects others shared with the person, each with its
 owner. A prompt typed on Home before sign-in is kept through sign-in and
-makes the person's first project, with nothing asked again.
+makes the person's first project, with nothing asked again. One note at a
+time says what just happened, with its Undo where there is one: the next note
+replaces it, and it goes once the person has moved on from the page it
+led to.
 
 ### A card shows its project's name, when it last changed and where it is in its life
 
@@ -1047,6 +1050,9 @@ pure val eval_witness_sometimesWordsGivenBack = (
 
 ### The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Medium
 
+The picker opens above the composer, so every size it offers is on screen,
+on a phone as on a desktop, and moves with the arrow keys.
+
 ```quint
 pure def sizeFor(plan: Pr::Plan, chosen: Sz::Size): Sz::Size = if (Pr::sizeAllowed(plan, chosen)) chosen else Sz::Medium
 
@@ -1248,8 +1254,9 @@ restoring it. After a build, the same menu and Export project on App
 offer the checked source ZIP. Only the owner can export the project ZIP,
 which adds the design, stories, rendered screens and built website. Its
 manifest names the app version, the source commit and the separate design
-revision. The static asset provider provisions no customer database. The
-dialog and manifest say so.
+revision. What the app's users saved stays on slop.tech and is in no
+download. The dialog and manifest say so. Advanced mode's Download app code
+opens the same dialog.
 They can pick a published release or the uploaded preview. The link opens the
 shared view without an account: the design to click through and comment
 on, beside its stories to read and the visitor's own comments, each sent to
@@ -1765,18 +1772,24 @@ pure val freeValues = Set(true, false)
 ### A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back
 
 The preview's Open and Share, and the finished build's Open preview, are
-offered only while the preview answers; the published app's Open only while
-it answers.
+offered only while the preview answers, and only to someone who may open it:
+the owner, an editor of the design, someone invited to the preview, or
+anyone while it is open to anyone with the link. Anyone else sees its
+address and that they can ask the owner to invite them. The published app's
+Open is offered only while it answers.
 
 ```quint
 pure def downSaid(a: H::App, part: H::Part): str = if (part == H::ThePreview) a.previewDown else a.publishedDown
 
-pure def previewOffered(a: H::App): bool = H::previewAnswers(a)
+pure def previewOffered(a: H::App, invited: bool): bool = H::mayOpenPreview(a, invited)
 
 pure def publishedOffered(a: H::App): bool = H::publishedAnswers(a)
 
-pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part): bool =
-  H::isDown(a, part) implies (downSaid(a, part) != "" and not(if (part == H::ThePreview) previewOffered(a) else publishedOffered(a)))
+pure def lawATakenDownPartIsNotOffered(a: H::App, part: H::Part, invited: bool): bool =
+  H::isDown(a, part) implies (downSaid(a, part) != "" and not(if (part == H::ThePreview) previewOffered(a, invited) else publishedOffered(a)))
+
+pure def lawAPreviewForThePeopleInvitedIsOfferedOnlyToThem(a: H::App): bool =
+  a.audience == H::Invited implies not(previewOffered(a, false))
 
 pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
 ```
