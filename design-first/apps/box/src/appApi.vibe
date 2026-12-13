@@ -109,13 +109,19 @@ module node {
     return answerApp(request, answering)
   }
 
+  /** @throws {never} */
+  function placeOfItsOwn(): string {
+    const hex = randomBytes(6).toString("hex")
+    return `fd00:${hex.slice(0, 4)}:${hex.slice(4, 8)}:${hex.slice(8, 12)}::1`
+  }
+
   async function requestOf(incoming: IncomingMessage): Promise<Request> {
     const headers = new Headers()
     for (const [name, value] of Object.entries(incoming.headers)) {
       for (const one of typeof value === "string" ? [value] : value ?? []) headers.append(name, one)
     }
     if (!headers.has("origin") && !headers.has("sec-fetch-site")) headers.set("sec-fetch-site", "same-origin")
-    headers.set("cf-connecting-ip", incoming.socket.remoteAddress ?? "")
+    headers.set("cf-connecting-ip", placeOfItsOwn())
     const method = incoming.method ?? "GET"
     const chunks: Array<Buffer> = []
     for await (const chunk of incoming) chunks.push(chunk as Buffer)

@@ -131,18 +131,20 @@ async function madeOnce(db: PreviewDatabase, table: string): Promise<void> {
 const redemptionsTable = "CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)"
 
 /** @throws {never} */
-export function keepRoomFromEnv(env: DispatchEnv, ctx?: ExecutionContextLike): KeepRoom {
+export function recordRoomFromEnv(env: DispatchEnv): KeepRoom {
   const db = env.ROUTES_DB
-  const kept = async ({ app, part, bytes, at }: Parameters<KeepRoom>[0]): Promise<void> => {
+  return async ({ app, part, bytes, at }) => {
     if (db === undefined) return
-    try {
-      await madeOnce(db, appRoomsTable)
-      await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, at = excluded.at WHERE excluded.at >= app_rooms.at")
-        .bind(app, part, bytes, at).run()
-    } catch {
-      return
-    }
+    await madeOnce(db, appRoomsTable)
+    await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, at = excluded.at WHERE excluded.at >= app_rooms.at")
+      .bind(app, part, bytes, at).run()
   }
+}
+
+/** @throws {never} */
+export function keepRoomFromEnv(env: DispatchEnv, ctx?: ExecutionContextLike): KeepRoom {
+  const record = recordRoomFromEnv(env)
+  const kept = (room: Parameters<KeepRoom>[0]) => record(room).catch(() => undefined)
   if (ctx === undefined) return kept
   return (room) => {
     ctx.waitUntil(kept(room))

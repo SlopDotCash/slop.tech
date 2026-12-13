@@ -7,6 +7,7 @@ import { CallRecords, makeCallRecords, mayReadRecord } from "@vc/models"
 import { Cells, firstFrame } from "./cells.vibe"
 import { belongs, lastOwnerOfOthers, parseState } from "../gen/identity.effect.vibe"
 import { readiedOnce, type D1DatabaseLike } from "./db.vibe"
+import { digest } from "./edge.web.ts"
 import { acting, edgeViewer, grantsOf, paysToEdit, permits } from "./edge.auth.vibe"
 
 export const listKinds = [
@@ -121,18 +122,68 @@ export interface ListsStore {
   readonly logsErased: (place: ProjectPlace) => Promise<void>
   readonly named: (wanted: ReadonlyArray<string>) => Promise<ReadonlyArray<Named>>
   readonly takePuzzle: (taken: { readonly nonce: string; readonly until: number; readonly now: number }) => Promise<boolean>
+  readonly failedTry: (tried: { readonly body: unknown; readonly at: number; readonly why: string }) => Promise<void>
   readonly keepDeadLetter: (letter: { readonly id: string; readonly body: unknown; readonly at: number }) => Promise<void>
   readonly deadLetters: () => Promise<ReadonlyArray<DeadLetter>>
+  readonly deadLetter: (id: string) => Promise<OpenedDeadLetter | undefined>
   readonly triedDeadLetter: (tried: { readonly id: string; readonly at: number; readonly why: string }) => Promise<void>
   readonly forgetDeadLetter: (id: string) => Promise<void>
 }
 
 export interface DeadLetter {
   readonly id: string
-  readonly body: unknown
+  readonly kind: string
+  readonly org: string
   readonly diedAt: number
   readonly triedAt: number
   readonly why: string
+}
+
+export interface OpenedDeadLetter extends DeadLetter {
+  readonly body: unknown
+  readonly spaceGone: boolean
+}
+
+interface LetterAbout {
+  readonly kind: string
+  readonly org: string
+  readonly person: string
+}
+
+function textAt(value: unknown, key: string): string {
+  const found = typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
+  return typeof found === "string" ? found : ""
+}
+
+function fieldAt(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined
+}
+
+function letterAbout(body: unknown): LetterAbout {
+  const kind = textAt(body, "kind")
+  const about = kind === "list_projection" ? fieldAt(body, "update") : kind === "cell_event" ? fieldAt(body, "cell") : undefined
+  const person = textAt(about, "personId") || textAt(about, "person")
+  const owner = ids.parse("PersonId", person)
+  const scope = textAt(about, "scope")
+  const org = textAt(about, "orgId") || textAt(about, "org") || (scope === "public" ? "" : scope) || (owner === undefined ? "" : spaceOf(owner))
+  const what = textAt(about, "kind")
+  return { kind: what === "" ? kind || "unknown" : `${kind} ${what}`, org, person }
+}
+
+function digestOfBody(body: unknown): Promise<string> {
+  return digest("letter", new TextEncoder().encode(JSON.stringify(body) ?? "null"))
+}
+
+const failedTriesKeptMs = 2 * 24 * 60 * 60 * 1000
+
+const spaceGone = "EXISTS (SELECT 1 FROM lists_spaces s WHERE s.phase = 'Purged' AND (s.org_id = d.org_id OR (d.person_id <> '' AND s.person_id = d.person_id AND s.space = 'Own' AND s.account_deleted = 1)))"
+
+const openDeadLetter = `SELECT d.id, d.kind, d.org_id, d.body, d.died_at, d.tried_at, d.why, ${spaceGone} AS gone FROM lists_dead_letters AS d WHERE d.id = ?`
+
+const forgetDeadLetters = `DELETE FROM lists_dead_letters AS d WHERE d.died_at < ? OR ${spaceGone}`
+
+function deadLetterOf(row: Record<string, unknown>): DeadLetter {
+  return { id: String(row.id), kind: String(row.kind), org: String(row.org_id), diedAt: Number(row.died_at), triedAt: Number(row.tried_at), why: String(row.why) }
 }
 
 export interface ProjectPlace {
@@ -217,7 +268,9 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_held_deletions (person_id TEXT PRIMARY KEY, cell TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS page_puzzles (nonce TEXT PRIMARY KEY, until INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS page_puzzles_until ON page_puzzles (until)",
-  "CREATE TABLE IF NOT EXISTS lists_dead_letters (id TEXT PRIMARY KEY, body TEXT NOT NULL, died_at INTEGER NOT NULL, tried_at INTEGER NOT NULL, why TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS lists_dead_letters (id TEXT PRIMARY KEY, kind TEXT NOT NULL, org_id TEXT NOT NULL, person_id TEXT NOT NULL, body TEXT NOT NULL, died_at INTEGER NOT NULL, tried_at INTEGER NOT NULL, why TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_dead_letters_died ON lists_dead_letters (died_at)",
+  "CREATE TABLE IF NOT EXISTS lists_failed_tries (digest TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL)",
 ]
 
 export async function ensureListsSchema(db: D1DatabaseLike) {
@@ -552,6 +605,8 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
         db.prepare("DELETE FROM lists_record WHERE at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM staff_openings WHERE opened_at < ? OR org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged')").bind(now - recordKeptMs),
         db.prepare("DELETE FROM lists_mine_cards WHERE org_id IN (SELECT org_id FROM lists_spaces WHERE phase = 'Purged') AND (org_id, project_id) NOT IN (SELECT org_id, project_id FROM lists_helper_logs)"),
+        db.prepare(forgetDeadLetters).bind(now - recordKeptMs),
+        db.prepare("DELETE FROM lists_failed_tries WHERE at < ?").bind(now - failedTriesKeptMs),
         db.prepare("DELETE FROM lists_spaces WHERE person_id IN (SELECT person_id FROM lists_spaces WHERE space = 'Own' AND phase = 'Purged' AND account_deleted = 1)"),
         db.prepare("DELETE FROM lists_spaces WHERE phase = 'Purged'"),
       ])
@@ -587,14 +642,30 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
       await db.prepare("DELETE FROM page_puzzles WHERE nonce IN (SELECT nonce FROM page_puzzles WHERE until <= ? ORDER BY until LIMIT 64)").bind(now).run()
       return (await db.prepare("INSERT INTO page_puzzles (nonce, until) VALUES (?, ?) ON CONFLICT (nonce) DO NOTHING RETURNING nonce").bind(nonce, until).first()) !== null
     },
+    failedTry: async ({ body, at, why }) => {
+      await ensureSchema()
+      await db.prepare("INSERT INTO lists_failed_tries (digest, why, at) VALUES (?, ?, ?) ON CONFLICT (digest) DO UPDATE SET why = excluded.why, at = excluded.at")
+        .bind(await digestOfBody(body), why.slice(0, 2000), at).run()
+    },
     keepDeadLetter: async ({ id, body, at }) => {
       await ensureSchema()
-      await db.prepare("INSERT INTO lists_dead_letters (id, body, died_at, tried_at, why) VALUES (?, ?, ?, 0, '') ON CONFLICT (id) DO NOTHING").bind(id, JSON.stringify(body) ?? "null", at).run()
+      const about = letterAbout(body)
+      const digest = await digestOfBody(body)
+      await db.batch([
+        db.prepare("INSERT INTO lists_dead_letters (id, kind, org_id, person_id, body, died_at, tried_at, why) VALUES (?, ?, ?, ?, ?, ?, 0, COALESCE((SELECT why FROM lists_failed_tries WHERE digest = ?), '')) ON CONFLICT (id) DO NOTHING")
+          .bind(id, about.kind, about.org, about.person, JSON.stringify(body) ?? "null", at, digest),
+        db.prepare("DELETE FROM lists_failed_tries WHERE digest = ?").bind(digest),
+      ])
     },
     deadLetters: async () => {
       await ensureSchema()
-      const rows = await db.prepare("SELECT id, body, died_at, tried_at, why FROM lists_dead_letters ORDER BY died_at, id LIMIT 1000").all()
-      return rows.results.map((row): DeadLetter => ({ id: String(row.id), body: JSON.parse(String(row.body)) as unknown, diedAt: Number(row.died_at), triedAt: Number(row.tried_at), why: String(row.why) }))
+      const rows = await db.prepare("SELECT id, kind, org_id, died_at, tried_at, why FROM lists_dead_letters ORDER BY died_at, id LIMIT 1000").all()
+      return rows.results.map(deadLetterOf)
+    },
+    deadLetter: async (id) => {
+      await ensureSchema()
+      const row = await db.prepare(openDeadLetter).bind(id).first()
+      return row === null ? undefined : { ...deadLetterOf(row), body: JSON.parse(String(row.body)) as unknown, spaceGone: Number(row.gone) === 1 }
     },
     triedDeadLetter: async ({ id, at, why }) => {
       await ensureSchema()

@@ -272,6 +272,24 @@ effect function deadLettersRoute(edge: Edge) {
   return json({ letters: try promise(() => lists.value.store.deadLetters()) })
 }
 
+const OpenLetter = Schema.Struct({ id: Schema.String.check(Schema.isMaxLength(256)), why: Reason })
+
+effect function openDeadLetterRoute(edge: Edge) {
+  if (!(try staffOnly(edge))) return json({ error: "Staff access required" }, 403)
+  const asked = Schema.decodeUnknownOption(OpenLetter, { onExcessProperty: "error" })((try body(edge)) ?? {})
+  const why = Option.isSome(asked) ? asked.value.why.trim() : ""
+  if (Option.isNone(asked) || !mayReadRecord("Staff", why)) return json({ error: "Name the dead letter to open as id, and why you open it, in at most 500 characters" }, 400)
+  const lists = try Effect.serviceOption(ListsService)
+  if (Option.isNone(lists)) return json({ error: "Lists unavailable" }, 503)
+  if (Option.isNone(try Effect.serviceOption(StaffAudit))) return json({ error: "Audit service unavailable" }, 503)
+  const letter = try promise(() => lists.value.store.deadLetter(asked.value.id))
+  if (letter === undefined) return json({ error: "No dead letter has that id" }, 404)
+  const org = ids.parse("OrgId", letter.org)
+  const evidence = try signedIn(edge)
+  if (org !== undefined && evidence?.kind === "access") try openSupport(evidence.person, org, "Record", `Open dead letter ${letter.id}. ${why}`, ids.make("IdemKey"))
+  return json({ letter: { id: letter.id, kind: letter.kind, org: letter.org, diedAt: letter.diedAt, triedAt: letter.triedAt, why: letter.why, body: letter.body } })
+}
+
 effect function redriveRoute(edge: Edge) {
   if (!(try staffOnly(edge))) return json({ error: "Staff access required" }, 403)
   const asked = Schema.decodeUnknownOption(Redrive, { onExcessProperty: "error" })((try body(edge)) ?? {})
@@ -509,6 +527,7 @@ export const routes: ReadonlyArray<Route> = [
   { method: "POST", under: "api", path: /^\/v1\/billing\/reconcile$/, answer: (edge) => reconcileCredits(edge) },
   { method: "GET", under: "api", path: /^\/v1\/queue\/dead$/, answer: (edge) => deadLettersRoute(edge) },
   { method: "POST", under: "api", path: /^\/v1\/queue\/dead\/redrive$/, answer: (edge) => redriveRoute(edge) },
+  { method: "POST", under: "api", path: /^\/v1\/queue\/dead\/open$/, answer: (edge) => openDeadLetterRoute(edge) },
   { method: "GET", under: "api", path: /^\/v1\/tools$/, answer: (edge) => listTools(edge) },
   { method: "POST", under: "api", path: /^\/v1\/tools\/([^/]+)$/, answer: (edge, matched) => runTool(edge, matched) },
   { method: "GET", under: "api", path: /^\/v1\/lists\/([^/]+)$/, answer: (edge, matched) => listReadModel(edge, matched) },

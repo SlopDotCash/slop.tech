@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
 import {
   inboxFits,
   linkWorks,
@@ -158,6 +158,7 @@ export async function visitorOf(sql: Sql, session: string | undefined, maker: bo
 
 export interface MailAsk {
   readonly app: string
+  readonly address: string
   readonly email: string
   readonly from: string
   readonly network: string
@@ -183,8 +184,13 @@ function mailCounters(ask: MailAsk): { readonly email: Counter; readonly place: 
     network: { kind: "mail-network", subject: ask.network, since: hour },
     app: { kind: `mail-app-${to}`, subject: ask.app, since: day },
     account: { kind: `mail-account-${to}`, subject: "", since: day },
-    unworked: ask.worked ? [] : [{ kind: "mail-unworked-email", subject: ask.email, since: hour }, { kind: "mail-unworked-place", subject: ask.from, since: hour }],
+    unworked: ask.worked ? [] : unworkedCounters(ask, hour),
   }
+}
+
+/** @throws {never} */
+function unworkedCounters(ask: MailAsk, hour: number): readonly [Counter, Counter] {
+  return [{ kind: "mail-unworked-email", subject: `${ask.address} ${ask.email}`, since: hour }, { kind: "mail-unworked-place", subject: `${ask.address} ${ask.from}`, since: hour }]
 }
 
 /** @throws {never} */
@@ -209,7 +215,8 @@ export function reserveMail(sql: Sql, ask: MailAsk): boolean {
   const app = { users: day("users", "app"), newcomers: day("newcomers", "app") }
   const account = { users: day("users", "account"), newcomers: day("newcomers", "account") }
   if (!mayMailTo(ask.toAUser, now(counters.email), now(counters.place), now(counters.network), app, account)) return false
-  if (!mayAskForMail(ask.worked, counted(sql, "mail-unworked-email", ask.email, counters.email.since), counted(sql, "mail-unworked-place", ask.from, counters.place.since))) return false
+  const [unworkedEmail, unworkedPlace] = unworkedCounters(ask, counters.email.since)
+  if (!mayAskForMail(ask.worked, now(unworkedEmail), now(unworkedPlace))) return false
   for (const counter of everyCounter(ask)) bump(sql, counter.kind, counter.subject, counter.since, ask.now)
   return true
 }

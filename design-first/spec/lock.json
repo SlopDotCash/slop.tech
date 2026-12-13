@@ -1997,16 +1997,16 @@
         "187abee980b6",
         "e3e8262851d3"
       ],
-      "Story: Keep what my app's users save / An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place": [
-        "253358bdd2d7",
-        "dca21ed7e763"
+      "Story: Keep what my app's users save / An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address": [
+        "00b6cab27dc9",
+        "87c0c553d1b5"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "15f4cc2e3c81",
         "bf90b8b1b864"
       ],
       "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB or a minute after it last recorded, once its answer has gone, and as nothing when the purge empties it": [
-        "429fe5bdf6a1",
+        "6e92726618fb",
         "38c146d701c1"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
@@ -2015,11 +2015,11 @@
         "e9ea96aa3cb2"
       ],
       "## Story: Wire and tool bindings for hosting": [
-        "0b812f392d31"
+        "6a5af5335622"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "1fb6dd77a3c7",
+        "6e6b94975f77",
         "a15a689da579"
       ]
     },

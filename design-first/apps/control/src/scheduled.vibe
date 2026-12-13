@@ -176,11 +176,20 @@ export effect function dispatchQueue(
       message.ack()
       acked += 1
     } else {
+      try noteFailedTry(message.body, whyOf(outcome.failure))
       message.retry()
       retried += 1
     }
   }
   return { acked, retried }
+}
+
+effect function noteFailedTry(body: unknown, why: string) {
+  const lists = try Effect.serviceOption(ListsService)
+  const clock = try Effect.serviceOption(Clock)
+  if (Option.isNone(lists) || Option.isNone(clock)) return
+  const at = try clock.value.now
+  try Effect.ignore(Effect.tryPromise(() => lists.value.store.failedTry({ body, at, why })))
 }
 
 export effect function keepDeadLetters(messages: ReadonlyArray<QueueMessageLike>) {
@@ -204,18 +213,28 @@ export effect function keepDeadLetters(messages: ReadonlyArray<QueueMessageLike>
 export interface Redriven {
   readonly redriven: ReadonlyArray<string>
   readonly failed: ReadonlyArray<{ readonly id: string; readonly why: string }>
+  readonly forgotten: ReadonlyArray<string>
 }
 
 function whyOf(cause: unknown): string {
-  return cause instanceof QueueStepFailed ? String(cause.cause) : String(cause)
+  const inner = cause instanceof QueueStepFailed ? cause.cause : cause
+  return inner instanceof Error ? inner.message : String(inner)
 }
 
 export effect function redriveDeadLetters(store: ListsStore, only: ReadonlyArray<string>) {
   const at = try (try Clock).now
   const redriven: Array<string> = []
   const failed: Array<{ readonly id: string; readonly why: string }> = []
-  for (const letter of try promise(() => store.deadLetters())) {
-    if (only.length > 0 && !only.includes(letter.id)) continue
+  const forgotten: Array<string> = []
+  for (const listed of try promise(() => store.deadLetters())) {
+    if (only.length > 0 && !only.includes(listed.id)) continue
+    const letter = try promise(() => store.deadLetter(listed.id))
+    if (letter === undefined) continue
+    if (letter.spaceGone) {
+      try promise(() => store.forgetDeadLetter(letter.id))
+      forgotten.push(letter.id)
+      continue
+    }
     const outcome = isControlPayload(letter.body)
       ? try Effect.result(step(letter.body))
       : Result.fail(new QueueStepFailed({ cause: "not a control message" }))
@@ -228,5 +247,5 @@ export effect function redriveDeadLetters(store: ListsStore, only: ReadonlyArray
       failed.push({ id: letter.id, why })
     }
   }
-  return { redriven, failed } satisfies Redriven
+  return { redriven, failed, forgotten } satisfies Redriven
 }

@@ -754,20 +754,23 @@ pure val purposeValues = Set("sign-in a.slop.tech", "sign-in b.slop.tech", "repo
 pure val atMsValues = Set(-1, 0, 4, 299999, 300000, 300005)
 ```
 
-### An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place
+### An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address
 
 An app built before slop.tech asked for a puzzle sends no answer, and its
 maker may not build it again soon; its people did nothing wrong. Such an
 ask still goes, counted against every limit an ask with an answer meets,
-and against two more: one an hour for one email, however it is +tagged, and
-one an hour for one place. A person signing in to such an app gets their
-link, and a sender that skips the puzzle gets one mail an hour from each
-place it holds. An ask that carries an answer is never held to these two,
-and the app's builder tells the next version of it to send one.
+and against two more, kept for the address it was asked at, apart from the
+maker's other apps and apart from the preview: 3 an hour for one email,
+however it is +tagged, and 10 an hour for one place. A person whose link
+ran out asks again within the hour, a few people behind one shared
+connection sign in to one app together, and a sender that skips the puzzle
+gets no more than 10 mails an hour from each place it holds at each
+address. An ask that carries an answer is never held to these two, and the
+app's builder tells the next version of it to send one.
 
 ```quint
-pure val unworkedMailsPerEmailHour = 1
-pure val unworkedMailsPerPlaceHour = 1
+pure val unworkedMailsPerEmailHour = 3
+pure val unworkedMailsPerPlaceHour = 10
 
 pure def mayMailUnworked(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
   unworkedToEmailThisHour < unworkedMailsPerEmailHour and unworkedFromPlaceThisHour < unworkedMailsPerPlaceHour
@@ -775,16 +778,16 @@ pure def mayMailUnworked(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour
 pure def mayAskForMail(worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
   worked or mayMailUnworked(unworkedToEmailThisHour, unworkedFromPlaceThisHour)
 
-pure val unworkedToEmailThisHourValues = Set(0, 1, 2)
-pure val unworkedFromPlaceThisHourValues = Set(0, 1, 2)
+pure val unworkedToEmailThisHourValues = Set(0, 2, 3, 4)
+pure val unworkedFromPlaceThisHourValues = Set(0, 9, 10, 11)
 pure val workedValues = Set(true, false)
 
-pure def lawTheFirstUnworkedAskAnHourGoes(worked: bool): bool =
-  mayAskForMail(worked, 0, 0)
-pure def lawASecondUnworkedAskAnHourForOneEmailIsRefused(unworkedFromPlaceThisHour: int): bool =
-  not(mayAskForMail(false, 1, unworkedFromPlaceThisHour))
-pure def lawASecondUnworkedAskAnHourFromOnePlaceIsRefused(unworkedToEmailThisHour: int): bool =
-  not(mayAskForMail(false, unworkedToEmailThisHour, 1))
+pure def lawUnworkedAsksUnderBothLimitsGo(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  (unworkedToEmailThisHour <= 2 and unworkedFromPlaceThisHour <= 9) implies mayAskForMail(false, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+pure def lawTheFourthUnworkedAskAnHourForOneEmailIsRefused(unworkedFromPlaceThisHour: int): bool =
+  not(mayAskForMail(false, 3, unworkedFromPlaceThisHour))
+pure def lawThe11thUnworkedAskAnHourFromOnePlaceIsRefused(unworkedToEmailThisHour: int): bool =
+  not(mayAskForMail(false, unworkedToEmailThisHour, 10))
 pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
   mayAskForMail(true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
 ```
@@ -836,7 +839,9 @@ first change it saves records it. The record is written once the answer to
 the change has gone, so it never holds up or refuses a write. The record
 lives beside what takes previews' passes and sign-in puzzles once, and
 writing it this seldom keeps the busiest app from slowing those for every
-app. The purge always records an address it empties as keeping nothing.
+app. The purge always records an address it empties as keeping nothing:
+when that record cannot be written, the purge keeps its note and erases and
+records the address again on its next round.
 
 ```quint
 pure val roomStepBytes = 1048576
@@ -905,9 +910,11 @@ pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): 
 Downloading a version's code, through Export project or Advanced mode's
 Download app code, needs the right to build and only reads. A version built
 before slop.tech kept app code has none: asked for its code, Hosting answers
-with a refusal of its own that tells the person a version Update app
-builds keeps its code, and that Update app comes with the paid plans, since
-someone on the free plan is never offered it; the project archive of that
+with what to do in place of the code, as its domain tools answer what to do
+in place of what was asked. It tells the person to pick a newer version, or
+to change the design and choose Update app to build one that keeps its
+code. Someone on the free plan, who is never offered Update app, is also
+told that it comes with the paid plans. The project archive of that
 version is still made, without code, its manifest saying so.
 
 ### Hosting declares its cross-area wires and tools
@@ -916,7 +923,8 @@ version is still made, without code, its manifest saying so.
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
 
-pure val codeNotKept: str = "This version was built before slop.tech kept app code, so it has none to download. A version Update app builds keeps its code: Update app comes with the paid plans and is offered once you change the design."
+pure val codeNotKept: str = "This version was built before slop.tech kept app code, so it has no code to download. Pick a newer version, or change the design and choose Update app to build one that keeps its code."
+pure val updateAppIsPaid: str = "Update app comes with the paid plans."
 
 pure val acceptChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Accept, from: "checks",

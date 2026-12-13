@@ -64,8 +64,16 @@ const signsInAndSaves = [
   "const added = await fetch(`${api}/_slop/mine/kayaks`, { method: \"POST\", headers: { ...json, cookie }, body: JSON.stringify({ data: { name: \"Sea kayak\" } }) })",
   "const saved = await (await fetch(`${api}/_slop/mine/kayaks`, { headers: { cookie } })).json()",
   "const me = await (await fetch(`${api}/_slop/me`, { headers: { cookie } })).json()",
-  "const seen = [asked.status, mails.length, signed.status, added.status, saved.records?.[0]?.data?.name, me.user?.email].join(\" \")",
-  "if (seen !== \"202 1 303 201 Sea kayak ada@example.com\") throw new Error(`the app did not sign in and save: ${seen}`)",
+  "const joined = []",
+  "for (let i = 0; i < 12; i++) {",
+  "  const email = `paddler${i}@example.com`",
+  "  const given = await (await fetch(`${api}/_slop/sign-in/puzzle`)).json()",
+  "  await fetch(`${api}/_slop/sign-in`, { method: \"POST\", headers: json, body: JSON.stringify({ email, proof: await solvePuzzle(given) }) })",
+  "  const [mail] = (await (await fetch(`${api}/_slop/test/inbox?email=${email}`)).json()).mails",
+  "  joined.push((await fetch(`${api}/_slop/sign-in/link`, { method: \"POST\", redirect: \"manual\", headers: { \"content-type\": \"application/x-www-form-urlencoded\" }, body: new URLSearchParams({ token: mail?.token ?? \"\" }) })).status)",
+  "}",
+  "const seen = [asked.status, mails.length, signed.status, added.status, saved.records?.[0]?.data?.name, me.user?.email, joined.join(\",\")].join(\" \")",
+  "if (seen !== \"202 1 303 201 Sea kayak ada@example.com 303,303,303,303,303,303,303,303,303,303,303,303\") throw new Error(`the app did not sign in and save: ${seen}`)",
 ].join("\n")
 
 const helperImage = "slop-box-checks"
@@ -241,7 +249,7 @@ it.live(`${storyCheck} — a hand-in of an app with no package.json skips every 
   },
 )
 
-it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine, made from the helper image, that installs once, and its tests sign in and save through the helper's local stand-in for /_slop; it reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview, pins the filtered source to the checked commit, rejects stale and empty previews, and records its stages as TrustedRun (${storyCheck}; ${storyKeep})`, () =>
+it.live(`${storyStale} — an app with a package.json runs the scripts it declares in one machine, made from the helper image, that installs once, and its tests sign in and save through the helper's local stand-in for /_slop, where a dozen new users sign in from one machine; it reaches only package sources and its repository, and never hands a stage the repository token; its unchanged stages are reused by the next hand-in and bill nothing, the cache records each stage it ran under the hash of its inputs as Run, and main reruns an untrusted proof and keeps its own trusted result beside it, builds the app it keeps for its preview, pins the filtered source to the checked commit, rejects stale and empty previews, and records its stages as TrustedRun (${storyCheck}; ${storyKeep})`, () =>
   effect {
     provide twinsLayer {
       const { endpoints } = try Twins
