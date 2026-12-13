@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"
 import { type CellRef, type IdemKey, type InstanceKey, type OrgId, type PersonId, type Reply, Transport } from "@vc/kit"
+import { scopeHomeDraft } from "../attachments.ts"
 import { type ListRef, Lists } from "../frames.vibe"
 import type { CodeAsk, DeviceRequest } from "../screens/public/device.vibe"
 import { type Door, type Entry, Session, SignInRefused, type Viewer } from "../session.vibe"
@@ -157,10 +158,11 @@ const addressOf = (cell: CellRef) => {
 
 const stubSession = Layer.effect(Session, effect {
   const signedIn = try SubscriptionRef.make<Viewer | undefined>(undefined)
+  const people = Stream.tap(SubscriptionRef.changes(signedIn), (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
   const pending = new Set(["HBRK4471", "KQ7M2290"])
   return {
-    identity: Stream.map(SubscriptionRef.changes(signedIn), (who) => who?.id),
-    viewer: SubscriptionRef.changes(signedIn),
+    identity: Stream.map(people, (who) => who?.id),
+    viewer: people,
     refreshViewer: () => SubscriptionRef.get(signedIn),
     effect signIn(door: Door, _mode: "in" | "join") {
       if (door.kind === "email") return { kind: "linkSent", email: door.email } satisfies Entry

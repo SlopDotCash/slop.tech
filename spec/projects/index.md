@@ -35,8 +35,11 @@ choice, including a change made on the Start page. Older history entries without
 a prompt still require the same owner and ordered files. Missing or changed
 files never restore just the text of that message.
 Submitting a brief clears only the submitted work, including its model
-choice. A late reply cannot erase a change of model. Signing out or confirming
-a different account removes the previous account's drafts and files.
+choice. Switching from the first project form to agent setup keeps the
+current prompt, files and model together. A late reply cannot erase a change
+of model. Signing out or confirming a different account removes the previous
+account's drafts and files. A pending launch cannot send another request,
+open a project or restore the previous person's brief after that change.
 Opening the workspace or submitting the brief resolves the first available
 organization, setup or recovery.
 

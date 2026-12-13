@@ -69,8 +69,20 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const codex = try provider.pollUsage("codex")
       const agy = try provider.pollUsage("antigravity")
       const muse = try provider.pollUsage("muse")
-      assert.deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
-      assert.deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })
+      const origin = world.endpoints.llm.replace(/\/llm$/, "")
+      provide FetchHttpClient.RequestInit = { headers: { authorization: "local session" } } {
+        assert.deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
+        assert.deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })
+      }
+      const capture = try tryPromise(() => sendHttp("GET", `${origin}/__control/requests?method=GET`))
+      const log = try Schema.decodeUnknownEffect(Schema.Struct({
+        requests: Schema.Array(Schema.Struct({ path: Schema.String, headers: Schema.Record(Schema.String, Schema.String) })),
+      }))(capture.json)
+      const quotes = log.requests.filter((request) => request.path.startsWith("/llm/api/markets/"))
+      assert.deepStrictEqual(quotes.map(({ path }) => path).sort(), ["/llm/api/markets/gpt-6.2-sol", "/llm/api/markets/gpt-6.3-astra"])
+      for (const { headers } of quotes) {
+        assert.isEmpty(["authorization", "cookie", "x-api-key", "b3", "traceparent"].filter((name) => name in headers))
+      }
       const generation = { org, project: ids.make("ProjectId"), operation: idem(), usage: world.usage, tier: "High" as const }
       const unfunded = provider.runInference({ ...generation, usage: undefined }, "Summarize open approvals") catch () => undefined
       assert.isUndefined(unfunded)
@@ -88,7 +100,6 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
         kind: "surplus", model: "gpt-6.3-astra", receipt: "msg_twin_0001", org, project: generation.project,
         inputTokens: inf.inputTokens, outputTokens: inf.outputTokens, buyerCostMicro: 2 * inf.inputTokens + 10 * inf.outputTokens,
       }])
-      const origin = world.endpoints.llm.replace(/\/llm$/, "")
       const fault = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
         body: { method: "POST", path: "/llm/anthropic/v1/messages", status: 200, body: { type: "error", error: { type: "api_error" } } },
       }))

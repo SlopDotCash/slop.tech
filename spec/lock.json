@@ -717,7 +717,7 @@
         "678238dd9a49"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
-        "ae393be53ccc",
+        "3f534b53d518",
         "1fe9be412e63",
         "45abfeaf37d4"
       ],
@@ -1289,7 +1289,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "573fd0403583"
+        "0e3122eed607"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "8f369178fbbe",
@@ -3013,7 +3013,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "5a9f9d8a9824"
+        "5d00607caa47"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

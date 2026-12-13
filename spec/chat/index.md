@@ -24,7 +24,9 @@ or by an earlier goal.
 Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
 (GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
 input and output estimates in credits per million tokens. It refreshes
-when opened. An accepted request keeps its model for retries and automatic
+when opened. Public price lookups send neither credentials nor tracing
+headers so a browser can fetch the offers directly. An accepted request
+keeps its model for retries and automatic
 repairs. A new message can change it. Slop never switches models to fill
 an order. Slop requests at least 80% off the direct reference rate when
 available. Otherwise it requires the best healthy, available offer's

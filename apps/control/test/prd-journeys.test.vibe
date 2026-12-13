@@ -25,7 +25,7 @@ import { attachmentReader, projectFiles, stageAttachments } from "../src/attachm
 import { nativeAuthority, nativeBuilds, publicDownload, signingVault } from "../src/native.vibe"
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore, projectListHosts } from "../src/lists.vibe"
-import { surplusTables } from "../src/surplus-meter.vibe"
+import { drainSurplus, surplusTables } from "../src/surplus-meter.vibe"
 import { memoryD1 } from "./d1.ts"
 import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
@@ -2000,7 +2000,12 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
       CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token",
       ARTIFACTS_NAMESPACE: "vibecloud", LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key",
     }
-    const mem = memoryD1()
+    let interruptCleanup = true
+    const mem = memoryD1(({ sql }) => {
+      if (!interruptCleanup || !sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL")) return false
+      interruptCleanup = false
+      return true
+    })
     try promise(() => mem.db.batch(surplusTables(mem.db)))
     const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
       return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
@@ -2064,9 +2069,15 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
         body: { replies: [answer, privateReply, last].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
       }))
       const result = try start("How should the catalogue be organized?")
+      try same(result, { phase: "waiting", last: answer })
+      const pending = () => promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first())
+      assert.isNotNull(try pending())
+      const sweep = drainSurplus(mem.db, usageSink(command, mem.db), endpoints.llm, secrets.LLM_API_KEY)
+      try sweep
+      try sweep
+      assert.isNull(try pending())
       const statement = try read(organization, "billing", "" as InstanceKey, acting)
       try same(statement?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1])
-      try same(result, { phase: "waiting", last: answer })
       try same((try start("Suggest another layout")).phase, "failed")
       const attempts = () => effect {
         const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))

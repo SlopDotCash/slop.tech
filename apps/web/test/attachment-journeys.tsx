@@ -79,6 +79,7 @@ const makeOversizedFile = (name: string, type: string, size: number) => {
 interface FakeServerOptions {
   readonly signedIn?: boolean
   readonly sessionReady?: Promise<void>
+  readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
@@ -86,7 +87,7 @@ interface FakeServerOptions {
 
 export function attachmentJourneys(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
-    const isSignedIn = options.signedIn ?? true
+    let isSignedIn = options.signedIn ?? true
     const goalRunning = options.goalRunning ?? false
     const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
     const accepted = new Map<string, string>()
@@ -166,6 +167,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         const session = jsonResponse({ user: { id: options.person ?? "mara", name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
         return options.sessionReady?.then(() => session) ?? session
       }
+      if (path === "/auth/sign-out" && init?.method === "POST") {
+        isSignedIn = false
+        return jsonResponse({ success: true })
+      }
       if (path === "/auth/organization/list") {
         if (!isSignedIn) return jsonResponse([], 401)
         return jsonResponse([{ id: orgId, slug: "tidewater", name: "Tidewater Studio" }])
@@ -178,6 +183,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         const idem = new Headers(init?.headers).get("idempotency-key")
         if (init?.method !== "POST" || !ids.parse("IdemKey", idem) || webRequest?.(init.method, tool, parsed) === false) return jsonResponse({}, 400)
         toolCalls.push({ tool, input: record, idem })
+        if (options.pendingLaunch?.tool === tool) return options.pendingLaunch.reply
         if (refuse.delete(tool)) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } })
         const key = `${tool}/${idem}`
         if (accepted.has(key)) {
@@ -446,6 +452,23 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.strictEqual(files[0]?.content, body)
     await start.close()
 
+    const setup = mountApp("/start?step=project", { signedIn: true })
+    await setup.shows("Start your first project")
+    setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), "Start a reading journal")
+    selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().markdown])
+    await setup.shows("spec.md")
+    selectHigh()
+    clickButton("Connect your coding agent instead")
+    clickButton("Start in browser")
+    await vi.waitFor(() => assert.isTrue(setup.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+    const switched = setup.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
+    assert.isDefined(switched)
+    assert.strictEqual(switched.input.tier, "High")
+    assert.strictEqual(switched.input.prompt, "Start a reading journal")
+    assert.deepStrictEqual((switched.input.attachments as ReadonlyArray<Record<string, unknown>>).map((file) => file.name), ["spec.md"])
+    await vi.waitFor(() => assert.isEmpty(loadHomeDraft().attachments))
+    await setup.close()
+
     saveHomeDraft({ prompt: "Build a storefront", attachments: [{ id: "missing", name: "missing.txt", mimeType: "text/plain", bytes: 30, kind: "Text" }] })
     const missing = mountApp("/start?step=project", { signedIn: true })
     await missing.shows("missing.txt")
@@ -547,13 +570,19 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         await returning.shows("notes.txt")
         assert.include(returning.text(), threadError)
         assert.strictEqual(composer().value, prompt)
-        assert.isNotNull(document.querySelector('button[aria-label^="Model quality, Normal,"]'))
       } else {
         assert.notInclude(returning.text(), "notes.txt")
         assert.notInclude(returning.text(), threadError)
         assert.strictEqual(composer().value, "")
       }
       assert.isEmpty(returning.server.toolCalls)
+      if (recover) {
+        const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove notes.txt"]') ?? assert.fail("No attachment")
+        act(() => remove.click())
+        await vi.waitFor(() => assert.notInclude(returning.text(), "notes.txt"))
+        clickButton("Send")
+        await vi.waitFor(() => assert.strictEqual(returning.server.toolCalls.find(({ tool }) => tool === "chat_steer")?.input.tier, "Normal"))
+      }
       await returning.close()
     }
   }, timeout)
@@ -619,6 +648,33 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isDefined(next)
     assert.notStrictEqual(next.input.project, previous.input.project)
     assert.notStrictEqual(next.idem, previous.idem)
+    await second.lands(`/${orgId}/${next.input.project}/chat`)
+    await second.close()
+
+    for (const tool of ["projects_create", "chat_startThread"] as const) {
+      const pending = Promise.withResolvers<Response>()
+      const page = mountApp("/start?step=project", { pendingLaunch: { tool, reply: pending.promise } })
+      await page.shows("Start your first project")
+      setTextarea(field(), "Private client proposal")
+      selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [makeSampleFiles().text])
+      await page.shows("notes.txt")
+      clickButton("Start project")
+      await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((call) => call.tool === tool)))
+      act(() => navigate("/account/closed"))
+      await page.shows("Sign out")
+      clickButton("Sign out")
+      await page.lands("/signin?mode=in")
+      await act(async () => {
+        pending.resolve(tool === "projects_create"
+          ? jsonResponse({ kind: "done", value: { ok: true }, seq: 1 })
+          : jsonResponse({ kind: "refused", why: { kind: "NotPermitted", needs: "a session" } }, 401))
+      })
+      assert.strictEqual(window.location.pathname, "/signin")
+      assert.notInclude(page.text(), "Private client proposal")
+      assert.notInclude(page.text(), "notes.txt")
+      assert.strictEqual(page.server.toolCalls.filter((call) => call.tool === "chat_startThread").length, tool === "chat_startThread" ? 1 : 0)
+      await page.close()
+    }
   }, timeout)
 
   it(`Resuming a server draft sends retained digests and removes only the selected file (spec/chat/index.md, "Story: Attach files to a prompt or message")`, async () => {
