@@ -929,7 +929,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     update({ attachments: remaining, stagedIds: keepIds, busy: false, retry: undefined, attachError: undefined })
   }
   const reset = () => {
-    if (kept.threadError) clearSubmittedDraft({ person: where.viewer.id, prompt: kept.prompt ?? "", attachments: kept.attachments ?? [] })
+    if (kept.threadError) clearSubmittedDraft({ person: where.viewer.id, prompt: kept.prompt ?? "", tier: kept.tier ?? "Normal", attachments: kept.attachments ?? [] })
     update({ text: "", mark: undefined, attachments: [], stagedIds: [], busy: false, attachError: undefined, retry: undefined, dismissed: true })
   }
   return {

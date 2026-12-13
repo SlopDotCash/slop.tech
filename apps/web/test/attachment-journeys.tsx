@@ -409,6 +409,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.close()
     const signedIn = mountApp("/start", { signedIn: true })
     await signedIn.shows("large.txt")
+    selectHigh()
     await signedIn.close()
 
     const session = Promise.withResolvers<void>()
@@ -439,6 +440,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await vi.waitFor(() => assert.isTrue(start.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
     const submission = start.server.toolCalls.find(({ tool }) => tool === "chat_startThread")
     assert.isDefined(submission)
+    assert.strictEqual(submission.input.tier, "High")
     const files = submission.input.attachments as ReadonlyArray<Record<string, unknown>>
     assert.strictEqual(files.length, 1)
     assert.strictEqual(files[0]?.content, body)
@@ -508,15 +510,15 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const threadError = "Could not confirm your first message"
     const files = await readBrowserFiles([makeSampleFiles().text])
     if (!files.ok) assert.fail(files.message)
-    assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: files.attachments }))
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt, tier: "High", attachments: files.attachments }))
     const chat = "/tidewater/harbor/chat/t1"
-    const kept = { prompt, attachments: files.attachments, threadError }
+    const kept = { prompt, tier: "High" as const, attachments: files.attachments, threadError }
     navigate(chat, { kept })
     const submitted: unknown = window.history.state
     const legacy = { person: "mara", draftFileIds: files.attachments.map((file) => file.id), threadError }
     const legacyDraft = JSON.stringify({ person: "mara", prompt, attachments: files.attachments.map(({ content: _content, ...file }) => file) })
     const saved = () => window.sessionStorage.getItem("slop.home-draft.v1") ?? assert.fail("No saved draft")
-    assert.isTrue(saveHomeDraft({ person: "mara", prompt, attachments: [...files.attachments] }))
+    assert.isTrue(saveHomeDraft({ person: "mara", prompt, tier: "Normal", attachments: [...files.attachments] }))
     const original = saved()
     assert.isTrue(saveHomeDraft({ person: "mara", prompt: "Build an unrelated project", attachments: files.attachments }))
     const edited = saved()
@@ -545,6 +547,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         await returning.shows("notes.txt")
         assert.include(returning.text(), threadError)
         assert.strictEqual(composer().value, prompt)
+        assert.isNotNull(document.querySelector('button[aria-label^="Model quality, Normal,"]'))
       } else {
         assert.notInclude(returning.text(), "notes.txt")
         assert.notInclude(returning.text(), threadError)

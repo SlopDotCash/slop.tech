@@ -29,10 +29,13 @@ the brief they were added to, even if they finish loading after sign-in.
 If the browser cannot save the draft under the confirmed owner, keep it
 in the open tab, warn the person and remove the anonymous copy. Returning
 to a failed first message with attachments restores it only for the same
-owner, submitted prompt and ordered files. Older history entries without
+owner, submitted prompt and ordered files. The current saved draft supplies
+the model choice. Returning through browser history cannot override a later
+choice, including a change made on the Start page. Older history entries without
 a prompt still require the same owner and ordered files. Missing or changed
 files never restore just the text of that message.
-Submitting a brief clears only the submitted work. Signing out or confirming
+Submitting a brief clears only the submitted work, including its model
+choice. A late reply cannot erase a change of model. Signing out or confirming
 a different account removes the previous account's drafts and files.
 Opening the workspace or submitting the brief resolves the first available
 organization, setup or recovery.

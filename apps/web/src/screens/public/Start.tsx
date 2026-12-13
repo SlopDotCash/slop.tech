@@ -170,7 +170,7 @@ function FirstProject({ runtime, person, org, initialPrompt, initialTier, initia
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ person, prompt: text, attachments })
+      clearSubmittedDraft({ person, prompt: text, tier, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
@@ -305,6 +305,11 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
   const [tier, setTier] = useState<SurplusTier>(kept.tier ?? stored.tier ?? "Normal")
   const promptText = kept.prompt ?? (stored.prompt || undefined)
   const attachments = kept.attachments && kept.attachments.length > 0 ? kept.attachments : stored.attachments
+  const chooseTier = (next: SurplusTier) => {
+    setTier(next)
+    const saved = saveHomeDraft({ person: viewer.id, prompt: promptText ?? "", tier: next, attachments })
+    setError(saved ? undefined : "Keep this tab open. Your browser could not save your model choice.")
+  }
   const effectiveKept: Kept = {
     tier,
     ...(promptText === undefined ? {} : { prompt: promptText }),
@@ -332,7 +337,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       return
     }
     if (outcome.threadStarted) {
-      clearSubmittedDraft({ person: viewer.id, prompt: text, attachments })
+      clearSubmittedDraft({ person: viewer.id, prompt: text, tier, attachments })
       navigate(to.chat(org.id, outcome.id), { replace: true, kept: { sentTurn: { text, tier, attachments } } })
       return
     }
@@ -364,7 +369,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
         <Said text={promptText} attachments={attachments} />
         {error ? <Alert variant="destructive">{error}</Alert> : null}
         <div className="flex flex-wrap gap-3">
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} side="bottom" />
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={chooseTier} side="bottom" />
           <Button disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
           <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
         </div>
@@ -398,7 +403,7 @@ export function Start({ runtime, viewer, agent, step, org, kept }: StartProps) {
       {canStartInBrowser ? (
         <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
           <span className="text-sm text-muted-foreground">Or begin right in {homeOrg.name} with your prompt{attachments.length > 0 ? " and files" : ""}.</span>
-          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={setTier} />
+          <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={chooseTier} />
           <Button variant="outline" size="sm" disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>
             Start in browser
           </Button>

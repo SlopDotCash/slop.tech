@@ -115,7 +115,7 @@ export function Home({ runtime, person, kept, retryIdentity }: HomeProps) {
       attachments,
     })
     if (outcome.ok && outcome.threadStarted) {
-      clearSubmittedDraft({ person: home.person, prompt: text, attachments })
+      clearSubmittedDraft({ person: home.person, prompt: text, tier, attachments })
     }
     if (!fieldRef.current) return
     setStarting(false)
