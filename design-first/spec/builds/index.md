@@ -670,6 +670,71 @@ pure def withdraw(bs: Builds, by: Sender): Builds =
   { ...bs, current: { ...bs.current, stage: Stopped, why: if (by == Identity) Halted else NoReason } }
 ```
 
+## Story: Choose a runner and authorize native work
+
+> As the project owner, I want each build, preview and submission to use
+> the runner I selected and to see the credit budget before it starts.
+
+### Native work requires authoritative pricing and an enforceable credit budget on every operating system
+
+Slop reserves credits before dispatch and charges once when the authenticated
+host accepts the attempt. A build reserves 1.8 credits for up to 30 minutes,
+a device preview 0.45 for up to 10 minutes, and submission 0.45 for up to
+five minutes. Prices include the provider markup. The host enforces the
+deadline even if a preview remains active. A retry after a confirmed failure
+is a new attempt. Recovering an acknowledged job uses the same operation,
+including payer, organization, project, platform, application and source
+commit. A refusal before work releases the hold. After a lost response, the
+wallet's scheduled check and reopening the project both read the authenticated
+host's durable acceptance for that request. This also recovers a preview
+after a reload and a corrected submission after an earlier rejection.
+Only an exact match for the reservation and price settles it. Missing or
+contradictory evidence keeps the hold. Recovery never starts more work.
+Reading status, history and artifacts costs no credits.
+
+```quint
+type NativeEngine = InternalNative | GitHubNative | BlockedNative
+pure def nativeSeconds(operation: str): int =
+  if (operation == "build") 1800 else if (operation == "preview") 600 else if (operation == "submit") 300 else 0
+pure def nativeBuyerMicro(operation: str): int =
+  if (operation == "build") 1000000 else if (operation == "preview" or operation == "submit") 250000 else 0
+pure def nativeReserve(engine: NativeEngine, operation: str): int =
+  if (engine == InternalNative or (engine == GitHubNative and operation == "preview")) debitOf(Compute, nativeBuyerMicro(operation))
+  else 0
+pure def nativeQuoteMatches(engine: NativeEngine, operation: str, buyerMicro: int, reserved: int, seconds: int): bool =
+  reserved > 0 and reserved == nativeReserve(engine, operation) and buyerMicro == nativeBuyerMicro(operation) and
+  seconds > 0 and seconds <= nativeSeconds(operation)
+pure def lawNativeHoldsCoverTheQuote(engine: NativeEngine, operation: str, buyerMicro: int, reserved: int, seconds: int): bool =
+  nativeQuoteMatches(engine, operation, buyerMicro, reserved, seconds) implies
+    (engine != BlockedNative and reserved == debitOf(Compute, buyerMicro) and
+    ((operation == "build" and seconds <= 1800 and reserved == 3600000) or
+     (operation == "preview" and seconds <= 600 and reserved == 900000) or
+     (operation == "submit" and seconds <= 300 and reserved == 900000)))
+```
+
+### GitHub native execution keeps its authority and costs no Slop credits
+
+When an owner connects GitHub Actions, signing and submission run on the
+project's own workflow. The private repository, installation, main commit,
+workflow, protected environment and Ed25519 publisher key are verified before
+dispatch. An explicit GitHub refusal releases only the unchanged reservation
+for retry. Reconcile an uncertain response by the unique operation name
+without dispatching twice. Missing configuration, a suspended connection or conflicting
+evidence must stop work. Slop cannot silently replace the selected runner.
+The workflow receives a short-lived link to the checked client. Slop
+verifies the signed run receipt and exact package digest before a download,
+preview or store approval. GitHub builds and uploads use no Slop credits.
+Opening a Slop-hosted device still needs an explicit paid preview budget.
+
+```quint
+pure def nativeEngine(linked: bool, suspended: bool, workflow: str): NativeEngine =
+  if (suspended) BlockedNative else if (linked and workflow != "") GitHubNative else InternalNative
+pure def lawSelectedActionsNeverFallsBack(suspended: bool, workflow: str): bool =
+  workflow != "" implies nativeEngine(true, suspended, workflow) != InternalNative
+pure def lawNativeActionsAreFree(operation: str): bool =
+  nativeReserve(GitHubNative, operation) == (if (operation == "preview") 900000 else 0)
+```
+
 ## Story: Wire and tool bindings for builds
 
 > As the control plane, I want the builds' wires and tools declared beside
@@ -809,34 +874,3 @@ pure val toolReadBrief: T::Tool = {
   needs: "Nothing", surfaces: Set(T::Run), machine: reflected
 }
 ```
-
-### Native work requires authoritative pricing and an enforceable credit budget on every operating system
-
-Slop reserves credits before dispatch and charges once when the authenticated
-host accepts the attempt. A build reserves 1.8 credits for up to 30 minutes,
-a device preview 0.45 for up to 10 minutes, and submission 0.45 for up to
-five minutes. Prices include the provider markup. The host enforces the
-deadline even if a preview remains active. A retry after a confirmed failure
-is a new attempt. Recovering an acknowledged job uses the same operation,
-including payer, organization, project, platform, application and source
-commit. A refusal before work releases the hold. After a lost response, the
-wallet's scheduled check and reopening the project both read the authenticated
-host's durable acceptance for that request. This also recovers a preview
-after a reload and a corrected submission after an earlier rejection.
-Only an exact match for the reservation and price settles it. Missing or
-contradictory evidence keeps the hold. Recovery never starts more work.
-Reading status, history and artifacts costs no credits.
-
-### GitHub native execution keeps its authority and costs no Slop credits
-
-When an owner connects GitHub Actions, signing and submission run on the
-project's own workflow. The private repository, installation, main commit,
-workflow, protected environment and Ed25519 publisher key are verified before
-dispatch. An explicit GitHub refusal releases only the unchanged reservation
-for retry. Reconcile an uncertain response by the unique operation name
-without dispatching twice. Missing configuration, a suspended connection or conflicting
-evidence must stop work. Slop cannot silently replace the selected runner.
-The workflow receives a short-lived link to the checked client. Slop
-verifies the signed run receipt and exact package digest before a download,
-preview or store approval. GitHub builds and uploads use no Slop credits.
-Opening a Slop-hosted device still needs an explicit paid preview budget.

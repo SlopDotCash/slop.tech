@@ -1332,6 +1332,37 @@ pure val commentValues = Set(
 )
 ```
 
+### The owner can connect source and inspect external CI from Export
+
+Export retains its design, checked app version and source ZIP actions. Its
+Source and CI section starts with an explicit connection read. It offers the
+GitHub App OAuth connection for a repository the owner administers, a branch,
+and an optional existing Actions workflow filename. It shows the bound
+repository and synchronized SHA, sync, sync-and-return-to-internal, and revoke.
+A conflict explains that both copies are preserved and asks for reconciliation.
+An Actions dispatch and refresh use only the external source endpoint. Empty,
+pending, failed and cancelled runs are never shown as success. Each run links
+to GitHub and shows its SHA and verified artifact metadata. The interface says
+that Slop charges no credits for this path and that external CI does not grant
+publication or native release approval.
+
+```quint
+pure def manageSource(access: Access, phase: P::Phase): bool =
+  downloads(access) and access == Owner and phase == P::Active
+pure def sourceRunLabel(bindingSha: str, runSha: str, runStatus: str, conclusion: str): str =
+  val matches = bindingSha != "" and bindingSha == runSha
+  if (P::sourcePassed(matches, runStatus == "completed", conclusion == "success")) "success"
+  else if (not(matches)) "Unverified"
+  else if (runStatus == "completed" and conclusion != "") conclusion
+  else if (runStatus == "" or runStatus == "completed" or runStatus == "success") "Unknown"
+  else runStatus
+pure def lawSourceRequiresAnActiveOwner(access: Access, phase: P::Phase): bool =
+  manageSource(access, phase) implies (access == Owner and phase == P::Active)
+pure def lawSourceSuccessNeedsACompletedRun(bindingSha: str, runSha: str, runStatus: str, conclusion: str): bool =
+  sourceRunLabel(bindingSha, runSha, runStatus, conclusion) == "success" implies
+    (bindingSha != "" and bindingSha == runSha and runStatus == "completed" and conclusion == "success" and P::externalActionsCredits == 0)
+```
+
 ## Story: Create the app, follow its build and publish it
 
 > As a person who designed an app, I want one button that says what my app
@@ -2203,17 +2234,3 @@ pure val reservedValues = Set(List(), List("admin"))
 pure val heldValues = Set(List(), List("yoga"))
 pure val anAddressValues = Set(true, false)
 ```
-
-### The owner can connect source and inspect external CI from Export
-
-Export retains its design, checked app version and source ZIP actions. Its
-Source and CI section starts with an explicit connection read. It offers the
-GitHub App OAuth connection for a repository the owner administers, a branch,
-and an optional existing Actions workflow filename. It shows the bound
-repository and synchronized SHA, sync, sync-and-return-to-internal, and revoke.
-A conflict explains that both copies are preserved and asks for reconciliation.
-An Actions dispatch and refresh use only the external source endpoint. Empty,
-pending, failed and cancelled runs are never shown as success. Each run links
-to GitHub and shows its SHA and verified artifact metadata. The interface says
-that Slop charges no credits for this path and that external CI does not grant
-publication or native release approval.

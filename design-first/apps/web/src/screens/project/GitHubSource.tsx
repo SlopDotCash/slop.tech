@@ -1,6 +1,7 @@
-// spec/projects/index.md, "Story: Use GitHub as the source of truth"
+// spec/projects/index.md, "Story: Use GitHub as the source of truth"; spec/web/index.md, "The owner can connect source and inspect external CI from Export"
 import { Alert, Button, Input, Label } from "@repo/ui"
 import { useState } from "react"
+import { sourceRunLabel } from "../../../gen/web.ts"
 import { SaveBlob } from "../../shell/SavedCopy.tsx"
 import { source, sourceArtifact, type SourceView } from "../../source.vibe"
 import { attempt } from "../../run.ts"
@@ -73,7 +74,7 @@ export function GitHubSource({ place }: { readonly place: Place }) {
               </div>
               {view.runs?.length === 0 ? <p className="text-sm">No matching run reported yet.</p> : null}
               {view.runs?.map(run => <div key={run.id} className="flex flex-col gap-1 text-sm">
-                <a href={run.html_url} target="_blank" rel="noreferrer">Run {run.id}, attempt {run.run_attempt}: {run.status === "completed" ? run.conclusion ?? "Unknown" : run.status}</a>
+                <a href={run.html_url} target="_blank" rel="noreferrer">Run {run.id}, attempt {run.run_attempt}: {sourceRunLabel(view.binding?.head ?? "", run.head_sha, run.status, run.conclusion ?? "")}</a>
                 <code className="break-all text-xs">{run.head_sha}</code>
                 {run.artifacts.map(file => <p key={file.id} className="break-all text-xs">{file.name} · {file.size_in_bytes} bytes · {file.digest}<Button size="sm" variant="outline" disabled={busy} onClick={() => void artifact(run.id, file.id)}>Download verified artifact</Button></p>)}
               </div>)}

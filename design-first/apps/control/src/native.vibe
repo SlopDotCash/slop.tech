@@ -5,6 +5,7 @@ import { SourceControl, DisconnectedSource } from "./source.vibe"
 import { sourceBinding } from "./github.platform.ts"
 import { nativeGitHub } from "./native-github.platform.ts"
 import { Schemas as BillingSchemas } from "@vc/billing"
+import { nativeEngine, nativeQuoteMatches, type NativeEngine } from "@vc/builds"
 import { cellName, nativeHost, nativeKey, nativeSettlement, RunnerError, type NativeBudget, type Credits, NativeRequest, creditsFor, nativeBudget, nativePrices, type NativeAction, bundleStoreOf, getBundle, ids, nativeArtifact, type nativeClient, nativeDestinations, ProviderInputs, versionBundle, type Evidence, type InstanceKey, type NativeJob } from "@vc/kit"
 import { Cells } from "./cells.vibe"
 import { acting, edgeViewer, permits } from "./edge.auth.vibe"
@@ -42,18 +43,20 @@ export effect function nativeStoreStatus(id: string, envelope: unknown) {
   return accepted ? HttpServerResponse.empty({ status: 204, headers }) : forbidden()
 }
 
-function paidRunner(wallet: Credits.Shape, client: ReturnType<typeof nativeClient>) {
+function paidRunner(wallet: Credits.Shape, client: ReturnType<typeof nativeClient>, engine: NativeEngine) {
   effect function execute<A>(action: NativeAction, key: string, launch: (budget: NativeBudget) => Promise<A>) {
     const pricing = Effect.tryPromise(() => client.pricing()) catch () => undefined
     if (!pricing) return { kind: "unavailable" as const }
+    const { buyerMicro, reserveUnits, maxSeconds } = pricing[action]
+    if (!nativeQuoteMatches(engine, action, buyerMicro, reserveUnits, maxSeconds)) return { kind: "unavailable" as const }
     const identity = JSON.stringify([nativePrices.tariff, action, key])
     const budget = nativeBudget(action, identity)
     const person = wallet.owner
     let attempt = 0
     while (true) {
       const operation = attempt === 0 ? identity : identity + "/attempt/" + attempt
-      const held = wallet.authorize({ person, operation, kind: "Compute", reserveUnits: pricing[action].reserveUnits }) catch () => undefined
-      if (!held || held.pending || (!held.granted && !held.final && held.reserved === 0)) return { kind: "unpaid" as const }
+      const held = wallet.authorize({ person, operation, kind: "Compute", reserveUnits }) catch () => undefined
+      if (!held || held.pending || (!held.final && held.reserved !== reserveUnits)) return { kind: "unpaid" as const }
       if (held.released) {
         attempt += 1
         continue
@@ -133,9 +136,11 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   const control = Option.getOrUndefined(try Effect.serviceOption(SourceControl))
   const db = control?.github.db ?? Option.getOrUndefined(try Effect.serviceOption(DisconnectedSource))?.db
   const binding = db ? try Effect.result(Effect.tryPromise(() => sourceBinding(db, cell))) : undefined
-  if (binding && (Result.isFailure(binding) || binding.success?.suspended)) return githubFailure()
+  if (binding && Result.isFailure(binding)) return githubFailure()
   const connected = binding?.success
-  const runner = connected?.active && connected.workflow ? "github" : "slop"
+  const engine = nativeEngine(connected?.active === 1, Boolean(connected?.suspended), connected?.workflow ?? "")
+  if (engine === "BlockedNative") return githubFailure()
+  const runner = engine === "GitHubNative" ? "github" : "slop"
   if (input.action !== "history" && input.runner && input.runner !== runner) return fail("The project's runner changed. Check build history before continuing.")
   if ("jobId" in input && input.jobId.startsWith("gha-") !== (runner === "github")) return stale()
   const github = runner === "github" ? try externalRunner() : undefined
@@ -144,7 +149,7 @@ export effect function nativeDelivery(evidence: Extract<Evidence, { kind: "sessi
   if (input.action === "runner") return HttpServerResponse.jsonUnsafe({ runner, jobs: [] }, { headers })
   const client = github ?? hostClient
   if (!client) return unavailable()
-  const pay = hostClient ? paidRunner(wallet, hostClient) : undefined
+  const pay = hostClient ? paidRunner(wallet, hostClient, engine) : undefined
   const reference = (appId: string, version: number, ref: string) => JSON.stringify([org, project, target, appId, version, ref])
   const belongs = (job: NativeJob) => job.org === org && job.project === project && job.target === target && job.platform === host &&
     !job.unsigned && !job.secretReleased && job.clientReference === reference(job.appId, job.build, job.ref)
