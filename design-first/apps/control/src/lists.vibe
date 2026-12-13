@@ -94,6 +94,7 @@ export interface ListInvalidation {
 
 export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
+  readonly roomsWired: boolean
   readonly project: (update: ListProjectionUpdate) => Promise<void>
   readonly query: (params: {
     readonly kind: ListKind
@@ -483,16 +484,15 @@ async function queryListRows(
   return []
 }
 
-async function roomsOf(db: D1DatabaseLike, rooms: D1DatabaseLike | undefined, limit: number, offset: number): Promise<ReadonlyArray<Record<string, unknown>>> {
-  if (rooms === undefined) return []
+async function roomsOf(db: D1DatabaseLike, rooms: D1DatabaseLike, limit: number, offset: number): Promise<ReadonlyArray<Record<string, unknown>>> {
   await rooms.prepare(appRoomsTable).run()
-  const kept = (await rooms.prepare("SELECT app, part, bytes, at FROM app_rooms WHERE bytes > 0 ORDER BY bytes DESC, app, part LIMIT ? OFFSET ?").bind(limit, offset).all()).results
+  const kept = (await rooms.prepare("SELECT app, part, bytes, at, SUM(bytes) OVER () AS all_bytes FROM app_rooms WHERE bytes > 0 ORDER BY bytes DESC, app, part LIMIT ? OFFSET ?").bind(limit, offset).all()).results
   const places = kept.map((row) => String(row.app).split("/"))
   const named = places.length === 0 ? [] : (await db.prepare("SELECT org_id, project_id, name FROM lists_mine_cards WHERE (org_id || '/' || project_id) IN (SELECT value FROM json_each(?))").bind(JSON.stringify(kept.map((row) => String(row.app)))).all()).results
   const names = new Map<string, string>(named.map((row) => [`${String(row.org_id)}/${String(row.project_id)}`, String(row.name)]))
   return kept.map((row, at) => {
     const bytes = Number(row.bytes)
-    return { org: places[at]?.[0] ?? "", project: places[at]?.[1] ?? "", name: names.get(String(row.app)) ?? "", part: String(row.part), bytes, centsAMonth: roomCentsAMonth(bytes), at: Number(row.at) }
+    return { org: places[at]?.[0] ?? "", project: places[at]?.[1] ?? "", name: names.get(String(row.app)) ?? "", part: String(row.part), bytes, centsAMonth: roomCentsAMonth(bytes), at: Number(row.at), allBytes: Number(row.all_bytes) }
   })
 }
 
@@ -509,6 +509,7 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
 
   return {
     ensureSchema,
+    roomsWired: rooms !== undefined,
     project: async (update) => {
       await ensureSchema()
       const before = update.kind === "shares" ? await sharedWith(db, update) : []
@@ -527,7 +528,7 @@ export function d1ListsStore(db: D1DatabaseLike, rooms?: D1DatabaseLike): ListsS
     },
     query: async ({ kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset }) => {
       await ensureSchema()
-      return kind === "rooms" ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
+      return kind === "rooms" && rooms !== undefined ? roomsOf(db, rooms, limit, offset) : queryListRows(db, kind, call, trace, orgId, projectId, personId, cell, area, q, limit, offset)
     },
     accountClosed: async (person) => {
       await ensureSchema()
@@ -991,6 +992,7 @@ export effect function handleGetList(
   }
   const allowed = try authorizeListRead(evidence, rawKind, org, person, reason)
   if (!allowed) return HttpServerResponse.jsonUnsafe({ error: "forbidden" }, { status: 403 })
+  if (rawKind === "rooms" && !svc.value.store.roomsWired) return HttpServerResponse.jsonUnsafe({ error: "what apps keep is not wired: ROUTES_DB missing" }, { status: 503 })
   const rawLimit = Number(url.searchParams.get("limit") ?? "50")
   const rawOffset = Number(url.searchParams.get("offset") ?? "0")
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50

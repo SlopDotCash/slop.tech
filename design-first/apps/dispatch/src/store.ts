@@ -1,9 +1,10 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place"
 import {
   inboxFits,
   linkWorks,
   mayAddRecord,
   mayAddToInbox,
+  mayAskForMail,
   mayChangeRecord,
   mayJoin,
   mayMailTo,
@@ -11,6 +12,7 @@ import {
   mayUserAdd,
   recordBytes,
   recordFits,
+  roomWorthRecording,
   sessionWorks,
   userFits,
   usersFit,
@@ -160,6 +162,7 @@ export interface MailAsk {
   readonly from: string
   readonly network: string
   readonly toAUser: boolean
+  readonly worked: boolean
   readonly now: number
 }
 
@@ -170,7 +173,7 @@ interface Counter {
 }
 
 /** @throws {never} */
-function mailCounters(ask: MailAsk): { readonly email: Counter; readonly place: Counter; readonly network: Counter; readonly app: Counter; readonly account: Counter } {
+function mailCounters(ask: MailAsk): { readonly email: Counter; readonly place: Counter; readonly network: Counter; readonly app: Counter; readonly account: Counter; readonly unworked: ReadonlyArray<Counter> } {
   const hour = startOf(ask.now, hourMs)
   const day = startOf(ask.now, dayMs)
   const to = ask.toAUser ? "users" : "newcomers"
@@ -180,7 +183,14 @@ function mailCounters(ask: MailAsk): { readonly email: Counter; readonly place: 
     network: { kind: "mail-network", subject: ask.network, since: hour },
     app: { kind: `mail-app-${to}`, subject: ask.app, since: day },
     account: { kind: `mail-account-${to}`, subject: "", since: day },
+    unworked: ask.worked ? [] : [{ kind: "mail-unworked-email", subject: ask.email, since: hour }, { kind: "mail-unworked-place", subject: ask.from, since: hour }],
   }
+}
+
+/** @throws {never} */
+function everyCounter(ask: MailAsk): ReadonlyArray<Counter> {
+  const { unworked, ...counters } = mailCounters(ask)
+  return [...Object.values(counters), ...unworked]
 }
 
 export const limitsKeptMs = 2 * dayMs + minuteMs
@@ -199,13 +209,14 @@ export function reserveMail(sql: Sql, ask: MailAsk): boolean {
   const app = { users: day("users", "app"), newcomers: day("newcomers", "app") }
   const account = { users: day("users", "account"), newcomers: day("newcomers", "account") }
   if (!mayMailTo(ask.toAUser, now(counters.email), now(counters.place), now(counters.network), app, account)) return false
-  for (const counter of Object.values(counters)) bump(sql, counter.kind, counter.subject, counter.since, ask.now)
+  if (!mayAskForMail(ask.worked, counted(sql, "mail-unworked-email", ask.email, counters.email.since), counted(sql, "mail-unworked-place", ask.from, counters.place.since))) return false
+  for (const counter of everyCounter(ask)) bump(sql, counter.kind, counter.subject, counter.since, ask.now)
   return true
 }
 
 /** @throws {never} */
 export function releaseMail(sql: Sql, ask: MailAsk): void {
-  for (const counter of Object.values(mailCounters(ask))) {
+  for (const counter of everyCounter(ask)) {
     sql.exec("UPDATE limits SET count = MAX(0, count - 1) WHERE kind = ? AND subject = ? AND since = ?", counter.kind, counter.subject, counter.since)
   }
 }
@@ -273,6 +284,16 @@ function bytesKept(sql: Sql): number {
 /** @throws {never} */
 export function roomTaken(sql: Sql): number {
   return ready(sql) ? sql.size?.() ?? bytesKept(sql) : 0
+}
+
+/** @throws {never} */
+export function roomToRecord(sql: Sql, now: number, emptied: boolean): number | undefined {
+  const bytes = roomTaken(sql)
+  if (!emptied && !roomWorthRecording(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt"))) return undefined
+  for (const [key, value] of [["roomRecorded", bytes], ["roomRecordedAt", now]] as const) {
+    sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(value))
+  }
+  return bytes
 }
 
 /** @throws {never} */

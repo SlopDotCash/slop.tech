@@ -181,6 +181,31 @@ async function probeImage(ctx: CliContext, boat: BoatTarget, image: string): Pro
   return found ? { ok: true, data, lines } : { ok: false, message: lines.join("\n"), exitCode: 1, data };
 }
 
+function controlConfig(): Readonly<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse(process.env.SLOP_CONTROL_CONFIG ?? "{}");
+    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function configured(config: Readonly<Record<string, unknown>>, name: string): string {
+  const value = process.env[name] ?? config[name];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export async function imageRefusingDeploy(ctx: CliContext): Promise<CommandResult | undefined> {
+  const config = controlConfig();
+  const key = configured(config, "BOAT_API_KEY");
+  if (key === "") return undefined;
+  const image = configured(config, "BOAT_TASK_IMAGE");
+  if (image === "") return { ok: false, message: "refusing to deploy: Boat is wired but no BOAT_TASK_IMAGE is named; run pnpm cli box image and set it in SLOP_CONTROL_CONFIG", exitCode: 1 };
+  const url = (process.env.BOAT_API_URL ?? "https://boat.dev/api/v1").trim().replace(/\/+$/, "");
+  const probed = await probeImage(ctx, { url, key }, image);
+  return probed.ok ? undefined : { ...probed, message: `refusing to deploy: ${probed.message}` };
+}
+
 const usage = "pnpm cli box image|probe [--url <boat base>] [--key <key>] [--image <name>] [--json]";
 
 export const boxCommand = defineCommand({

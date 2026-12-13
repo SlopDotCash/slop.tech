@@ -4,7 +4,7 @@ import { Schemas as DesignSchemas, toolDownload } from "../gen/design.effect.vib
 import { type Access } from "../gen/web.effect.vibe"
 import { type Can, type Part, Schemas, toolChooseAudience, toolInvite, toolInviteViewer, toolReadSharing, toolReport, toolUninvite, toolUninviteViewer } from "../gen/review.effect.vibe"
 import type { Audience } from "../gen/review.effect.vibe"
-import { cardsOf, listed, posted, type ProjectCard, read } from "./lists.vibe"
+import { cardsOf, listed, type NotLoaded, posted, type ProjectCard, read } from "./lists.vibe"
 import { asked, subscribeInvalidation } from "./transport.vibe"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -130,9 +130,19 @@ effect function workedPuzzleFor(card: PageCard) {
   return try Effect.promise(() => solvePuzzle(puzzle))
 }
 
+const sentReport = (card: PageCard, why: string, idem: IdemKey, proof: string | undefined) =>
+  posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, ...(proof === undefined ? {} : { proof }) }, idem)
+
+effect function workedReport(card: PageCard, why: string, idem: IdemKey) {
+  return try sentReport(card, why, idem, try workedPuzzleFor(card))
+}
+
+const puzzleNeeded = (failed: NotLoaded) => failed.kind === "Unavailable" && failed.status === 400
+
 export effect function reportPage(card: PageCard, why: string, idem: IdemKey, signedIn: boolean) {
-  const proof = signedIn ? undefined : try workedPuzzleFor(card)
-  const reply = try posted("/api/v1/page/report", { host: card.address, receipt: card.receipt, why, ...(proof === undefined ? {} : { proof }) }, idem)
+  const reply = signedIn
+    ? try (sentReport(card, why, idem, undefined) |> Effect.catchIf(%, puzzleNeeded, () => workedReport(card, why, idem)))
+    : try workedReport(card, why, idem)
   if (!reported(reply)) throw { kind: "Unavailable" as const, status: 502 }
 }
 

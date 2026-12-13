@@ -947,10 +947,17 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
 ### Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured
 
 Each preview and published address records how much its saved data and
-users take, measured by its own SQLite store, each time it changes and
-when the purge empties it. Cost lists those addresses, largest first, with
+users take, measured by its own SQLite store, as
+[Hosting](../hosting/index.md#an-address-records-how-much-it-keeps-when-that-moved-by-1-mib-or-a-minute-after-it-last-recorded-once-its-answer-has-gone-and-as-nothing-when-the-purge-empties-it)
+says: when that moved by 1 MiB or a minute after it last recorded, and as
+nothing when the purge empties it. An address
+is measured first the next time something is saved there, and Cost says
+so while none has been: it never says an app keeps nothing when it has
+only not been measured. Cost lists those addresses, largest first, with
 what each costs a month at the Durable Objects storage price of $0.20 a
-GB-month, and their total. It says plainly what is not measured: the
+GB-month, and the total of every address measured, not only those shown.
+While control cannot read the record, Cost says it could not load it. It
+says plainly what is not measured: the
 requests, compute time and traffic built apps use, and what slop.tech's own
 cells keep for each project. None of it is set against a person's margin,
 which stays revenue against their calls' cost.

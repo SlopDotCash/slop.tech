@@ -532,7 +532,7 @@ it.live(`Journey 1: First app checked and previewed — project create, 10-stage
 )
 
 // spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Wire and tool bindings for names"
-it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, a user signs in, once their browser worked out a puzzle that is refused when left out or sent again, and saves on the preview, publish and the published app starts empty, publish again and go back, each address keeps what its users saved, and a store release of an app that saves through its address is refused (${j2Cite})`, () =>
+it.live(`Journey 2: First app in the browser — prompt project, checked versions become the preview, a user signs in, once their browser worked out a puzzle that is refused when wrongly worked or sent again, and saves on the preview, publish and the published app starts empty, publish again and go back, each address keeps what its users saved, and a store release of an app that saves through its address is refused (${j2Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j2")
@@ -588,7 +588,7 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       const signIn = (host: string, email: string) => effect {
         const puzzle = Schema.decodeUnknownSync(PuzzleGiven)((try appCall(host, "GET", "/_slop/sign-in/puzzle", "")).json)
         const proof = try promise(() => solvePuzzle(puzzle))
-        try expectStatus(try appCall(host, "POST", "/_slop/sign-in", "", { email }), 403, `j2 a sign-in ask without a puzzle is refused at ${host}`)
+        try expectStatus(try appCall(host, "POST", "/_slop/sign-in", "", { email, proof: `${puzzle.puzzle}.not-worked` }), 403, `j2 a sign-in ask with a wrongly worked puzzle is refused at ${host}`)
         try expectStatus(try appCall(host, "POST", "/_slop/sign-in", "", { email, proof }), 202, `j2 a sign-in link is sent from ${host}`)
         try expectStatus(try appCall(host, "POST", "/_slop/sign-in", "", { email, proof }), 403, `j2 a sign-in ask with a puzzle sent again is refused at ${host}`)
         const mailed = try env.stack.fetchTwin<{ readonly messages: ReadonlyArray<{ readonly text: string }> }>("email", `/__twin/messages?to=${encodeURIComponent(email)}`)

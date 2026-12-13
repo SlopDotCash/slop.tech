@@ -788,7 +788,7 @@ function Rooms({ runtime }: { readonly runtime: AppRuntime }) {
     <section aria-label="What apps keep" className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">What apps keep</h3>
       <p className="text-sm text-muted-foreground">Each address's saved data and users, as its own store measures them, largest first, at $0.20 a GB-month. Not measured: the requests, compute time and traffic built apps use, and what slop.tech keeps for each project. None of it is in the margins above.</p>
-      {rooms.kind === "failed" ? <Unloaded why={rooms.error} retry={rooms.retry} subject="What apps keep" /> : rooms.kind === "waiting" ? <Waiting /> : rooms.value.length === 0 ? <EmptyState title="No app keeps anything yet" /> : (
+      {rooms.kind === "failed" ? <Unloaded why={rooms.error} retry={rooms.retry} subject="What apps keep" /> : rooms.kind === "waiting" ? <Waiting /> : rooms.value.length === 0 ? <EmptyState title="No address has been measured yet. Each is measured the next time it saves something." /> : (
         <Table aria-label="App storage">
           <TableHeader><TableRow><TableHead>App</TableHead><TableHead>Address</TableHead><TableHead>Keeps</TableHead><TableHead>A month</TableHead></TableRow></TableHeader>
           <TableBody>
@@ -801,10 +801,10 @@ function Rooms({ runtime }: { readonly runtime: AppRuntime }) {
               </TableRow>
             ))}
             <TableRow>
-              <TableCell>All shown</TableCell>
+              <TableCell>Every address</TableCell>
               <TableCell />
-              <TableCell className="tabular-nums">{sizeOf(rooms.value.reduce((sum, row) => sum + row.bytes, 0))}</TableCell>
-              <TableCell className="tabular-nums">{money(roomCentsAMonth(rooms.value.reduce((sum, row) => sum + row.bytes, 0)))}</TableCell>
+              <TableCell className="tabular-nums">{sizeOf(rooms.value[0]?.allBytes ?? 0)}</TableCell>
+              <TableCell className="tabular-nums">{money(roomCentsAMonth(rooms.value[0]?.allBytes ?? 0))}</TableCell>
             </TableRow>
           </TableBody>
         </Table>

@@ -50,7 +50,11 @@ Only a preview accepted by Hosting can replace the source offered for download.
 Every check machine starts from the helper image a task's machine starts
 from ([Container pool](../containers/pool.md#story-start-the-next-task-on-a-warm-spare)),
 so a run checks the app where its helper did, and while no image is named
-no check machine is made. The tests and the click-through each run beside
+no check machine is made. So that no stage, the preview deploy included,
+ever waits on a missing or stale image, slop.tech is deployed only against
+one: wherever Boat is wired, `pnpm cli deploy` first probes the named image,
+and refuses to deploy unless it is the image that commit builds and a new
+machine made from it runs the helper, its `vc-box app-api` answering. The tests and the click-through each run beside
 a local stand-in for the app's `/_slop/` storage and sign-in
 ([Hosting](../hosting/index.md#story-keep-what-my-apps-users-save)), empty
 for each stage, so an app that saves or signs people in does so in its

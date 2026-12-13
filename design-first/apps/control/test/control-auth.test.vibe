@@ -680,7 +680,7 @@ it.live(`Keep my work mine: the git edge serves only a helper's run token, to it
 })
 
 // spec/billing/prices.md, "Story: Count what the models cost"
-it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, cached input tokens priced once at the cached rate, and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, list for staff only what each app address keeps with its monthly cost, largest first, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists read models project every table idempotently, list each person's plan revenue against the cost of the calls recorded in that month, a deleted project's calls included, cached input tokens priced once at the cached rate, and a paid month that began before the Free month ended carrying the calls made since, lowest margin first for staff, list for staff only what each app address keeps with its monthly cost and the total of every address on every page, answering that it is not wired rather than that nothing is kept while ROUTES_DB is missing, largest first, enforce tenancy and roles on GET /api/v1/lists/:kind, give each person only their own projects on /api/v1/lists/mine, and stream list invalidations on /api/v1/watch (spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -762,6 +762,9 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try Effect.try(() => roomsMem.raw.exec(`INSERT INTO app_rooms (app, part, bytes, at) VALUES ('${org}/${project}', 'preview', 50000000, ${now}), ('${org}/${project}', 'published', 2000000000, ${now}), ('${org}/${purged}', 'published', 0, ${now})`))
     const staffRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const pagedRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms?offset=1`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const roomsUnwired = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials, lists: d1ListsStore(mem.db), staffAudit })
+    const unwiredRooms = try promise(() => httpCall(roomsUnwired, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundById = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByProject = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?project=${project}`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const foundByName = try promise(() => httpCall(handler, `${base}/api/v1/lists/find?q=ALPHA`, { headers: { authorization: `Bearer staff:${owner}` } }))
@@ -785,10 +788,11 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
         [ownerMine.status, items(ownerMine), developerMine.status, items(developerMine), items(ownerShared), items(ownerPurged), otherMineWatch.status, mineSse.status, mineInvalidation?.[0], mineInvalidation?.[1]?.kind, items(ownerMineAfter)],
         [200, [alpha, beta], 200, [], [beta], [], 403, 200, "list_invalidated", "mine", [alpha]],
       )
-      assert.deepStrictEqual([items(noRooms), items(staffRooms), ownerRooms.status], [[], [
-        { org, project, name: "Alpha v2", part: "published", bytes: 2000000000, centsAMonth: 40, at: now },
-        { org, project, name: "Alpha v2", part: "preview", bytes: 50000000, centsAMonth: 1, at: now },
-      ], 403])
+      assert.deepStrictEqual([items(noRooms), items(staffRooms), ownerRooms.status, unwiredRooms.status], [[], [
+        { org, project, name: "Alpha v2", part: "published", bytes: 2000000000, centsAMonth: 40, at: now, allBytes: 2050000000 },
+        { org, project, name: "Alpha v2", part: "preview", bytes: 50000000, centsAMonth: 1, at: now, allBytes: 2050000000 },
+      ], 403, 503])
+      assert.deepStrictEqual((items(pagedRooms) as ReadonlyArray<{ readonly part: string; readonly allBytes: number }>).map((row) => [row.part, row.allBytes]), [["preview", 2050000000]])
       assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner", appSeq: 0 }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())
       assert.deepStrictEqual([callsOnAnAccountOpening.status, recordOpened.status, callsOnARecordOpening.status], [403, 200, 200])

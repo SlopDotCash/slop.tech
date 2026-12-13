@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DeploymentReceipt, StageTarget } from "vibestack/alchemy";
 import type { CliContext, CommandResult } from "../runner.ts";
 import { findBin } from "../workspace.ts";
+import { imageRefusingDeploy } from "./box.ts";
 
 interface DeployFlags {
   readonly stage: string | undefined;
@@ -116,6 +117,8 @@ export async function runDeploy(
   }
 
   const action: DeploySummary["action"] = flags["dry-run"] ? "plan" : flags.destroy ? "destroy" : "deploy";
+  const refused = action === "deploy" ? await imageRefusingDeploy(ctx) : undefined;
+  if (refused !== undefined) return refused;
   const args = ["--fast-distilled", action, "--stage", target.stage, "--config", configPath];
   if (action !== "plan") args.push("--yes", "--no-input");
   if (ctx.json) args.push("--log-format", "json");

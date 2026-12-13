@@ -325,7 +325,7 @@
         "bdc6cd147b61"
       ],
       "Story: Watch each person's margin / Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured": [
-        "3fd4bb3b5992",
+        "1bd2371d7696",
         "c14157ef26bf"
       ],
       "## Story: Wire and tool bindings for billing": [
@@ -765,7 +765,7 @@
         "e83ec79bb342"
       ],
       "## Story: Check every change": [
-        "86cff91cee77"
+        "eb7b294c904c"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "87f1206060b5",
@@ -1994,12 +1994,20 @@
         "fa3937b9baf2"
       ],
       "Story: Keep what my app's users save / Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once": [
-        "10606fd1699a",
+        "187abee980b6",
         "e3e8262851d3"
+      ],
+      "Story: Keep what my app's users save / An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place": [
+        "253358bdd2d7",
+        "dca21ed7e763"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "15f4cc2e3c81",
         "bf90b8b1b864"
+      ],
+      "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB or a minute after it last recorded, once its answer has gone, and as nothing when the purge empties it": [
+        "429fe5bdf6a1",
+        "38c146d701c1"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
         "b6d4292bbe4f",
@@ -2007,11 +2015,11 @@
         "e9ea96aa3cb2"
       ],
       "## Story: Wire and tool bindings for hosting": [
-        "3c8fef6a6ccd"
+        "0b812f392d31"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "1c0dd9abcf38",
+        "1fb6dd77a3c7",
         "a15a689da579"
       ]
     },
@@ -2384,7 +2392,7 @@
         "83717f1f75b8"
       ],
       "Story: Take down what breaks the rules / A report sent while nobody is signed in carries a puzzle the reporter's browser worked out for that page, taken once": [
-        "aa27acd4c50c",
+        "2705976deccd",
         "1f579e6ee7c2"
       ],
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
@@ -3000,7 +3008,7 @@
         "a9a17d41196d"
       ],
       "## Story: Look after slop.tech as staff": [
-        "9707d7a5054f"
+        "a85af05d2134"
       ],
       "Story: Look after slop.tech as staff / Staff open a person, a project or the records of a send or a build only once they name a reason, and each opening is recorded once": [
         "fc1d5fba1815",

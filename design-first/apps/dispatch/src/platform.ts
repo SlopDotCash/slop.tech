@@ -119,18 +119,34 @@ export function meteringSinkFromEnv(env: DispatchEnv): MeteringSink | undefined 
 
 export type KeepRoom = (kept: { readonly app: string; readonly part: "preview" | "published"; readonly bytes: number; readonly at: number }) => Promise<void>
 
+const tablesMade = new WeakMap<PreviewDatabase, Set<string>>()
+
+async function madeOnce(db: PreviewDatabase, table: string): Promise<void> {
+  const made = tablesMade.get(db) ?? new Set<string>()
+  if (made.has(table)) return
+  await db.exec(table)
+  tablesMade.set(db, made.add(table))
+}
+
+const redemptionsTable = "CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)"
+
 /** @throws {never} */
-export function keepRoomFromEnv(env: DispatchEnv): KeepRoom {
+export function keepRoomFromEnv(env: DispatchEnv, ctx?: ExecutionContextLike): KeepRoom {
   const db = env.ROUTES_DB
-  return async ({ app, part, bytes, at }) => {
+  const kept = async ({ app, part, bytes, at }: Parameters<KeepRoom>[0]): Promise<void> => {
     if (db === undefined) return
     try {
-      await db.exec(appRoomsTable)
+      await madeOnce(db, appRoomsTable)
       await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?) ON CONFLICT (app, part) DO UPDATE SET bytes = excluded.bytes, at = excluded.at WHERE excluded.at >= app_rooms.at")
         .bind(app, part, bytes, at).run()
     } catch {
       return
     }
+  }
+  if (ctx === undefined) return kept
+  return (room) => {
+    ctx.waitUntil(kept(room))
+    return Promise.resolve()
   }
 }
 
@@ -142,7 +158,7 @@ export function takeOnceFromEnv(env: DispatchEnv, now: number): TakeOnce {
   return async ({ host, nonce, until }) => {
     if (db === undefined) return undefined
     try {
-      await db.exec("CREATE TABLE IF NOT EXISTS preview_redemptions (host TEXT, nonce TEXT, expires INTEGER NOT NULL, PRIMARY KEY(host, nonce));\nCREATE INDEX IF NOT EXISTS preview_expirations ON preview_redemptions(expires)")
+      await madeOnce(db, redemptionsTable)
       await db.prepare("DELETE FROM preview_redemptions WHERE rowid IN (SELECT rowid FROM preview_redemptions WHERE expires <= ? ORDER BY expires LIMIT 64)").bind(now - passLifeMs).run()
       const saved = await db.prepare("INSERT INTO preview_redemptions(host, nonce, expires) VALUES (?, ?, ?) ON CONFLICT(host, nonce) DO NOTHING RETURNING 1 AS accepted")
         .bind(host, nonce, until).first("accepted")

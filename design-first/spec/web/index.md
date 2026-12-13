@@ -2200,7 +2200,8 @@ size, usage and outcome; each opens to what it was asked and answered. Cost tota
 revenue, model cost and margin, lowest margin first, then lists each
 person's month by name and email, then what each app's preview and
 published address keeps, largest first, with what that costs a month and
-their total; it says plainly that the requests, compute time and traffic
+the total of every address measured, or, before any has been, that each is
+measured the next time it saves something; it says plainly that the requests, compute time and traffic
 built apps use, and what slop.tech keeps for each project, are not
 measured, and that none of it is in the margins. Failed builds lists each build that ended in "Something
 went wrong", newest first, with its trace, its project and whose build it

@@ -103,7 +103,7 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     report: reportUrl(making.control, parsed.host),
     secret: making.secret,
     takeOnce,
-    keepRoom: keepRoomFromEnv(env),
+    keepRoom: keepRoomFromEnv(env, ctx),
   }
   const result = isAppData(requestPath(request)) ? try appData(request, answering) : try tenantServed(request, env, resolved, { host: parsed.host, app })
 

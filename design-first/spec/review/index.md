@@ -308,7 +308,11 @@ report is sent, as an app's page does before asking for sign-in mail in
 [Hosting](../hosting/index.md#asking-for-sign-in-mail-carries-a-puzzle-the-askers-browser-worked-out-made-for-that-address-within-five-minutes-and-taken-once).
 A report with no answer, a wrong or stale one, one made for another page,
 or one sent again is refused and counts nothing; the page fetches a new
-puzzle and sends again. Someone signed in is never asked for one.
+puzzle and sends again. Whether someone is signed in is what slop.tech finds
+when the report arrives, not what the page last knew: a report sent
+without an answer by someone whose sign-in ended while the page was open is
+refused, and the page works out a puzzle and sends it once more, so it goes.
+Someone signed in is never asked for one.
 
 ```quint
 pure def takesAReport(signedIn: bool, puzzleWorked: bool): bool = signedIn or puzzleWorked

@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"
+// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most once an hour for one email and once an hour for one place"
 import { maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor } from "@vc/hosting"
 import {
   RecordSent,
@@ -41,7 +41,7 @@ import {
   removeMany,
   reserveMail,
   roomOf,
-  roomTaken,
+  roomToRecord,
   shelfPage,
   siteIn,
   siteOut,
@@ -70,6 +70,7 @@ const StoreAsk = Schema.Struct({
   network: Schema.String,
   email: Schema.String,
   toAUser: Schema.Boolean,
+  worked: Schema.Boolean,
   report: Schema.String,
 })
 export type StoreAsk = typeof StoreAsk.Type
@@ -205,7 +206,7 @@ function stored(data: unknown): string | undefined {
 
 /** @throws {never} */
 function mailAskOf(asked: StoreAsk): MailAsk {
-  return { app: asked.app, email: asked.email, from: asked.from, network: asked.network, toAUser: asked.toAUser, now: asked.now }
+  return { app: asked.app, email: asked.email, from: asked.from, network: asked.network, toAUser: asked.toAUser, worked: asked.worked, now: asked.now }
 }
 
 /** @throws {never} */
@@ -382,7 +383,8 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
   const answer = await answerAsked(sql, env, request, asked, pruneAt)
-  return changesTheRoom(asked, request.method.toUpperCase()) ? withHeaders(answer, (headers) => headers.set(roomHeader, String(roomTaken(sql)))) : answer
+  const room = changesTheRoom(asked, request.method.toUpperCase()) ? roomToRecord(sql, asked.now, asked.kind === "erase") : undefined
+  return room === undefined ? answer : withHeaders(answer, (headers) => headers.set(roomHeader, String(room)))
 }
 
 async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk, pruneAt: (atMs: number) => void): Promise<Response> {
@@ -569,7 +571,7 @@ async function roomKept(answer: Response, keepRoom: KeepRoom, app: string, addre
   return withHeaders(answer, (headers) => headers.delete(roomHeader))
 }
 
-const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, report: "" }
+const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, worked: false, report: "" }
 
 /** @throws {never} */
 function storeRequest(path: string, asked: StoreAsk, init: { readonly method: string; readonly headers?: Headers; readonly body?: string } = { method: "POST" }): Request {
@@ -590,7 +592,7 @@ function signInPurpose(host: string): string {
   return `sign-in ${host}`
 }
 
-async function puzzleTaken(answering: Answering, proof: string | undefined): Promise<AppDataError | undefined> {
+async function puzzleTaken(answering: Answering, proof: string): Promise<AppDataError | undefined> {
   const worked = await workedPuzzle(answering.secret, proof, signInPurpose(answering.host), answering.now)
   if (worked === undefined) return "puzzle_needed"
   const taken = await answering.takeOnce({ host: answering.host, nonce: worked.nonce, until: worked.until })
@@ -621,12 +623,12 @@ async function signInAsked(stores: AppStores, answering: Answering, asked: Store
   const signing = signInOf(body)
   if (signing === undefined) return problem("bad_request")
   if (answering.secret === "") return problem("unavailable")
-  const refused = await puzzleTaken(answering, signing.proof)
+  const refused = signing.proof === undefined ? undefined : await puzzleTaken(answering, signing.proof)
   if (refused !== undefined) return problem(refused)
   const email = signing.email
   const known = await decoded(await stores.at(answering.address).fetch(storeRequest("/_slop/known", { ...asked, kind: "known", email })), Known)
   const counter = stores.at(mailCounter(answering.app))
-  const mailing: StoreAsk = { ...asked, email: await keyedOf(answering.secret, countedEmail(email)), toAUser: known?.known === true }
+  const mailing: StoreAsk = { ...asked, email: await keyedOf(answering.secret, countedEmail(email)), toAUser: known?.known === true, worked: signing.proof !== undefined }
   const reserved = await counter.fetch(storeRequest("/_slop/mail", { ...mailing, kind: "mail" }))
   if (!reserved.ok) return reserved
   const answer = await answered().catch(() => problem("unavailable"))
