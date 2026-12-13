@@ -43,6 +43,12 @@ has taken the reading the ask names, and grants a lease of one quantum, ten
 minutes, from the minute the box asked. A box keeps one ask in flight at a
 time; the network may still repeat it.
 
+Returning an answer to a request already authorized and settled needs no
+new lease. The organization must still be active and its wallet open.
+Spending the last trial credit can end the trial during this request.
+The completed answer can still arrive, but a new request must pass the
+usual trial or subscription and spending checks.
+
 ```quint
 import billing as B from "../billing"
 import identity as I from "../identity"
@@ -79,6 +85,10 @@ pure def inNet(s: System, j: int): bool = j >= 0 and j < s.net.length()
 pure def isBox(i: int): bool = i == 0 or i == 1
 pure def mayWork(w: B::Wallet, o: I::Org): bool =
   w.made and not(w.buildsPaused) and not(w.projectPaused) and not(o.suspended) and o.phase == I::Active
+
+pure def mayDeliverReply(w: B::Wallet, o: I::Org): bool =
+  w.made and not(w.dormantClosed) and o.phase == I::Active and not(o.suspended) and
+    (B::generationIncluded(w) or (w.paidThroughMs == 0 and w.trialGranted and w.trialCredit == 0))
 
 pure def takenOf(s: System, i: int): int = if (i == 0) s.taken0 else s.taken1
 pure def unread(s: System, i: int): int = boxAt(s, i).worked - boxAt(s, i).reported

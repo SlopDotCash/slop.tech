@@ -126,7 +126,7 @@ function collectUsage(sink: UsageSink | undefined) {
     if (sink) try sink(reading)
     readings.set(JSON.stringify([reading.org, reading.kind, reading.receipt]), reading)
   }
-  return { usage, readings }
+  return { usage: Object.assign(usage, { surplus: sink?.surplus }), readings }
 }
 
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {

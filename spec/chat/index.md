@@ -532,6 +532,11 @@ thread when none is left running, so the person answers only once the
 project is no longer paused and the thread has a starter, and
 tries again only when the project has a free place.
 
+When a completed reply uses the last credit or reaches a cap, the builder
+can still read that reply. Delivery rechecks the project, organization,
+builder access and current turn. It cannot start another generation,
+write to the repository or launch a build until spending is allowed again.
+
 ```quint
 pure def canAsk(t: Thread, what: Need, by: Actor): bool =
   by == Agent and t.stage == Working and t.agents > 0 and (what == Question or what == Approval)
