@@ -5,7 +5,6 @@ import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, RevisionIs
 import { inCells, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
-  box,
   cacheObjectKey,
   checks,
   checksRunKey,
@@ -609,13 +608,8 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
   },
 )
 
-it.live(`${storyWires} — box.run executes full pipeline and conformance driver validates transitions`, () =>
+it.live(`${storyWires} — record complete runs and refuse invalid stage reports through the conformance driver`, () =>
   effect {
-    try same(try box.run(1), "passed")
-    try same(try box.run(42), "passed")
-    try same(try box.run(0), "failed")
-    try same(try box.run(-3), "failed")
-
     try same(checks.emits.length, 7)
     try same(checks.accepts.length, 6)
     try same(checks.tools.length, 1)
@@ -628,6 +622,18 @@ it.live(`${storyWires} — box.run executes full pipeline and conformance driver
 
     try Effect.tryPromise(async () => {
       await driver.reset()
+      for (const seconds of [1, 42]) {
+        const key = `push-${seconds}`
+        assert.strictEqual(await driver.dispatch(key, { type: "arrive", trigger: "Push" }), "accepted")
+        for (const invalid of [0, -3]) {
+          assert.strictEqual(await driver.dispatch(key, { type: "runStage", seconds: invalid }), "refused")
+        }
+        for (const _stage of orderedStages) {
+          assert.strictEqual(await driver.dispatch(key, { type: "runStage", seconds }), "accepted")
+        }
+        const completed = await driver.observe(key)
+        assert.deepStrictEqual([completed.result, completed.billed], ["Passed", seconds * orderedStages.length])
+      }
       assert.strictEqual(await driver.dispatch("k1", { type: "arrive", trigger: "Merge" }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")
       assert.strictEqual(await driver.dispatch("k1", { type: "runStage", seconds: 10 }), "accepted")

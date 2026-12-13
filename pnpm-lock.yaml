@@ -285,15 +285,9 @@ importers:
       '@vc/cache':
         specifier: workspace:*
         version: link:../../packages/cache
-      '@vc/checks':
-        specifier: workspace:*
-        version: link:../../packages/checks
       '@vc/containers':
         specifier: workspace:*
         version: link:../../packages/containers
-      '@vc/hosting':
-        specifier: workspace:*
-        version: link:../../packages/hosting
       '@vc/kit':
         specifier: workspace:*
         version: link:../../packages/kit
