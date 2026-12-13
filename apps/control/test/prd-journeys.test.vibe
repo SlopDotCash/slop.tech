@@ -2985,7 +2985,7 @@ it.live(`Journey 10: Desktop Tauri macOS and Windows build — Notary v2, unsign
   },
 )
 
-it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, deal key, Postgres and DB restore (${j11Cite}; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/identity/index.md, "Story: Answer a support question")`, () =>
+it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, deal key, Postgres and DB restore (${j11Cite}; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question")`, () =>
   effect {
     provide fullTwinLayer() {
       const registry = memoryD1()
@@ -3272,15 +3272,23 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         }
         const offer = try order()
         try same([offer.status, offer.registrationCents, offer.renewalCents, offer.sandbox], ["quoted", 1046, 1046, true])
+        try same([offer.holdCredits, offer.backedCredits], [1569, 3750])
         try same(quote.json.value, { orderId: offer.orderId })
         try same(try env.watchRows(ref, "billing", `session:${admin}`), [{ kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 2500, organizationActive: true }])
         const approval = try Schema.decodeUnknownEffect(BuyDomainInput)({ ...offer, acceptedTerms: true })
-        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1046 }), 200, "set exact cap")
+        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1569 }), 200, "set exact credit cap")
+        const underfunded = { ...approval, holdCredits: 1046 }
+        const attempt = ids.make("IdemKey")
+        const ask = try env.apiTool("billing_reserveDomain", phaseToken, underfunded, attempt)
+        try expectStatus(ask, 403, "require approval for the requested hold")
+        const approved = `passkey:${askIdFrom(ask.json)}:${env.stack.clockNow()}:${owner}`
+        try expectStatus(try env.apiTool("billing_reserveDomain", approved, underfunded, attempt), 400, "reject a hold that confuses USD cents with credits")
+        try same([(try account())?.balance, (try order()).status], [3750, "quoted"])
         const idem = ids.make("IdemKey")
         try env.apiPasskeyTool("billing_reserveDomain", owner, approval, idem)
         try env.stack.cells.settle()
         const held = try account()
-        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [2704, 1046, 0, "checking"])
+        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [2181, 1569, 0, "checking"])
         const supportBill = () => effect {
           const snapshot = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org: buyer })
           try expectStatus(snapshot, 200, "j11 support bill")
@@ -3289,11 +3297,11 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           }))(snapshot.json.value)
         }
         try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 0, billCents: 0 })
-        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1045 }), 409, "cannot lower cap under hold")
+        try expectStatus(try env.apiTool("billing_changeCap", phaseToken, { org: buyer, cap: 1568 }), 409, "cannot lower cap under hold")
         try expectStatus(try env.apiTool("billing_reserveDomain", phaseToken, approval, idem), 200, "replay approved order")
         try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 0, refundableCents: 0, organizationActive: true })
         try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "newMonth" }])
-        try same((try account())?.domainHold, 1046)
+        try same((try account())?.domainHold, 1569)
         if (outcome === "failed") {
           try env.apiPasskeyTool("identity_closeOrganization", owner, { org: buyer })
           try env.stepMachine(ref, "identity", "" as InstanceKey, [{ type: "elapse", days: 30 }, { type: "purge" }])
@@ -3303,11 +3311,14 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.stack.advanceClock(61_000)
         try env.stack.cells.settle()
         const final = try account()
-        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [2704, 0, 1046] : [0, 0, 0])
+        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [2181, 0, 1569] : [0, 0, 0])
         if (outcome === "success") {
           try same((try order()).status, "registered")
-          try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 698, billCents: 698 })
-          try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 348, refundableCents: 1802, organizationActive: true })
+          try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 1046, billCents: 1046 })
+          try same((try billingRows())[0], { kind: "walletRefunds", cashBonusSpent: 523, domainBonusSpent: 523, refundableCents: 1454, organizationActive: true })
+          const margin = try env.apiTool("billing_readStaffMargin", `staff:${staff}`, { org: buyer })
+          try expectStatus(margin, 200, "verify domain margin")
+          try same(margin.json.value, { margin: { revenue: 1046, providerCost: 1046 }, netMargin: 0 })
           try expectStatus(try env.apiTool("billing_quoteDomain", phaseToken, { ...request, hostname: "slop-test.com.co" }), 200, "sandbox allows a compound extension after registration")
           try env.stack.cells.settle()
           const compound = try order()
@@ -3317,6 +3328,10 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           const unavailable = try order()
           try same([unavailable.status, unavailable.reason, unavailable.registrationCents], ["unavailable", "requires_contact_details", undefined])
           try same(try account(), final)
+          try env.apiPasskeyTool("billing_refund", owner, { org: buyer, amount: 1454 })
+          try env.stack.cells.settle()
+          try same(try refundOf(paid), { refunded: false, amount_refunded: 1454 })
+          try same((try account())?.balance, 0)
         } else {
           try same(try refundOf(paid), { refunded: true, amount_refunded: 2500 })
         }
@@ -3352,6 +3367,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
             const rows = try Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown))(try pilot.watchRows(pilotRef, "billing", phaseToken))
             const offer = try Schema.decodeUnknownEffect(DomainOrderSchema)(rows[2])
             try same([offer.hostname, offer.status, offer.sandbox, offer.registrationCents], [hostname, "quoted", false, 1046])
+            try same([offer.holdCredits, offer.backedCredits], [1569, 3750])
             return try Schema.decodeUnknownEffect(BuyDomainInput)({ ...offer, acceptedTerms: true })
           }
           const first = try quote("slop-pilot.com")
@@ -3370,7 +3386,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           try expectStatus(try pilot.apiTool("billing_reserveDomain", approved, second, attempt), 409, "reject a second live purchase on another project")
           try expectStatus(try pilot.apiTool("billing_quoteDomain", phaseToken, { org: pilotOrg, project: second.project, hostname: "another-pilot.net" }), 409, "refuse more live quotes")
           const final = try pilot.readMachineState<Wallet>(pilotRef, "billing", "" as InstanceKey)
-          try same([final?.balance, final?.domainHold, final?.spent], [2704, 0, 1046])
+          try same([final?.balance, final?.domainHold, final?.spent], [2181, 0, 1569])
         }, pilot.stack.close())
       }, effect {
         fixture.close()

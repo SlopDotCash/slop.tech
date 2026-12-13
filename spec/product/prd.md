@@ -484,7 +484,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
 - Link a custom domain with a TXT ownership check and a CNAME. Slop checks
   the certificate before routing traffic. Customers can also authorize Slop
   to register a domain on their behalf. The wallet pays for a confirmed
-  registration or renewal once, separately from monthly hosting.
+  registration or renewal once, separately from monthly hosting. Before
+  approval, show the USD price and the paid credits it reserves. The order
+  uses the original payments at their own conversion rates so the cash
+  collected equals the registrar's price.
 - Secrets are set by name, never shown again, and reach only the environment
   they were set for. Managed static sites currently support declaring
   names for preview and production only. They cannot consume secret values.

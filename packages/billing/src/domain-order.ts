@@ -11,7 +11,9 @@ export const Target = Schema.Struct({ ...QuoteDomainInput.fields, orderId: Order
 export const QuoteJob = Schema.Struct({ ...Target.fields, sandbox: Schema.Boolean })
 const Price = Schema.Struct({ registrationCents: Cents, renewalCents: Cents, expiresAt: Schema.Int })
 export const Offer = Schema.Struct({ ...QuoteJob.fields, ...Price.fields })
-export const BuyDomainInput = Schema.Struct({ ...Offer.fields, acceptedTerms: Schema.Literal(true) })
+const Credits = Schema.Int.check(Schema.isGreaterThan(0))
+export const BuyDomainInput = Schema.Struct({ ...Offer.fields, acceptedTerms: Schema.Literal(true), holdCredits: Schema.optional(Credits) })
+export const ReserveDomainInput = Schema.Struct({ ...BuyDomainInput.fields, holdCredits: Credits })
 export const Held = Schema.Struct({ ...BuyDomainInput.fields, approvedAt: Schema.Int })
 
 export const QuoteUnavailableReason = Schema.Literals([
@@ -26,6 +28,7 @@ export const DomainOrderSchema = Schema.Struct({
   sandbox: Schema.Boolean,
   reason: Schema.optional(QuoteUnavailableReason),
   registrationCents: Schema.optional(Cents), renewalCents: Schema.optional(Cents),
+  holdCredits: Schema.optional(Credits), backedCredits: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   expiresAt: Schema.optional(Schema.Int), approvedAt: Schema.optional(Schema.Int), expiresOn: Schema.optional(Schema.String),
 })
 

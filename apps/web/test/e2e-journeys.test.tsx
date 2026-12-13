@@ -2558,23 +2558,26 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const query = { org, project, hostname: "slop-test.com.co" }
     assert.deepStrictEqual(checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_quoteDomain").at(-1)?.input, query)
     const order = { ...query, orderId: checkout.srv.domainOrder(), sandbox: true }
-    const offer = { ...order, registrationCents: 1143, renewalCents: 1399, expiresAt: Date.now() + 600000 }
-    const quoted = { kind: "domainOrder", ...offer, status: "quoted" }
+    const offer = { ...order, registrationCents: 1143, holdCredits: 1143, renewalCents: 1399, expiresAt: Date.now() + 600000 }
+    const quoted = { kind: "domainOrder", ...offer, status: "quoted", backedCredits: funded.balance }
     update(funded, registrar, { ...quoted, project: ids.make("ProjectId") }, { ...quoted, sandbox: false }, { kind: "domainOrder", ...order, status: "requested" })
     await checkout.shows("Checking availability")
     assert.isNull(document.querySelector("#registration-terms"))
     update(funded, registrar, { ...quoted, expiresAt: Date.now() - 1000 })
     await checkout.shows("This quote expired")
-    update({ ...funded, balance: 100 }, registrar, quoted)
+    update(funded, registrar, { ...quoted, holdCredits: undefined })
+    await checkout.shows("verify the original Stripe payments")
+    assert.isNull(document.querySelector("#registration-terms"))
+    update({ ...funded, balance: 100 }, registrar, { ...quoted, backedCredits: 100 })
     await checkout.shows("Add paid funds")
     const paymentLink = document.querySelector<HTMLAnchorElement>('a[target="_blank"][href$="/billing"]')
     assert.strictEqual(paymentLink?.pathname, `/${org}/billing`)
     act(() => checkout.srv.publish(`org:${org}/billing/`, funded, [
-      { kind: "walletRefunds", organizationActive: true, refundableCents: funded.balance - 1 }, registrar, quoted,
+      { kind: "walletRefunds", organizationActive: true, refundableCents: funded.balance - 1 }, registrar, { ...quoted, backedCredits: funded.balance - 1 },
     ]))
     await checkout.shows("verify the original Stripe payments")
     assert.isNull(document.querySelector("#registration-terms"))
-    update({ ...funded, balance: 0, cap: 200 }, registrar, quoted)
+    update({ ...funded, balance: 0, cap: 200 }, registrar, { ...quoted, backedCredits: 0 })
     await checkout.shows("spending caps")
     assert.isNull(document.querySelector('a[target="_blank"][href$="/billing"]'))
     update({ ...funded, projectCap: 100 }, registrar, quoted)
@@ -2586,24 +2589,25 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.include(checkout.text(), "$11.43")
     assert.include(checkout.text(), "$13.99")
     const reservations = () => checkout.srv.toolCalls.filter(({ tool }) => tool === "billing_reserveDomain")
-    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    const approvalDisabled = () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled
+    assert.isTrue(approvalDisabled())
     act(() => terms().click())
     update(funded, registrar, { ...quoted, renewalCents: 1499 })
     await checkout.shows("$14.99")
-    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    assert.isTrue(approvalDisabled())
     assert.isEmpty(reservations())
     act(() => terms().click())
     await clickButton("Continue to approval")
     await checkout.shows("Approve with passkey")
     const reserve = reservations()[0] ?? assert.fail("no reserve request")
     assert.deepStrictEqual(reserve.input, { ...offer, renewalCents: 1499, acceptedTerms: true })
-    assert.strictEqual(reserve.idem, order.orderId)
+    assert.isDefined(ids.parse("IdemKey", reserve.idem))
     assert.isUndefined(reserve.ask)
     await clickButton("Approve with passkey")
     await checkout.shows("Order submitted")
     assert.deepStrictEqual(reservations(), [reserve, { ...reserve, ask: checkout.srv.checkoutAsk() }])
     assert.notInclude(checkout.text(), "Sandbox registration confirmed")
-    const held = { ...funded, domainHold: offer.registrationCents, balance: funded.balance - offer.registrationCents }
+    const held = { ...funded, domainHold: offer.holdCredits, balance: funded.balance - offer.holdCredits }
     const reserved = { ...quoted, renewalCents: 1499, approvedAt: Date.now(), status: "reserved" }
     update(held, registrar, reserved)
     await checkout.shows("Wallet hold placed")
@@ -2616,7 +2620,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => navigate(path))
     await checkout.shows("Support review needed")
     assert.isNull(document.querySelector("#domain-search"))
-    const settled = { ...held, domainHold: 0, spent: offer.registrationCents, projectSpent: offer.registrationCents }
+    const settled = { ...held, domainHold: 0, spent: offer.holdCredits, projectSpent: offer.holdCredits }
     const registered = { ...reserved, status: "registered" }
     update(settled, registrar, registered)
     await checkout.shows("Waiting for a complete registration receipt")
@@ -2655,36 +2659,59 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Waiting for the registrar")
     const liveOrder = {
       ...order, hostname: "slopstack.app", sandbox: false, orderId: checkout.srv.domainOrder(),
-      registrationCents: 2500, renewalCents: 2999, expiresAt: Date.now() + 600000,
+      registrationCents: 2500, holdCredits: 3750, renewalCents: 2999, expiresAt: Date.now() + 600000,
     }
     assert.notStrictEqual(liveOrder.orderId, order.orderId)
-    const liveQuote = { kind: "domainOrder", ...liveOrder, status: "quoted" }
+    const liveQuote = { kind: "domainOrder", ...liveOrder, status: "quoted", backedCredits: 3750 }
     update(funded, pilot, { ...liveQuote, sandbox: true }, { ...liveQuote, registrationCents: 2501 })
     await checkout.shows("exceeds the $25.00 first-year limit")
     assert.isNull(document.querySelector("#registration-terms"))
-    update(funded, pilot, liveQuote)
+    const bonus = { ...funded, balance: 3750 }
+    const refreshQuote = (state: typeof funded, refundableCents: number, holdCredits: number) =>
+      act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
+        { kind: "walletRefunds", organizationActive: true, refundableCents }, pilot,
+        { ...liveQuote, backedCredits: state.balance, holdCredits },
+      ]))
+    refreshQuote({ ...bonus, projectCap: 3749 }, 2500, 3750)
+    await checkout.shows("spending caps")
+    assert.isNull(document.querySelector("#registration-terms"))
+    refreshQuote({ ...bonus, balance: 3000 }, 2000, 3750)
+    await checkout.shows("Add paid funds")
+    assert.isNull(document.querySelector("#registration-terms"))
+    refreshQuote(funded, 3500, 2500)
     await vi.waitFor(terms)
     assert.include(checkout.text(), "$29.99")
     assert.include(checkout.text(), "Eliza Labs Inc")
     assert.include(checkout.text(), "real $25.00 wallet hold")
     assert.include(checkout.text(), "No automatic renewal")
-    assert.isTrue([...document.querySelectorAll("button")].find((button) => button.textContent === "Continue to approval")?.disabled)
+    assert.isTrue(approvalDisabled())
+    act(() => terms().click())
+    await vi.waitFor(() => assert.isFalse(approvalDisabled()))
+    await clickButton("Continue to approval")
+    await checkout.shows("Approve $25.00 purchase with passkey")
+    const stale = reservations()[2] ?? assert.fail("no initial challenge")
+    const staleAsk = checkout.srv.checkoutAsk()
+    refreshQuote(bonus, 2500, 3750)
+    await vi.waitFor(() => assert.isTrue(approvalDisabled()))
+    assert.strictEqual(reservations().length, 3)
     act(() => terms().click())
     await clickButton("Continue to approval")
     await checkout.shows("Approve $25.00 purchase with passkey")
-    const liveReserve = reservations()[2] ?? assert.fail("no pilot challenge")
+    const liveReserve = reservations()[3] ?? assert.fail("no pilot challenge")
     assert.deepStrictEqual(liveReserve.input, { ...liveOrder, acceptedTerms: true })
-    assert.strictEqual(liveReserve.idem, liveOrder.orderId)
+    assert.isDefined(ids.parse("IdemKey", liveReserve.idem))
+    assert.notStrictEqual(liveReserve.idem, stale.idem)
+    assert.notStrictEqual(checkout.srv.checkoutAsk(), staleAsk)
     assert.isUndefined(liveReserve.ask)
     await clickButton("Approve $25.00 purchase with passkey")
     await checkout.shows("Order submitted")
-    assert.deepStrictEqual(reservations().slice(2), [liveReserve, { ...liveReserve, ask: checkout.srv.checkoutAsk() }])
+    assert.deepStrictEqual(reservations().slice(3), [liveReserve, { ...liveReserve, ask: checkout.srv.checkoutAsk() }])
     assert.notInclude(checkout.text(), "Domain registered")
     const pending = { ...liveQuote, approvedAt: Date.now(), status: "checking" }
-    update({ ...funded, balance: 1000, domainHold: 2500 }, pilot, pending)
+    update({ ...bonus, balance: 0, domainHold: liveOrder.holdCredits }, pilot, pending)
     await checkout.shows("Awaiting registrar confirmation")
     assert.isNull(document.querySelector("#domain-search"))
-    const paid = { ...funded, balance: 1000, spent: 2500, projectSpent: 2500 }
+    const paid = { ...bonus, balance: 0, spent: liveOrder.holdCredits, projectSpent: liveOrder.holdCredits }
     const confirmed = { ...pending, status: "registered", expiresOn: "2031-05-01" }
     update(paid, pilot, confirmed)
     await checkout.shows("Domain registered. Set up DNS separately.")
