@@ -140,6 +140,7 @@ const usageOf = (part: string) => `COALESCE(json_extract(c.data_json, '$.usage.$
 
 const cachedOf = `MIN(${usageOf("cached")}, ${usageOf("input")})`
 
+// spec/billing/prices.md, "Story: Count what the models cost"
 const millionthsOfCall = `CASE c.size ${callRates.map((r) => `WHEN '${r.size}' THEN (${usageOf("input")} - ${cachedOf}) * ${r.input} + ${usageOf("output")} * ${r.output} + ${cachedOf} * ${r.cached}`).join(" ")} ELSE 0 END`
 
 const forgottenCalls = "c.phase = 'Forgotten' AND c.whose <> ''"
@@ -155,12 +156,7 @@ const keepSpentOfCall = keepSpent(`${theCall} AND c.phase <> 'Forgotten'`)
 const forgetCall = `UPDATE lists_calls AS c SET phase = ?, seq = ?, ${blankForgotten} WHERE ${theCall}`
 
 const schemaStatements: ReadonlyArray<string> = [
-  "DROP TABLE IF EXISTS lists_projects",
-  "DROP TABLE IF EXISTS lists_activity",
   "CREATE TABLE IF NOT EXISTS lists_plans (person_id TEXT NOT NULL, period INTEGER NOT NULL, plan TEXT NOT NULL, revenue_cents INTEGER NOT NULL, starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, PRIMARY KEY (person_id, period))",
-  "DROP TABLE IF EXISTS lists_orphans",
-  "DROP TABLE IF EXISTS lists_cells",
-  "DROP TABLE IF EXISTS lists_orgs",
   "DROP TABLE IF EXISTS lists_running",
   "DROP TABLE IF EXISTS lists_mine",
   "DROP TABLE IF EXISTS lists_waiting",
