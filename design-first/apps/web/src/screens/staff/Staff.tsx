@@ -808,7 +808,6 @@ function Reports({ runtime }: { readonly runtime: AppRuntime }) {
           </TableBody>
         </Table>
       )}
-      {reports.kind === "value" ? <Cut shown={reports.value.length} what="reports, newest first," /> : null}
     </div>
   )
 }

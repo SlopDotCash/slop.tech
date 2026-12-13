@@ -307,5 +307,8 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     return { ...found, anyone: Hosting.mayOpenPreview(app, false), receipt }
   }
 
-  return { appTool, firstFrame, controls, pageAt }
+  const setAudience = (at: Where, anyone: boolean, seq: number) =>
+    hosted(at, { type: "setAudience", audience: anyone ? "Anyone" : "Invited", epoch: Math.max(seq, appOf(at).epoch + 1) }, "Review")
+
+  return { appTool, firstFrame, controls, pageAt, setAudience }
 }
