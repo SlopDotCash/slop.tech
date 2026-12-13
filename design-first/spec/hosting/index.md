@@ -33,7 +33,10 @@ The app keeps a list of published versions. It also knows the run whose checks m
 newest version uploaded to answer at the preview address. What staff took
 down is kept as the reason they gave, and nothing while it is up. It also
 knows the plan of the project's owner, which sets how much each of its
-addresses keeps, and whether billing has told it that plan yet.
+addresses keeps, and whether billing has told it that plan yet, and which of
+its versions take sign-in asks only with a puzzle, as [the sign-in
+rules](#an-address-whose-version-asks-for-sign-in-mail-only-with-a-worked-puzzle-takes-no-ask-without-one-and-hosting-notes-such-a-version-from-its-pages-as-it-puts-it-up)
+say.
 
 Who is asking is what they are to the project, its owner, someone who can
 edit or someone who can view, and what that may do is the permission table
@@ -54,14 +57,14 @@ type App = {
   preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
   audience: Audience, epoch: int,
   paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool,
-  plan: Pr::Plan, planHeard: bool
+  plan: Pr::Plan, planHeard: bool, puzzleOnly: List[int]
 }
 
 pure val initial: App = {
   preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
   audience: Invited, epoch: 0,
   paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false,
-  plan: Pr::Free, planHeard: false
+  plan: Pr::Free, planHeard: false, puzzleOnly: List()
 }
 
 pure def roleOf(by: Sender): I::Role =
@@ -758,8 +761,10 @@ address or purpose, one more than five minutes old, or one sent again is
 refused before any limit counts it and before any mail goes, so every mail
 asked for with an answer costs whoever asks for it a puzzle of its own. An
 ask with no answer at all, which is what an app built before the puzzle
-sends, is held to the tighter limits of the next rule instead of being
-refused, so the people using such an app still sign in. The same puzzle, made for
+sends, is held at such an app's address to the tighter limits of the next
+rule instead of being refused, so the people using it still sign in; at an
+address whose version asks only with a puzzle it is refused as a wrong
+answer is. The same puzzle, made for
 the page reported, guards a report sent while nobody is signed in, as
 [Sharing](../review/index.md#a-report-sent-while-nobody-is-signed-in-carries-a-puzzle-the-reporters-browser-worked-out-for-that-page-taken-once)
 says.
@@ -806,7 +811,9 @@ ran out asks again within the hour, a few people behind one shared
 connection sign in to one app together, and a sender that skips the puzzle
 gets no more than 10 mails an hour from each place it holds at each
 address. An ask that carries an answer is never held to these two, and the
-app's builder tells the next version of it to send one.
+app's builder tells the next version of it to send one. The allowance
+lasts only while a version that may send such an ask answers at the
+address, as the next rule says.
 
 ```quint
 pure val unworkedMailsPerEmailHour = 3
@@ -830,6 +837,56 @@ pure def lawThe11thUnworkedAskAnHourFromOnePlaceIsRefused(unworkedToEmailThisHou
   not(mayAskForMail(false, unworkedToEmailThisHour, 10))
 pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
   mayAskForMail(true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+```
+
+### An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up
+
+As hosting puts a version up, at the preview address or as the published
+app, it reads that version's pages and scripts, and notes the version as
+asking only with a puzzle when they fetch a sign-in puzzle, or never ask
+for sign-in mail at all. A version whose pages ask for sign-in mail without
+fetching a puzzle is not noted, nor is one hosting has not put up since it
+began noting versions, so the people using it keep the allowance of the
+rule above. At
+an address whose version is noted, an ask with no answer is refused as a
+wrong answer is, before any limit counts it: no page of that version sends
+one, so only a sender that skips the pages does. The note belongs to the
+version and is never taken back, so publishing, going back and restoring
+take the allowance away or bring it back with the version that answers.
+The guide every build follows tells it to bring an app's sign-in up to the
+puzzle whatever else it builds, and App tells the makers of an address
+whose version is not noted how to turn the protection on
+([Web](../web/index.md#an-address-whose-version-may-ask-for-sign-in-mail-without-a-puzzle-tells-its-makers-on-app-how-to-turn-on-the-newest-sign-in-protection)).
+
+```quint
+pure def versionAt(a: App, part: Part): int = if (part == ThePreview) a.live else a.published
+pure def puzzleOnlyAt(a: App, part: Part): bool = a.puzzleOnly.includes(versionAt(a, part))
+
+pure def needsAnAnswer(puzzleOnlyHere: bool, worked: bool): bool = puzzleOnlyHere and not(worked)
+pure def mayAskAt(puzzleOnlyHere: bool, worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  not(needsAnAnswer(puzzleOnlyHere, worked)) and mayAskForMail(worked, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+
+pure def canNotePuzzleOnly(a: App, version: int, by: Sender): bool =
+  by == Owner and 1 <= version and version <= a.preview and not(a.puzzleOnly.includes(version))
+pure def notePuzzleOnly(a: App, version: int, by: Sender): App = { ...a, puzzleOnly: a.puzzleOnly.append(version) }
+
+pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(v => 1 <= v and v <= a.preview)
+
+pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
+  before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
+    (after.puzzleOnly.length() != before.puzzleOnly.length() implies via == "notePuzzleOnly")
+
+pure def lawANotedAddressTakesNoAskWithoutAnAnswer(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  not(mayAskAt(true, false, unworkedToEmailThisHour, unworkedFromPlaceThisHour))
+pure def lawAnAddressNotNotedKeepsTheAllowance(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  mayAskAt(false, false, unworkedToEmailThisHour, unworkedFromPlaceThisHour) iff mayAskForMail(false, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+pure def lawAWorkedAskIsNeverRefusedForTheNote(puzzleOnlyHere: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  mayAskAt(puzzleOnlyHere, true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+
+pure def sometimesPublishedAsksOnlyWithAPuzzle(a: App): bool = a.published > 0 and puzzleOnlyAt(a, ThePublished)
+
+pure val eval_witness_sometimesPublishedAsksOnlyWithAPuzzle =
+  (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner), ("notePuzzleOnly", 1, Owner), ("publish", Owner))
 ```
 
 ### A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room

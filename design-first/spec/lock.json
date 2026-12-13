@@ -1853,39 +1853,39 @@
         "b91551c0ff8d"
       ],
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
-        "730c4fa4e2a2",
-        "114252899fa3",
+        "4a848acf9546",
+        "686f514db59b",
         "a6899914f319"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "19ec24590f86"
+        "e647bc4d4646"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "1dc1b44094c9",
         "92d1989ccfea",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
         "dfd8948fb0fb",
         "dfeb32a6d84c",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "06e7c68403b0",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "16cdca66928d",
         "d50ccdbeec77",
-        "7da8e7c421d8"
+        "8981f80cc94b"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "f341dd137fb9"
+        "509d56b6cc39"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1893,57 +1893,57 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "7b469f3118ed",
         "63745635823b",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "d403a13cc07f",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "509245c93435",
         "9c30d14ecb35",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / A builder can restore any published release while the site is up and the version they saw is still current": [
         "c011a0ef5e4c",
         "acbe88bfe702",
-        "b469f8c0c0c0"
+        "37cd2cbe1dd3"
       ],
       "Story: Publish and go back / Exporting a version does not depend on the owner's plan, on a pause of the published app or on a paused account": [
         "6de2f6fd89ad",
         "3101d066081c",
-        "3692ed7ca0d5"
+        "59528cb18ab4"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "e0457b546d38",
         "a09ea5f54979",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d5179e92891a",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "dda1230f2073",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1951,32 +1951,32 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "eb0a16286051",
         "4d9b31c44665",
-        "085a94c9450d"
+        "f93155dbfdfa"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "3f8ddad5a2e6",
         "b717a1b0289b",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
         "c2aa4d737cdc",
         "c7100fc5a5a8",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Keep the app up / Domains tells the app each time its domain moves, and hearing it changes nothing of the app": [
         "22c672b39e05",
         "9859eb6b9bd9",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Keep the app up / Billing tells the app its owner's plan whenever that plan changes and whenever the app asks, and the app asks until it has heard it": [
         "d346f768e7f3",
         "437d713fc91a",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "## Story: Keep what my app's users save": [
         "de9ef923be60"
@@ -1984,7 +1984,7 @@
       "Story: Keep what my app's users save / Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them": [
         "56390cbc7a7e",
         "116f0f4d4579",
-        "5a88924a2a0e"
+        "cbeebc2d6a17"
       ],
       "Story: Keep what my app's users save / A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it": [
         "87b444d9ed5c",
@@ -2009,12 +2009,17 @@
         "fa3937b9baf2"
       ],
       "Story: Keep what my app's users save / Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once": [
-        "187abee980b6",
+        "9a9c56451c5d",
         "e3e8262851d3"
       ],
       "Story: Keep what my app's users save / An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address": [
-        "00b6cab27dc9",
+        "dc11dbd25413",
         "87c0c553d1b5"
+      ],
+      "Story: Keep what my app's users save / An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up": [
+        "57ae9a5c79a2",
+        "5f885d823d8d",
+        "c0eedf6676c7"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "850494728d1b",
@@ -2931,13 +2936,13 @@
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
-        "1aac7017b9da",
-        "d5afd7373818"
+        "9b93d28d06f3",
+        "fa6502ec31db"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "797d3d6260bd",
-        "300979b294fc"
+        "ac91449b52e4"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2957,7 +2962,7 @@
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "3622242b5f78"
+        "d5728cddf459"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
         "ce8cc80176cf",
@@ -2970,12 +2975,17 @@
       "Story: Create the app, follow its build and publish it / A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back": [
         "7f1bb2305570",
         "edae5953379f",
-        "814164347048"
+        "f084e6d1ad99"
       ],
       "Story: Create the app, follow its build and publish it / An address that is full says so on App, with the room its owner's plan gives and what to do: remove what it no longer needs or, below the largest plan, move to a larger one": [
         "f24816f3a88e",
         "52f4a35425be",
-        "bff9a009ef07"
+        "df56526bc449"
+      ],
+      "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
+        "c0cc7e8d98fc",
+        "2b8e93ee8839",
+        "20e68bd9da5f"
       ],
       "## Story: Give the app a domain": [
         "0fb625050da4"
@@ -2983,17 +2993,17 @@
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
         "425a327cd5c4",
-        "a1f3e41c61ec"
+        "8e0c697b9d82"
       ],
       "Story: Give the app a domain / While its domain is Active, the app is named at its domain wherever the page says where it answers, and Domain says the app answers there only while it does": [
         "b1b4344ede96",
         "a96d7a015c07",
-        "94e2204ee773"
+        "fd7541a11471"
       ],
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "0c3fb1582757"
+        "2471baf7c069"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -3008,7 +3018,7 @@
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "53f9c63d0e56"
+        "40018d6f5af9"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -3058,7 +3068,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "6dfe3f8b7c75"
+        "053046ffb0f6"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",

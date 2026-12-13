@@ -7,7 +7,7 @@ import { addressBytesOf, costOf, type Work } from "../../../gen/billing__prices.
 import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
-import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
+import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, protectionAt, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf, updateIsPaidFor } from "../../../gen/web.effect.vibe"
 import { type AppView, createApp, primaryNow, dismissBuild, goBack, type Kept, keptOf, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
@@ -22,7 +22,7 @@ import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Place } from "./acting.tsx"
 import { NativeReleases } from "./NativeReleases.tsx"
 import { planName } from "../account/words.ts"
-import { domainWords, historySaid, leftSaid, roomSaid, usesSaid } from "./words.ts"
+import { domainWords, historySaid, leftSaid, protectionSaid, roomSaid, usesSaid } from "./words.ts"
 
 export type AppDialog = "none" | "create" | "update" | "rename" | "stop"
 
@@ -221,7 +221,12 @@ function Full({ place, view, part, owner }: { readonly place: Place; readonly vi
   )
 }
 
-function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean }) {
+function SignInProtection({ view, part, updatePaid }: { readonly view: AppView; readonly part: "ThePreview" | "ThePublished"; readonly updatePaid: boolean }) {
+  const protection = protectionAt(view.hosting.app, part)
+  return protection === "Protected" ? null : <p className="text-sm">{protectionSaid(protection, updatePaid)}</p>
+}
+
+function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean; readonly updatePaid: boolean }) {
   const { app, takenDown } = view.hosting
   const previewOpens = previewOffered(app, opensPreview)
   const addresses = addressesOf(view)
@@ -254,6 +259,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
               {canEdit ? <KeptData address={addresses.preview} /> : null}
             </div>
           ) : takenDown.preview === "" && previewOffered(app, true) ? <p className="text-sm text-muted-foreground">Ask the owner to invite you to the preview.</p> : null}
+          {canEdit && previewOpens ? <SignInProtection view={view} part="ThePreview" updatePaid={updatePaid} /> : null}
           {canEdit && previewOpens ? <Full place={place} view={view} part="preview" owner={owner} /> : null}
         </Part>
         <Part title="Published">
@@ -274,6 +280,7 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
                 {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
                 {canEdit && publishedOffered(app) ? <KeptData address={addresses.answers} /> : null}
               </div>
+              {canEdit && publishedOffered(app) ? <SignInProtection view={view} part="ThePublished" updatePaid={updatePaid} /> : null}
               {canEdit && publishedOffered(app) ? <Full place={place} view={view} part="published" owner={owner} /> : null}
             </>
           ) : (
@@ -469,7 +476,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
                 )}
               </div>
             ) : null}
-            <Track place={place} view={view} canEdit={canEdit} owner={owner} opensPreview={opensPreview} />
+            <Track place={place} view={view} canEdit={canEdit} owner={owner} opensPreview={opensPreview} updatePaid={account !== undefined && updateIsPaidFor(account)} />
             <Details place={place} view={view} canEdit={canEdit} onOpen={onOpen} />
             {canEdit ? <Releases place={place} view={view} onExport={onExport} /> : null}
             {owner ? <NativeReleases place={place} view={view} /> : null}

@@ -11,6 +11,14 @@ export const callsAppData = (files: ReadonlyArray<AppFile>): boolean =>
     return ["/", '"', "'", "`", "${"].some((suffix) => source.includes(appDataRoot.slice(0, -1) + suffix))
   })
 
+const pageCode = (files: ReadonlyArray<AppFile>): ReadonlyArray<string> =>
+  files.filter((file) => /\.(?:m?js|html?)$/i.test(file.path)).map((file) => atob(file.base64))
+
+export const asksOnlyWithPuzzle = (files: ReadonlyArray<AppFile>): boolean => {
+  const code = pageCode(files)
+  return code.some((source) => source.includes("sign-in/puzzle")) || !code.some((source) => source.includes("sign-in"))
+}
+
 export const shelfNames = ["mine", "shared", "site", "inbox"] as const
 export type ShelfName = (typeof shelfNames)[number]
 
@@ -132,7 +140,7 @@ export const appGuide = [
   ...appDataRoutes.map((route) => `  - ${route.method} ${route.path}: ${route.says}.`),
   `- An error answers {error, message}, one of ${Object.keys(appDataErrors).join(", ")}. Show its message to the user as it is.`,
   "- The app works signed out: show what a signed-out visitor may see and a Sign in form that sends the email and says to check the inbox.",
-  "- Every sign-in ask carries a proof that a browser asked: src/slop.ts fetches GET /_slop/sign-in/puzzle, works it out with this function, copied into src/slop.ts as it is, and sends the answer as proof with the email. Fetch a new puzzle for every ask, and never show a captcha:",
+  "- Every sign-in ask carries a proof that a browser asked: src/slop.ts fetches GET /_slop/sign-in/puzzle, works it out with this function, copied into src/slop.ts as it is, and sends the answer as proof with the email. Fetch a new puzzle for every ask, and never show a captcha. Whatever the task, when src/slop.ts asks for sign-in without fetching a puzzle, bring it up to this:",
   "```ts",
   puzzleSolver,
   "```",

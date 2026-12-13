@@ -106,6 +106,7 @@ module node {
       },
       keepRoom: async () => undefined,
       plan: "Builder",
+      puzzleOnly: false,
     }
     return answerApp(request, answering)
   }

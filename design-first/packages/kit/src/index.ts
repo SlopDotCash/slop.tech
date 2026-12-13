@@ -36,5 +36,5 @@ export { nativeHost, nativeKey, nativeSettlement } from "./native-meter.vibe";
 
 export { s3KeySecrets, s3KeysOf, s3Signature, signS3 } from "./s3.ts";
 export type { S3Keys, S3Signed, S3Signing } from "./s3.ts";
-export { PuzzleGiven, RecordSent, SignInAsked, appDataErrors, callsAppData, appDataRoot, appDataRoutes, appGuide, collectionPattern, leadingZeros, puzzleSolver, recordIdPattern, shelfNames, shelfWords, solvePuzzle } from "./appPlatform.ts";
+export { PuzzleGiven, RecordSent, SignInAsked, appDataErrors, asksOnlyWithPuzzle, callsAppData, appDataRoot, appDataRoutes, appGuide, collectionPattern, leadingZeros, puzzleSolver, recordIdPattern, shelfNames, shelfWords, solvePuzzle } from "./appPlatform.ts";
 export type { AppDataError, AppDataRoute, ShelfName } from "./appPlatform.ts";

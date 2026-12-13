@@ -1,5 +1,5 @@
-// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
-import { PlanSchema, linkMs, maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor, type Plan } from "@vc/hosting"
+// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"; spec/hosting/index.md, "An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up"
+import { PlanSchema, linkMs, maySeeTheData, needsAnAnswer, recordBytes, sessionMs, type AppShelf, type AppVisitor, type Plan } from "@vc/hosting"
 import {
   RecordSent,
   SignInAsked,
@@ -582,6 +582,7 @@ export interface Answering {
   readonly takeOnce: TakeOnce
   readonly keepRoom: KeepRoom
   readonly plan: Plan
+  readonly puzzleOnly: boolean
 }
 
 /** @throws {never} */
@@ -658,6 +659,7 @@ async function signInAsked(stores: AppStores, answering: Answering, asked: Store
   const signing = signInOf(body)
   if (signing === undefined) return problem("bad_request")
   if (answering.secret === "") return problem("unavailable")
+  if (needsAnAnswer(answering.puzzleOnly, signing.proof !== undefined)) return problem("puzzle_needed")
   const refused = signing.proof === undefined ? undefined : await puzzleTaken(answering, signing.proof)
   if (refused !== undefined) return problem(refused)
   const email = signing.email

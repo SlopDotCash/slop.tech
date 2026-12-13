@@ -1,5 +1,5 @@
 // spec/web/index.md, "Story: Create the app, follow its build and publish it"; spec/builds/index.md, "Story: Create the app"; spec/hosting/index.md, "Story: Open the preview"; spec/hosting/names.md, "Story: Name my app"; spec/builds/index.md, "Story: Download the app's code"
-import { type AppBundle, type BuildRow, endedLog, isAppName } from "@vc/kit"
+import { type AppBundle, asksOnlyWithPuzzle, type BuildRow, endedLog, isAppName } from "@vc/kit"
 import * as Builds from "../../gen/builds.ts"
 import * as Hosting from "../../gen/hosting.ts"
 import type { Doc } from "../../gen/design.ts"
@@ -176,6 +176,7 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
       return { path: index === 0 ? "index.html" : `screen-${index}.html`, base64 }
     })
     kept.bundles[`${at.project}/${preview}`] = { files, source: code, commit: digest(JSON.stringify(files)).repeat(5) }
+    if (asksOnlyWithPuzzle(files)) hosted(at, { type: "notePuzzleOnly", version: preview }, "Owner")
     hosted(at, { type: "goLive", upTo: preview }, "Owner")
     built(at, { type: "ready", number: b.number }, "Hosting")
   }

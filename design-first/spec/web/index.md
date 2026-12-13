@@ -1572,7 +1572,10 @@ pure val aValues = Set(
   { ...H::initial, preview: 2, live: 2, published: 1, online: true, previewDown: "it copies a shop" },
   { ...H::initial, preview: 1, live: 1, published: 1, online: false, previewDown: "it copies a shop" },
   { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P100, planHeard: true },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P200, planHeard: true }
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P200, planHeard: true },
+  { ...H::initial, preview: 2, live: 2, published: 1, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 2, published: 2, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 1, published: 1, online: true, puzzleOnly: List(2) }
 )
 ```
 
@@ -1876,6 +1879,39 @@ pure def lawTheLargestPlanOffersNoLarger(a: H::App): bool =
 
 pure def lawEveryOtherPlanOffersALargerOne(a: H::App): bool =
   a.plan != Pr::P200 implies largerPlanOffered(a)
+```
+
+### An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection
+
+Beside an address that answers and whose version Hosting has not noted as
+asking for sign-in mail only with a puzzle
+([Hosting](../hosting/index.md#an-address-whose-version-asks-for-sign-in-mail-only-with-a-worked-puzzle-takes-no-ask-without-one-and-hosting-notes-such-a-version-from-its-pages-as-it-puts-it-up)),
+someone who may build reads one line saying how to turn on the newest
+sign-in protection: Publish, beside the published app while publishing
+would put up a version that asks only with a puzzle, and otherwise Update
+app, adding that Update app comes with the paid plans for someone whose
+plan builds no app. An address whose version asks only with a puzzle says
+nothing of it.
+
+```quint
+type Protection = Protected | PublishToProtect | UpdateToProtect
+
+pure def protectionAt(a: H::App, part: H::Part): Protection =
+  if (H::puzzleOnlyAt(a, part)) Protected
+  else if (part == H::ThePublished and H::canPublish(a, H::Owner) and a.puzzleOnly.includes(a.preview)) PublishToProtect
+  else UpdateToProtect
+
+pure def updateIsPaidFor(account: B::Account): bool = seePlansFor(account, UpdateTheApp)
+
+pure def lawSaidOnlyWhereAnAskMayCarryNoPuzzle(a: H::App, part: H::Part): bool =
+  (protectionAt(a, part) == Protected) iff H::puzzleOnlyAt(a, part)
+
+pure def lawPublishIsSaidOnlyWhenPublishingTurnsItOn(a: H::App, part: H::Part): bool =
+  protectionAt(a, part) == PublishToProtect implies
+    (part == H::ThePublished and H::canPublish(a, H::Owner) and H::puzzleOnlyAt(H::publish(a, H::Owner), H::ThePublished))
+
+pure def lawUpdateIsPaidOnlyOnAPlanThatBuildsNoApp(account: B::Account): bool =
+  updateIsPaidFor(account) iff not(Pr::buildsApps(account.plan))
 ```
 
 ## Story: Give the app a domain

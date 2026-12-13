@@ -13,6 +13,7 @@ import { memberOf, staff } from "./session.auth.vibe"
 const storyPublish = `spec/hosting/index.md, "Story: Publish and go back"`
 const storyName = `spec/hosting/names.md, "Story: Name my app"`
 const storyDomain = `spec/hosting/domains.md, "Story: Use a domain I own"`
+const rulePuzzleOnly = `spec/hosting/index.md, "An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up"`
 
 const twinsLayer = startTwins(["cloudflare", "r2", "clock", "dns"])
 
@@ -89,10 +90,12 @@ effect function value<T>(cells: Cells, acting: Acting, tool: string, input: Reco
   return (reply.ok ? reply.value : undefined) as T
 }
 
-effect function passMain(cells: Cells, ref: CellRef, seq: number) {
+effect function passMain(cells: Cells, ref: CellRef, seq: number, script = "") {
   const { endpoints } = try Twins
   if (ref.kind !== "project") return
-  try Effect.tryPromise(() => putBundle(storeOf(endpoints.r2, cells.namespace), runBundle(ref, `main-${seq}`), { commit: seq.toString(16).padStart(40, "0"), source: [{ path: "app.ts", base64: btoa(`${ref.org} source ${seq}`) }], files: [{ path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }] }))
+  const page = { path: "index.html", base64: btoa(`<h1>${ref.org} version ${seq}</h1>`) }
+  const files = script === "" ? [page] : [page, { path: "assets/app.js", base64: btoa(script) }]
+  try Effect.tryPromise(() => putBundle(storeOf(endpoints.r2, cells.namespace), runBundle(ref, `main-${seq}`), { commit: seq.toString(16).padStart(40, "0"), source: [{ path: "app.ts", base64: btoa(`${ref.org} source ${seq}`) }], files }))
   const runtime = try cells.at(ref)
   try runtime.command({
     kind: "signal",
@@ -175,7 +178,7 @@ interface Read { readonly app: App; readonly behind: boolean; readonly mayGoBack
 interface Connected { readonly connected: boolean; readonly whatToDo: string }
 interface Named { readonly named: boolean; readonly refusal: string; readonly suggestion: string }
 
-it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
+it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`, () =>
   effect {
     provide twinsLayer {
       const { cells, config, endpoints } = try hostingCells("publish")
@@ -218,7 +221,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       const nothingYet = try call(cells, owner, "hosting_publish", at)
       try check(!nothingYet.ok, "nothing is published before a version passes its checks")
 
-      try passMain(cells, ref, 1)
+      try passMain(cells, ref, 1, `fetch("/_slop/sign-in", { method: "POST" })`)
       const first = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([first.app.preview, first.app.published, first.previewAnswers, first.behind], [1, 0, true, true])
       try check((try scriptTags(endpoints, config, scripts.preview)).includes("version:1"), "the checked version is the preview")
@@ -228,8 +231,11 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       try same([published.app.published, published.publishedAnswers, published.behind, published.mayGoBack], [1, true, false, false])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Publish serves the preview")
 
-      try passMain(cells, ref, 2)
+      const beforeThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
+      try passMain(cells, ref, 2, `const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`)
       try value(cells, memberOf(org, "Editor"), "hosting_publish", at)
+      try cells.settle()
+      const withThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
       const second = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([second.app.published, second.app.previous, second.mayGoBack], [2, 1, true])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the second publish serves version 2")
@@ -241,8 +247,11 @@ it.live(`Publish and go back (${storyPublish}; ${storyName})`, () =>
       try same([back.app.published, back.app.previous, back.app.preview, back.behind, back.mayGoBack], [1, 0, 2, true, false])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Go back serves the first version again")
       try same([try servedPage(endpoints, config, scripts.published), try servedPage(endpoints, config, scripts.preview)], [`<h1>${org} version 1</h1>`, `<h1>${org} version 2</h1>`])
-      const served = (try route(config, routeKeys.app(app))) as { readonly published: string; readonly publishedState: string }
-      try same([served.published, served.publishedState], [scripts.published, "answers"])
+      const served = (try route(config, routeKeys.app(app))) as { readonly published: string; readonly publishedState: string; readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
+      try same(
+        [served.published, served.publishedState, back.app.puzzleOnly, [beforeThePuzzle, withThePuzzle, served].map((seen) => [seen.previewPuzzleOnly, seen.publishedPuzzleOnly])],
+        [scripts.published, "answers", [2], [[false, false], [true, true], [true, false]]],
+      )
 
       const theirs: CellRef = { kind: "project", org: stranger, project }
       try passMain(cells, theirs, 1)

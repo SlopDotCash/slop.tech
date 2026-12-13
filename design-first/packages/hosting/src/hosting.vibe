@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Open the preview"; spec/hosting/index.md, "Story: Publish and go back"; spec/hosting/index.md, "Story: Keep the app up"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"; spec/hosting/names.md, "Story: Name my app"; spec/hosting/names.md, "Story: Wire and tool bindings for names"; spec/hosting/domains.md, "Story: Use a domain I own"; spec/hosting/domains.md, "Story: Buy a domain"; spec/hosting/domains.md, "Story: Wire and tool bindings for domains"
-import { BundleRefused, CellStore, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, getSource, host, ids, keepSource, mailSecrets, originLabel, ownerOfSpace, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
+import { BundleRefused, CellStore, asksOnlyWithPuzzle, Clock, MailRefused, Projector, ProviderInputs, Reason, accept, bindTools, bundleStoreOf, cardMoved, cellName, bundleStoreSecrets, defineArea, dropBundle, dropBundles, dropVersionsBut, emailConfigFrom, emit, getBundle, getSource, host, ids, keepSource, mailSecrets, originLabel, ownerOfSpace, putBundle, recordRow, runBundle, sendTransactionalEmail, versionBundle, wholeState } from "@vc/kit"
 import type { TransactionalMail } from "@vc/kit"
 import type { Acting, AppAt, AppBundle, AppFile, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, Lens, OrgId, PersonId, ProjectId, ToolError } from "@vc/kit"
 import * as Hosting from "../gen/hosting.effect.vibe"
@@ -47,6 +47,8 @@ export interface AppRoute {
   readonly previewDown: boolean
   readonly publishedState: "none" | "answers" | "stopped" | "paused" | "down"
   readonly plan: Plan
+  readonly previewPuzzleOnly: boolean
+  readonly publishedPuzzleOnly: boolean
 }
 
 export interface NameRoute { readonly name: string; readonly app: string }
@@ -270,7 +272,11 @@ function withPlan(raw: unknown): unknown {
   return typeof raw !== "object" || raw === null || "plan" in raw ? raw : { ...raw, plan: Hosting.initial.plan, planHeard: Hosting.initial.planHeard }
 }
 
-const stored = (raw: unknown) => withPlan(withReleases(raw))
+function withPuzzleOnly(raw: unknown): unknown {
+  return typeof raw !== "object" || raw === null || "puzzleOnly" in raw ? raw : { ...raw, puzzleOnly: Hosting.initial.puzzleOnly }
+}
+
+const stored = (raw: unknown) => withPuzzleOnly(withPlan(withReleases(raw)))
 
 const decodeApp = (raw: unknown) => Hosting.decodeState(stored(raw))
 
@@ -315,6 +321,8 @@ export function appRoute(org: string, project: string, app: App, scripts: AppScr
     previewDown: app.previewDown !== "",
     publishedState,
     plan: app.plan,
+    previewPuzzleOnly: Hosting.puzzleOnlyAt(app, "ThePreview"),
+    publishedPuzzleOnly: Hosting.puzzleOnlyAt(app, "ThePublished"),
   }
 }
 
@@ -373,14 +381,22 @@ effect function tidied(cell: CellRef) {
   try (try HostingProvider).keepOnlyVersions(cell, retained(app))
 }
 
+interface Uploaded { readonly version: number; readonly noted: ReadonlyArray<HostingEvent> }
+
 effect function uploaded(cell: CellRef, part: keyof AppScripts, version: (app: App) => number) {
-  if (cell.kind !== "project") return 0
+  if (cell.kind !== "project") return { version: 0, noted: [] } satisfies Uploaded
   const provider = try HostingProvider
   const scripts = try scriptsOf(cell.org, cell.project)
-  return try converge(appNow |> Effect.map(%, version), (wanted) => effect {
+  let puzzleOnly = false
+  const wanted = try converge(appNow |> Effect.map(%, version), (wanted) => effect {
     if (wanted === 0) return
-    try provider.upload(scripts[part], wanted, try builtVersion(cell, wanted))
+    const built = try builtVersion(cell, wanted)
+    puzzleOnly = Effect.try(() => asksOnlyWithPuzzle(built.files)) catch () => false
+    try provider.upload(scripts[part], wanted, built)
   })
+  const app = try appNow
+  const noted: ReadonlyArray<HostingEvent> = puzzleOnly && !app.puzzleOnly.includes(wanted) ? [{ type: "notePuzzleOnly", version: wanted }] : []
+  return { version: wanted, noted } satisfies Uploaded
 }
 
 effect function routed(cell: CellRef) {
@@ -470,10 +486,10 @@ const hostingJobs = [
     when: (_accepted: App, event: HostingEvent) => event.type === "passMainChecks",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        const upTo = try uploaded(cell, "preview", (app) => app.preview)
+        const up = try uploaded(cell, "preview", (app) => app.preview)
         try routed(cell)
         try tidied(cell)
-        return upTo === 0 ? [] : [{ type: "goLive", upTo } satisfies HostingEvent]
+        return up.version === 0 ? [] : [...up.noted, { type: "goLive", upTo: up.version } satisfies HostingEvent]
       }),
   },
   {
@@ -481,17 +497,17 @@ const hostingJobs = [
     when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack" || event.type === "restoreRelease" || event.type === "republish",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
-        try uploaded(cell, "published", (app) => app.published)
+        const up = try uploaded(cell, "published", (app) => app.published)
         try routed(cell)
         try tidied(cell)
-        return [] as ReadonlyArray<HostingEvent>
+        return up.noted
       }),
     giveUp: (_key: InstanceKey, accepted: App): ReadonlyArray<HostingEvent> => accepted.online ? [{ type: "stopPublishing" }] : [],
   },
   {
     name: "hosting_route",
     when: (_accepted: App, event: HostingEvent) =>
-      event.type !== "passMainChecks" && event.type !== "goLive" && event.type !== "publish" && event.type !== "goBack" && event.type !== "restoreRelease" && event.type !== "republish" && event.type !== "forget",
+      event.type !== "passMainChecks" && event.type !== "publish" && event.type !== "goBack" && event.type !== "restoreRelease" && event.type !== "republish" && event.type !== "forget",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
         try routed(cell)
