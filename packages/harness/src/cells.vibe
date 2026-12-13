@@ -212,7 +212,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       |> Effect.provideService(%, Courier, courier)
       |> Effect.provideService(%, Clock, clock)
       |> Effect.provideService(%, ProviderInputs, { secrets, endpoints, usage, boatMeter, admitUsage: options.admitUsage })
-    const runtime = try serving
+    const runtime = try Effect.onError(serving, () => sync(db.close))
     const pump = afterPump ? Effect.andThen(runtime.pump, () => afterPump(ref, db, clockRef.lastMs)) : runtime.pump
     const opened: Live = { ref, db, runtime: { ...runtime, pump }, pumps: new Set() }
     live.set(cellName(ref), opened)

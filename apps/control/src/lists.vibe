@@ -298,6 +298,7 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lists_recent_cells ON lists_cells (updated_at DESC, cell_name)",
   "CREATE TABLE IF NOT EXISTS lists_orgs (org_id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, status TEXT NOT NULL, suspended INTEGER NOT NULL DEFAULT 0, balance_cents INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_keys (code TEXT PRIMARY KEY, key_kind TEXT NOT NULL, percent INTEGER NOT NULL DEFAULT 0, allowance INTEGER NOT NULL DEFAULT 0, uses_left INTEGER NOT NULL DEFAULT 0, days_left INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', org_id TEXT, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   purgeProjections("INSERT"),
@@ -586,10 +587,10 @@ async function queryListRows(
   }
   if (kind === "cells") {
     const stmt = cell !== undefined && cell !== ""
-      ? db.prepare("SELECT * FROM lists_cells WHERE cell_name = ? OR cell_name LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(cell, `%${cell}%`, limit, offset)
+      ? db.prepare("SELECT * FROM lists_cells WHERE instr(cell_name, ?) > 0 ORDER BY updated_at DESC, cell_name LIMIT ? OFFSET ?").bind(cell, limit, offset)
       : orgId !== undefined
-        ? db.prepare("SELECT * FROM lists_cells WHERE org_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-        : db.prepare("SELECT * FROM lists_cells ORDER BY updated_at DESC LIMIT ? OFFSET ?").bind(limit, offset)
+        ? db.prepare("SELECT * FROM lists_cells WHERE org_id = ? ORDER BY updated_at DESC, cell_name LIMIT ? OFFSET ?").bind(orgId, limit, offset)
+        : db.prepare("SELECT * FROM lists_cells ORDER BY updated_at DESC, cell_name LIMIT ? OFFSET ?").bind(limit, offset)
     return (await stmt.all()).results.map((raw) => {
       const decoded = decodeRow(raw)
       return { ...decoded, cell: decoded.cell_name, outboxPending: decoded.outbox_pending }

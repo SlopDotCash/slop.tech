@@ -193,6 +193,7 @@ export const cellSchema: typeof schema = schema
 
 export interface Lens<S, Proof, Detail> {
   readonly sharedKey?: InstanceKey
+  readonly resolveKey?: (requested: InstanceKey) => Effect.Effect<InstanceKey, never, CellStore>
   /** @throws {never} */ readonly forPerson?: (person: PersonId) => Pick<Lens<S, Proof, Detail>, "load" | "write" | "rows">
   /** @throws {never} */ readonly receipt?: (reply: Extract<Reply, { kind: "done" }>) => Extract<Reply, { kind: "done" }>
   readonly load: (key: InstanceKey) => Effect.Effect<S, never, CellStore>

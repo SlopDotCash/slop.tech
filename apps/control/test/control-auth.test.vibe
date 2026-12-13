@@ -2499,11 +2499,20 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
     const badKind = try promise(() => httpCall(handler, `${base}/api/v1/lists/unknown?org=${org}`, { headers: { authorization: `Bearer session:${owner}` } }))
 
     try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cellName({ kind: "org", org }), cellKind: "org", orgId: org, status: "active", machines: 4, outboxPending: 0, seq: 1, updatedAt: now }))
+    const cacheCell = cellName({ kind: "cache", scope: org })
+    try promise(() => lists.project({ kind: "cells", op: "upsert", cellName: cacheCell, cellKind: "cache", orgId: org, status: "active", machines: 1, outboxPending: 0, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "orgs", op: "upsert", orgId: org, name: "Acme", slug: "acme", status: "active", suspended: false, balanceCents: 4200, seq: 1, updatedAt: now }))
     try promise(() => lists.project({ kind: "keys", op: "upsert", code: "VC-HARBOR-1", keyKind: "Percent", percent: 25, allowance: 0, usesLeft: 5, daysLeft: 30, status: "Active", label: "beta", orgId: org, seq: 1, updatedAt: now }))
 
     const ownerCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffCells = try promise(() => httpCall(handler, `${base}/api/v1/lists/cells?cell=${encodeURIComponent(cellName({ kind: "org", org }))}`, { headers: { authorization: `Bearer staff:${owner}` } }))
+    const cellPage = async (offset: number, filter: string) => {
+      const page = await httpCall(handler, `${base}/api/v1/lists/cells?limit=1&offset=${offset}&cell=${encodeURIComponent(filter)}`, { headers: { authorization: `Bearer staff:${owner}` } })
+      assert.strictEqual(page.status, 200)
+      const { items } = Schema.decodeUnknownSync(Schema.Struct({ items: Schema.Array(Schema.Struct({ cell: Schema.NonEmptyString })) }))(page.body)
+      return items.map((item) => item.cell)
+    }
+    const cellPages = try promise(() => Promise.all([cellPage(0, org), cellPage(1, org), cellPage(0, "%")]))
     const ownerOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer session:${owner}` } }))
     const staffOrgs = try promise(() => httpCall(handler, `${base}/api/v1/lists/orgs`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerKeys = try promise(() => httpCall(handler, `${base}/api/v1/lists/keys`, { headers: { authorization: `Bearer session:${owner}` } }))
@@ -2754,6 +2763,7 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
       assert.deepStrictEqual([ownerOrphans.status, staffOrphans.status, staffOrgProjects.status, outsiderProjects.status, badKind.status], [403, 200, 403, 403, 404])
       assert.deepStrictEqual([ownerCells.status, staffCells.status, ownerOrgs.status, staffOrgs.status, ownerKeys.status, staffKeys.status], [403, 200, 403, 200, 403, 200])
       assert.strictEqual((staffCells.body as { readonly items: ReadonlyArray<{ readonly cell: string }> }).items[0]?.cell, cellName({ kind: "org", org }))
+      assert.deepStrictEqual(cellPages, [[cacheCell], [cellName({ kind: "org", org })], []])
       assert.strictEqual((staffOrgs.body as { readonly items: ReadonlyArray<{ readonly slug: string }> }).items[0]?.slug, "acme")
       assert.strictEqual((staffKeys.body as { readonly items: ReadonlyArray<{ readonly code: string }> }).items[0]?.code, "VC-HARBOR-1")
       assert.deepStrictEqual([ownWaiting.status, otherWaitingDenied.status, staffWaiting.status], [200, 403, 403])

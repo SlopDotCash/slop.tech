@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+// spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
+import { Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,39 +9,6 @@ interface HttpResponse {
   readonly ok: boolean;
   readonly status: number;
   readonly json: unknown;
-  readonly text: string;
-}
-
-interface SqliteMachineRow {
-  readonly area: string;
-  readonly key: string;
-  readonly state: string;
-  readonly seq: number;
-}
-
-interface SqliteLogRow {
-  readonly area: string;
-  readonly key: string;
-  readonly seq: number;
-  readonly event: string;
-  readonly by: string | null;
-  readonly at: number | null;
-  readonly cause: string | null;
-}
-
-interface SqliteOutboxRow {
-  readonly id: string;
-  readonly kind: string;
-  readonly target: string;
-  readonly due: number | null;
-  readonly attempts: number;
-}
-
-interface SqliteLeaseRow {
-  readonly id: string;
-  readonly holder: string;
-  readonly until: number;
-  readonly epoch: number;
 }
 
 interface SqliteCellSummary {
@@ -50,18 +18,12 @@ interface SqliteCellSummary {
   readonly logCount: number;
   readonly outboxPending: number;
   readonly inboxCount: number;
-  readonly activeLeases: number;
+  readonly leaseRows: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
-}
-
-function textOf(value: unknown, fallback = ""): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return fallback;
 }
 
 function parseJsonSafe(text: string): unknown {
@@ -104,26 +66,11 @@ function formatErrorMessage(status: number, body: unknown, fallback: string): st
   return `${fallback} (HTTP ${String(status)})`;
 }
 
-async function requestJson(
-  url: string,
-  options: {
-    readonly method?: "GET" | "POST";
-    readonly token?: string;
-    readonly body?: unknown;
-    readonly idempotencyKey?: string;
-  } = {},
-): Promise<{ readonly ok: true; readonly res: HttpResponse } | { readonly ok: false; readonly message: string }> {
-  const method = options.method ?? "GET";
+async function requestJson(url: string, token?: string): Promise<{ readonly ok: true; readonly res: HttpResponse } | { readonly ok: false; readonly message: string }> {
   const headers: Record<string, string> = { accept: "application/json" };
-  if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
-  if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
-  let body: string | undefined;
-  if (options.body !== undefined) {
-    headers["content-type"] = "application/json";
-    body = JSON.stringify(options.body);
-  }
+  if (token !== undefined) headers.authorization = `Bearer ${token}`;
   try {
-    const response = await fetch(url, { method, headers, body });
+    const response = await fetch(url, { headers });
     const text = await response.text();
     return {
       ok: true,
@@ -131,7 +78,6 @@ async function requestJson(
         ok: response.ok,
         status: response.status,
         json: parseJsonSafe(text),
-        text,
       },
     };
   } catch (error: unknown) {
@@ -164,153 +110,164 @@ function discoverSqliteFiles(targetPath: string): readonly string[] {
     .sort();
 }
 
-function readSqliteSummary(filePath: string): SqliteCellSummary {
-  const db = new DatabaseSync(filePath, { readOnly: true });
+const ulid = "[0-9A-HJKMNP-TV-Z]{26}";
+const project = `org_${ulid}/prj_${ulid}`;
+const cellName = new RegExp(`^(platform|org:org_${ulid}|person:per_${ulid}|cache:(public|org_${ulid})|project:${project}|thread:${project}/thr_${ulid}|container:${project}/ctr_${ulid})$`);
+const id = (prefix: string) => Schema.String.check(Schema.isPattern(new RegExp(`^${prefix}_${ulid}$`)));
+const org = id("org");
+const projectRef = { org, project: id("prj") };
+const cellRef = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("platform") }),
+  Schema.Struct({ kind: Schema.Literal("org"), org }),
+  Schema.Struct({ kind: Schema.Literal("project"), ...projectRef }),
+  Schema.Struct({ kind: Schema.Literal("thread"), ...projectRef, thread: id("thr") }),
+  Schema.Struct({ kind: Schema.Literal("container"), ...projectRef, container: id("ctr") }),
+  Schema.Struct({ kind: Schema.Literal("person"), person: id("per") }),
+  Schema.Struct({ kind: Schema.Literal("cache"), scope: Schema.Union([org, Schema.Literal("public")]) }),
+]);
+
+function nameOf(ref: typeof cellRef.Type): string {
+  switch (ref.kind) {
+    case "platform": return "platform";
+    case "org": return `org:${ref.org}`;
+    case "project": return `project:${ref.org}/${ref.project}`;
+    case "thread": return `thread:${ref.org}/${ref.project}/${ref.thread}`;
+    case "container": return `container:${ref.org}/${ref.project}/${ref.container}`;
+    case "person": return `person:${ref.person}`;
+    case "cache": return `cache:${ref.scope}`;
+  }
+}
+
+function readCell<T>(file: string, read: (db: DatabaseSync, cell: string) => T): T | undefined {
+  const db = new DatabaseSync(file, { readOnly: true });
   try {
-    let cell = path.basename(filePath);
-    if (tableExists(db, "cell")) {
-      const row = db.prepare("select name from cell limit 1").get() as { readonly name?: string } | undefined;
-      if (typeof row?.name === "string" && row.name !== "") cell = row.name;
-    }
-    return {
-      file: filePath,
-      cell,
-      machines: countTable(db, "machine"),
-      logCount: countTable(db, "log"),
-      outboxPending: countTable(db, "outbox"),
-      inboxCount: countTable(db, "inbox"),
-      activeLeases: countTable(db, "lease"),
-    };
+    db.exec("BEGIN");
+    if (!tableExists(db, "cell")) return undefined;
+    const [first, extra] = db.prepare("SELECT name FROM cell LIMIT 2").all();
+    if (extra || typeof first?.name !== "string" || !cellName.test(first.name)) return undefined;
+    return read(db, first.name);
   } finally {
     db.close();
   }
 }
 
-function inspectSqliteCell(filePath: string, areaFilter: string | undefined): Record<string, unknown> {
-  const db = new DatabaseSync(filePath, { readOnly: true });
-  try {
-    const cellRow = tableExists(db, "cell")
-      ? (db.prepare("select name from cell limit 1").get() as { readonly name?: string } | undefined)
-      : undefined;
-    const cell = typeof cellRow?.name === "string" && cellRow.name !== "" ? cellRow.name : path.basename(filePath);
-    const machines = tableExists(db, "machine")
-      ? ((areaFilter !== undefined
-          ? db.prepare("select area, key, state, seq from machine where area = ? order by area, key").all(areaFilter)
-          : db.prepare("select area, key, state, seq from machine order by area, key").all()) as unknown as SqliteMachineRow[])
-      : [];
-    const log = tableExists(db, "log")
-      ? ((areaFilter !== undefined
-          ? db.prepare("select area, key, seq, event, by, at, cause from log where area = ? order by seq desc limit 50").all(areaFilter)
-          : db.prepare("select area, key, seq, event, by, at, cause from log order by seq desc limit 50").all()) as unknown as SqliteLogRow[])
-      : [];
-    const outbox = tableExists(db, "outbox")
-      ? (db.prepare("select id, kind, target, due, attempts from outbox order by due asc limit 50").all() as unknown as SqliteOutboxRow[])
-      : [];
-    const leases = tableExists(db, "lease")
-      ? (db.prepare("select id, holder, until, epoch from lease order by until asc").all() as unknown as SqliteLeaseRow[])
-      : [];
-    return {
-      mode: "sqlite",
-      file: filePath,
-      cell,
-      machines: machines.map((m) => ({ area: m.area, key: m.key, seq: m.seq, state: parseJsonSafe(m.state) ?? m.state })),
-      log: log.map((entry) => ({
-        area: entry.area,
-        key: entry.key,
-        seq: entry.seq,
-        event: parseJsonSafe(entry.event) ?? entry.event,
-        by: entry.by,
-        at: entry.at,
-      })),
-      outbox,
-      inboxCount: countTable(db, "inbox"),
-      leases,
-    };
-  } finally {
-    db.close();
-  }
+function readSqliteSummary(file: string): SqliteCellSummary | undefined {
+  return readCell(file, (db, cell) => ({
+    file, cell,
+    machines: countTable(db, "machine"),
+    logCount: countTable(db, "log"),
+    outboxPending: countTable(db, "outbox"),
+    inboxCount: countTable(db, "inbox"),
+    leaseRows: countTable(db, "lease"),
+  }));
 }
 
-function replaySqliteCell(
-  filePath: string,
-  areaFilter: string | undefined,
-  fromSeq: number,
-): { readonly ok: boolean; readonly data: Record<string, unknown>; readonly lines: readonly string[] } {
-  const db = new DatabaseSync(filePath, { readOnly: true });
-  try {
-    const cellRow = tableExists(db, "cell")
-      ? (db.prepare("select name from cell limit 1").get() as { readonly name?: string } | undefined)
-      : undefined;
-    const cell = typeof cellRow?.name === "string" && cellRow.name !== "" ? cellRow.name : path.basename(filePath);
-    const machines = tableExists(db, "machine")
-      ? ((areaFilter !== undefined
-          ? db.prepare("select area, key, state, seq from machine where area = ? order by area, key").all(areaFilter)
-          : db.prepare("select area, key, state, seq from machine order by area, key").all()) as unknown as SqliteMachineRow[])
-      : [];
-    const log = tableExists(db, "log")
-      ? ((areaFilter !== undefined
-          ? db.prepare("select area, key, seq, event, by, at, cause from log where area = ? and seq >= ? order by area, key, seq asc").all(areaFilter, fromSeq)
-          : db.prepare("select area, key, seq, event, by, at, cause from log where seq >= ? order by area, key, seq asc").all(fromSeq)) as unknown as SqliteLogRow[])
-      : [];
+function withSnapshot(target: string, requested: string | undefined, read: (snapshot: Snapshot) => CommandResult): CommandResult {
+  const matches = discoverSqliteFiles(target).flatMap((file) => {
+    const cell = readCell(file, (_db, name) => name);
+    return cell && (requested === undefined || requested === cell) ? [{ file, cell }] : [];
+  });
+  if (!matches.length) return { ok: false, message: "No matching cell. Check the database and exact cell name." };
+  if (matches.length !== 1) return { ok: false, message: "Multiple matching cells. Select one database file with --sqlite." };
+  const [{ file, cell }] = matches;
+  const result = readCell(file, (db, name) => name === cell ? read({ db, file, cell }) : undefined);
+  return result ?? { ok: false, message: "Cell identity changed. Select the snapshot again." };
+}
 
-    const discrepancies: string[] = [];
-    const byStream = new Map<string, SqliteLogRow[]>();
-    for (const entry of log) {
-      const streamKey = `${entry.area}/${entry.key}`;
-      const existing = byStream.get(streamKey);
-      if (existing !== undefined) existing.push(entry);
-      else byStream.set(streamKey, [entry]);
-      if (parseJsonSafe(entry.event) === undefined) {
-        discrepancies.push(`${streamKey}@${String(entry.seq)}: invalid JSON event`);
-      }
-    }
+interface Snapshot {
+  readonly db: DatabaseSync;
+  readonly file: string;
+  readonly cell: string;
+}
 
-    for (const [streamKey, entries] of byStream) {
-      let expected = entries[0]?.seq ?? 1;
-      for (const entry of entries) {
-        if (entry.seq !== expected) {
-          discrepancies.push(`${streamKey}: expected seq ${String(expected)}, found ${String(entry.seq)}`);
-        }
-        expected = entry.seq + 1;
-      }
-    }
+const position = { area: Schema.NonEmptyString, key: Schema.String, seq: Schema.Int.check(Schema.isGreaterThan(0)) };
+const isMachine = Schema.is(Schema.Struct({ ...position, state: Schema.String }));
+const isLog = Schema.is(Schema.Struct({
+  ...position, event: Schema.String, by: Schema.String, at: Schema.Natural, cause: Schema.String,
+}));
+const isEvent = Schema.is(Schema.Struct({ type: Schema.NonEmptyString }));
+const isCause = Schema.is(Schema.Struct({
+  ...position, seq: Schema.Natural, cell: cellRef, at: Schema.optionalKey(Schema.Natural),
+}));
 
-    for (const machine of machines) {
-      const streamKey = `${machine.area}/${machine.key}`;
-      const entries = byStream.get(streamKey) ?? [];
-      const lastEntry = entries[entries.length - 1];
-      const maxLogSeq = lastEntry !== undefined ? lastEntry.seq : 0;
-      if (fromSeq <= 1 && maxLogSeq > 0 && machine.seq !== maxLogSeq) {
-        discrepancies.push(`${streamKey}: machine.seq=${String(machine.seq)} differs from log max seq=${String(maxLogSeq)}`);
-      }
-    }
+function machineRows(db: DatabaseSync, area?: string) {
+  return area === undefined
+    ? db.prepare("SELECT area, key, state, seq FROM machine ORDER BY area, key").iterate()
+    : db.prepare("SELECT area, key, state, seq FROM machine WHERE area = ? ORDER BY key").iterate(area);
+}
 
-    const ok = discrepancies.length === 0;
-    const data = {
-      mode: "sqlite",
-      file: filePath,
-      cell,
-      replayedEvents: log.length,
-      machinesChecked: machines.length,
-      discrepancies,
-    };
-    const lines = [
-      `replay ${cell}  events:${String(log.length)}  machines:${String(machines.length)}  status:${ok ? "ok" : "discrepancies"}`,
-      ...discrepancies.map((issue) => `  ! ${issue}`),
-    ];
-    return { ok, data, lines };
-  } finally {
-    db.close();
+function inspectSqliteCell({ db, cell, file }: Snapshot, area?: string): CommandResult {
+  const machines = Array.from(machineRows(db, area), (row) => {
+    if (!isMachine(row)) throw new Error("Invalid machine row.");
+    return { ...row, state: parseJsonSafe(row.state) ?? row.state };
+  });
+  const rows = area === undefined
+    ? db.prepare("SELECT area, key, seq, event, by, at FROM log ORDER BY at DESC, seq DESC LIMIT 50").all()
+    : db.prepare("SELECT area, key, seq, event, by, at FROM log WHERE area = ? ORDER BY at DESC, seq DESC LIMIT 50").all(area);
+  const log = rows.map((row) => ({ ...row, event: typeof row.event === "string" ? parseJsonSafe(row.event) ?? row.event : row.event }));
+  if (area !== undefined && !log.length && !machines.length) return { ok: false, message: "No records in this area." };
+  const outbox = db.prepare("SELECT id, kind, target, due, attempts FROM outbox ORDER BY due, id LIMIT 50").all();
+  const outboxPending = countTable(db, "outbox");
+  const leases = db.prepare("SELECT id, holder, until, epoch FROM lease ORDER BY until").all();
+  const inboxCount = countTable(db, "inbox");
+  return {
+    ok: true,
+    data: { mode: "sqlite", file, cell, machines, log, outbox, outboxPending, inboxCount, leases },
+    lines: [
+      `cell ${cell} (sqlite: ${file})`,
+      `  machines:${machines.length}  outbox:${outboxPending}  inbox:${inboxCount}  lease rows:${leases.length}`,
+      ...machines.map((m) => `  - ${m.area}/${m.key}  seq:${m.seq}`),
+    ],
+  };
+}
+
+function verifyLog({ db, cell, file }: Snapshot, area: string | undefined, fromSeq: number): CommandResult {
+  const erased = db.prepare("SELECT 1 FROM row WHERE area = '~kit' AND kind = 'erased' LIMIT 1").get();
+  if (erased) return { ok: false, message: "This cell was purged. A complete log is unavailable." };
+  const heads = new Map<string, { seq: number; seen: number }>();
+  for (const machine of machineRows(db, area)) {
+    if (!isMachine(machine) || !asRecord(parseJsonSafe(machine.state))) throw new Error("Invalid machine state or sequence.");
+    const id = JSON.stringify([machine.area, machine.key]);
+    if (heads.has(id)) throw new Error(`Duplicate machine ${id}.`);
+    heads.set(id, { seq: machine.seq, seen: 0 });
   }
+  const rows = area === undefined
+    ? db.prepare("SELECT area, key, seq, event, by, at, cause FROM log ORDER BY area, key, seq").iterate()
+    : db.prepare("SELECT area, key, seq, event, by, at, cause FROM log WHERE area = ? ORDER BY key, seq").iterate(area);
+  let eventsChecked = 0;
+  for (const row of rows) {
+    if (!isLog(row)) throw new Error("Invalid log row.");
+    const id = JSON.stringify([row.area, row.key]);
+    const head = heads.get(id);
+    if (!head) throw new Error(`No machine for log ${id}.`);
+    if (row.seq !== head.seen + 1) throw new Error(`${id} expected sequence ${head.seen + 1}, found ${row.seq}.`);
+    head.seen = row.seq;
+    if (row.seq < fromSeq) continue;
+    const cause = parseJsonSafe(row.cause);
+    if (!isEvent(parseJsonSafe(row.event)) || parseJsonSafe(row.by) === undefined || !isCause(cause) ||
+        (cause.area.startsWith("~") && nameOf(cause.cell) !== cell)) {
+      throw new Error(`Invalid log entry for ${id} at sequence ${row.seq}.`);
+    }
+    eventsChecked++;
+  }
+  for (const [id, { seq, seen }] of heads) {
+    if (seq !== seen) throw new Error(`${id} machine sequence ${seq} differs from the last log sequence ${seen}.`);
+  }
+  if (!eventsChecked) return { ok: false, message: "No events in the selected area and sequence range." };
+  return {
+    ok: true,
+    data: { mode: "sqlite", file, cell, area, fromSeq, eventsChecked, machinesChecked: heads.size },
+    lines: [`Log structure consistent for ${cell} from sequence ${fromSeq}. Checked ${eventsChecked} events and ${heads.size} machines.`],
+  };
 }
 
 async function runHealth(baseUrl: string, token: string | undefined): Promise<CommandResult> {
-  const health = await requestJson(`${baseUrl}/api/v1/health`, { token });
+  const health = await requestJson(`${baseUrl}/api/v1/health`, token);
   if (!health.ok) return { ok: false, message: health.message, exitCode: 1 };
   if (!health.res.ok) {
     return { ok: false, message: formatErrorMessage(health.res.status, health.res.json, "Health check failed"), exitCode: 1, data: health.res.json };
   }
-  const tools = await requestJson(`${baseUrl}/api/v1/tools`, { token });
+  const tools = await requestJson(`${baseUrl}/api/v1/tools`, token);
   const toolRecords = tools.ok && tools.res.ok && Array.isArray(asRecord(tools.res.json)?.tools)
     ? (asRecord(tools.res.json)?.tools as readonly unknown[])
     : [];
@@ -334,196 +291,112 @@ async function runHealth(baseUrl: string, token: string | undefined): Promise<Co
   };
 }
 
-async function runList(baseUrl: string, token: string | undefined, sqlitePath: string | undefined, cellFilter: string | undefined): Promise<CommandResult> {
-  if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    if (files.length === 0) {
-      return { ok: false, message: `No SQLite cell files found at "${sqlitePath}".`, exitCode: 1 };
-    }
-    const summaries = files
-      .map(readSqliteSummary)
-      .filter((item) => cellFilter === undefined || item.cell === cellFilter || item.cell.includes(cellFilter));
-    const lines = [
-      `sqlite cells (${String(summaries.length)})`,
-      ...summaries.map(
-        (s) => `  ${s.cell}  machines:${String(s.machines)}  log:${String(s.logCount)}  outbox:${String(s.outboxPending)}  leases:${String(s.activeLeases)}`,
-      ),
-    ];
-    return { ok: true, data: { mode: "sqlite", path: sqlitePath, cells: summaries }, lines };
-  }
-
-  const query = cellFilter !== undefined ? `?cell=${encodeURIComponent(cellFilter)}` : "";
-  const response = await requestJson(`${baseUrl}/api/v1/lists/cells${query}`, { token });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, "Failed to list cells"), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const rawCells = Array.isArray(body?.cells)
-    ? body.cells
-    : Array.isArray(body?.items)
-      ? body.items
-      : Array.isArray(response.res.json)
-        ? response.res.json
-        : [];
+function listSnapshots(sqlitePath: string, cellFilter?: string): CommandResult {
+  const named = discoverSqliteFiles(sqlitePath).map(readSqliteSummary).filter((item) => item !== undefined);
+  if (!named.length) return { ok: false, message: `No named SQLite cells found at "${sqlitePath}".` };
+  const summaries = named.filter((item) => cellFilter === undefined || item.cell.includes(cellFilter));
   const lines = [
-    `cells (${String(rawCells.length)}) at ${baseUrl}`,
-    ...rawCells.map((entry) => {
-      const item = asRecord(entry);
-      const name = textOf(item?.cell ?? item?.name ?? item?.id, "unknown");
-      const machines = item?.machines !== undefined ? `  machines:${textOf(item.machines)}` : "";
-      const outbox = item?.outboxPending !== undefined ? `  outbox:${textOf(item.outboxPending)}` : "";
-      const status = typeof item?.status === "string" ? `  ${item.status}` : "";
-      return `  ${name}${status}${machines}${outbox}`;
-    }),
+    `sqlite cells (${String(summaries.length)})`,
+    ...summaries.map(
+      (s) => `  ${s.cell}  machines:${s.machines}  log:${s.logCount}  outbox:${s.outboxPending}  lease rows:${s.leaseRows}`,
+    ),
   ];
-  return { ok: true, data: { mode: "http", url: baseUrl, cells: rawCells }, lines };
+  return { ok: true, data: { mode: "sqlite", path: sqlitePath, cells: summaries }, lines };
 }
 
-async function runInspect(
-  baseUrl: string,
-  token: string | undefined,
-  sqlitePath: string | undefined,
-  cell: string | undefined,
-  area: string | undefined,
-): Promise<CommandResult> {
-  if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    const firstFile = files[0];
-    if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
-    const matched = cell === undefined
-      ? firstFile
-      : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
-    const inspected = inspectSqliteCell(matched, area);
-    const machines = (inspected.machines as readonly Record<string, unknown>[]) ?? [];
-    const outbox = (inspected.outbox as readonly unknown[]) ?? [];
-    const leases = (inspected.leases as readonly unknown[]) ?? [];
-    const lines = [
-      `cell ${textOf(inspected.cell)} (sqlite: ${matched})`,
-      `  machines:${String(machines.length)}  outbox:${String(outbox.length)}  inbox:${textOf(inspected.inboxCount, "0")}  leases:${String(leases.length)}`,
-      ...machines.map((m) => `  - ${textOf(m.area, "?")}/${textOf(m.key, "?")}  seq:${textOf(m.seq, "0")}`),
-    ];
-    return { ok: true, data: inspected, lines };
-  }
+const directoryRow = Schema.Struct({
+  cell: Schema.String.check(Schema.isPattern(cellName)), status: Schema.String, machines: Schema.Natural, outboxPending: Schema.Natural,
+});
+const pageSize = 200;
+const isDirectoryPage = Schema.is(Schema.Struct({
+  kind: Schema.Literal("cells"), items: Schema.Array(directoryRow),
+  offset: Schema.Natural, limit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: pageSize })),
+}));
 
-  if (cell === undefined || cell.trim() === "") {
-    return { ok: false, message: "Inspect requires a cell name via positional argument or --cell <name>.", exitCode: 2 };
-  }
-  const params = new URLSearchParams({ cell });
-  if (area !== undefined) params.set("area", area);
-  const response = await requestJson(`${baseUrl}/api/v1/lists/cells?${params.toString()}`, { token });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, `Failed to inspect cell ${cell}`), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const machines = Array.isArray(body?.machines) ? body.machines : [];
-  const outbox = Array.isArray(body?.outbox) ? body.outbox : [];
-  const lines = [
-    `cell ${cell} at ${baseUrl}`,
-    `  machines:${String(machines.length)}  outbox:${String(outbox.length)}`,
-    ...machines.map((entry) => {
-      const m = asRecord(entry);
-      return `  - ${textOf(m?.area, "?")}/${textOf(m?.key, "?")}  seq:${textOf(m?.seq, "0")}`;
-    }),
-  ];
-  return { ok: true, data: { mode: "http", url: baseUrl, cell, ...(body ?? { result: response.res.json }) }, lines };
-}
-
-async function runReplay(
-  baseUrl: string,
-  token: string | undefined,
-  sqlitePath: string | undefined,
-  cell: string | undefined,
-  area: string | undefined,
-  fromSeqRaw: string | undefined,
-): Promise<CommandResult> {
-  let fromSeq = 1;
-  if (fromSeqRaw !== undefined) {
-    const parsed = Number(fromSeqRaw);
-    if (!Number.isInteger(parsed) || parsed < 0) {
-      return { ok: false, message: `--from-seq must be a non-negative integer, got "${fromSeqRaw}".`, exitCode: 2 };
+async function readDirectory(baseUrl: string, token: string | undefined, action: "list" | "inspect", cell?: string): Promise<CommandResult> {
+  if (action === "inspect" && !cell?.trim()) return { ok: false, message: "Inspect requires a cell name or --sqlite <path>.", exitCode: 2 };
+  const query = new URLSearchParams({ limit: String(pageSize) });
+  if (cell !== undefined) query.set("cell", cell);
+  const rows = new Map<string, typeof directoryRow.Type>();
+  const invalid = { ok: false, message: "Control returned inconsistent cell data. Retry the lookup." } as const;
+  for (;;) {
+    query.set("offset", String(rows.size));
+    const response = await requestJson(`${baseUrl}/api/v1/lists/cells?${query}`, token);
+    if (!response.ok) return { ok: false, message: response.message };
+    const { ok, status, json } = response.res;
+    if (!ok) return { ok: false, message: formatErrorMessage(status, json, "Failed to list cells"), data: json };
+    if (!isDirectoryPage(json) || json.offset !== rows.size || json.items.length > json.limit) return invalid;
+    for (const row of json.items) {
+      if (rows.has(row.cell)) return invalid;
+      rows.set(row.cell, row);
     }
-    fromSeq = parsed;
+    if (json.items.length < json.limit) break;
   }
-
-  if (sqlitePath !== undefined) {
-    const files = discoverSqliteFiles(sqlitePath);
-    const firstFile = files[0];
-    if (firstFile === undefined) return { ok: false, message: `No SQLite cell file found at "${sqlitePath}".`, exitCode: 1 };
-    const matched = cell === undefined
-      ? firstFile
-      : (files.find((file) => readSqliteSummary(file).cell === cell) ?? firstFile);
-    const result = replaySqliteCell(matched, area, fromSeq);
-    return result.ok
-      ? { ok: true, data: result.data, lines: result.lines }
-      : { ok: false, message: result.lines.join("\n"), exitCode: 1, data: result.data };
+  if (action === "inspect") {
+    const match = cell && rows.get(cell);
+    if (!match) return { ok: false, message: "No matching cell in the control directory." };
+    return {
+      ok: true,
+      data: { ...match, mode: "http", url: baseUrl },
+      lines: [`cell ${match.cell} at ${baseUrl}`, `  machines:${match.machines}  outbox:${match.outboxPending}`],
+    };
   }
-
-  if (cell === undefined || cell.trim() === "") {
-    return { ok: false, message: "Replay requires a cell name via positional argument or --cell <name>.", exitCode: 2 };
-  }
-  const cellTrimmed = cell.trim();
-  const cellOrg = cellTrimmed.startsWith("org:")
-    ? cellTrimmed.slice("org:".length)
-    : cellTrimmed.includes(":")
-      ? (cellTrimmed.slice(cellTrimmed.indexOf(":") + 1).split("/")[0] ?? cellTrimmed)
-      : cellTrimmed;
-  const response = await requestJson(`${baseUrl}/api/v1/tools/identity_exportRecord`, {
-    method: "POST",
-    token,
-    idempotencyKey: `cli-cells-replay-${randomUUID()}`,
-    body: {
-      org: cellOrg,
-      ...(area !== undefined ? { key: area } : {}),
-      cell: cellTrimmed,
-      ...(fromSeqRaw !== undefined ? { fromSeq } : {}),
-    },
-  });
-  if (!response.ok) return { ok: false, message: response.message, exitCode: 1 };
-  if (!response.res.ok) {
-    return { ok: false, message: formatErrorMessage(response.res.status, response.res.json, `Replay failed for ${cell}`), exitCode: 1, data: response.res.json };
-  }
-  const body = asRecord(response.res.json);
-  const replayed = textOf(body?.replayed ?? body?.events, "0");
+  const cells = [...rows.values()];
   return {
     ok: true,
-    data: { mode: "http", url: baseUrl, cell, result: response.res.json },
-    lines: [`replayed ${cell}  events:${replayed}`],
+    data: { mode: "http", url: baseUrl, cells },
+    lines: [
+      `cells (${cells.length}) at ${baseUrl}`,
+      ...cells.map((item) => `  ${item.cell}  ${item.status}  machines:${item.machines}  outbox:${item.outboxPending}`),
+    ],
   };
 }
 
 export const cellsCommand = defineCommand({
   name: "cells",
-  summary: "Inspect, list, replay, and health-check Durable Object cells",
-  usage: "pnpm cli cells [health|list|inspect|replay] [cell] [--url <url>] [--token <token>] [--cell <name>] [--sqlite <path>] [--area <name>] [--from-seq <n>] [--json]",
+  summary: "Inspect cells and check local log structure without replaying events",
+  usage: "pnpm cli cells [health|list|inspect] [cell] [--url <url>] [--token <token>] [--sqlite <path>] [--json]\n       pnpm cli cells verify-log [cell] --sqlite <path> [--area <name>] [--from-seq <n>] [--json]",
   flags: {
     url: { kind: "string", short: "u", description: "Control API base URL (defaults to VC_CONTROL_URL or http://127.0.0.1:8787)" },
     token: { kind: "string", short: "t", description: "Bearer token for Control API (defaults to VC_STAFF_TOKEN or VC_API_TOKEN)" },
-    cell: { kind: "string", short: "c", description: "Target cell name (e.g. org:org_..., project:org_.../prj_..., platform)" },
-    sqlite: { kind: "string", short: "s", description: "Local SQLite cell database file or directory for offline inspect/replay" },
-    area: { kind: "string", short: "a", description: "Optional area filter for inspect or replay" },
-    "from-seq": { kind: "string", description: "Starting log sequence number for replay" },
+    cell: { kind: "string", short: "c", once: true, description: "Exact cell name for inspect or verify-log, or filter for list" },
+    sqlite: { kind: "string", short: "s", once: true, description: "Read-only local SQLite cell database file or directory" },
+    area: { kind: "string", short: "a", once: true, description: "Limit local inspection or verification to one area" },
+    "from-seq": { kind: "string", once: true, description: "Check event data from this positive sequence and verify continuity of the entire stream" },
   },
   run: async ({ flags, positionals }) => {
-    const baseUrl = resolveBaseUrl(flags.url);
-    if (baseUrl === undefined) {
-      return { ok: false, message: `Invalid --url "${String(flags.url)}". Expected an http(s) URL.`, exitCode: 2 };
-    }
-    const token = resolveToken(flags.token);
     const [first, second] = positionals;
     const action = first ?? (flags.cell !== undefined ? "inspect" : "list");
-    const targetCell = flags.cell ?? second;
-
+    if (action === "replay") return { ok: false, message: "Cell replay is unavailable. Use cells verify-log --sqlite <path> to check log structure.", exitCode: 2 };
+    if (positionals.length > 2 || (second !== undefined && flags.cell !== undefined)) {
+      return { ok: false, message: "Specify one cell name, either positionally or with --cell.", exitCode: 2 };
+    }
+    const cell = flags.cell ?? second;
+    const { sqlite, area } = flags;
+    if (cell === "" || sqlite === "" || area === "") return { ok: false, message: "Cell, file and area names cannot be empty.", exitCode: 2 };
+    if (area !== undefined && (sqlite === undefined || (action !== "verify-log" && action !== "inspect"))) {
+      return { ok: false, message: "--area requires local inspect or verify-log.", exitCode: 2 };
+    }
+    if (action === "verify-log") {
+      if (!sqlite) return { ok: false, message: "Log verification requires --sqlite <path>.", exitCode: 2 };
+      const raw = flags["from-seq"] ?? "1";
+      const fromSeq = Number(raw);
+      if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(fromSeq)) {
+        return { ok: false, message: "--from-seq must be a positive safe integer.", exitCode: 2 };
+      }
+      return withSnapshot(sqlite, cell, (snapshot) => verifyLog(snapshot, area, fromSeq));
+    }
+    if (flags["from-seq"] !== undefined) return { ok: false, message: "--from-seq requires verify-log.", exitCode: 2 };
+    if (sqlite !== undefined) {
+      if (action === "inspect") return withSnapshot(sqlite, cell, (snapshot) => inspectSqliteCell(snapshot, area));
+      if (action === "list") return listSnapshots(sqlite, cell);
+      return { ok: false, message: "Use --sqlite with list, inspect or verify-log.", exitCode: 2 };
+    }
+    const baseUrl = resolveBaseUrl(flags.url);
+    if (baseUrl === undefined) return { ok: false, message: `Invalid --url "${String(flags.url)}". Expected an http(s) URL.`, exitCode: 2 };
+    const token = resolveToken(flags.token);
     if (action === "health") return runHealth(baseUrl, token);
-    if (action === "list") return runList(baseUrl, token, flags.sqlite, flags.cell);
-    if (action === "inspect") return runInspect(baseUrl, token, flags.sqlite, targetCell, flags.area);
-    if (action === "replay") return runReplay(baseUrl, token, flags.sqlite, targetCell, flags.area, flags["from-seq"]);
-
-    return {
-      ok: false,
-      message: `Unknown cells action "${action}". Use health, list, inspect, or replay.`,
-      exitCode: 2,
-    };
+    if (action === "list" || action === "inspect") return readDirectory(baseUrl, token, action, cell);
+    return { ok: false, message: `Unknown cells action "${action}". Use health, list, inspect, or verify-log.`, exitCode: 2 };
   },
 });

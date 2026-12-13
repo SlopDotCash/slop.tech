@@ -20,6 +20,11 @@ main is shown as "main · " and the merged thread's title, with the trigger
 merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
 a merge whose run on main passed.
 
+When I stop or pause checks through a thread or branch, the change belongs
+to the run selected at that moment. Its saved state, event log and sequence
+number agree whether I read through the thread or open that run directly.
+A later push moves the thread to the new run without relabeling old events.
+
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
 The stages are restore, generate, model, simulate, replay, types, proofs,

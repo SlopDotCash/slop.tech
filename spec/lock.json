@@ -1581,7 +1581,7 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "94b23999735f"
+        "8c20faf99967"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
@@ -2109,7 +2109,7 @@
     },
     "spec/delivery/index.md": {
       "@document": [
-        "c8997769af49"
+        "3e234b1a3530"
       ],
       "## Story: A message between cells is applied once": [
         "dedf8612e056"
