@@ -1018,7 +1018,8 @@ function createChatActions(args: {
     const payload = tool === "chat_answer" && typeof input.resumeBuild === "string"
       ? { ...target, thread: active.id, resumeBuild: input.resumeBuild }
       : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
-    const worker = tool.startsWith("swarm_")
+    const worker = tool === "swarm_retryTask" || tool === "swarm_steerTask" ||
+      tool === "swarm_rebase" || tool === "swarm_dropTask" || tool === "swarm_stopGoal"
     const request = message || worker ? launchTool(where.viewer.id, tool, payload, ids.make("IdemKey")) : callTool(tool, payload)
     const outcome = await attempt(where.runtime, request)
     setBusy(false)
