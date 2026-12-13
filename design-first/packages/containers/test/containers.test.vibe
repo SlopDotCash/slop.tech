@@ -262,12 +262,25 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         assert.deepStrictEqual(poolAfterRelease.held.map((h) => h.container), [secondTask])
       })
 
+      const stale = poolAfterRelease.spare
+      const replacement = ids.make("ContainerId")
+      try (BoatProvider.use((boat) => boat.relabelSandbox(stale, { org, project, role: "spare", image: "previous-image" }, 600)) |> Effect.provide(%, boatLayer))
+      try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/fail`, { body: { route: "/sandboxes", named: `task-${replacement}`, status: 503, times: 1 } }))
+      try fromSwarm("swarmStartPool", { container: replacement, goal: "g1", task: 2 })
+      try cells.advance(2000)
+      const replaced = (try sandboxesOf("task")).filter((s) => s.labels?.container === replacement)
+      const remaining = try sandboxesOf("spare")
+      const retired = try (BoatProvider.use((boat) => boat.getSandbox(stale)) |> Effect.provide(%, boatLayer))
+      const restored = try Effect.forEach(replaced, (task) => inImage(task.id))
+      try Effect.try(() => assert.deepStrictEqual([retired, restored, remaining.map((s) => s.labels?.image)], [undefined, ["the helper image\n"], [taskImage]]))
+      try fromSwarm("swarmReleasePool", { container: replacement })
+
       try cells.advance(600 * 1000)
       const poolAfterIdle = try readPool(cells, projectRef, project)
       try Effect.try(() => assert.strictEqual(poolAfterIdle.spares, 0))
       try Effect.tryPromise(() => sendHttp("DELETE", `${cells.endpoints.boat}/saved-snapshots/${taskImage}`, { headers: { authorization: "Bearer boat_test_key" } }))
       const imageless = ids.make("ContainerId")
-      try fromSwarm("swarmStartPool", { container: imageless, goal: "g1", task: 2 })
+      try fromSwarm("swarmStartPool", { container: imageless, goal: "g1", task: 3 })
       const poolWithoutImage = try readPool(cells, projectRef, project)
       const withoutImage = try sandboxesOf("task")
       try Effect.try(() => assert.deepStrictEqual(
