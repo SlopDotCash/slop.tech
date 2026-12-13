@@ -33,8 +33,8 @@ platform must still cancel at Stripe and whether each is also refunded, when a p
 the person's published apps are paused and which apps were, the
 subscriptions that have ended, the Stripe events it has taken, whether
 the person deleted their account, the one-off orders it was asked to
-pay for domains, and the last domain renewal it was asked to remind the
-person of. Each holding of calls
+pay for domains, the last domain renewal it was asked to remind the
+person of, and the project whose build's end was last told. Each holding of calls
 names who holds it and the month it was made in. The person sends to their
 own account; a chat send and a build hold and settle calls on the account
 of the person who pressed the button; Hosting asks for a domain's
@@ -59,7 +59,7 @@ type Account = {
   period: int, periodStarts: int, periodEnds: int, freeFrom: int, used: int, held: int, holds: List[Hold],
   asked: Plan, back: str, session: str, checkout: str, portal: str, owed: List[Owed],
   lapsedAt: int, reminded: int, appsPaused: bool, paused: List[str],
-  ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder
+  ended: Set[str], taken: Set[str], closed: bool, orders: List[Order], reminder: Reminder, told: str
 }
 
 pure val noHold: Hold = { id: "", quarters: 0, period: -1, by: Platform }
@@ -72,7 +72,7 @@ pure val initial: Account = {
   period: 0, periodStarts: 0, periodEnds: 0, freeFrom: 0, used: 0, held: 0, holds: List(),
   asked: Free, back: "", session: "", checkout: "", portal: "", owed: List(),
   lapsedAt: -1, reminded: 0, appsPaused: false, paused: List(),
-  ended: Set(), taken: Set(), closed: false, orders: List(), reminder: noReminder
+  ended: Set(), taken: Set(), closed: false, orders: List(), reminder: noReminder, told: ""
 }
 
 pure val day = 86400000
@@ -95,6 +95,7 @@ pure val nameValues = Set("shop.example")
 pure val backValues = Set("", "/p/prj_1/app/domain")
 pure val amountValues = Set(1200)
 pure val paymentValues = Set("pi_1")
+pure val projectValues = Set("prj_1", "prj_2")
 
 pure def left(a: Account): int = allowanceOf(a.plan) - a.used - a.held
 pure def holding(a: Account, hold: str): bool = a.holds.some(h => h.id == hold)
@@ -291,7 +292,8 @@ pure val eval_witness_sometimesFreesSecondMonth = (
 
 ### A failed monthly payment keeps the plan while Stripe retries
 
-The person is told by email and in Plan and billing. When Stripe gives up,
+The person is told in Plan and billing and by an email whose link opens
+it, to update their card. When Stripe gives up,
 the subscription ends and the plan lapses as a cancelled one does.
 
 ```quint
@@ -528,16 +530,20 @@ pure def stepOnlyFinishedWorkUsesCalls(before: Account, via: str, after: Account
   after.used > before.used implies (via == "commit" and after.used + after.held == before.used + before.held)
 ```
 
-### A build's end is told by email to the person who started it, at the address Stripe holds for them
+### A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab
 
 A build that reaches its preview or fails is told to the person whose calls
-it held. Only someone who has paid builds, so Stripe holds their address;
-an account with no Stripe customer, or a closed one, is told nothing.
-Telling changes nothing in the account.
+it held, in an email whose link opens the App tab of the build's project,
+where the preview or Try again is. Only someone who has paid builds, so
+Stripe holds their address; an account with no Stripe customer, or a closed
+one, is told nothing. Each notification keeps its own project. Accounts
+stored before this field existed start with no last project and retain
+their plan and calls. A notification already queued without a project
+opens the person's projects list, even if another build has since ended.
 
 ```quint
-pure def canTell(a: Account, ready: bool, by: Party): bool = by == Builds and a.customer != "" and not(a.closed)
-pure def tell(a: Account, ready: bool, by: Party): Account = a
+pure def canTell(a: Account, ready: bool, project: str, by: Party): bool = by == Builds and a.customer != "" and not(a.closed)
+pure def tell(a: Account, ready: bool, project: str, by: Party): Account = { ...a, told: project }
 ```
 
 ### At zero calls sending stops, and nothing made is hidden
@@ -576,6 +582,8 @@ pure val eval_witness_sometimesOutOfCalls = (
 > I take a plan again, so that my users are not cut off by surprise.
 
 ### After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left
+
+Each reminder's link opens Plan and billing, where a plan is taken again.
 
 ```quint
 pure val grace = 30 * day

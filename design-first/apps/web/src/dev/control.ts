@@ -1,6 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/web/index.md, "Story: Send from the workspace"; spec/chat/index.md, "Story: Design by chatting"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/design/index.md, "Story: Reach the design from the web"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids } from "@vc/kit"
-import { parseState as parseAccount } from "../../gen/billing.ts"
+import { initial as noAccount, parseState as parseAccount } from "../../gen/billing.ts"
 import { parseState as parseDomain } from "../../gen/hosting__domains.ts"
 import { type AccountKept, frameEvent, isRecord, json, makeBillingTwin, makePeopleTwin, pageOf, type Person, type Team, text } from "./accountTwin.ts"
 import { type AppKept, makeAppTwin } from "./appTwin.ts"
@@ -67,8 +67,8 @@ const restore = (storage: Storage | undefined): Kept => {
   if (!isRecord(parsed)) return fresh
   const kept = { ...fresh, ...(parsed as unknown as Partial<Kept>) }
   for (const [id, account] of Object.entries(isRecord(parsed.accounts) ? parsed.accounts : {})) {
-    if (!isRecord(account) || !isRecord(account.reminder) || "failed" in account.reminder) continue
-    const restored = parseAccount({ ...account, reminder: { ...account.reminder, failed: false } })
+    if (!isRecord(account) || !isRecord(account.reminder)) continue
+    const restored = parseAccount({ told: noAccount.told, ...account, reminder: { failed: false, ...account.reminder } })
     if (restored !== undefined) kept.accounts[id] = restored
   }
   let issued = false

@@ -1,5 +1,6 @@
 // spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/web/index.md, "Story: Share a project and open what is shared"
 import { EmptyState, Skeleton, Toaster, ToastProvider } from "@repo/ui"
+import { ids } from "@vc/kit"
 import { goTo } from "./account.vibe"
 import { Link } from "./Link.tsx"
 import { useLive } from "./live.ts"
@@ -65,12 +66,18 @@ function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime
   }
 }
 
+function returnPath(route: Route) {
+  if (route.kind === "place" && route.place === "billing") return to.place(route.place)
+  if (route.kind !== "project" || !ids.parse("ProjectId", route.project)) return undefined
+  return route.sharing ? to.share(route.project, route.pane) : to.tab(route.project, route.pane)
+}
+
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   const invite = route.kind === "signin" ? route.invite : undefined
   const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
   const plan = route.kind === "signin" ? route.plan : undefined
   const next = route.kind === "signin" && invite === undefined && plan === undefined ? route.next : undefined
-  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next ?? (invitedAs === undefined ? undefined : to.sharedWithMe)
+  const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next ?? (invitedAs === undefined ? returnPath(route) : to.sharedWithMe)
   const entered = () => (next !== undefined ? void attempt(runtime, goTo(next)) : navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true }))
   const signIn = (
     <PublicLayout runtime={runtime} viewer={undefined} signingIn>
