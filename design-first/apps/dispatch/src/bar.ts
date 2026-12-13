@@ -87,7 +87,8 @@ export function withBar(response: Response, origin: string, host: string, card?:
             egress.resolve(sent)
             return
           }
-          const chunk = next.value
+          const chunk: unknown = next.value
+          if (!(chunk instanceof Uint8Array)) throw new TypeError("Expected bytes from the app")
           const fromChunk = Math.max(0, chunk.length - closingBytes)
           const fromTail = Math.max(0, tail.length + chunk.length - closingBytes)
           const kept = tail.subarray(fromTail)
