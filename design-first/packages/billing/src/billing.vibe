@@ -98,8 +98,7 @@ export function decodeAccount(raw: unknown) {
   const value = raw as Record<string, unknown>
   const reminder = value.reminder
   const state = { told: initial.told, heardAt: initial.heardAt, freeFrom: value.periodStarts, back: initial.back, owed: initial.owed, ...value }
-  const upgraded = typeof reminder === "object" && reminder !== null && !("failed" in reminder)
-    ? { ...state, reminder: { ...reminder, failed: false } } : state
+  const upgraded = typeof reminder === "object" && reminder !== null ? { ...state, reminder: { failed: false, page: "", ...reminder } } : state
   if (value.version === 2) return decodeState({ receipts: [], ...upgraded })
   const plan = Schema.decodeUnknownOption(PriceSchemas.Plan)(value.plan)
   if (Option.isNone(plan) || !Number.isSafeInteger(value.used) || !Number.isSafeInteger(value.held)) return decodeState(raw)
@@ -379,7 +378,8 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
       const providers = try BillingProviders
       const to = try (providers.customerEmail(accepted.customer) |> Effect.mapError(%, retryableOf))
       if (to === undefined) return []
-      try (providers.sendEmail({ to, ...renewalText(accepted.reminder), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      const page = accepted.reminder.page
+      try (providers.sendEmail({ to, ...renewalText(accepted.reminder), ...(page === "" ? {} : { open: page }), idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
       return []
     },
   },
@@ -947,8 +947,8 @@ export const billing = defineArea({
     ),
     accept(
       acceptHostingRemindBilling.instance,
-      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number, failed: Schema.optional(Schema.Boolean) }),
-      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends, failed: m.failed ?? false } satisfies Event, detail: undefined }),
+      Schema.Struct({ about: Schema.String, amount: Schema.Int, renews: Schema.Boolean, ends: Schema.Number, failed: Schema.optional(Schema.Boolean), page: Schema.optional(Schema.String) }),
+      (m) => ({ event: { type: "remindRenewal" as const, about: m.about, amount: m.amount, renews: m.renews, ends: m.ends, failed: m.failed ?? false, page: m.page ?? "" } satisfies Event, detail: undefined }),
       fromHosting,
     ),
     accept(

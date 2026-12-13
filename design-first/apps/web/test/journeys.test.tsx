@@ -1326,7 +1326,7 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   assert.include(strFromU8(archive["stories.json"] ?? new Uint8Array()), "Join")
   assert.isTrue(twin.forgetCode(project, 2))
   await click('[role="dialog"] button', "Download app code")
-  await shows("Version 2 was built before slop.tech kept its code")
+  await shows("This version was built before slop.tech kept app code, so it has none to download. Update app first: the version it builds keeps its code.")
   await click('[role="dialog"] button', "Download project")
   await vi.waitFor(() => assert.lengthOf(saved, 3), wait)
   const older = unzipSync(new Uint8Array(await (saved[2] ?? new Blob()).arrayBuffer()))

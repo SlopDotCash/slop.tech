@@ -691,6 +691,10 @@ pure val toolRenewAgain: T::Tool = {
 
 ### Domains asks Billing for each payment and refund, for each reminder and to tell the buyer when a renewal fails, and hears back when a payment clears or does not
 
+Each reminder and each failed renewal names the page its email links to:
+the Domain page of the project whose app the domain is on, or the buyer's
+projects for a domain kept for them on no app.
+
 ```quint
 pure val emitHostingOrderBilling: W::Wire = {
   name: "hostingOrderBilling", side: W::Emit, from: "hosting__domains",

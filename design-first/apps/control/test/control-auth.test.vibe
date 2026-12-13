@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import { Clock, PuzzleGiven, cellName, ids, ownerOfSpace, solvePuzzle, putBundle, recordRow, runBundle, spaceOf, type CellRef, type CellRuntime, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
+import { codeNotKept } from "@vc/hosting"
 import type { Account } from "@vc/billing"
 import { mintRunToken, poolMachine } from "@vc/containers"
 import { Twins, r2TwinKeys, r2TwinSecrets, startTwins } from "@vc/twins"
@@ -1712,7 +1713,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const firstSource = { ...at, version: 1, archive: "source" }
     const supportCode = (try env.toolAs(previewStaff, "hosting_downloadSource", firstSource, support.opening)).status
     const keptNoCode = try env.tool("hosting_downloadSource", ada, firstSource)
-    const codeOfAnOldVersion = [keptNoCode.status, "source" in ((keptNoCode.body as { readonly value: object }).value), try env.status("hosting_downloadSource", bea, firstSource), try env.status("hosting_downloadSource", dan, firstSource)]
+    const codeOfAnOldVersion = [keptNoCode.status, (keptNoCode.body as { readonly value: object }).value, try env.status("hosting_downloadSource", bea, firstSource), try env.status("hosting_downloadSource", dan, firstSource)]
     const ownerTakesDown = try env.status("hosting_takeDown", ada, { ...at, part: "ThePreview", why: "mine" })
     const reasonTooLong = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "x".repeat(501) })).status
     const previewTakenDown = (try env.toolAs(previewStaff, "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })).status
@@ -1946,7 +1947,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
       assert.deepStrictEqual([previewPage.status, pageBar(previewPage), previewCard.status, previewCard.body], [200, [true, ["Yoga", "by Ada Lovelace", "yoga--preview.apps.example.net", "Report this page"], `${base}/report?page=yoga--preview.apps.example.net`], 200, { app: "Yoga", maker: "Ada Lovelace", address: "yoga--preview.apps.example.net", part: "preview", receipt: previewReceipt, own: false }])
       assert.deepStrictEqual([ownCard.status, (ownCard.body as { readonly own?: boolean }).own], [200, true])
       assert.deepStrictEqual([hidden.status, hidden.body, privateCard.status, privateCard.headers["cache-control"]], [404, { error: "not_found", detail: "No app answers at this address right now." }, 200, "private, no-store"])
-      assert.deepStrictEqual([support.status, supportBuild, supportCode, codeOfAnOldVersion], [200, 200, 403, [200, false, 200, 403]])
+      assert.deepStrictEqual([support.status, supportBuild, supportCode, codeOfAnOldVersion], [200, 200, 403, [200, { whatToDo: codeNotKept }, 200, 403]])
       assert.deepStrictEqual([directReport, staleTarget, wrongPage, byStaff, repeatedReport, hiddenAgain], [404, 409, 409, 403, 200, [404, 403]])
       assert.deepStrictEqual(previewReports, [200, 403, 400, 404])
       assert.deepStrictEqual([publishedFirst, publishedPage.status, pageBar(publishedPage), publishedReported], [200, 200, [true, ["Yoga", "by Ada Lovelace", "yoga.apps.example.net", "Report this page"], `${base}/report?page=yoga.apps.example.net`], 200])

@@ -763,8 +763,10 @@ them ([Checks](../checks/index.md#story-check-every-change)). So the code of
 a preview staff took down, or of a deleted project, is never handed out. A
 run that is still building, fails, is cancelled or loses its branch cannot
 replace that download. A version built before slop.tech kept app code has
-none to download, and the dialog says so and that the next version built
-keeps it.
+none to download: Hosting refuses its code with an answer of its own, and
+the dialog tells the person to Update app first, since the version Update
+app builds keeps its code
+([Hosting](../hosting/index.md#hosting-declares-its-cross-area-wires-and-tools)).
 
 ### Download app code is offered only once a build made the app's preview
 

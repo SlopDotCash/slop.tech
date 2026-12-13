@@ -826,13 +826,19 @@ pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): 
 > project's record are checked against the spec.
 
 Downloading a version's code, through Export project or Advanced mode's
-Download app code, needs the right to build and only reads.
+Download app code, needs the right to build and only reads. A version built
+before slop.tech kept app code has none: asked for its code, Hosting answers
+with a refusal of its own that tells the person to Update app first, since
+every version a build makes keeps its code, and the project archive of that
+version is still made, without code, its manifest saying so.
 
 ### Hosting declares its cross-area wires and tools
 
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
+
+pure val codeNotKept: str = "This version was built before slop.tech kept app code, so it has none to download. Update app first: the version it builds keeps its code. Update app is offered once you change the design."
 
 pure val acceptChecksPassMainHosting: W::Wire = {
   name: "checksPassMainHosting", side: W::Accept, from: "checks",

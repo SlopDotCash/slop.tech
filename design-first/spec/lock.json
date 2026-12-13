@@ -161,74 +161,74 @@
         "2ab6a216ed8a"
       ],
       "Story: Choose a plan / An account holds its plan, Stripe subscription, credit ledger and reservations": [
-        "680dc9c1e4ad",
-        "d7fc0c0a7de1",
+        "5dcda1021244",
+        "ba7d1b543acc",
         "7bcfcf87f2c2"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "134daebf1ba1",
         "aadc987bcbc1",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "5fb64b5f9886",
         "aec5f2c47bc5",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month": [
         "2471edb6c2a0",
         "44e4b1f6faf5",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
         "4e0a754d43c3",
         "4e9b2b140227",
-        "0a02270528e3"
+        "14343feaa0fc"
       ],
       "Story: Choose a plan / A larger plan changes access at once, and credits arrive only after payment": [
         "c5257a95b575",
         "179a28ead33b",
-        "7407aa26dbfd"
+        "cd509ac1c8fd"
       ],
       "Story: Choose a plan / Paid invoices add credits once and unused purchased credits carry over": [
         "49db0434e60f",
         "5d14a5261cd2",
-        "7c800fa2457d"
+        "c68075aaf26c"
       ],
       "Story: Choose a plan / A failed monthly payment keeps the plan while Stripe retries": [
         "5c1db85c2351",
         "410c0c23722d",
-        "a030d6cecedc"
+        "d645c02cda61"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
         "a4adcc3b4487",
         "3358ab0ec538",
-        "3d0420cec792"
+        "34e00d6cb17a"
       ],
       "Story: Choose a plan / A second subscription Stripe starts beside the one the account holds is cancelled and refunded": [
         "cf2be607734f",
         "bfa647526b8b",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "e8683a8d91df",
         "e49a9aa1acb6",
-        "acd75e56643e"
+        "095e10014955"
       ],
       "Story: Choose a plan / Only Stripe's events change the paid plan; confirmed payments grant credits and purchased balances carry forward": [
         "e3b0c44298fc",
         "31a3e8e15ae8",
-        "6ddc49716f33"
+        "43ee5a7b9416"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
         "6ad41caa68ce",
         "e386abea6f05",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan / Each cancel the platform owes Stripe is tried until Stripe takes it": [
         "a1acfa618eb4",
         "f495e409c99f",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "## Story: Use credits": [
         "d5942b7faf03"
@@ -236,27 +236,27 @@
       "Story: Use credits / A send or a build checks access before its individual paid operations reserve credits": [
         "99209d080691",
         "9ab5ed3ed16e",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Use credits / Reservations cannot exceed available credits; an unexpected actual cost is recorded as debt": [
         "e3b0c44298fc",
         "0111704aaa87",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Use credits / Finishing work releases its entitlement hold but never refunds provider usage": [
         "86fe44681207",
         "82b0190142d7",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Use credits / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
         "b4e233e77aa0",
         "afa1e60eeac9",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Use credits / At zero credits sending stops, and nothing made is hidden": [
         "962003d43837",
         "dc0adda25034",
-        "c4f578ab5f21"
+        "297f5ad2092c"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -264,17 +264,17 @@
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
         "ad09b3859fb4",
         "7f2db8958e56",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
         "b74080377ef6",
-        "80ff2aca5463"
+        "c1700c4e0802"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
         "2a3f755a5c41",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "## Story: Settle provider usage in credits": [
         "c4aad558294b"
@@ -282,12 +282,12 @@
       "Story: Settle provider usage in credits / Only verified platform operations reserve and settle credits": [
         "6b61c8dcc29e",
         "f7503f70cc54",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Settle provider usage in credits / A verified paid invoice grants its received dollars once, including proration and top-ups": [
         "54724d447ff9",
         "5635237df29b",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Settle provider usage in credits / Legacy balances migrate once at their remaining share of the old paid face value": [
         "9d1d51928d88",
@@ -300,22 +300,22 @@
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
         "cd1089089704",
         "6f44fcbea07a",
-        "ab79b54845b6"
+        "ceb018e0c7d3"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
         "0cb923fac94a",
         "b946eab04666",
-        "1d91417fe356"
+        "9fab6e94896e"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "0d30908b5d4a",
         "7a25c1b9b640",
-        "97f70c3f390d"
+        "c75d453cfa04"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
-        "beb8639269e1",
-        "10d8c77d493a",
-        "fecf2cf70cfa"
+        "059b1a256a49",
+        "3bd102420be2",
+        "0bf28b13007c"
       ],
       "## Story: Watch each person's margin": [
         "d30390a8d0cf"
@@ -476,7 +476,7 @@
         "abda4e76b6b1"
       ],
       "## Story: Download the app's code": [
-        "dcd46b3dd4a4"
+        "ceee64fcbe1d"
       ],
       "Story: Download the app's code / Download app code is offered only once a build made the app's preview": [
         "311244224716",
@@ -1825,7 +1825,7 @@
         "a15a689da579"
       ],
       "Story: Wire and tool bindings for domains / Domains asks Billing for each payment and refund, for each reminder and to tell the buyer when a renewal fails, and hears back when a payment clears or does not": [
-        "e3b0c44298fc",
+        "63971360d30a",
         "d72fdec99923",
         "fc966a5e5039"
       ],
@@ -2007,11 +2007,11 @@
         "e9ea96aa3cb2"
       ],
       "## Story: Wire and tool bindings for hosting": [
-        "20261d50b458"
+        "3c8fef6a6ccd"
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and tools": [
         "e3b0c44298fc",
-        "7aeaed05a01a",
+        "1c0dd9abcf38",
         "a15a689da579"
       ]
     },
@@ -2796,22 +2796,22 @@
       "Story: Choose a plan and know what is left / Available credits are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
         "cb13db7e35db",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan and know what is left / The next renewal shows the next plan’s included credits only while it renews": [
         "cc8115c4108b",
         "b75fdc2b8fff",
-        "fecf2cf70cfa"
+        "0bf28b13007c"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "b926717050ec",
         "7f57c7f0b350",
-        "e506f8a09e42"
+        "ba32f91b958b"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "65f8f78bca07",
-        "5d4e03d74c52"
+        "214d50f9f6fa"
       ],
       "## Story: Send from the workspace": [
         "6c12b29d8c3e"
@@ -2834,7 +2834,7 @@
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
         "bfec68ba6a08",
         "bf324a31d1f7",
-        "c4f578ab5f21"
+        "297f5ad2092c"
       ],
       "## Story: Work with my teams": [
         "6893172ed708"
@@ -2913,7 +2913,7 @@
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "797d3d6260bd",
-        "117315c28511"
+        "6cb34ca8a2cd"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2964,7 +2964,7 @@
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "b05b339e8d5e"
+        "23e4a965f61a"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -2974,12 +2974,12 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "18b877b2ae70"
+        "04cafd98d970"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "ee35d866c06c"
+        "a4a37db1106d"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
