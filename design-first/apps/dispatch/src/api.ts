@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"
-import { maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor } from "@vc/hosting"
+import { linkMs, maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor } from "@vc/hosting"
 import {
   RecordSent,
   SignInAsked,
@@ -19,6 +19,8 @@ import { doneAt, doneOf, notAMakerPage, overviewPage, peopleSeenPage, shelfOfNam
 import { cookieOf, hostCookie, pathBack } from "./pass.ts"
 import { escapeHtml } from "./security.ts"
 import {
+  SiteGiven,
+  SiteMoved,
   add,
   askLink,
   change,
@@ -43,12 +45,13 @@ import {
   shelfPage,
   siteIn,
   siteOut,
+  sitePageBytes,
+  startSiteCopy,
   useLink,
   visitorOf,
   type Done,
   type MailAsk,
   type Shelved,
-  type SiteRecord,
   type Sql,
 } from "./store.ts"
 
@@ -57,7 +60,7 @@ export const storeHeader = "x-slop-store"
 const storeOrigin = "https://store.invalid"
 
 const StoreAsk = Schema.Struct({
-  kind: Schema.Literals(["answer", "erase", "mail", "unmail", "known", "siteOut", "siteIn"]),
+  kind: Schema.Literals(["answer", "erase", "mail", "unmail", "known", "siteStart", "siteOut", "siteIn"]),
   app: Schema.String,
   host: Schema.String,
   maker: Schema.Boolean,
@@ -71,14 +74,11 @@ const StoreAsk = Schema.Struct({
 })
 export type StoreAsk = typeof StoreAsk.Type
 
-const SiteMoved = Schema.Struct({
-  fresh: Schema.Boolean,
-  records: Schema.Array(Schema.Struct({ collection: Schema.String, id: Schema.String, body: Schema.String, created: Schema.Number, changed: Schema.Number })),
-})
-const SiteGiven = Schema.Struct({ records: SiteMoved.fields.records, next: Schema.NullOr(Schema.Number) })
+const SiteStarted = Schema.Struct({ copy: Schema.String })
 const Known = Schema.Struct({ known: Schema.Boolean })
 
 export interface StoreEnv {
+  readonly CLOCK_NOW?: () => number
   readonly EMAIL_API?: string
   readonly CF_EMAIL_TOKEN?: string
   readonly CF_API_TOKEN?: string
@@ -159,9 +159,9 @@ type Read = { readonly kind: "read"; readonly text: string } | { readonly kind: 
 
 const tooLarge: Read = { kind: "tooLarge" }
 
-async function cappedText(request: Request): Promise<Read> {
+async function cappedText(request: Request, limit = bodyBytes): Promise<Read> {
   const declared = Number(request.headers.get("content-length") ?? "")
-  if (Number.isFinite(declared) && declared > bodyBytes) return tooLarge
+  if (Number.isFinite(declared) && declared > limit) return tooLarge
   const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = request.body?.getReader()
   if (reader === undefined) return { kind: "read", text: "" }
   const chunks: Array<Uint8Array> = []
@@ -170,7 +170,7 @@ async function cappedText(request: Request): Promise<Read> {
     const next = await reader.read()
     if (next.done) break
     size += next.value.length
-    if (size > bodyBytes) {
+    if (size > limit) {
       await reader.cancel()
       return tooLarge
     }
@@ -185,8 +185,8 @@ async function cappedText(request: Request): Promise<Read> {
   return { kind: "read", text: new TextDecoder().decode(bytes) }
 }
 
-async function bodyOf<A>(request: Request, schema: Schema.Codec<A>): Promise<A | "too_large" | undefined> {
-  const read = await cappedText(request).catch((): Read => ({ kind: "read", text: "" }))
+async function bodyOf<A>(request: Request, schema: Schema.Codec<A>, limit = bodyBytes): Promise<A | "too_large" | undefined> {
+  const read = await cappedText(request, limit).catch((): Read => ({ kind: "read", text: "" }))
   if (read.kind === "tooLarge") return "too_large"
   try {
     return Option.getOrUndefined(Schema.decodeUnknownOption(schema)(JSON.parse(read.text)))
@@ -289,13 +289,17 @@ function signInMail(host: string, link: string, report: string): { readonly subj
   }
 }
 
-async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk): Promise<Response> {
+type ScheduleExpiry = (atMs: number) => Promise<void>
+
+async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk, pruneAt: ScheduleExpiry): Promise<Response> {
   const body = await bodyOf(request, SignInAsked)
   if (body === "too_large") return problem("too_large")
   const email = body === undefined ? undefined : emailOf(body.email)
   if (body === undefined || email === undefined) return problem("bad_request")
-  const config = emailConfigFrom({ email: env.EMAIL_API ?? "" }, { ...env })
+  const { CLOCK_NOW: _clock, EMAIL_API, ...secrets } = env
+  const config = emailConfigFrom({ email: EMAIL_API ?? "" }, secrets)
   if (config === undefined) return problem("unavailable")
+  await pruneAt(asked.now + linkMs)
   const token = await askLink(sql, { email, next: pathBack(body.next ?? "/"), host: asked.host, now: asked.now })
   const link = new URL(`https://${asked.host}/_slop/sign-in`)
   link.searchParams.set("token", token)
@@ -306,10 +310,13 @@ async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk
 
 const sitePage = 100
 
-async function siteMoved(sql: Sql, request: Request): Promise<Response> {
-  const moved = await bodyOf(request, SiteMoved)
+async function siteMoved(sql: Sql, request: Request, now: () => number): Promise<Response> {
+  const moved = await bodyOf(request, SiteMoved, sitePageBytes)
   if (moved === undefined || moved === "too_large") return problem("bad_request")
-  return siteIn(sql, moved.records, moved.fresh) ? json({ copied: moved.records.length }) : problem("full")
+  if (!ready(sql)) return problem("not_found")
+  const result = siteIn(sql, moved, now())
+  if (result === "stale") return problem("unavailable")
+  return result === "full" ? problem("full") : json({ copied: moved.records.length })
 }
 
 /** @throws {never} */
@@ -363,7 +370,7 @@ function exported(sql: Sql, asked: StoreAsk, visitor: AppVisitor): Response {
   })
 }
 
-export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: (atMs: number) => void = () => undefined): Promise<Response> {
+export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: ScheduleExpiry = async () => undefined): Promise<Response> {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
   switch (asked.kind) {
@@ -373,7 +380,7 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
     case "mail": {
       ready(sql)
       const reserved = reserveMail(sql, mailAskOf(asked))
-      pruneAt(asked.now + limitsKeptMs)
+      await pruneAt(asked.now + limitsKeptMs)
       return reserved ? json({ reserved: true }) : problem("too_many")
     }
     case "unmail":
@@ -382,10 +389,16 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
       return json({ released: true })
     case "known":
       return ready(sql) ? json({ known: isUser(sql, asked.email) }) : problem("not_found")
+    case "siteStart": {
+      if (!ready(sql)) return problem("not_found")
+      const started = startSiteCopy(sql, asked.now)
+      await pruneAt(started.expires)
+      return json(started)
+    }
     case "siteOut":
       return ready(sql) ? json(siteOut(sql, Number(new URL(request.url).searchParams.get("after") ?? "0") || 0, sitePage)) : problem("not_found")
     case "siteIn":
-      return ready(sql) ? siteMoved(sql, request) : problem("not_found")
+      return siteMoved(sql, request, env.CLOCK_NOW ?? Date.now)
     case "answer":
       break
     default: {
@@ -405,7 +418,7 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
     case "me":
       return json({ user: visitor.appUser === "" ? null : { id: visitor.appUser, email: signed.email }, maker: visitor.appMaker })
     case "signIn":
-      return signIn(sql, env, request, asked)
+      return signIn(sql, env, request, asked, pruneAt)
     case "link": {
       const token = url.searchParams.get("token") ?? ""
       const seen = await peekLink(sql, token, asked.host, asked.now)
@@ -417,6 +430,7 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
       const used = await useLink(sql, form.get("token") ?? "", { host: asked.host, now: asked.now, from: asked.from })
       if (used.kind === "spent") return spentLink(pathBack(form.get("next")))
       if (used.kind === "crowded") return crowdedLink(used.next)
+      await pruneAt(asked.now + sessionMs)
       const headers = new Headers({ ...plain, location: used.next })
       headers.append("set-cookie", hostCookie(appCookie, used.session, sessionMs / 1000))
       return new Response(null, { status: 303, headers })
@@ -562,11 +576,15 @@ async function decoded<A>(response: Response, schema: Schema.Codec<A>): Promise<
 async function copySite(stores: AppStores, app: string, asked: StoreAsk): Promise<Response> {
   const from = stores.at(appAddress(app, "preview"))
   const to = stores.at(appAddress(app, "published"))
-  for (let after = 0, fresh = true; ; fresh = false) {
+  const started = await decoded(await to.fetch(storeRequest("/_slop/site-start", { ...asked, kind: "siteStart" })), SiteStarted)
+  if (started === undefined) return problem("unavailable")
+  let revision: number | undefined
+  for (let after = 0; ;) {
     const given = await decoded(await from.fetch(storeRequest(`/_slop/site-out?after=${after}`, { ...asked, kind: "siteOut" }, { method: "GET" })), SiteGiven)
-    if (given === undefined) return problem("unavailable")
-    const records: ReadonlyArray<SiteRecord> = given.records
-    const taken = await to.fetch(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify({ fresh, records }) }))
+    if (given === undefined || (revision !== undefined && revision !== given.revision) || (given.next !== null && given.next <= after)) return problem("unavailable")
+    revision = given.revision
+    const page = { copy: started.copy, after, records: given.records, next: given.next } satisfies typeof SiteMoved.Type
+    const taken = await to.fetch(storeRequest("/_slop/site-in", { ...asked, kind: "siteIn" }, { method: "POST", body: JSON.stringify(page) }))
     if (taken.status === 507) return doneAt({}, "copyFull")
     if (!taken.ok) return problem("unavailable")
     if (given.next === null) return doneAt({}, "copied")

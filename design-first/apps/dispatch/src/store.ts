@@ -1,6 +1,8 @@
 // spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"
 import {
+  addressBytes,
   inboxFits,
+  linkMs,
   linkWorks,
   mayAddRecord,
   mayAddToInbox,
@@ -11,18 +13,21 @@ import {
   mayUserAdd,
   recordBytes,
   recordFits,
+  sessionMs,
   sessionWorks,
   userFits,
   usersFit,
   type AppShelf,
   type AppVisitor,
 } from "@vc/hosting"
+import { Schema } from "effect"
 
 export type SqlValue = string | number | null
 export type SqlRow = Readonly<Record<string, SqlValue>>
 
 export interface Sql {
   readonly exec: (query: string, ...binds: ReadonlyArray<SqlValue>) => ReadonlyArray<SqlRow>
+  readonly transaction?: <A>(body: () => A) => A
 }
 
 export type AppUserId = string & { readonly __brand: "AppUserId" }
@@ -73,9 +78,16 @@ const migrations: ReadonlyArray<ReadonlyArray<string>> = [
   [
     "INSERT INTO meta (key, value) SELECT 'usersBytes', CAST(COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS TEXT) FROM records WHERE shelf IN ('MineShelf', 'SharedShelf') ON CONFLICT (key) DO UPDATE SET value = excluded.value",
   ],
+  [
+    "CREATE TABLE IF NOT EXISTS site_copy (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, cursor INTEGER NOT NULL, expires INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS site_staging (collection TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, changed INTEGER NOT NULL, PRIMARY KEY (collection, id))",
+    "CREATE INDEX IF NOT EXISTS links_sent ON links (sent)",
+    "CREATE INDEX IF NOT EXISTS sessions_started ON sessions (started)",
+    "CREATE INDEX IF NOT EXISTS limits_since ON limits (since)",
+  ],
 ]
 
-const tables = ["meta", "users", "links", "sessions", "records", "limits", "owners"]
+const tables = ["meta", "users", "links", "sessions", "records", "limits", "owners", "site_copy", "site_staging"]
 
 const encoder = new TextEncoder()
 
@@ -189,6 +201,20 @@ export function pruneLimits(sql: Sql, now: number): void {
   sql.exec("DELETE FROM limits WHERE since < ?", now - 2 * dayMs)
 }
 
+export function pruneExpired(sql: Sql, now: number): number | undefined {
+  pruneLimits(sql, now)
+  pruneSiteCopy(sql, now)
+  sql.exec("DELETE FROM links WHERE sent <= ?", now - linkMs)
+  sql.exec("DELETE FROM sessions WHERE started <= ?", now - sessionMs)
+  const next = sql.exec(`SELECT MIN(expiry) AS next FROM (
+    SELECT MIN(since) + ? AS expiry FROM limits
+    UNION ALL SELECT MIN(sent) + ? FROM links
+    UNION ALL SELECT MIN(started) + ? FROM sessions
+    UNION ALL SELECT MIN(expires) FROM site_copy
+  )`, limitsKeptMs, linkMs, sessionMs)[0]?.next
+  return typeof next === "number" ? next : undefined
+}
+
 /** @throws {never} */
 export function reserveMail(sql: Sql, ask: MailAsk): boolean {
   pruneLimits(sql, ask.now)
@@ -217,7 +243,6 @@ export function isUser(sql: Sql, email: string): boolean {
 export async function askLink(sql: Sql, asked: { readonly email: string; readonly next: string; readonly host: string; readonly now: number }): Promise<string> {
   const token = freshToken()
   const digest = await digestOf(token)
-  sql.exec("DELETE FROM links WHERE sent < ?", asked.now - dayMs)
   sql.exec("INSERT INTO links (digest, email, host, next, sent, used) VALUES (?, ?, ?, ?, ?, 0)", digest, asked.email, asked.host, asked.next, asked.now)
   return token
 }
@@ -242,17 +267,19 @@ export async function useLink(sql: Sql, token: string, at: { readonly host: stri
   if (link === undefined) return { kind: "spent" }
   const email = link.email
   const day = startOf(at.now, dayMs)
-  if (!isUser(sql, email)) {
-    if (!mayJoin(counted(sql, "joins", at.from, day))) return { kind: "crowded", next: link.next }
-    bump(sql, "joins", at.from, day, at.now)
-  }
   const session = freshToken()
   const sessionDigest = await digestOf(session)
-  sql.exec("UPDATE links SET used = 1 WHERE digest = ?", link.digest)
-  sql.exec("INSERT INTO users (id, email, created) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING", freshId(), email, at.now)
-  const user = textOf(sql.exec("SELECT id FROM users WHERE email = ?", email)[0], "id")
-  sql.exec("INSERT INTO sessions (digest, account, started) VALUES (?, ?, ?)", sessionDigest, user, at.now)
-  return { kind: "signedIn", session, next: link.next }
+  return transaction<LinkUsed>(sql, () => {
+    const joining = !isUser(sql, email)
+    if (joining && !mayJoin(counted(sql, "joins", at.from, day))) return { kind: "crowded", next: link.next }
+    const claimed = sql.exec("DELETE FROM links WHERE digest = ? AND used = 0 RETURNING digest", link.digest)
+    if (claimed.length === 0) return { kind: "spent" }
+    if (joining) bump(sql, "joins", at.from, day, at.now)
+    sql.exec("INSERT INTO users (id, email, created) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING", freshId(), email, at.now)
+    const user = textOf(sql.exec("SELECT id FROM users WHERE email = ?", email)[0], "id")
+    sql.exec("INSERT INTO sessions (digest, account, started) VALUES (?, ?, ?)", sessionDigest, user, at.now)
+    return { kind: "signedIn", session, next: link.next }
+  })
 }
 
 export async function endSession(sql: Sql, session: string): Promise<void> {
@@ -291,6 +318,7 @@ function userKept(sql: Sql, owner: string): number {
 
 /** @throws {never} */
 function keepBytes(sql: Sql, shelf: AppShelf, owner: string, delta: number): void {
+  if (shelf === "SiteShelf") sql.exec("INSERT INTO meta (key, value) VALUES ('siteRevision', '1') ON CONFLICT (key) DO UPDATE SET value = value + 1")
   const keys = shelf === "InboxShelf" ? ["bytes", "inboxBytes"] : heldToTheUserShare(shelf) ? ["bytes", "usersBytes"] : ["bytes"]
   for (const key of keys) {
     sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(Math.max(0, metaNumber(sql, key) + delta)))
@@ -512,45 +540,93 @@ export function removeMany(sql: Sql, shelved: Shelved, ids: ReadonlyArray<string
 }
 
 /** @throws {never} */
-function clearWhere(sql: Sql, shelf: AppShelf, collection: string | undefined): number {
-  const which = collection === undefined ? "" : " AND collection = ?"
-  const binds = collection === undefined ? [shelf] : [shelf, collection]
-  const freed = sql.exec(`SELECT owner, COUNT(*) AS records, COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS bytes FROM records WHERE shelf = ?${which} GROUP BY owner`, ...binds)
-  sql.exec(`DELETE FROM records WHERE shelf = ?${which}`, ...binds)
+export function clear(sql: Sql, { shelf, collection }: Shelved): number {
+  const freed = sql.exec("SELECT owner, COUNT(*) AS records, COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS bytes FROM records WHERE shelf = ? AND collection = ? GROUP BY owner", shelf, collection)
+  sql.exec("DELETE FROM records WHERE shelf = ? AND collection = ?", shelf, collection)
   for (const row of freed) keepBytes(sql, shelf, textOf(row, "owner"), -numberOf(row, "bytes"))
   return freed.reduce((sum, row) => sum + numberOf(row, "records"), 0)
 }
 
-/** @throws {never} */
-export function clear(sql: Sql, shelved: Shelved): number {
-  return clearWhere(sql, shelved.shelf, shelved.collection)
-}
-
-export interface SiteRecord {
-  readonly collection: string
-  readonly id: string
-  readonly body: string
-  readonly created: number
-  readonly changed: number
-}
+const SiteRecord = Schema.Struct({ collection: Schema.String, id: Schema.String, body: Schema.String, created: Schema.Number, changed: Schema.Number })
+const sitePage = { records: Schema.Array(SiteRecord), next: Schema.NullOr(Schema.Number) }
+export const SiteGiven = Schema.Struct({ ...sitePage, revision: Schema.Number })
+export const SiteMoved = Schema.Struct({ ...sitePage, copy: Schema.String, after: Schema.Number })
+export const sitePageBytes = 4 * 1024 * 1024
+const siteEnvelopeBytes = 256
 
 /** @throws {never} */
-export function siteOut(sql: Sql, after: number, limit: number): { readonly records: ReadonlyArray<SiteRecord>; readonly next: number | null } {
+export function siteOut(sql: Sql, after: number, limit: number): typeof SiteGiven.Type {
   const rows = sql.exec("SELECT rowid AS at, collection, id, body, created, changed FROM records WHERE shelf = 'SiteShelf' AND rowid > ? ORDER BY rowid LIMIT ?", after, limit + 1)
-  const records = rows.slice(0, limit).map((row) => ({ collection: textOf(row, "collection"), id: textOf(row, "id"), body: textOf(row, "body"), created: numberOf(row, "created"), changed: numberOf(row, "changed") }))
-  return { records, next: rows.length > limit ? numberOf(rows[limit - 1], "at") : null }
+  const records: Array<typeof SiteRecord.Type> = []
+  let bytes = siteEnvelopeBytes
+  for (const row of rows) {
+    if (records.length === limit) break
+    const record = { collection: textOf(row, "collection"), id: textOf(row, "id"), body: textOf(row, "body"), created: numberOf(row, "created"), changed: numberOf(row, "changed") }
+    bytes += encoder.encode(JSON.stringify(record)).length + 1
+    if (bytes > sitePageBytes) break
+    records.push(record)
+  }
+  return { revision: metaNumber(sql, "siteRevision"), records, next: rows.length > records.length ? numberOf(rows[records.length - 1], "at") : null }
 }
 
 /** @throws {never} */
-export function siteIn(sql: Sql, records: ReadonlyArray<SiteRecord>, fresh: boolean): boolean {
-  if (fresh) clearWhere(sql, "SiteShelf", undefined)
-  for (const record of records) {
-    const size = encoder.encode(record.body).length
-    if (!recordFits(size, bytesKept(sql))) return false
-    const added = sql.exec("INSERT INTO records (shelf, collection, id, owner, body, created, changed) VALUES ('SiteShelf', ?, ?, '', ?, ?, ?) ON CONFLICT (shelf, collection, id) DO NOTHING RETURNING id", record.collection, record.id, record.body, record.created, record.changed)
-    if (added.length > 0) keepBytes(sql, "SiteShelf", "", size)
+function discardSiteCopy(sql: Sql): void {
+  sql.exec("DELETE FROM site_copy")
+  sql.exec("DELETE FROM site_staging")
+}
+
+function pruneSiteCopy(sql: Sql, now: number): void {
+  if (sql.exec("SELECT id FROM site_copy WHERE expires <= ?", now).length > 0) transaction(sql, () => discardSiteCopy(sql))
+}
+
+export function startSiteCopy(sql: Sql, now: number): { readonly copy: string; readonly expires: number } {
+  const copy = freshId()
+  const expires = now + 10 * minuteMs
+  transaction(sql, () => {
+    discardSiteCopy(sql)
+    sql.exec("INSERT INTO site_copy (id, revision, cursor, expires) VALUES (?, ?, 0, ?)", copy, metaNumber(sql, "siteRevision"), expires)
+  })
+  return { copy, expires }
+}
+
+function transaction<A>(sql: Sql, body: () => A): A {
+  if (sql.transaction !== undefined) return sql.transaction(body)
+  sql.exec("SAVEPOINT app_store")
+  try {
+    const result = body()
+    sql.exec("RELEASE app_store")
+    return result
+  } catch (error) {
+    sql.exec("ROLLBACK TO app_store")
+    sql.exec("RELEASE app_store")
+    throw error
   }
-  return true
+}
+
+export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number): "copied" | "full" | "stale" {
+  return transaction(sql, () => {
+    const active = sql.exec("SELECT revision FROM site_copy WHERE id = ? AND cursor = ? AND expires > ?", page.copy, page.after, now)[0]
+    if (active === undefined || numberOf(active, "revision") !== metaNumber(sql, "siteRevision")) return "stale"
+    for (const record of page.records) {
+      sql.exec("INSERT INTO site_staging (collection, id, body, created, changed) VALUES (?, ?, ?, ?, ?)", record.collection, record.id, record.body, record.created, record.changed)
+    }
+    if (page.next !== null) {
+      sql.exec("UPDATE site_copy SET cursor = ?", page.next)
+      return "copied"
+    }
+    const prior = numberOf(sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes FROM records WHERE shelf = 'SiteShelf'")[0], "bytes")
+    const staged = sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes, MAX(LENGTH(CAST(body AS BLOB))) AS largest FROM site_staging")[0]
+    const delta = numberOf(staged, "bytes") - prior
+    if (numberOf(staged, "largest") > recordBytes || bytesKept(sql) + delta > addressBytes) {
+      discardSiteCopy(sql)
+      return "full"
+    }
+    sql.exec("DELETE FROM records WHERE shelf = 'SiteShelf'")
+    sql.exec("INSERT INTO records (shelf, collection, id, owner, body, created, changed) SELECT 'SiteShelf', collection, id, '', body, created, changed FROM site_staging")
+    keepBytes(sql, "SiteShelf", "", delta)
+    discardSiteCopy(sql)
+    return "copied"
+  })
 }
 
 const exportPage = 200

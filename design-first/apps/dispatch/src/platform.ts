@@ -60,7 +60,6 @@ export interface DispatchEnv extends StoreEnv {
   readonly CONTROL?: DispatchWorkerFetcher
   readonly CARD_CACHE?: CardCache
   readonly PREVIEW_PASS_SECRET?: string
-  readonly CLOCK_NOW?: () => number
 }
 
 export interface ExecutionContextLike {

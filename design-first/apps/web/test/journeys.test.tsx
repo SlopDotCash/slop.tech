@@ -747,6 +747,7 @@ const sideShown = () => document.querySelector('[aria-label^="Chat or"] button[a
 const litInCanvas = async () => [...(await canvas()).document.querySelectorAll<HTMLElement>("[data-slop-lit]")].map((el) => el.textContent?.trim())
 
 const followsTheStory: Helper = ({ turn, design, draft }) => {
+  if (turn.story === 0 && turn.cause === "StoryEdit") return { kind: "question", reply: "Where should the parcels go?" }
   const story = design.stories.find((s) => s.id === turn.story) ?? assert.fail("no story to follow")
   const linksOf = (id: number) => story.steps.find((p) => p.id === id)?.elements ?? []
   const others = design.stories.filter((s) => s.id !== story.id)
@@ -807,11 +808,15 @@ it('Edit a story and the design follows, and a story send the helper answers wit
   await shows("Updated the design for Join")
   await hides("Design not updated yet")
   await shows("8.00 credits left")
-  await click("button", "Edit Join")
-  await click("button", "Add a step")
-  await type('form[aria-label="Edit story"] li:last-child input', "Pick a time")
-  await click('button[type="submit"]', "Save and update design · actual usage")
-  await vi.waitFor(() => assert.strictEqual(document.querySelector('form[aria-label="Edit story"] [role="status"]')?.textContent, "Which times should people pick from?"), wait)
+  const draftReply = () => document.querySelector('form[aria-label="Edit story"] [role="status"]')?.textContent
+  const askForTimes = async () => {
+    await click("button", "Edit Join")
+    await click("button", "Add a step")
+    await type('form[aria-label="Edit story"] li:last-child input', "Pick a time")
+    await click('button[type="submit"]', "Save and update design · actual usage")
+    await vi.waitFor(() => assert.strictEqual(draftReply(), "Which times should people pick from?"), wait)
+  }
+  await askForTimes()
   await click('form[aria-label="Edit story"] button', "Cancel")
   await vi.waitFor(() => assert.isNull(document.querySelector('form[aria-label="Edit story"]')), wait)
   await shows("7.00 credits left")
@@ -834,6 +839,27 @@ it('Edit a story and the design follows, and a story send the helper answers wit
   assert.notInclude(text(), "Design not updated yet")
   await shows("6.00 credits left")
   assert.deepStrictEqual(twin.tools(), ["projects_create", "design_saveStory", "design_saveStory", "chat_send", "chat_send", "chat_send"])
+
+  await askForTimes()
+  const { org, project } = twin.projects()[0] ?? assert.fail("no shop")
+  const draft = { title: "Shipping", purpose: "Send an order", steps: [{ text: "Pack it", links: [] }] }
+  const other = await twin.fetch("/api/v1/tools/chat_send", {
+    method: "POST",
+    headers: { "idempotency-key": ids.make("IdemKey") },
+    body: JSON.stringify({ org, project, cause: "StoryEdit", text: "", size: "Normal", story: 0, draft }),
+  })
+  assert.propertyVal(await other.json(), "kind", "done")
+  await shows("Where should the parcels go?")
+  assert.strictEqual(draftReply(), "Which times should people pick from?")
+  await click("a", "Design")
+  await lands(/\/design$/)
+  await click("a", "Stories")
+  await lands(/\/stories$/)
+  await vi.waitFor(() => assert.strictEqual(draftReply(), "Which times should people pick from?"), wait)
+  await click('form[aria-label="Edit story"] button', "Cancel")
+  await click("button", "Edit Join")
+  await find('form[aria-label="Edit story"] button', "Cancel")
+  assert.isUndefined(draftReply())
 }, 30_000)
 
 const versions = () => [...document.querySelectorAll('ol[aria-label="Versions, newest first"] li')].map((li) => li.querySelector("span span")?.textContent?.trim())
@@ -1540,13 +1566,19 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
   const priorAudience = open(twin, `/report?page=${preview}`)
   await type("#page-report-why", "An issue before the preview was closed")
-  await enter(twin, "ines@example.com")
-  await choosePreview("Invited")
-  await choosePreview("Anyone")
-  await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
-  await click('button[type="submit"]', "Send report")
-  await shows("This page changed while you were writing.")
-  assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "An issue before the preview was closed")
+  for (let change = 0; change < 2; change++) {
+    await enter(twin, "ines@example.com")
+    await choosePreview("Invited")
+    await choosePreview("Anyone")
+    await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
+    await click('button[type="submit"]', "Send report")
+    await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.disabled, false), wait)
+    await shows("This page changed while you were writing.")
+    assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, "An issue before the preview was closed")
+  }
+  act(() => navigate(report))
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLTextAreaElement>("#page-report-why")?.value, ""), wait)
+  assert.notInclude(text(), "This page changed while you were writing.")
   await priorAudience()
 
   const previewReport = open(twin, `/report?page=${preview}`)

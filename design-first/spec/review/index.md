@@ -254,9 +254,10 @@ no sign-in. A private page needs the same access as the preview. The page
 tells the app's owner, signed in, that it is their own app and offers no
 form; any other refusal keeps what was typed and says why.
 The page and its report carry a receipt for the address, project, part
-and served version. A change of target or preview audience invalidates
-the form: it reads the page again, keeps what was typed and asks to send
-it again. One person, or one place while nobody is signed in, reports one
+and served version. Each time the target or preview audience changes, the
+form reads the page again and asks the person to check it before sending
+again. It keeps what was typed only for the same address and viewer.
+One person, or one place while nobody is signed in, reports one
 version of a page once: a repeat, whatever its key or reason, counts once,
 so a script cannot bury staff's Reports or a project's record. One place is
 one IPv4 address or one IPv6 network of 64 bits. The bar is slop.tech's best

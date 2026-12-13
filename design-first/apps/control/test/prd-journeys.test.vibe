@@ -408,7 +408,10 @@ effect function openFullStack(tag: string, runner = false) {
 type FullStack = Effect.Success<ReturnType<typeof openFullStack>>
 
 effect function builtFromMain(env: FullStack, at: AppAt, runKey: string, page: string) {
-  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [{ path: "index.html", base64: btoa(page) }] }))
+  try promise(async () => await putBundle({ bucket: `${env.stack.endpoints.r2}/slop-cache`, keys: r2TwinKeys, namespace: env.stack.namespace }, runBundle(at, runKey), { commit: sha256Of(page).slice(0, 40), files: [
+    { path: "index.html", base64: btoa(page) },
+    { path: "help.txt", base64: btoa("Web apps can sign in through /_slop/me.") },
+  ] }))
 }
 
 interface ChangeShape {
@@ -571,7 +574,12 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
         return [app.preview, app.published, app.previous]
       }
       const passMain = (seq: number) => effect {
-        try builtFromMain(env, { org, project }, `main-${seq}`, seq < 3 ? `<h1>Kayak Hire version ${seq}</h1>` : `<h1>Kayak Hire version ${seq}</h1><script>fetch("/_slop/me")</script>`)
+        const client = [
+          'fetch("/_slop/me")',
+          'const base = "/_slop"; fetch(base + "/me")',
+          'const endpoint = "/me"; fetch(`/_slop${endpoint}`)',
+        ][seq - 3]
+        try builtFromMain(env, { org, project }, `main-${seq}`, `<h1>Kayak Hire version ${seq}</h1>${client ? "<script>" + client + "</script>" : ""}`)
         try projRt.command({ kind: "signal", signal: wireSignal(projRef, projRef, "" as InstanceKey, "checksPassMainHosting", { runKey: `main-${seq}`, billed: 0, reused: 0 }, seq) })
         try env.stack.cells.settle()
       }
@@ -744,6 +752,12 @@ it.live(`Journey 2: First app in the browser — prompt project, checked version
       try passMain(3)
       const savesData = try native({ ...draft, version: 3 })
       try same([savesData.status, (savesData.json as { readonly error?: string }).error?.startsWith("This app saves what its users add")], [409, true])
+      const beforeBlocked = (try balance).used
+      for (const version of [4, 5]) {
+        try passMain(version)
+        const sharedBase = try native({ ...draft, version })
+        try same([sharedBase.status, (try balance).used], [409, beforeBlocked])
+      }
       try same(
         [previewHost, previewUsed, savedOnPreview, previewSessionOnPublished, publishedAtFirst, savedOnPublished, try trips(published, onPublished), try trips(preview, onPreview)],
         [preview, 303, 201, null, [], 201, [{ kayak: "Blue" }], [{ kayak: "Red" }]],

@@ -82,7 +82,7 @@ effect function makerTicket(request: Request, url: URL) {
   back.searchParams.set("back", pathBack(url.searchParams.get("back")))
   const evidence = try (try Credentials).evidence(request)
   if (evidence?.kind !== "session") return url.searchParams.get("quiet") === "1" ? away(back.toString()) : away(`/signin?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`)
-  const who = try Effect.option(acting(evidence, at.cell, "read", "hosting"))
+  const who = try Effect.option(acting(evidence, at.cell, "write", "hosting"))
   if (Option.isSome(who) && who.value.role !== undefined && isMaker(who.value.role)) {
     const now = try (try Clock).now
     back.searchParams.set("pass", try promise(() => mintPass(secret, { app: `${at.cell.org}/${at.cell.project}`, host: at.host, person: evidence.person, epoch: at.serving.epoch, exp: now + passLifeMs, nonce }, "maker")))

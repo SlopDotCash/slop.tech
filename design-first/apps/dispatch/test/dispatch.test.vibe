@@ -921,13 +921,14 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2 })
     const dispatcher = makeForgingDispatcher()
     const sqls = new Map<string, Sql>()
+    const start = Date.UTC(2026, 11, 7, 9)
+    let now = start
+    let copyLag = 0
     const stores = sqlAppStores((address) => {
       const kept = sqls.get(address) ?? memorySql()
       sqls.set(address, kept)
       return kept
-    }, { EMAIL_API: endpoints.email, CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <apps@slop.test>" })
-    const start = Date.UTC(2026, 11, 7, 9)
-    let now = start
+    }, { CLOCK_NOW: () => now + copyLag, EMAIL_API: endpoints.email, CF_EMAIL_TOKEN: "cf_twin_token", CF_ACCOUNT_ID: "00000000000000000000000000000001", EMAIL_FROM: "slop.tech <apps@slop.test>" })
     const secret = "test-preview-pass-secret"
     const routes = memoryKv()
     const metered = memoryMeteringSink()
@@ -973,7 +974,9 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const malloryLink = new URL(linkIn((try promise(() => mailedTo(endpoints.email, "mallory@diner.test"))).at(-1)))
     const mallorys = try opened(published, malloryLink)
     const crossSitePress = try pressed(published, mallorys.form, "https://evil.slop.tech")
-    const malloryPresses = try pressed(published, mallorys.form)
+    const confirmations = try Effect.all([pressed(published, mallorys.form), pressed(published, mallorys.form)], { concurrency: 2 })
+    const [malloryPresses, duplicate] = confirmations[0].status === 303 ? confirmations : [confirmations[1], confirmations[0]] as const
+    try same([duplicate.status, setCookies(duplicate)], [400, []])
     const adaMe = try json(published, "GET", "/_slop/me", ada.cookie)
     const todo = try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: { title: "Buy eggs" } })
     const todoId = String(todo.body.id)
@@ -1004,7 +1007,8 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const wayTooBig = try json(published, "POST", "/_slop/inbox/contact", "", { data: "x".repeat(300_000) })
     const fromOneNetwork: Array<number> = []
     for (let i = 1; i <= 31; i++) fromOneNetwork.push((try json(published, "POST", "/_slop/inbox/orders", "", { data: { n: i } }, { ...own, "cf-connecting-ip": `2001:db8:1:1::${i.toString(16)}` })).status)
-    const fromAnotherNetwork = try json(published, "POST", "/_slop/inbox/orders", "", { data: { n: 0 } }, { ...own, "cf-connecting-ip": "2001:db8:1:2::1" })
+    const lastLine = "Include the signed packing slip"
+    const fromAnotherNetwork = try json(published, "POST", "/_slop/inbox/orders", "", { data: { n: 0, notes: "x".repeat(4200) + lastLine } }, { ...own, "cf-connecting-ip": "2001:db8:1:2::1" })
 
     const crossSite = [
       try json(published, "POST", "/_slop/mine/todos", ada.cookie, { data: {} }, { "content-type": "application/json", "sec-fetch-site": "same-site" }),
@@ -1031,10 +1035,12 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const stranger = jar(try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(strangerPass)}&back=/admin`, jar(strangerAsk)))
     const strangerKept = try promise(() => keepPass(secret, { app: appKey("org_old", "prj_old"), host: published, person: "per_old", epoch: 40, checked: now }, "maker"))
     const strangerInbox = try json(published, "GET", "/_slop/inbox/contact", `${makerCookie}=${strangerKept}`)
-    const makerPass = try promise(() => mintPass(secret, { app: diner, host: published, person: "per_owner", epoch: 2, exp: now + 60_000, nonce: makerAsk.searchParams.get("nonce") ?? "" }, "maker"))
+    const approvedAt = now
+    const makerPass = try promise(() => mintPass(secret, { app: diner, host: published, person: "per_owner", epoch: 2, exp: approvedAt + 60_000, nonce: makerAsk.searchParams.get("nonce") ?? "" }, "maker"))
     const previewPass = try promise(() => mintPass(secret, { app: diner, host: published, person: "per_owner", epoch: 2, exp: now + 60_000, nonce: makerAsk.searchParams.get("nonce") ?? "" }))
     const wrongPurpose = try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(previewPass)}&back=/admin`, nonce)
     const noPass = try call(published, "GET", "/_slop/maker/ticket?back=/admin", nonce)
+    now = approvedAt + 59_999
     const madeMaker = try call(published, "GET", `/_slop/maker/ticket?pass=${encodeURIComponent(makerPass)}&back=/admin`, nonce)
     const maker = jar(madeMaker)
     const makerMe = try json(published, "GET", "/_slop/me", maker)
@@ -1055,6 +1061,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const strangerData = try viewed(published, "/_slop/data", ada.cookie)
     const makerData = try viewed(published, "/_slop/data", maker)
     const ordersSeen = try viewed(published, "/_slop/data?shelf=inbox&collection=orders", maker)
+    try same(ordersSeen.html.includes(lastLine), true)
     const orderIds = [...ordersSeen.html.matchAll(/name="id" value="([a-f0-9]{32})"/g)].map((found) => found[1] ?? "")
     const removedTwo = try tidy(published, maker, [["do", "remove"], ["shelf", "inbox"], ["collection", "orders"], ["id", orderIds[0] ?? ""], ["id", orderIds[1] ?? ""]])
     const clearUnsure = try tidy(published, maker, [["do", "clear"], ["shelf", "inbox"], ["collection", "orders"]])
@@ -1082,11 +1089,37 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     try json(preview, "POST", "/_slop/site/menu", previewMaker, { data: { dish: "Pie" } })
     const previewData = try viewed(preview, "/_slop/data", previewMaker)
     const copyFromPublished = try tidy(published, maker, [["do", "copy"], ["sure", "yes"]])
+    for (let i = 0; i < 100; i++) try json(preview, "POST", "/_slop/site/pages", previewMaker, { data: { page: i } })
+    const photo = "📷".repeat(12_500)
+    for (let i = 0; i < 3; i++) try json(preview, "POST", "/_slop/site/photos", previewMaker, { data: photo })
+    const dinerSql = sqls.get(`${appKey(org, "prj_diner")}#published`)
+    const roomBefore = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value ?? "0")
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(1_073_730_000)))
+    const copyFull = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const menuAfterFull = try json(published, "GET", "/_slop/site/menu")
+    const pagesAfterFull = try json(published, "GET", "/_slop/site/pages")
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(roomBefore)))
+    try Effect.try(() => dinerSql?.exec("CREATE TRIGGER interrupt_copy BEFORE INSERT ON records WHEN NEW.shelf = 'SiteShelf' AND NEW.collection = 'photos' BEGIN SELECT RAISE(ABORT, 'write failed'); END"))
+    const interrupted = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    try Effect.try(() => dinerSql?.exec("DROP TRIGGER interrupt_copy"))
+    const menuAfterFailure = try json(published, "GET", "/_slop/site/menu")
+    const pagesAfterFailure = try json(published, "GET", "/_slop/site/pages")
+    copyLag = 10 * 60_000
+    const tooLate = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const keptMenu = try json(published, "GET", "/_slop/site/menu")
+    try same([tooLate[0], recordsOf(keptMenu).map((record) => record.data)], [503, [{ dish: "Old soup" }]])
+    copyLag = 0
     const copied = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
     const publishedMenu = try json(published, "GET", "/_slop/site/menu")
+    const publishedPhotos = try json(published, "GET", "/_slop/site/photos")
     const todosKept = try json(published, "GET", "/_slop/mine/todos", maker)
     const makerElsewhere = try json(preview, "GET", "/_slop/me", maker)
-    now = now + 11 * 60_000
+    now = approvedAt + 10 * 60_000 - 1
+    const beforeExpiry = try json(published, "GET", "/_slop/inbox/contact", maker)
+    now = approvedAt + 10 * 60_000
+    const atExpiry = try json(published, "GET", "/_slop/inbox/contact", maker)
+    try same([beforeExpiry.status, errorOf(atExpiry)], [200, [403, "not_allowed"]])
+    now = approvedAt + 11 * 60_000
     const makerLater = try call(published, "GET", "/admin", maker, undefined, { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })
     const recheck = new URL(makerLater.headers.get("location") ?? "https://nowhere.invalid/")
     const makerFetches = try json(published, "GET", "/_slop/me", maker)
@@ -1095,7 +1128,6 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const beaBurst: Array<number> = []
     for (let i = 0; i < 61; i++) beaBurst.push((try json(published, "POST", "/_slop/shared/notes", bea.cookie, { data: { n: i } })).status)
     const beaId = String(((try json(published, "GET", "/_slop/me", bea.cookie)).body.user as { readonly id?: string } | null)?.id ?? "")
-    const dinerSql = sqls.get(`${appKey(org, "prj_diner")}#published`)
     try Effect.try(() => dinerSql?.exec("UPDATE owners SET bytes = ? WHERE owner = ?", 67_108_000, beaId))
     now = now + 60_000
     const beaFull = try json(published, "POST", "/_slop/mine/notes", bea.cookie, { data: "x".repeat(1_000) })
@@ -1143,6 +1175,12 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     routes.put(routeKeys.erase(appKey(org, "prj_diner")), { app: appKey(org, "prj_diner"), at: now })
     const tooSoon = try promise(() => sweep(env))
     now = now + 3 * 60_000
+    const pending = routeKeys.erase(appKey(org, "prj_diner"))
+    for (const delayed of [null, { app: appKey(org, "prj_other"), at: start }]) {
+      routes.put(pending, delayed)
+      try same([try promise(() => sweep(env)), routes.keys().includes(pending)], [[], true])
+    }
+    routes.put(pending, { app: appKey(org, "prj_diner"), at: now - 3 * 60_000 })
     const swept = try promise(() => sweep(env))
     const afterSweep = [
       try json(published, "GET", "/_slop/me", adaAgain.cookie),
@@ -1199,6 +1237,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         people: [malloryNote.status, peopleSeen.html.includes("mallory@diner.test"), forgotMallory, malloryAfter.body.user, recordsOf(notesAfter).some((record) => (record.data as { readonly spam?: boolean }).spam === true)],
         exported: [exported.status, exported.headers.get("content-disposition")?.startsWith("attachment"), everything.people.map((person) => person.email).includes("ada@diner.test"), everything.records.some((record) => record.shelf === "MineShelf" && (record.data as { readonly title?: string }).title === "Buy eggs"), errorOf(strangerExports)],
         copySite: [previewData.html.includes("Copy the Site"), copyFromPublished[0], copied, recordsOf(publishedMenu).map((record) => (record.data as { readonly dish: string }).dish).toSorted(), recordsOf(todosKept).length],
+        atomicCopy: [copyFull, recordsOf(menuAfterFull).map((record) => record.data), recordsOf(pagesAfterFull).length, interrupted[0], recordsOf(menuAfterFailure).map((record) => record.data), recordsOf(pagesAfterFailure).length, recordsOf(publishedPhotos).filter((record) => record.data === photo).length],
         users: [errorOf(usersFull), userAfterCrowd.status],
         network: [fromOneNetworkMail.filter((status) => status === 202).length, fromOneNetworkMail.at(-1)],
         joins: [joined, crowdedPage.includes("Too many people signed up from here today")],
@@ -1241,6 +1280,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         people: [201, true, [303, "/_slop/data?people=1&done=forgot"], null, false],
         exported: [200, true, true, true, [403, "not_allowed"]],
         copySite: [true, 403, [303, "/_slop/data?done=copied"], ["Pie", "Soup"], 2],
+        atomicCopy: [[303, "/_slop/data?done=copyFull"], [{ dish: "Old soup" }], 0, 503, [{ dish: "Old soup" }], 0, 3],
         users: [[507, "full"], 202],
         network: [60, 429],
         joins: [[303, 303, 303, 303, 303, 303, 303, 303, 303, 303, 429], true],
