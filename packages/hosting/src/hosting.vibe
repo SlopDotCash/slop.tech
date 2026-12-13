@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
-import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
+import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
+import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, LogPosition, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
   acceptApprovalsRefuseHosting,
@@ -102,7 +102,7 @@ export interface DeployPreviewOptions {
   readonly bundle?: string
 }
 
-export type PreviewRecord = Readonly<Omit<StoredPreviewRow, "previous">> & {
+export type PreviewRecord = Readonly<Omit<StoredPreviewRow, "previous" | "registeredVersion">> & {
   readonly lastGood?: { readonly sha: string; readonly previewUrl: string }
 }
 
@@ -163,6 +163,7 @@ schema StoredPreviewRow {
   state: "Live" | "Lapsed" | "Building" | "Failed"
   updatedAt: number
   previous?: PreviewRegistration
+  registeredVersion?: number
 }
 const StoredPreviewRowJson = Schema.fromJsonString(StoredPreviewRow)
 
@@ -249,7 +250,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
         ...(nextThreadId !== undefined ? { threadId: nextThreadId } : {}),
         scriptName,
         ...(nextSha !== undefined ? { sha: nextSha } : {}),
-        ...(previous && previous.threadId === nextThreadId ? { previous } : {}),
+        ...(previous && previous.threadId === nextThreadId ? { previous, registeredVersion: existing?.registeredVersion } : {}),
         previewUrl,
         state,
         updatedAt: Date.now(),
@@ -269,7 +270,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
     const stored = try readAllStoredPreviews(key)
     const byThread = new Map<number, PreviewRecord>()
     for (const row of stored) {
-      const { previous: _previous, ...item } = row
+      const { previous: _previous, registeredVersion: _registeredVersion, ...item } = row
       const appPreview = app.previews[item.thread]
       const reconciledState: PreviewRecord["state"] = appPreview?.state === "Lapsed" ? "Lapsed" : item.state
       let previewUrl = ""
@@ -750,14 +751,15 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
         } satisfies DeployPreviewJobInput,
       }
     },
-    perform: (key: InstanceKey, _accepted: App, _idem, { cell, input }) =>
+    perform: (key: InstanceKey, _accepted: App, _idem, { cell, input, lastAttempt }) =>
       effect {
         const jobInput = Option.getOrUndefined(Schema.decodeUnknownOption(DeployPreviewJobInput)(input))
         if (jobInput === undefined) return [] as ReadonlyArray<HostingEvent>
         const provider = try HostingProvider
         const domain = try provider.getPreviewDomain()
         let state: PreviewRecord["state"] = "Live"
-        if (!jobInput.uploadedAlready && jobInput.version > 0) {
+        if (work && !jobInput.uploadedAlready) state = "Failed"
+        else if (!jobInput.uploadedAlready && jobInput.version > 0) {
           const uploaded = provider.deployPreview(
             (key as string) || jobInput.scriptName,
             jobInput.thread,
@@ -783,7 +785,10 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             scriptName: jobInput.scriptName,
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
             previewDomain: domain,
-          }) catch () => undefined
+          }) catch effect (failure) => {
+            if (failure.retryable && !lastAttempt) throw failure
+            return undefined
+          }
           if (registered) previewUrl = registered
           else state = "Failed"
         } else if (state === "Live" && work === undefined && !jobInput.uploadedAlready) {
@@ -803,15 +808,29 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
         return { events: [] as ReadonlyArray<HostingEvent>, result: record }
       },
     complete: (key, input, result) => effect {
-      const record = Schema.decodeUnknownOption(StoredPreviewRow)(result)
-      if (Option.isSome(record)) {
-        const prepared = Schema.decodeUnknownOption(DeployPreviewJobInput)(input)
-        const current = try readStoredPreview(key, record.value.thread)
-        if (Option.isNone(prepared) || !current || current.state !== "Building" || current.sha !== record.value.sha ||
-            current.threadId !== record.value.threadId || (prepared.value.uploadedAlready && current.scriptName !== record.value.scriptName)) return { kind: "stale" as const }
-        const previous = record.value.state === "Failed" ? current.previous : undefined
-        try writeStoredPreview(key, { ...record.value, previous })
+      const record = Option.getOrUndefined(Schema.decodeUnknownOption(StoredPreviewRow)(result))
+      const prepared = Option.getOrUndefined(Schema.decodeUnknownOption(DeployPreviewJobInput)(input))
+      const stale = { kind: "stale" as const }
+      if (!prepared || !record || prepared.thread !== record.thread || prepared.threadId !== record.threadId ||
+          prepared.sha !== record.sha || prepared.scriptName !== record.scriptName) return stale
+      const current = try readStoredPreview(key, record.thread)
+      if (!current || current.threadId !== record.threadId || current.state === "Live" || current.state === "Lapsed") return stale
+      if (prepared.uploadedAlready) {
+        const app = try baseHostingLens.load(key)
+        if (app.previews[record.thread]?.state !== "Live" || prepared.version > (app.checked[record.thread] ?? 0) ||
+            prepared.version <= (current.registeredVersion ?? 0)) return stale
+        if (app.newest[record.thread] !== prepared.version) {
+          const previous = lastRegistration(record)
+          if (!previous || !work?.issuePreview) return stale
+          return try writeStoredPreview(key, { ...current, previous, registeredVersion: prepared.version })
+        }
+        if (current.scriptName !== record.scriptName) return stale
       }
+      if (current.state !== "Building" || current.sha !== record.sha) return stale
+      const registration = record.state === "Failed"
+        ? { previous: current.previous, registeredVersion: current.registeredVersion }
+        : { registeredVersion: prepared.version }
+      try writeStoredPreview(key, { ...record, ...registration })
     },
   }
 }
@@ -1513,11 +1532,13 @@ schema BranchWire { branch: number }
 schema PreviewSweepBody { sweep: string; now: number; bucket: number; target: string }
 
 const ThreadPushWire = Schema.Struct({
-  thread: Schema.optional(Schema.Number),
-  threadId: Schema.optional(Schema.String),
-  runKey: Schema.optional(Schema.String),
-  sha: Schema.optional(Schema.String),
+  thread: Schema.Int,
+  threadId: Schema.NonEmptyString,
+  runKey: Schema.NonEmptyString,
+  sha: SourceRevisionSchema.fields.sha,
 })
+
+const CheckedThread = Schema.Struct({ ...ThreadPushWire.fields, checked: RevisionChecksSchema })
 
 const ThreadChecksPassWire = Schema.Struct({
   thread: Schema.optional(Schema.Number),
@@ -1658,6 +1679,11 @@ export const hosting: AreaModule<"hosting"> = defineArea(hostingArea)
 
 const CheckedMainWire = Schema.Struct({ checked: Schema.optional(RevisionChecksSchema) })
 
+function projectCheck(cause: LogPosition, target: CellRef): target is Extract<CellRef, { kind: "project" }> {
+  return target.kind === "project" && cause.area === "checks" && cause.cell.kind === "project" &&
+    cause.cell.org === target.org && cause.cell.project === target.project
+}
+
 export function hostingWithPublication(work?: PublicationWork, domains?: DomainService): AreaModule<"hosting"> {
   const managedJobs = hostingHost.jobs.filter((job) => job !== ensureReadyThreadPushedJob &&
     job.name !== "hosting_deploy_production" && job.name !== "hosting_rollback_production").map((job) => {
@@ -1671,20 +1697,38 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
   emits: hostingEmits.filter((rule) => rule.wire.to !== "approvals"),
   hosts: [{ ...hostingHost, lens: hostingLens(work), jobs: [...managedJobs, recordCheckedRevision, requireManagedApproval, publishManagedRevision(work)] }],
   accepts: [
-    ...hostingAccepts.filter((rule) => rule.wire.name !== acceptChecksPassMainHosting.name && rule.wire.from !== "approvals"),
+    ...hostingAccepts.filter((rule) => rule.wire.from !== "checks" && rule.wire.from !== "approvals"),
     accept<HostingEvent, Role, HostingDetail, typeof ThreadPushWire.Type>(
       acceptChecksReceiveThreadPush,
       ThreadPushWire,
-      (msg) => {
-        const thread = resolveThreadNumber(msg)
-        return {
-          event: { type: "push", thread },
-          detail: {
-            thread,
-            ...(msg.threadId !== undefined ? { threadId: msg.threadId } : {}),
-            ...(msg.sha !== undefined ? { sha: msg.sha } : {}),
-          },
-        }
+      ({ thread, threadId, sha, runKey }, cause, key, target) => effect {
+        if (!projectCheck(cause, target) || key !== "" || cause.key !== runKey || thread !== threadNumberOf(threadId) ||
+            !ids.parse("ThreadId", threadId) || (runKey !== checksRunKey(`refs/heads/thread/${threadId}`, sha) &&
+              runKey !== checksRunKey(`refs/heads/${threadId}`, sha))) return []
+        const existing = try readStoredPreview(key, thread)
+        if (existing?.threadId && existing.threadId !== threadId && ids.parse("ThreadId", existing.threadId)) return []
+        return [{ event: { type: "push" as const, thread }, detail: { thread, threadId, sha } }]
+      },
+      () => hostingSelf,
+    ),
+    accept<HostingEvent, Role, HostingDetail, typeof CheckedThread.Type>(
+      acceptChecksPassHosting,
+      CheckedThread,
+      ({ thread, threadId, sha, runKey, checked }, cause, key, target) => effect {
+        const { source, outcome } = checked
+        if (!projectCheck(cause, target) || key !== "" || cause.key !== runKey || outcome.kind !== "passed" || !ids.parse("ThreadId", threadId) ||
+            source.org !== target.org || source.project !== target.project || source.sha !== sha ||
+            runKey !== checksRunKey(source.ref, sha)) return []
+        const pending = try readStoredPreview(key, thread)
+        if (pending?.threadId !== threadId || pending.sha !== sha) return []
+        const store = try CellStore
+        const [push] = store.rows<{ readonly runKey: string }>(
+          `select json_extract(cause, '$.key') as runKey from log where area = 'hosting' and key = ?
+             and json_extract(event, '$.type') = 'push' and json_extract(event, '$.thread') = ?
+             order by seq desc limit 1`, key, thread,
+        )
+        if (push?.runKey !== runKey) return []
+        return [{ event: { type: "passChecks" as const, thread }, detail: { thread, threadId, sha, checked } }]
       },
       () => hostingSelf,
     ),
@@ -1692,9 +1736,8 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
       acceptChecksReceiveMainPush,
       SourceRevisionSchema,
       (source, cause, _key, target) => effect {
-        if (target.kind !== "project" || cause.area !== "checks" || cause.cell.kind !== "project" ||
-            target.org !== source.org || target.project !== source.project || source.ref !== "refs/heads/main" ||
-            cause.cell.org !== target.org || cause.cell.project !== target.project) return []
+        if (!projectCheck(cause, target) || target.org !== source.org || target.project !== source.project ||
+            source.ref !== "refs/heads/main") return []
         return [{ event: { type: "receiveMainPush" as const }, detail: { source } }]
       },
       () => hostingSelf,
@@ -1703,9 +1746,7 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
       acceptChecksPassMainHosting,
       CheckedMainWire,
       (result, cause, key, target) => effect {
-        if (target.kind !== "project" || cause.area !== "checks" || cause.cell.kind !== "project" ||
-            cause.cell.org !== target.org || cause.cell.project !== target.project ||
-            (try deferMainChecks(key, result.checked))) return []
+        if (!projectCheck(cause, target) || (try deferMainChecks(key, result.checked))) return []
         return [{ event: { type: "passMainChecks" as const }, detail: { checked: result.checked } }]
       },
       () => hostingSelf,
@@ -1715,8 +1756,3 @@ export function hostingWithPublication(work?: PublicationWork, domains?: DomainS
 }
 
 export const leasedHosting = hostingWithPublication()
-
-export const box = {
-  buildPreview: (version: number): { readonly bundle: string }!! =>
-    Effect.succeed({ bundle: buildPreviewBundle(version) }),
-}

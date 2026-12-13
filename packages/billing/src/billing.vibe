@@ -107,7 +107,7 @@ import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, s
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
 import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows } from "./builder-plans.vibe"
-import { BuyDomainInput, QuoteDomainInput } from "./domain-order.ts"
+import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
 import { UsageReading, usageEvents, usageRows } from "./usage.vibe"
@@ -285,7 +285,7 @@ const billingTools = bindTools(
     replaceCard: ReplaceCardInput,
     refund: RefundInput,
     quoteDomain: QuoteDomainInput,
-    reserveDomain: BuyDomainInput,
+    reserveDomain: ReserveDomainInput,
     changeCap: CapInput,
     changeProjectCap: CapInput,
     quoteFee: AmountInput,
@@ -382,7 +382,7 @@ const billingTools = bindTools(
       at: (i) => orgCell(i.org),
       run: (acting, i, send) => effect {
         if (acting.principal.kind !== "person" || !acting.principal.passkey) throw { kind: "NotPermitted" as const, needs: "Passkey" }
-        try send(defaultKey, { type: "reserveDomain" as const, amount: i.registrationCents }, roleOfActing(acting), i)
+        try send(defaultKey, { type: "reserveDomain" as const, amount: i.holdCredits }, roleOfActing(acting), i)
         return { orderId: i.orderId }
       },
     },

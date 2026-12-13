@@ -7,7 +7,7 @@ import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { quoteExpiredAt } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
-import { usd } from "../../money.ts"
+import { credits, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
@@ -53,17 +53,17 @@ function receiptStatus(order: Order, hold: number) {
       ? `${order.sandbox ? "Sandbox registration confirmed." : status.registered} Expires ${order.expiresOn}`
       : "Waiting for a complete registration receipt."
   }
-  if (order.status !== "released" && hold !== order.registrationCents) return "Checking the wallet hold for this order."
+  if (order.status !== "released" && hold !== (order.holdCredits ?? order.registrationCents)) return "Checking the wallet hold for this order."
   return status[order.status]
 }
 
-function Quote({ where, offer, idem, blocked, onCancel }: {
+function Quote({ where, offer, blocked, onCancel }: {
   readonly where: Where
   readonly offer: Purchase
-  readonly idem: IdemKey
   readonly blocked?: ReactNode
   readonly onCancel: () => void
 }) {
+  const [idem] = useState(() => ids.make("IdemKey"))
   const [accepted, setAccepted] = useState(false)
   const [step, setStep] = useState<Approval>({ kind: "terms" })
   const [busy, setBusy] = useState(false)
@@ -108,7 +108,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
         return
       }
       const order = reply?.kind === "done" ? Option.getOrUndefined(receipt(reply.value)) : undefined
-      setStep({ kind: order?.orderId === idem ? "submitted" : "uncertain" })
+      setStep({ kind: order?.orderId === offer.orderId ? "submitted" : "uncertain" })
     } finally {
       setBusy(false)
     }
@@ -119,6 +119,7 @@ function Quote({ where, offer, idem, blocked, onCancel }: {
     <p>Available at the time of this quote. The registrar checks again before registration.</p>
     <dl className="grid grid-cols-[1fr_auto] gap-2 tabular-nums">
       <dt>{offer.sandbox ? "Simulated first year" : "First year at cost from your paid wallet"}</dt><dd>{usd(offer.registrationCents)}</dd>
+      {offer.holdCredits !== undefined ? <><dt>Wallet hold</dt><dd>{credits(offer.holdCredits)}</dd></> : null}
       <dt>Current renewal quote per year</dt><dd>{usd(offer.renewalCents)}</dd>
     </dl>
     {!offer.sandbox ? <p className="font-medium">Successful registrations are nonrefundable.</p> : null}
@@ -173,11 +174,12 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const offer = !alreadyRegistered && current?.status === "quoted" ? Option.getOrUndefined(price({ ...current, acceptedTerms: true })) : undefined
   const blocked = !offer ? undefined
     : !offer.sandbox && offer.registrationCents > liveRegistrationLimitCents ? unavailableReason.exceeds_limit
-    : !meter.refunds || !Number.isSafeInteger(meter.refunds.refundableCents) || meter.refunds.refundableCents < wallet.balance
+    : !meter.refunds || !Number.isSafeInteger(meter.refunds.refundableCents) || meter.refunds.refundableCents < 0 ||
+        current?.backedCredits !== wallet.balance || !offer.holdCredits
       ? "The wallet balance needs review. Contact support to verify the original Stripe payments before adding funds."
-    : offer.registrationCents > budgetFor(wallet, true) ? "The price must fit the available organization and project spending caps."
-    : !canReserveDomain(wallet, offer.registrationCents, role) ? <>
-        Add paid funds to your wallet. Trial credit cannot cover a domain. Top up at least {usd(Math.max(minimumTopUp, offer.registrationCents - wallet.balance))}.{" "}
+    : offer.holdCredits > budgetFor(wallet, true) ? "The price must fit the available organization and project spending caps."
+    : offer.registrationCents > meter.refunds.refundableCents || !canReserveDomain(wallet, offer.holdCredits, role) ? <>
+        Add paid funds to your wallet. Trial credit cannot cover a domain. Top up at least {usd(Math.max(minimumTopUp, offer.registrationCents - meter.refunds.refundableCents))}.{" "}
         <Link className="underline" target="_blank" rel="noopener noreferrer" to={to.orgPlace(project.org, "billing")}>Open billing in a new tab</Link>
       </>
     : undefined
@@ -204,12 +206,12 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
     {mode !== "disabled" ? <p className="text-sm text-muted-foreground">{mode === "sandbox"
       ? "Cloudflare simulates registration with a fictitious contact. Try a .com or .net name. The sandbox supports fewer extensions than live checkout."
       : `This pilot charges your paid wallet for one domain per organization, up to ${usd(liveRegistrationLimitCents)} for the first year. Eliza Labs Inc holds the registration and licenses the domain to you.`}</p> : null}
-    {wallet.domainHold > 0 ? <p role="status">{usd(wallet.domainHold)} reserved in the organization wallet.</p>
+    {wallet.domainHold > 0 ? <p role="status">{credits(wallet.domainHold)} reserved in the organization wallet.</p>
       : holdPending ? <p role="status">Waiting for this order to settle before starting another.</p>
       : mode === "disabled" ? <p>New registrations are unavailable.</p>
       : pilotUsed ? <p role="status">This organization has used its one live registration.</p>
       : !canQuoteDomain(wallet, role) ? <p>Activate the wallet to check prices.</p>
-      : offer && searchOrder ? <Quote key={JSON.stringify([offer, !!blocked])} where={where} offer={offer} idem={searchOrder.id} blocked={blocked} onCancel={() => setRequested(undefined)} />
+      : offer && searchOrder ? <Quote key={JSON.stringify([offer, !!blocked])} where={where} offer={offer} blocked={blocked} onCancel={() => setRequested(undefined)} />
       : <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
           <Label htmlFor="domain-search">Find a domain</Label>
           <p className="text-sm text-muted-foreground">Enter the complete name, including its extension. Cloudflare checks availability and whether Slop can register it.</p>
