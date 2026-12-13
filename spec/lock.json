@@ -1545,7 +1545,7 @@
         "4e6ed54fae12"
       ],
       "## Story: Attach files to a prompt or message": [
-        "bf2af97298a6"
+        "6ed0a3c4e0c8"
       ],
       "Story: Attach files to a prompt or message / Only images, HTML, PDFs, Markdown and plain text files within the size and count limits may be attached to a composer draft": [
         "6eef4547ea25",
@@ -3022,7 +3022,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "2162dfb014c9"
+        "8f4c01a90731"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",

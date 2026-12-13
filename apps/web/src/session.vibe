@@ -1,7 +1,9 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
-import { clearHomeDraft, scopeHomeDraft } from "./attachments.ts"
+import { clearHomeDraft, loadHomeDraft, scopeHomeDraft } from "./attachments.ts"
+import { verifySignInDraft } from "./drafts.vibe"
+import { trackVisit } from "./location.ts"
 import { href, type ProjectReturn, releaseQuery, startHref, type StartReturn } from "./routes.ts"
 import { type AccessChange, accessChecks, type AccountAccess, type AgentConnection, decodeConnections, decodeCurrent, decodeDevices, decodePasskeys } from "./screens/account/access.vibe"
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
@@ -36,7 +38,7 @@ export type Door =
 
 export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string }
 
-export error SignInRefused { reason: string }
+export error SignInRefused { reason: string; draft?: boolean }
 
 interface StepUp {
   readonly ask: AskId
@@ -689,15 +691,18 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         }
 
         if (door.kind === "provider") {
+          const stillHere = try Effect.sync(() => trackVisit())
+          const draft = try Effect.sync(() => loadHomeDraft())
           const res = try jsonReq("/auth/sign-in/social", {
             method: "POST",
             body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
-          if (isRecord(res.body) && typeof res.body.url === "string") {
-            const target = res.body.url
-            Effect.try(() => redirect(target)) catch () => undefined
-          }
+          const target = isRecord(res.body) && typeof res.body.url === "string" ? res.body.url : undefined
+          if (target) try Effect.mapError(verifySignInDraft(), (reason) => new SignInRefused({ reason, draft: true }))
+          const current = try Effect.sync(() => stillHere() && draft === loadHomeDraft())
+          if (!current) throw new SignInRefused({ reason: "Check your draft and start sign-in again." })
+          if (target) try Effect.try({ try: () => redirect(target), catch: () => new SignInRefused({ reason: "Could not open the sign-in page." }) })
           const who = try fetchViewer
           if (who === undefined) {
             throw new SignInRefused({ reason: `Continue in ${door.provider} to finish signing in.` })

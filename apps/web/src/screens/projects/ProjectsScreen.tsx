@@ -23,7 +23,7 @@ import { Schema } from "effect"
 import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import { clearSubmittedDraft, saveHomeDraft } from "../../attachments.ts"
-import { useHomeDraft } from "../public/useProjectDraft.tsx"
+import { useHomeDraft, useHomeFiles } from "../public/useProjectDraft.tsx"
 import type { ProjectRow, Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { waitingKey } from "../../lists.vibe"
@@ -172,7 +172,9 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const trash = useFrame(where.runtime, canManage ? deletedOf(where.org) : undefined, "missing")
   const deleted = trash.kind === "value" && "deleted" in trash.value ? trash.value.deleted : []
   const { prompt: quickPrompt, attachments: quickAttachments, tier: quickTier = "Normal" } = useHomeDraft(where.viewer.id)
-  const [quickBusy, setQuickBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const files = useHomeFiles(where.viewer.id)
+  const quickBusy = files.reading || sending
   const [modal, setModal] = useState<{ readonly open: boolean; readonly source: CreateSource }>({ open: false, source: "prompt" })
   const [restoring, setRestoring] = useState<string>()
 
@@ -190,8 +192,8 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
   const startFromPrompt = async () => {
     const trimmed = quickPrompt.trim()
-    if ((!trimmed && quickAttachments.length === 0) || blocked) return
-    setQuickBusy(true)
+    if ((!trimmed && quickAttachments.length === 0) || blocked || quickBusy) return
+    setSending(true)
     const stillHere = trackVisit()
     const carried = quickAttachments
     const outcome = await createProjectAndThread(where.runtime, {
@@ -202,7 +204,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
       tier: quickTier,
       attachments: carried,
     })
-    setQuickBusy(false)
+    setSending(false)
     if (outcome.ok && outcome.threadStarted) clearSubmittedDraft({ person: where.viewer.id, prompt: trimmed, tier: quickTier, attachments: carried })
     if (!stillHere()) return
     if (!outcome.ok) {
@@ -267,13 +269,13 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               aria-label="What do you want to build?"
               placeholder="What do you want to build?"
               value={quickPrompt}
-              disabled={blocked || quickBusy}
+              disabled={blocked || sending}
               onChange={(e) => {
                 saveHomeDraft({ person: where.viewer.id, prompt: e.target.value, tier: quickTier, attachments: quickAttachments })
               }}
               className="min-w-44 flex-1"
             />
-            <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || quickBusy} side="bottom" onChange={(tier) => {
+            <ModelPicker runtime={where.runtime} tier={quickTier} disabled={blocked || sending} side="bottom" onChange={(tier) => {
               saveHomeDraft({ person: where.viewer.id, prompt: quickPrompt, tier, attachments: quickAttachments })
             }} />
             <Button type="submit" disabled={blocked || quickBusy} loading={quickBusy}>Start</Button>
@@ -285,6 +287,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
               New project
             </Button>
           </form>
+          {files.error ? <Alert variant="warn">{files.error} <Link className="underline" to="/">Edit draft</Link></Alert> : null}
           <AttachmentChips
             attachments={quickAttachments}
             onRemove={(id) => {

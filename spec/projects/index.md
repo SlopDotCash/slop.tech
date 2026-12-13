@@ -48,6 +48,14 @@ before the check finishes leaves that earlier draft and its files intact.
 When the same person returns, they can restore the most recent saved draft
 or keep their current brief and discard the older drafts. Files stay with
 the brief they were added to, even if they finish loading after sign-in.
+I can open an example before a file finishes loading. On return, the file
+joins my latest text and model choice, even if I edited them during the
+read. A different account, a cleared brief or a restored earlier draft
+cannot inherit an unfinished file. Start waits for a file still being read.
+If a sign-in link or provider redirect could lose my draft, I can return
+to edit it first. A passkey in the same page remains available.
+If an email link opens in another tab, I can continue from the first tab
+with my brief. Signing in from the header keeps the same option.
 If the browser cannot save the draft under the confirmed owner, keep it
 in the open tab, warn the person and remove the anonymous copy. Returning
 to a failed first message with attachments restores it only for the same

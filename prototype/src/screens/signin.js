@@ -193,9 +193,9 @@
     s.ui.joinKey = null;
     VC.toast(`Signed in with ${el.dataset.how}`);
     if (code || !VC.chooseWorkspace(purpose)) return;
-    const prompt = purpose === "build" && VC.keepHomeDraft();
+    const prompt = VC.may("build") && VC.keepHomeDraft();
     VC.go("projects");
-    if (prompt) s.ui.dialog = "new-project";
+    if (purpose === "build" && prompt) s.ui.dialog = "new-project";
   };
   VC.on("signin-back", (el) => resume(el, "open"));
   VC.on("signin-device-join", () => {

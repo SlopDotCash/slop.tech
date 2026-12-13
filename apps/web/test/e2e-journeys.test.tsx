@@ -1697,6 +1697,13 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await page.shows("sam@kayaks.example")
   const resume = document.querySelector<HTMLAnchorElement>('main a[href="/start"]')?.pathname ?? assert.fail("no route to resume the draft")
   assert.deepStrictEqual(page.srv.signInReturns, [resume])
+  clickLink("Continue with my draft")
+  await page.shows("Open the email link in this browser first.")
+  page.srv.setSignedIn(true)
+  clickLink("Continue with my draft")
+  await page.lands(resume)
+  await page.shows("A kayak rental with deposits and a waiver")
+  assert.isEmpty(page.srv.toolCalls)
   await page.close()
 
   const org = "org_00000000000000000000000002"
@@ -1939,6 +1946,22 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
 
   const destination = `/start?org=${org}&step=project`
   const pinnedPrompt = "Build a ferry schedule"
+  saveHomeDraft({ prompt: pinnedPrompt, attachments: [] })
+  const header = await mountLoopback("/", { signedIn: false, checkoutOrg: org })
+  await header.shows("Sign in")
+  clickLink("Sign in")
+  await header.shows(pinnedPrompt)
+  setInput(document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field"), "mara@tidewater.example")
+  await clickButton("Email me a link")
+  await header.shows("Check your email")
+  assert.deepStrictEqual(header.srv.signInReturns, ["/signin?mode=in"])
+  header.srv.setSignedIn(true)
+  clickLink("Continue with my draft")
+  await header.lands(`/${org}`)
+  await vi.waitFor(() => assert.strictEqual(document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]')?.value, pinnedPrompt))
+  assert.isEmpty(header.srv.toolCalls.filter(({ tool }) => tool === "projects_create" || tool === "chat_startThread"))
+  await header.close()
+  clearHomeDraft()
   saveHomeDraft({ prompt: pinnedPrompt, attachments: [] })
   const returning = await mountLoopback(destination, { signedIn: false, checkoutOrg: org, anotherWorkspace: true })
   await returning.shows(pinnedPrompt)

@@ -422,7 +422,13 @@ const sameBrief = (a: HomeDraft, b: HomeDraft) => a.prompt.trim() === b.prompt.t
   a.attachments.length === b.attachments.length && a.attachments.every((file, index) => file.id === b.attachments[index]?.id)
 let memoryDrafts: { readonly items: Drafts; readonly saved: boolean } | undefined
 let person: string | undefined
-let edit = 0
+type FileRead = { readonly kind: "idle" | "reading" } | { readonly kind: "failed"; readonly message: string }
+const idle: FileRead = { kind: "idle" }
+let fileRead: FileRead = idle
+export const homeFileRead = () => fileRead
+function notifyDraft() {
+  for (const listener of draftListeners) listener()
+}
 
 export const draftOwner = () => person
 
@@ -495,7 +501,7 @@ function persist(next: Drafts, forgetOwner = false): boolean {
   if (before.length !== next.length || before[0].attachments !== next[0].attachments) {
     releaseDraftFiles(before.flatMap((draft) => draft.attachments))
   }
-  for (const listener of draftListeners) listener()
+  notifyDraft()
   return saved
 }
 
@@ -505,25 +511,46 @@ export function scopeHomeDraft(next: string | undefined) {
   const changed = active.person !== undefined && active.person !== next
   const retained = previous.filter((draft) => next && draft.person === next)
   if (active.person === next && retained.length === previous.length) return
-  if (changed) edit++
+  if (changed) fileRead = idle
   persist([changed ? blank(next) : { ...active, person: next }, ...retained], true)
 }
 
 export function saveHomeDraft(draft: HomeDraft): boolean {
   const [active, ...previous] = drafts()
   if (draft.person && draft.person !== person) return false
+  if (fileRead.kind === "failed" || (hasContent(active) && !hasContent(draft))) fileRead = idle
   if (!draft.person && active.person) {
-    edit++
+    fileRead = idle
     if (hasContent(active)) previous.unshift(active)
   }
   const revision = draft.attachments.length === 0 ? undefined : sameBrief(active, draft) ? active.revision : crypto.randomUUID()
   return persist([{ ...draft, revision }, ...previous])
 }
 
-export function reserveHomeDraftEdit(owner?: string) {
+export function beginHomeFiles(owner?: string) {
+  if (fileRead.kind === "reading" || (owner && owner !== person)) return
   if (!owner && drafts()[0].person) saveHomeDraft(blank())
-  const started = edit
-  return () => started === edit && (!owner || owner === person)
+  const ticket = { kind: "reading" as const }
+  fileRead = ticket
+  notifyDraft()
+  const current = () => ticket === fileRead && (!owner || owner === person)
+  return {
+    current,
+    finish(message?: string) {
+      if (!current()) return
+      fileRead = message ? { kind: "failed", message } : idle
+      notifyDraft()
+    },
+  }
+}
+
+export function checkStoredDraft() {
+  const current = loadHomeDraft()
+  if (!hasContent(current)) return true
+  if (homeDraftUnsaved() && !persist(drafts())) return false
+  const [saved] = storedDrafts()
+  return saved.person === current.person && saved.prompt === current.prompt && saved.tier === current.tier &&
+    saved.revision === current.revision && sameBrief(current, saved)
 }
 
 export function hasPreviousHomeDraft(owner?: string): boolean {
@@ -535,7 +562,7 @@ export function resolveHomeDraft(owner: string, choice: "restore" | "keep"): Hom
   if (owner !== person) return blank()
   if (!hasPreviousHomeDraft(owner)) return loadHomeDraft()
   const [active, previous, ...older] = drafts()
-  edit++
+  fileRead = idle
   persist(choice === "restore" && previous ? [previous, ...older] : [{ ...active }])
   return loadHomeDraft()
 }
@@ -549,14 +576,14 @@ export function submittedDraft(submitted: SubmittedDraft): StoredDraft | undefin
 }
 
 export function clearSubmittedDraft(submitted: SubmittedDraft) {
-  if (!submittedDraft(submitted)) return
+  if (fileRead.kind === "reading" || !submittedDraft(submitted)) return
   const [, ...previous] = drafts()
-  edit++
+  fileRead = idle
   persist([blank(person), ...previous])
 }
 
 export function clearHomeDraft(): void {
   person = undefined
-  edit++
+  fileRead = idle
   if (persist([blank()], true)) memoryDrafts = undefined
 }

@@ -8,11 +8,10 @@ import {
   ALLOWED_ATTACHMENT_ACCEPT,
   clearSubmittedDraft,
   hasPreviousHomeDraft,
-  homeDraftUnsaved,
   saveHomeDraft,
-  restoreHomeDraft,
 } from "../../attachments.ts"
-import { draftDestination, resolveFiles, storageWarning } from "../../drafts.vibe"
+import { verifySignInDraft } from "../../drafts.vibe"
+import { draftDestination } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { navigate } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
@@ -74,7 +73,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
     if (busy) return
     const text = prompt.trim()
     if (!text && attachments.length === 0) return fieldRef.current?.focus()
-    const saved = saveHomeDraft({ person, prompt: text, tier, attachments })
+    saveHomeDraft({ person, prompt: text, tier, attachments })
     setStarting(true)
     setAttachError(undefined)
     const destination = await attempt(runtime, draftDestination(person))
@@ -91,16 +90,11 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
       return
     }
     if (home.kind === "signin") {
-      const verified = await attempt(runtime, resolveFiles(attachments, "saved"))
+      const verified = await attempt(runtime, verifySignInDraft())
       if (!fieldRef.current) return
       setStarting(false)
-      if (verified.kind === "failed" || !saved || homeDraftUnsaved()) {
-        setAttachError(attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in.")
-        return
-      }
-      const restored = restoreHomeDraft()
-      if (restored.prompt !== text || restored.attachments.length !== attachments.length) {
-        setAttachError("This browser could not restore your draft. Keep this tab open.")
+      if (verified.kind === "failed") {
+        setAttachError(verified.error ?? "This browser could not restore your draft. Keep this tab open.")
         return
       }
       navigate(home.to)
@@ -216,7 +210,7 @@ export function Home({ runtime, person, retryIdentity }: HomeProps) {
           ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex flex-wrap items-center gap-2">
-              <ModelPicker runtime={runtime} tier={tier} disabled={busy} onChange={updateTier} />
+              <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
               <Button
                 type="button"
                 variant="ghost"

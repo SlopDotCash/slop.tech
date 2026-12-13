@@ -1,25 +1,9 @@
 // spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/builds/index.md, "Story: Build for every screen"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"
 import { ids, type OrgId, type PersonId, type ProjectId, type SurplusTier } from "@vc/kit"
-import type { PromptAttachment } from "./attachments.ts"
-import { firstOpenWorkspace } from "./frames.vibe"
-import { SignInRefused, viewer } from "./session.vibe"
+import { checkStoredDraft, homeFileRead, loadHomeDraft, type PromptAttachment } from "./attachments.ts"
 import { draftDigest, draftFile, draftStorage } from "./shell/browser.ts"
 
 export const storageWarning = "This tab could not save your files for sign-in. Remove the files, sign in, then attach them again."
-
-export effect function draftDestination(person?: PersonId) {
-  const result = try Stream.runHead(viewer)
-  if (Option.isNone(result)) throw new SignInRefused({ reason: "Could not check your session." })
-  const current = result.value
-  if (person && person !== current?.id) throw new SignInRefused({ reason: "Your account changed. Reload and try again." })
-  if (!current) return { kind: "signin" as const, to: "/signin?mode=join" }
-  if (!current.orgs.length) return { kind: "continue" as const, to: "/start" }
-  const workspace = try firstOpenWorkspace(current.id, current.orgs.map(({ id }) => id), "build")
-  if (workspace.kind === "unavailable") throw new SignInRefused({ reason: "Could not check your organizations. Try again." })
-  if (workspace.kind === "billing") return { kind: "continue" as const, to: "/start" }
-  if (workspace.kind === "closed") return { kind: "continue" as const, to: "/account/closed" }
-  return { kind: "open" as const, org: workspace.org, person: current.id }
-}
 
 export effect function storeFiles(files: ReadonlyArray<PromptAttachment>) {
   for (const { id, content } of files) {
@@ -45,6 +29,17 @@ export effect function resolveFiles(files: ReadonlyArray<PromptAttachment>, sour
     ready.push({ ...file, content })
   }
   return ready
+}
+
+export effect function verifySignInDraft() {
+  const draft = try Effect.sync(() => homeFileRead().kind === "reading" ? undefined : loadHomeDraft())
+  if (!draft) throw "Your files are still loading."
+  if (!draft.prompt.trim() && !draft.attachments.length) return
+  try resolveFiles(draft.attachments, "saved")
+  const changed = try Effect.sync(() => draft !== loadHomeDraft() || homeFileRead().kind === "reading")
+  if (changed) throw "Your draft changed. Check it before continuing."
+  const saved = Effect.try(checkStoredDraft) catch () => false
+  if (!saved) throw draft.attachments.length ? storageWarning : "Allow storage in this tab to keep your prompt through sign-in."
 }
 
 schema Launch {

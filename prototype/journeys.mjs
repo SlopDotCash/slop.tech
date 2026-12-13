@@ -899,6 +899,16 @@ const JOURNEYS = [
         await gallery.waitFor({ timeout: 4000 });
         await checkDraft();
       }
+      at("use the header passkey from sign-up to open Projects with the current draft");
+      const revised = brief + " and group discounts";
+      await prompt.fill(revised);
+      await page.getByRole("button", { name: "Start", exact: true }).click();
+      await page.locator("#signin-email").waitFor({ timeout: 4000 });
+      await signedOut.click();
+      await page.getByRole("button", { name: "Sign in with passkey" }).click();
+      if (await page.locator("#projects-prompt").inputValue({ timeout: 4000 }) !== revised) throw new Error("Opening Projects lost the revised brief");
+      await page.getByRole("button", { name: "Remove notes.txt" }).waitFor({ timeout: 4000 });
+      await page.getByRole("button", { name: /^Model quality, High,/ }).waitFor({ timeout: 4000 });
       at("return from a direct Plan link and reopen it with Back");
       await page.goto(prototype + "?example=cash#plan");
       const plan = page.locator('nav a[aria-current="page"][href="#plan"]');
