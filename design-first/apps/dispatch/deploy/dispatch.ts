@@ -9,6 +9,8 @@ import type * as WorkersForPlatforms from "@alchemy.run/cloudflare/WorkersForPla
 import * as Effect from "effect/Effect";
 import { emitModule } from "vibelang/emit";
 
+const sweepCron = "*/15 * * * *";
+
 export interface DispatchDeployOptions {
   readonly name?: string;
   readonly entry?: string;
@@ -18,6 +20,7 @@ export interface DispatchDeployOptions {
   readonly meteringUrl?: unknown;
   readonly domain?: string;
   readonly env?: Record<string, unknown>;
+  readonly stores?: boolean;
 }
 
 interface RolldownPlugin {
@@ -70,10 +73,12 @@ export const dispatch = (options: DispatchDeployOptions = {}) =>
     if (options.routesDb !== undefined) env.ROUTES_DB = options.routesDb;
     if (options.meteringUrl !== undefined) env.METERING_URL = options.meteringUrl;
     if (options.domain !== undefined) env.DOMAIN = options.domain;
+    if (options.stores !== false) env.APP_STORES = Cloudflare.DurableObject("AppStore");
     const hasEnv = Object.keys(env).length > 0;
     return Cloudflare.Worker(options.name ?? "Dispatch", {
       main,
       workersDev: true,
+      ...(options.stores !== false ? { crons: [sweepCron] } : {}),
       ...(hasEnv ? { env: env as never } : {}),
     });
   });

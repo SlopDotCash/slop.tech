@@ -20,3 +20,5 @@ export { passGoodAt } from "./preview.ts";
 export { imitatesABrand, ownedHost, suggestion, wellFormed } from "./names.ts";
 export { appScripts, readRoute } from "./cloudflare.ts";
 export type { AppScripts, CloudflareConfig } from "./cloudflare.ts";
+export { inboxAddsPerMinute, isMaker, linkMs, linkWorks, mayAddRecord, mayChangeRecord, mayMail, mayReadRecord, recordBytes, recordFits, sessionMs, sessionWorks } from "../gen/hosting.ts";
+export type { AppShelf, AppVisitor } from "../gen/hosting.ts";

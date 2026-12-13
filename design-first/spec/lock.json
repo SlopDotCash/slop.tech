@@ -1788,7 +1788,7 @@
     },
     "spec/hosting/index.md": {
       "@document": [
-        "b5bd6992cce0"
+        "2ba97e99a9c5"
       ],
       "## Story: Open the preview": [
         "b91551c0ff8d"
@@ -1852,7 +1852,7 @@
         "cc077ac8f14b"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
-        "411816e55074",
+        "509245c93435",
         "9c30d14ecb35",
         "cc077ac8f14b"
       ],
@@ -1895,7 +1895,7 @@
         "6232227d1174"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
-        "8f78a3f12ab8",
+        "f4a20f943193",
         "b717a1b0289b",
         "cc077ac8f14b"
       ],
@@ -1908,6 +1908,35 @@
         "22c672b39e05",
         "9859eb6b9bd9",
         "cc077ac8f14b"
+      ],
+      "## Story: Keep what my app's users save": [
+        "620e54404069"
+      ],
+      "Story: Keep what my app's users save / Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them": [
+        "c0e19b44afcd",
+        "116f0f4d4579",
+        "cc077ac8f14b"
+      ],
+      "Story: Keep what my app's users save / A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it": [
+        "87b444d9ed5c",
+        "9d47c2ba7178"
+      ],
+      "Story: Keep what my app's users save / A maker is someone whose slop.tech account may build the project: its owner and its editors": [
+        "7148e2b3379a",
+        "8e338643763c",
+        "8a9a042a80d7"
+      ],
+      "Story: Keep what my app's users save / A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out": [
+        "40605a621734",
+        "c20486225bf2"
+      ],
+      "Story: Keep what my app's users save / Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and is limited to 5 an hour per email and 200 a day per address": [
+        "3d3dc8a65659",
+        "2cde8ad29877"
+      ],
+      "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute from one place": [
+        "e3b0c44298fc",
+        "c4537464c243"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "1c0564668dec"
@@ -2192,7 +2221,7 @@
         "67cfd60c28f1"
       ],
       "Story: Keep my work mine / After 30 days the sweeper purges a deleted project, its records go with it, and a purged project is gone for ever": [
-        "a4938edc35fd",
+        "3ea5b48fbe96",
         "71fb6bf2ef6e",
         "ee95c02ad5c4"
       ],
@@ -2785,7 +2814,7 @@
         "b91182abf932"
       ],
       "## Story: Create the app, follow its build and publish it": [
-        "70a46b89664c"
+        "fcc684816594"
       ],
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",

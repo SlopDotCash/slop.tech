@@ -1,13 +1,12 @@
 // spec/review/index.md, "Story: Take down what breaks the rules"; spec/review/index.md, "Anyone who opens the published app may report it to staff, saying what is wrong"; spec/review/index.md, "Anyone who opens a shared part may report it to staff, saying what is wrong"
-import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import type { Acting, CellRef, Evidence, IdemKey, InstanceKey, OrgId } from "@vc/kit"
 import { Reason, ids, ownerOfSpace, spaceOf, verifiedFrom } from "@vc/kit"
-import { appOfDomain } from "@vc/hosting"
 import { parseDispatchHost } from "@vc/dispatch"
 import { Cells } from "./cells.vibe"
-import { Credentials, acting, edgeViewer, platformActing } from "./edge.auth.vibe"
+import { Credentials, acting, edgeViewer } from "./edge.auth.vibe"
 import { ListsService } from "./lists.vibe"
 import { digest } from "./edge.web.ts"
-import { projectNamed, servingAt, visitorOf } from "./preview.auth.vibe"
+import { domainApp, projectNamed, servingAt, visitorOf } from "./preview.auth.vibe"
 
 type Request = HttpServerRequest.HttpServerRequest
 
@@ -36,13 +35,6 @@ const ReportAsked = Schema.Struct({ ...AddressAt.fields, receipt: Schema.NonEmpt
 const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "private, no-store" } })
 
 const notHere = () => json({ error: "not_found", detail: "No app answers at this address right now." }, 404)
-
-effect function domainApp(host: string) {
-  const platform: CellRef = { kind: "platform" }
-  const domain = try (try Cells).read(platform, "hosting__domains", host as InstanceKey, platformActing(platform, "hosting__domains", host as InstanceKey))
-  const [org = "", project = ""] = (appOfDomain(domain?.state) ?? "").split("/")
-  return org === "" || project === "" ? undefined : { kind: "project" as const, org: org as OrgId, project: project as ProjectId }
-}
 
 effect function pageAt(raw: string) {
   const parsed = parseDispatchHost(raw)

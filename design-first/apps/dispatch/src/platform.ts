@@ -8,6 +8,9 @@ import {
   type UsageEvent,
   type UsageOutcome,
 } from "./metering.ts"
+import type { AppStores, StoreEnv } from "./api.ts"
+import { durableAppStores, type DurableNamespaceLike } from "./appStore.ts"
+import type { KvSweepable } from "./sweep.ts"
 import { kvRouteStore, type KvNamespaceLike, type RouteEnv, type RouteStore } from "./routes.ts"
 
 export type WebRequest = globalThis.Request
@@ -38,10 +41,12 @@ interface PreviewDatabase {
   }
 }
 
-export interface DispatchEnv {
+export interface DispatchEnv extends StoreEnv {
   readonly ROUTES_DB?: PreviewDatabase
   readonly DISPATCHER: DispatchNamespaceBinding
-  readonly ROUTES?: KvNamespaceLike
+  readonly APP_STORES?: DurableNamespaceLike
+  readonly APP_STORE_HOST?: AppStores
+  readonly ROUTES?: KvNamespaceLike & Partial<Pick<KvSweepable, "list" | "delete">>
   readonly ROUTE_STORE?: RouteStore
   readonly USAGE_ANALYTICS?: AnalyticsEngineLike
   readonly METERING_SINK?: MeteringSink
@@ -77,6 +82,12 @@ export function routeStoreFromEnv(env: DispatchEnv): RouteStore | undefined {
   if (env.ROUTE_STORE !== undefined) return env.ROUTE_STORE
   if (env.ROUTES !== undefined) return kvRouteStore(env.ROUTES)
   return undefined
+}
+
+/** @throws {never} */
+export function appStoresFromEnv(env: DispatchEnv): AppStores | undefined {
+  if (env.APP_STORE_HOST !== undefined) return env.APP_STORE_HOST
+  return env.APP_STORES === undefined ? undefined : durableAppStores(env.APP_STORES)
 }
 
 /** @throws {never} */

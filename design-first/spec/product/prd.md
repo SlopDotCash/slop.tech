@@ -224,7 +224,7 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
 | 8 | **Run out of free calls and choose a plan** | Send the tenth message on Free → the composer shows one prompt, "You have used your 10 free calls this month", with See plans; everything stays open, shareable and downloadable → choose the $20 plan → pay on Stripe's page → return to the project with 300 calls and all four sizes | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
 | 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · 25 calls" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
-| 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → press Publish: the app is live at its own address → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
+| 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → sign in and save on the preview → press Publish: the app is live at its own address and starts empty → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
 | 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · 5 calls" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
 | 13 | **Work with a team** | Open People from the account menu → make a team and add people by email → in a project's Share dialog add the team as "Can view" → each member finds the project under "Shared with me" → a member invited as "Can edit" who has no paid plan views and comments, and sees what a plan adds | `#people`, `#project/design?dialog=share`, `#projects/shared` | [Sharing and teams](#sharing-and-teams), [Identity](#identity) |
@@ -663,9 +663,11 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    made, that the old address will stop working.
 9. A built app has storage, and sign-in for its own users, without the person
    choosing or setting up either. No database or hosting choice is shown.
-   The current static hosting provider does not yet provision this storage
-   or sign-in. Downloading the site cannot recover data the browser or an
-   external service stores.
+   The preview keeps its own data and users, and publishing copies nothing,
+   so the published app starts empty. The app's users sign in with a link
+   emailed by slop.tech. The person and their editors see and tidy
+   everything the app keeps. Restoring a release or downloading the project
+   leaves what the app's users saved where it is.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -858,6 +860,10 @@ The privacy page says this in the same plain words.
   deletes its own projects with all their records, while what the person
   sent in a project another owns stays with that project until it is
   deleted. Platform logs are kept 30 days.
+- **An app's own users.** The emails and data of the people who use an app
+  someone built live only in that app's two stores, one for the preview and
+  one for the published app, are deleted with the project, and a user of
+  the app can delete themselves and everything they saved in it.
 - **What is never held.** Card numbers stay with Stripe. slop.tech holds no
   password.
 
@@ -878,7 +884,7 @@ money. The table says what each need runs on and where it stands today.
 | Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; a task machine is never made without the image |
 | Build cache | Stage results in R2 under the hash of their inputs, recorded by `cache`; the cache-gateway Worker is deployed and nothing calls it yet | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
-| An app's storage and its users' sign-in | SQLite Durable Objects belonging to the app | Not built: a version is uploaded as its static files only; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link, makers through slop.tech's preview pass, erased by the purge; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |

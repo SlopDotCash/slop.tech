@@ -12,6 +12,7 @@ const sections: ReadonlyArray<readonly [string, string]> = [
   ["What is masked", "Anything that looks like a card number or a secret key is masked in the copy we store."],
   ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],
   ["How to delete it", "Delete a project and its records go when its 30 days in Deleted end. Delete your account, in Settings, and your projects go with all their records. What you sent in a project someone else owns, a team's or one shared with you to edit, is part of that project's conversation, so it stays with that project, with its records, until its owner deletes it."],
+  ["Your app's own users", "The emails and anything the people using your app save live only in that app, the preview's apart from the published app's. They are deleted with the project, and each of those people can delete themselves and everything they saved."],
   ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with Google, Apple, a passkey or a link by email."],
 ]
 

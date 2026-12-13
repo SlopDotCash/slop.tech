@@ -5,6 +5,9 @@ export const ticketPath = "/__slop/ticket"
 export const ticketRoute = "/api/v1/preview-ticket"
 export const passCookie = "__Host-slop_pass"
 export const nonceCookie = "__Host-slop_nonce"
+export const makerCookie = "__Host-slop_maker"
+export const makerPath = "/_slop/maker"
+export const makerTicketPath = "/_slop/maker/ticket"
 export const passLifeMs = 60_000
 export const checkedLifeMs = 600_000
 export const keptLifeMs = 43_200_000
@@ -15,7 +18,8 @@ export type PreviewPass = typeof PreviewPass.Type
 const KeptPass = Schema.Struct({ host: Schema.String, person: Schema.String, epoch: Schema.Number, checked: Schema.Number })
 export type KeptPass = typeof KeptPass.Type
 
-type Purpose = "pass" | "kept"
+export type PassPurpose = "pass" | "maker"
+type Purpose = PassPurpose | "kept" | "makerKept"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -60,21 +64,26 @@ async function opened<A>(secret: string, purpose: Purpose, schema: Schema.Codec<
   }
 }
 
-export function mintPass(secret: string, pass: PreviewPass): Promise<string> {
-  return sealed(secret, "pass", pass)
+export function mintPass(secret: string, pass: PreviewPass, purpose: PassPurpose = "pass"): Promise<string> {
+  return sealed(secret, purpose, pass)
 }
 
-export async function openPass(secret: string, token: string | undefined, now: number): Promise<PreviewPass | undefined> {
-  const pass = await opened(secret, "pass", PreviewPass, token)
+export async function openPass(secret: string, token: string | undefined, now: number, purpose: PassPurpose = "pass"): Promise<PreviewPass | undefined> {
+  const pass = await opened(secret, purpose, PreviewPass, token)
   return pass !== undefined && pass.exp > now ? pass : undefined
 }
 
-export function keepPass(secret: string, kept: KeptPass): Promise<string> {
-  return sealed(secret, "kept", kept)
+/** @throws {never} */
+function keptPurpose(purpose: PassPurpose): Purpose {
+  return purpose === "pass" ? "kept" : "makerKept"
 }
 
-export function openKept(secret: string, token: string | undefined): Promise<KeptPass | undefined> {
-  return opened(secret, "kept", KeptPass, token)
+export function keepPass(secret: string, kept: KeptPass, purpose: PassPurpose = "pass"): Promise<string> {
+  return sealed(secret, keptPurpose(purpose), kept)
+}
+
+export function openKept(secret: string, token: string | undefined, purpose: PassPurpose = "pass"): Promise<KeptPass | undefined> {
+  return opened(secret, keptPurpose(purpose), KeptPass, token)
 }
 
 export async function nonceDigest(nonce: string): Promise<string> {
