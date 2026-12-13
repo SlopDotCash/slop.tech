@@ -25,7 +25,7 @@ export async function cardOf(control: DispatchWorkerFetcher, origin: string, hos
   if (part === undefined) return undefined
   const ask = new URL(pagePath, origin)
   ask.searchParams.set("host", host)
-  const answered = await control.fetch(new Request(ask, { signal, redirect: "error", credentials: "omit", headers: { accept: "application/json" } }))
+  const answered = await control.fetch(new Request(ask, { signal, redirect: "manual", credentials: "omit", headers: { accept: "application/json" } }))
   if (!answered.ok) return undefined
   const card = Option.getOrUndefined(Schema.decodeUnknownOption(PublicCard)(await answered.json()))
   return card?.address === host && card.part === part ? card : undefined

@@ -984,6 +984,14 @@ pure val chipCountValues = Set(0, 2)
 
 pure def sometimesTwoSendsFollowed(w: Web): bool = w.sent.length() >= 2
 
+pure val eval_witness_sometimesTwoSendsFollowed = (
+  ("showDesign", "prj_1", 1),
+  ("typeMessage", "Add a booking screen"), ("startSend", "prj_1", AskingMessage, 0),
+  ("sendTaken", "prj_1", 1, "Add a booking screen"),
+  ("typeMessage", "Add a calendar"), ("startSend", "prj_1", AskingMessage, 0),
+  ("sendTaken", "prj_1", 2, "Add a calendar")
+)
+
 pure def sometimesADraftOutAsASend(w: Web): bool = w.drafting and w.draft.sending > 0
 
 pure val eval_witness_sometimesADraftOutAsASend = (
