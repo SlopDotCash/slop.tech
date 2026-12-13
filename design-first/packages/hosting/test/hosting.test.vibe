@@ -273,10 +273,13 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       try same(stopped.publishedState, "stopped")
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the retried publish still uploads version 2")
 
-      try passMain(cells, ref, 3, [`const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`, `fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) })`])
-      const withAPageLeftAsItWas = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
-      try same(withAPageLeftAsItWas.previewPuzzleOnly, false)
-      for (const seq of [4, 5]) try passMain(cells, ref, seq)
+      const puzzled = `const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`
+      try passMain(cells, ref, 3, [`${puzzled}; function resend(email) { fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) }) }`])
+      const withAPageLeftAsItWasInTheSameBundle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      try passMain(cells, ref, 4, [puzzled, `const page = { path: "/sign-in", element: h("form", { className: "sign-in-form", id: "sign-in" }) }`])
+      const withASignInRouteBesideThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      try same([withAPageLeftAsItWasInTheSameBundle.previewPuzzleOnly, withASignInRouteBesideThePuzzle.previewPuzzleOnly], [false, true])
+      try passMain(cells, ref, 5)
       const keptBuilt = try builtKeys(cells, ref)
       const source = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 1 })
       try same(source.files, [])

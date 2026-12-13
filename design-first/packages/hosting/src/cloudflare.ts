@@ -12,8 +12,11 @@ export interface RoomsDatabase {
 
 export async function makeAppRooms(db: RoomsDatabase): Promise<void> {
   await db.exec("CREATE TABLE IF NOT EXISTS app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, kept INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (app, part))");
-  const columns = await db.prepare("PRAGMA table_info(app_rooms)").bind().all();
-  if (!columns.results.some((column) => column.name === "kept")) await db.exec("ALTER TABLE app_rooms ADD COLUMN kept INTEGER NOT NULL DEFAULT 0");
+  const keepsKept = async () => (await db.prepare("PRAGMA table_info(app_rooms)").bind().all()).results.some((column) => column.name === "kept");
+  if (await keepsKept()) return;
+  await db.exec("ALTER TABLE app_rooms ADD COLUMN kept INTEGER NOT NULL DEFAULT 0").catch(async (failed: unknown) => {
+    if (!(await keepsKept())) throw failed;
+  });
 }
 
 export interface CloudflareConfig {

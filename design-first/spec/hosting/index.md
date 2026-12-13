@@ -628,11 +628,17 @@ data. If either Site changes between pages, the transfer fails or the
 copy would exceed the limit, the copy leaves the published Site untouched.
 An unfinished copy stays private and expires. Anyone else who opens the
 page is offered to open it as a maker and sees none of it. The App tab
-links each address's page as "See what your app keeps".
+links each address's page as "See what your app keeps". The page names the
+plan whose room the address keeps, and offers a larger plan when it is full
+below the largest, only once the app has heard its owner's plan; until then
+it gives the room the address keeps and names no plan, for it would name one
+the owner may not have.
 
 ```quint
 pure def maySeeTheData(v: AppVisitor): bool = v.appMaker
 pure def copiedToThePublishedApp(s: AppShelf): bool = s == SiteShelf
+pure def dataPageOffersALargerPlan(heard: bool, plan: Pr::Plan): bool =
+  heard and Pr::priceOf(plan) < Pr::priceOf(Pr::P200)
 
 pure def lawWhoSeesTheDataReadsAndTidiesEveryRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
   maySeeTheData(v) implies (mayReadRecord(s, v, owner) and mayChangeRecord(s, v, owner))
@@ -845,13 +851,21 @@ pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: in
 ### An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up
 
 As hosting puts a version up, at the preview address or as the published
-app, it reads that version's pages and scripts, and notes the version as
-asking only with a puzzle when every page or script that asks for sign-in
-mail also fetches a sign-in puzzle, or none asks at all. A version with any
-page or script that asks for sign-in mail without fetching a puzzle, such
-as a second sign-in page left as it was, is not noted, nor is one hosting
-has not put up since it began noting versions, so the people using it keep
-the allowance of the rule above. Reading a page cannot tell what it does
+app, it reads that version's pages and scripts together, for a build
+bundles many pages into one script, and notes the version as asking only
+with a puzzle when it fetches a sign-in puzzle at least as often as it asks
+for sign-in mail, or never asks. A place asks for sign-in mail where it
+names the ask's path, `/_slop/sign-in`; a class, an id or a page's own route
+that only holds the words sign-in asks for nothing. Code that builds its
+`/_slop` paths from parts hides which of its sign-in paths ask, so there
+each one counts as an ask. A version that asks anywhere without a puzzle of
+its own, such as a second sign-in page left as it was, bundled beside one
+that fetches a puzzle, is not noted, nor is one hosting has not put up since
+it began noting versions, so the people using it keep the allowance of the
+rule above. While a newer version that passed is going up at the preview
+address, that address may already serve its code, so the preview is noted
+only once the newest version that passed is live there and noted: a note
+the served code does not have never refuses its pages. Reading a page cannot tell what it does
 when the puzzle fails, so the guide tells every build never to ask without
 an answer, even then. At
 an address whose version is noted, an ask with no answer is refused as a
@@ -865,8 +879,9 @@ whose version is not noted how to turn the protection on
 ([Web](../web/index.md#an-address-whose-version-may-ask-for-sign-in-mail-without-a-puzzle-tells-its-makers-on-app-how-to-turn-on-the-newest-sign-in-protection)).
 
 ```quint
-pure def versionAt(a: App, part: Part): int = if (part == ThePreview) a.live else a.published
-pure def puzzleOnlyAt(a: App, part: Part): bool = a.puzzleOnly.includes(versionAt(a, part))
+pure def puzzleOnlyAt(a: App, part: Part): bool =
+  if (part == ThePreview) a.live == a.preview and a.puzzleOnly.includes(a.live)
+  else a.puzzleOnly.includes(a.published)
 
 pure def needsAnAnswer(puzzleOnlyHere: bool, worked: bool): bool = puzzleOnlyHere and not(worked)
 pure def mayAskAt(puzzleOnlyHere: bool, worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
@@ -877,6 +892,9 @@ pure def canNotePuzzleOnly(a: App, version: int, by: Sender): bool =
 pure def notePuzzleOnly(a: App, version: int, by: Sender): App = { ...a, puzzleOnly: a.puzzleOnly.append(version) }
 
 pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(v => 1 <= v and v <= a.preview)
+
+pure def alwaysThePreviewIsNotedOnlyWhenWhatItMayServeIs(a: App): bool =
+  puzzleOnlyAt(a, ThePreview) implies (a.puzzleOnly.includes(a.live) and a.puzzleOnly.includes(a.preview))
 
 pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
   before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
@@ -928,14 +946,16 @@ pure def changeFits(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
   neverGrows(bytes, was) or recordFits(bytes, kept - was, plan)
 pure def inboxChangeFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
   neverGrows(bytes, was) or inboxFits(bytes, inboxKept - was, kept - was, plan)
-pure def siteCopyFits(delta: int, kept: int, plan: Pr::Plan): bool = delta <= 0 or kept + delta <= Pr::addressBytesOf(plan)
+pure def siteCopyFits(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  kept - prior + staged <= (if (kept > Pr::addressBytesOf(plan)) kept else Pr::addressBytesOf(plan))
 pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
   fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll and
   fromPlaceToday < inboxAddsPerPlaceDay
 
 pure val bytesValues = Set(0, 1, 65536, 65537)
 pure val wasValues = Set(0, 1, 65536)
-pure val deltaValues = Set(-1048576, -1, 0, 1, 1048576)
+pure val priorValues = Set(0, 1, 1048576)
+pure val stagedValues = Set(0, 1, 1048576, 2097152)
 pure val inboxKeptValues = Set(0, 26148864, 26214399, 26214400, 268369920, 268435455, 268435456)
 pure val keptValues = Set(0, 26214400, 104792064, 104792065, 104857599, 268435456, 1073676288, 1073741823, 10737418239)
 pure val fromPlaceThisMinuteValues = Set(0, 29, 30)
@@ -946,18 +966,18 @@ pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: i
   inboxFits(bytes, inboxKept, kept, plan) implies inboxKept + bytes < Pr::addressBytesOf(plan)
 pure def lawALargerPlanNeverFillsSooner(kept: int, smaller: Pr::Plan, larger: Pr::Plan): bool =
   (Pr::priceOf(smaller) <= Pr::priceOf(larger) and roomFull(kept, larger)) implies roomFull(kept, smaller)
-pure def lawAFullAddressStillTakesARecordThatFitsWhatIsLeft(bytes: int, kept: int, plan: Pr::Plan): bool =
-  (roomFull(kept, plan) and bytes <= recordBytes and kept + bytes <= Pr::addressBytesOf(plan)) implies recordFits(bytes, kept, plan)
+pure def lawAFullAddressStillTakesARecordThatFitsWhatIsLeft(kept: int, plan: Pr::Plan): bool =
+  (roomFull(kept, plan) and kept < Pr::addressBytesOf(plan)) implies recordFits(Pr::addressBytesOf(plan) - kept, kept, plan)
 pure def lawNoRecordGoesPastTheRoom(bytes: int, kept: int, plan: Pr::Plan): bool =
   kept + bytes > Pr::addressBytesOf(plan) implies not(recordFits(bytes, kept, plan))
 pure def lawAChangeThatDoesNotGrowAlwaysFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
   (bytes <= was and was <= recordBytes) implies (changeFits(bytes, was, kept, plan) and inboxChangeFits(bytes, was, inboxKept, kept, plan))
 pure def lawAChangeThatGrowsStopsAtTheRoom(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
   (bytes > was and kept - was + bytes > Pr::addressBytesOf(plan)) implies not(changeFits(bytes, was, kept, plan))
-pure def lawASiteCopyNoLargerAlwaysLands(delta: int, kept: int, plan: Pr::Plan): bool =
-  delta <= 0 implies siteCopyFits(delta, kept, plan)
-pure def lawASiteCopyThatGrowsStopsAtTheRoom(delta: int, kept: int, plan: Pr::Plan): bool =
-  (delta > 0 and kept + delta > Pr::addressBytesOf(plan)) implies not(siteCopyFits(delta, kept, plan))
+pure def lawASiteCopyNoLargerAlwaysLands(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  staged <= prior implies siteCopyFits(prior, staged, kept, plan)
+pure def lawASiteCopyThatGrowsStopsAtTheRoom(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  (staged > prior and kept - prior + staged > Pr::addressBytesOf(plan)) implies not(siteCopyFits(prior, staged, kept, plan))
 pure def lawFreeIsFullJustShortOf100MiB(kept: int): bool =
   roomFull(kept, Pr::Free) iff kept > 104857600 - recordBytes
 pure def lawTheInboxStopsAtEveryRate(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =

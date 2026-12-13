@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"
-import { addressBytesOf, allUsersBytes, inboxBytes, roomFull, type AppShelf, type Plan } from "@vc/hosting"
+import { addressBytesOf, allUsersBytes, dataPageOffersALargerPlan, inboxBytes, roomFull, type AppShelf, type Plan } from "@vc/hosting"
 import { shelfNames, type ShelfName } from "@vc/kit"
 import { escapeHtml } from "./security.ts"
 import type { Collection, KeptRecord, Person, Room } from "./store.ts"
@@ -116,6 +116,7 @@ export interface Overview {
   readonly preview: boolean
   readonly room: Room
   readonly plan: Plan
+  readonly planHeard: boolean
   readonly done: Done | undefined
   readonly count: number
 }
@@ -124,7 +125,7 @@ const planSaid: Readonly<Record<Plan, string>> = { Free: "Free", P20: "$20", Bui
 
 /** @throws {never} */
 export function overviewPage(seen: Overview): Response {
-  const { room, plan } = seen
+  const { room, plan, planHeard } = seen
   const full = roomFull(room.bytes, plan)
   const shelves = shelfNames.map((name) => {
     const [title, says] = shelfSaid[name]
@@ -139,8 +140,8 @@ export function overviewPage(seen: Overview): Response {
   return dataPage(seen.host, [
     `<h1>What ${escapeHtml(seen.host)} keeps</h1>`,
     noteOf(seen.done, seen.count),
-    full ? `<p role="status"><strong>Full.</strong> What people using the app save next may be refused. Remove what it no longer needs below${plan === "P200" ? "" : ", or move the app's owner to a larger plan"}.</p>` : "",
-    `<p>${size(room.bytes)} of ${size(addressBytesOf(plan))} used, which the ${planSaid[plan]} plan of the app's owner keeps here. The Inbox may take ${size(inboxBytes(plan))}, and what people save on Mine and Shared ${size(allUsersBytes(plan))} together (${size(room.usersBytes)} now).</p>`,
+    full ? `<p role="status"><strong>Full.</strong> What people using the app save next may be refused. Remove what it no longer needs below${dataPageOffersALargerPlan(planHeard, plan) ? ", or move the app's owner to a larger plan" : ""}.</p>` : "",
+    `<p>${size(room.bytes)} of ${size(addressBytesOf(plan))} used${planHeard ? `, which the ${planSaid[plan]} plan of the app's owner keeps here` : " here"}. The Inbox may take ${size(inboxBytes(plan))}, and what people save on Mine and Shared ${size(allUsersBytes(plan))} together (${size(room.usersBytes)} now).</p>`,
     `<p><a href="${link({ people: "1" })}">People signed up here</a> <small>${room.people}</small> · <a href="${escapeHtml(`${dataPath}/export`)}" download>Download everything</a></p>`,
     ...shelves,
     copy,

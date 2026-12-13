@@ -669,7 +669,7 @@ export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number, plan:
     const prior = numberOf(sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes FROM records WHERE shelf = 'SiteShelf'")[0], "bytes")
     const staged = sql.exec("SELECT SUM(LENGTH(CAST(body AS BLOB))) AS bytes, MAX(LENGTH(CAST(body AS BLOB))) AS largest FROM site_staging")[0]
     const delta = numberOf(staged, "bytes") - prior
-    if (numberOf(staged, "largest") > recordBytes || !siteCopyFits(delta, bytesKept(sql), plan)) {
+    if (numberOf(staged, "largest") > recordBytes || !siteCopyFits(prior, numberOf(staged, "bytes"), bytesKept(sql), plan)) {
       discardSiteCopy(sql)
       return "full"
     }

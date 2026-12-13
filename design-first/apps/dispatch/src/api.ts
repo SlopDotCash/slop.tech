@@ -79,6 +79,7 @@ const StoreAsk = Schema.Struct({
   worked: Schema.Boolean,
   report: Schema.String,
   plan: PlanSchema,
+  planHeard: Schema.Boolean,
 })
 export type StoreAsk = typeof StoreAsk.Type
 
@@ -343,7 +344,7 @@ function dataSeen(sql: Sql, url: URL, asked: StoreAsk, visitor: AppVisitor): Res
   if (query.get("people") === "1") return peopleSeenPage({ host: asked.host, ...peoplePage(sql, 50, after), done })
   const shelved = shelvedOf({ shelf: query.get("shelf") ?? "", collection: query.get("collection") ?? "" })
   const shelf = query.get("shelf")
-  if (shelved === undefined || shelf === null || !Object.hasOwn(shelves, shelf)) return overviewPage({ host: asked.host, preview: asked.preview, room: roomOf(sql), plan: asked.plan, done, count })
+  if (shelved === undefined || shelf === null || !Object.hasOwn(shelves, shelf)) return overviewPage({ host: asked.host, preview: asked.preview, room: roomOf(sql), plan: asked.plan, planHeard: asked.planHeard, done, count })
   return shelfSeenPage({ host: asked.host, shelf: shelf as ShelfName, collection: shelved.collection, ...shelfPage(sql, shelved, 50, after), done, count })
 }
 
@@ -556,6 +557,7 @@ export interface Answering {
   readonly takeOnce: TakeOnce
   readonly keepRoom: KeepRoom
   readonly plan: Plan
+  readonly planHeard: boolean
   readonly puzzleOnly: boolean
 }
 
@@ -576,7 +578,7 @@ async function roomKept(answer: Response, keepRoom: KeepRoom, app: string, addre
   })
 }
 
-const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, worked: false, report: "", plan: "Free" }
+const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, worked: false, report: "", plan: "Free", planHeard: false }
 
 /** @throws {never} */
 function storeRequest(path: string, asked: StoreAsk, init: { readonly method: string; readonly headers?: Headers; readonly body?: string } = { method: "POST" }): Request {
@@ -676,6 +678,7 @@ export async function answerApp(request: Request, answering: Answering): Promise
     network: await keyedOf(answering.secret, networkOf(ip)),
     report: answering.report,
     plan: answering.plan,
+    planHeard: answering.planHeard,
   }
   const answered = async () => roomKept(await stores.at(answering.address).fetch(storeRequest(`${url.pathname}${url.search}`, asked, { method, headers, ...(body === undefined ? {} : { body }) })), answering.keepRoom, answering.app, answering.address, answering.now)
   if (route?.kind === "signIn") return signInAsked(stores, answering, asked, body ?? "", answered)

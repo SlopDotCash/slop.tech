@@ -2005,9 +2005,9 @@
         "8a9a042a80d7"
       ],
       "Story: Keep what my app's users save / Makers see, download and tidy everything an address keeps on slop.tech's own page": [
-        "d0d328af0700",
-        "ddfa9e48a455",
-        "3a0237b817e3"
+        "4fc7d1ea73e3",
+        "57b0ca5581e0",
+        "2fd118e800a3"
       ],
       "Story: Keep what my app's users save / A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out": [
         "28e788acf4e2",
@@ -2026,13 +2026,13 @@
         "87c0c553d1b5"
       ],
       "Story: Keep what my app's users save / An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up": [
-        "d346888bcc29",
-        "5f885d823d8d",
+        "6d0976f47197",
+        "2997e5a68545",
         "c0eedf6676c7"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "732c2c7fe632",
-        "b9686b65e68f",
+        "4d3e2b797375",
         "3e08085d14c7"
       ],
       "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB, a minute after it last recorded or when it fills or stops being full, once its answer has gone, and as nothing when the purge empties it": [
@@ -2042,7 +2042,7 @@
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
         "115a5e9919a8",
         "0177141736e9",
-        "8877a10cca47"
+        "1d5f62e23753"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "6a5af5335622"
@@ -2989,12 +2989,12 @@
       "Story: Create the app, follow its build and publish it / An address that is full says so on App, with the room its owner's plan gives and what to do: remove what it no longer needs or, below the largest plan, move to a larger one": [
         "51e3852f143a",
         "2c5187669429",
-        "fa8e62486bcd"
+        "95037c3c1950"
       ],
       "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
         "f4280922d5e8",
         "31f6c107000d",
-        "20e68bd9da5f"
+        "55a692bf4913"
       ],
       "## Story: Give the app a domain": [
         "0fb625050da4"
