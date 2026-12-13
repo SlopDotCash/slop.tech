@@ -336,7 +336,7 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
   const handleOrgCreated = async (org: OrgLink) => {
     setJustCreated(true)
     setShowAgent(false)
-    if (!prompt.trim() && !attachments.length) return
+    if (draft.busy || (!prompt.trim() && !attachments.length)) return
     const stillHere = trackVisit()
     setStarting(true)
     const checked = await attempt(runtime, firstOpenWorkspace(viewer.id, [org.id], "build"))
@@ -380,7 +380,7 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
         {error ? <Alert variant="destructive">{error}</Alert> : null}
         <div className="flex flex-wrap gap-3">
           <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} side="bottom" />
-          <Button disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
+          <Button disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>Start in browser</Button>
           <Button variant="ghost" disabled={starting} onClick={() => setShowAgent(true)}>Connect your agent</Button>
         </div>
       </div>
@@ -410,7 +410,7 @@ export function Start({ runtime, viewer, agent, step, org }: StartProps) {
         <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
           <span className="text-sm text-muted-foreground">Or begin right in {homeOrg.name} with your prompt{attachments.length > 0 ? " and files" : ""}.</span>
           <ModelPicker runtime={runtime} tier={tier} disabled={starting} onChange={updateTier} />
-          <Button variant="outline" size="sm" disabled={starting} loading={starting} onClick={() => void launchFromPrompt(homeOrg)}>
+          <Button variant="outline" size="sm" disabled={draft.busy} loading={draft.busy} onClick={() => void launchFromPrompt(homeOrg)}>
             Start in browser
           </Button>
         </div>

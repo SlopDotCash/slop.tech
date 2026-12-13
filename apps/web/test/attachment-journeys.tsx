@@ -24,6 +24,7 @@ import {
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
 import { makeHttpSession } from "../src/session.vibe"
+import { draftFile } from "../src/shell/browser.ts"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
 declare global {
@@ -79,6 +80,7 @@ const makeOversizedFile = (name: string, type: string, size: number) => {
 interface FakeServerOptions {
   readonly signedIn?: boolean
   readonly sessionReady?: Promise<void>
+  readonly socialReplies?: ReadonlyArray<Promise<Response>>
   readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
   readonly goalRunning?: boolean
@@ -91,6 +93,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     let sessionPerson = options.person ?? "mara"
     const goalRunning = options.goalRunning ?? false
     const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
+    const social: unknown[] = []
     const accepted = new Map<string, string>()
     const refuse = new Set<string>()
     const loseReply = new Set<string>()
@@ -163,6 +166,11 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       const url = new URL(rawUrl, "https://slop.example")
       const path = url.pathname
 
+      if (path === "/auth/sign-in/social") {
+        social.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined)
+        return options.socialReplies?.[social.length - 1] ?? jsonResponse({ ok: true })
+      }
+      if (path === "/auth/passkey/generate-authenticate-options") return jsonResponse({ message: "Passkey request cancelled" }, 400)
       if (path === "/auth/get-session") {
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
         const session = jsonResponse({ user: { id: sessionPerson, name: "Mara Okafor", email: "mara@tidewater.example", staff: false } })
@@ -236,6 +244,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     return {
       fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
       switchPerson: (person: string) => { sessionPerson = person },
+      social,
       toolCalls,
       accepted,
       refuse,
@@ -245,9 +254,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
   }
 
   const mountApp = (to: string, options: FakeServerOptions = {}, server = makeFakeServer(options)) => {
+    const redirects: string[] = []
     const layer = Layer.mergeAll(
       Layer.succeed(FetchHttpClient.Fetch, server.fetcher),
-      makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher }),
+      makeHttpSession({ baseUrl: "https://slop.example", fetch: server.fetcher, redirect: (url) => { redirects.push(url) } }),
       makeHttpTransport({ baseUrl: "https://slop.example", fetch: server.fetcher }),
       makeHttpLists({ baseUrl: "https://slop.example", fetch: server.fetcher }),
     )
@@ -266,7 +276,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const text = () => document.body.textContent ?? ""
     const shows = (words: string) => vi.waitFor(() => assert.include(text(), words), { timeout: 3000 })
     const lands = (address: string) => vi.waitFor(() => assert.strictEqual(`${window.location.pathname}${window.location.search}`, address), { timeout: 3000 })
-    return { server, text, shows, lands, close }
+    return { server, redirects, text, shows, lands, close }
   }
 
   const setTextarea = (el: HTMLTextAreaElement, value: string) => {
@@ -281,6 +291,14 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     act(() => {
       input.dispatchEvent(new Event("change", { bubbles: true }))
     })
+  }
+
+  const selectSlowFile = (file: File) => {
+    const reading = Promise.withResolvers<ArrayBuffer>()
+    const bytes = file.arrayBuffer()
+    Object.defineProperty(file, "arrayBuffer", { value: () => reading.promise })
+    selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [file])
+    return () => reading.resolve(bytes)
   }
 
   const clickButton = (label: string) => {
@@ -425,10 +443,14 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const body = "\ufeff" + "draft".repeat(1_250_000)
     const page = mountApp("/", { signedIn: false })
     await page.shows("What do you want to build?")
-    const field = document.querySelector<HTMLTextAreaElement>("textarea") ?? assert.fail("No prompt")
-    const input = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
-    selectFiles(input, [new File([body], "large.txt", { type: "text/plain" })])
-    setTextarea(field, "Turn my draft into a site")
+    const field = () => document.querySelector("textarea") ?? assert.fail("No prompt")
+    const finishLarge = selectSlowFile(new File([body], "large.txt", { type: "text/plain" }))
+    setTextarea(field(), "Turn my draft into a site")
+    act(() => navigate("/examples"))
+    await page.lands("/examples")
+    finishLarge()
+    await vi.waitFor(() => assert.lengthOf(loadHomeDraft().attachments, 1))
+    act(() => navigate("/"))
     await page.shows("large.txt")
     clickButton("Start")
     await page.lands("/signin?mode=join")
@@ -439,19 +461,22 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await signedIn.close()
 
     const session = Promise.withResolvers<void>()
-    const reading = Promise.withResolvers<ArrayBuffer>()
     const during = mountApp("/", { sessionReady: session.promise })
-    const pending = document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker")
-    const file = makeSampleFiles().text
-    const bytes = await file.arrayBuffer()
-    Object.defineProperty(file, "arrayBuffer", { value: () => reading.promise })
-    selectFiles(pending, [file])
+    const finishNotes = selectSlowFile(makeSampleFiles().text)
     assert.notInclude(during.text(), "large.txt")
     session.resolve()
     await during.shows("Open workspace")
     assert.notInclude(during.text(), "large.txt")
-    reading.resolve(bytes)
+    act(() => navigate("/examples"))
+    await during.lands("/examples")
+    act(() => navigate("/"))
+    await during.shows("Open workspace")
+    setTextarea(field(), "Build a calendar from the notes")
+    selectHigh()
+    finishNotes()
     await during.shows("notes.txt")
+    assert.strictEqual(field().value, "Build a calendar from the notes")
+    assert.strictEqual(loadHomeDraft().tier, "High")
     assert.notInclude(during.text(), "large.txt")
     clickButton("Restore saved draft")
     await during.shows("large.txt")
@@ -476,8 +501,14 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     const setup = mountApp("/", { signedIn: true })
     await setup.shows("Open workspace")
+    setTextarea(field(), "A discarded brief")
+    const finishDiscarded = selectSlowFile(makeSampleFiles().text)
+    setTextarea(field(), "")
     const earlier = "Start a recipe blog"
-    setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), earlier)
+    setTextarea(field(), earlier)
+    finishDiscarded()
+    await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('main form button[type="submit"]')?.disabled))
+    assert.notInclude(setup.text(), "notes.txt")
     act(() => navigate("/start?step=project", { kept: { prompt: earlier, tier: "Normal" } }))
     await setup.shows("Start your first project")
     setTextarea(document.querySelector("textarea") ?? assert.fail("No prompt"), "Start a reading journal")
@@ -708,28 +739,39 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.notInclude(switched.text(), "Personal journal")
     await switched.close()
 
-    for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"]] as const) {
+    const marina = "A calendar for the marina"
+    for (const [path, edited] of [["/examples", ""], ["/", ""], ["/", "A second brief"], ["/", makeSampleFiles().text]] as const) {
       const sent = Promise.withResolvers<Response>()
       const exploring = mountApp("/start?step=project", { pendingLaunch: { tool: "chat_startThread", reply: sent.promise } })
       await exploring.shows("Start your first project")
-      setTextarea(field(), "A calendar for the marina")
+      setTextarea(field(), marina)
       clickButton("Start project")
-      await vi.waitFor(() => assert.isTrue(exploring.server.toolCalls.some(({ tool }) => tool === "chat_startThread")))
+      const thread = await vi.waitFor(() => exploring.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
       act(() => navigate(path))
-      assert.strictEqual(loadHomeDraft().prompt, "A calendar for the marina")
+      assert.strictEqual(loadHomeDraft().prompt, marina)
       if (path === "/") {
         await exploring.shows("Open workspace")
         assert.strictEqual(field().value, loadHomeDraft().prompt)
-        if (edited) setTextarea(field(), edited)
+        if (typeof edited === "string" && edited) setTextarea(field(), edited)
       }
+      const finish = typeof edited === "string" ? undefined : selectSlowFile(edited)
+      const project = ids.parse("ProjectId", thread.input.project) ?? assert.fail("No project")
+      const retry = Object.keys(window.sessionStorage).find((key) => window.sessionStorage.getItem(key)?.includes(project)) ?? assert.fail("No pending launch")
       await act(async () => {
         sent.resolve(jsonResponse({ kind: "done", value: { ok: true }, seq: 2 }))
         await sent.promise
       })
-      await vi.waitFor(() => assert.strictEqual(loadHomeDraft().prompt, edited))
+      await vi.waitFor(() => assert.isNull(window.sessionStorage.getItem(retry)))
+      if (finish) {
+        finish()
+        await exploring.shows("notes.txt")
+      }
+      const expected = typeof edited === "string" ? edited : marina
+      await vi.waitFor(() => assert.strictEqual(loadHomeDraft().prompt, expected))
       assert.strictEqual(window.location.pathname, path)
-      if (path === "/") assert.strictEqual(field().value, edited)
+      if (path === "/") assert.strictEqual(field().value, expected)
       await exploring.close()
+      if (finish) clearHomeDraft()
     }
 
     for (const tool of ["projects_create", "chat_startThread"] as const) {
@@ -900,9 +942,15 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await goal.close()
   }, timeout)
 
-  it(`Drag-and-drop privately across sign-in when storage fills (spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
+  it(`Recover files at sign-in (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/projects/index.md, "Story: Start a project from a prompt")`, async () => {
     const { image, markdown, html } = makeSampleFiles()
-    const page = mountApp("/", { signedIn: false })
+    const stale = Promise.withResolvers<Response>()
+    const removed = Promise.withResolvers<Response>()
+    const destination = "https://provider.example/continue"
+    const page = mountApp("/", {
+      signedIn: false,
+      socialReplies: [stale.promise, removed.promise, Promise.resolve(jsonResponse({ url: destination }))],
+    })
     await page.shows("What do you want to build?")
 
     const form = document.querySelector<HTMLFormElement>("main form") ?? assert.fail("no home form")
@@ -915,10 +963,81 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.shows("landing.html")
     const field = () => document.querySelector("textarea") ?? assert.fail("No prompt")
     const brief = "Private studio plans"
+    const signIn = async () => {
+      const link = document.querySelector<HTMLAnchorElement>('header a[href="/signin?mode=in"]') ?? assert.fail("No Sign in link")
+      act(() => link.click())
+      await page.lands("/signin?mode=in")
+      await page.shows("Sign in with passkey")
+    }
+    const editDraft = async () => {
+      await page.shows("Edit draft")
+      assert.isEmpty(page.redirects)
+      const edit = document.querySelector<HTMLAnchorElement>('[role="alert"] a[href="/"]') ?? assert.fail("No way back to the draft")
+      act(() => edit.click())
+      await page.lands("/")
+      await page.shows("hero.png")
+      assert.include(page.text(), "landing.html")
+    }
+    const blocked = async (provider: "GitHub" | "Google") => {
+      clickButton(provider)
+      await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+      await editDraft()
+      assert.isEmpty(page.server.social)
+    }
+    const full = vi.spyOn(window.sessionStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError")
+    })
+    try {
+      setTextarea(field(), "Unsaved studio plans")
+      assert.isNotNull(document.querySelector('[role="alert"]'))
+      await signIn()
+      clickButton("Sign in with passkey")
+      await page.shows("Passkey request cancelled")
+      await blocked("Google")
+      assert.strictEqual(field().value, "Unsaved studio plans")
+    } finally {
+      full.mockRestore()
+    }
     setTextarea(field(), brief)
+    const hero = () => loadHomeDraft().attachments.find(({ name }) => name === image.name) ?? assert.fail("No image")
+    const reattach = async () => {
+      assert.strictEqual(field().value, brief)
+      const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove hero.png"]') ?? assert.fail("No remove action")
+      act(() => remove.click())
+      selectFiles(document.querySelector<HTMLInputElement>('input[type="file"]') ?? assert.fail("No picker"), [image])
+      await page.shows("hero.png")
+      await signIn()
+    }
+    await draftFile(hero().id, "remove")
+    await signIn()
+    await blocked("GitHub")
+    await reattach()
+
+    clickButton("Google")
+    await vi.waitFor(() => assert.lengthOf(page.server.social, 1))
+    await signIn()
+    await act(async () => {
+      stale.resolve(jsonResponse({ url: "https://provider.example/stale" }))
+      await stale.promise
+    })
+    await vi.waitFor(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+    assert.isEmpty(page.redirects)
+    clickButton("GitHub")
+    await vi.waitFor(() => assert.lengthOf(page.server.social, 2))
+    await draftFile(hero().id, "remove")
+    removed.resolve(jsonResponse({ url: "https://provider.example/missing" }))
+    await page.shows("Remove and reattach hero.png")
+    await editDraft()
+    await reattach()
+    clickButton("GitHub")
+    await page.shows("Continue in GitHub")
+    assert.deepStrictEqual(page.redirects, [destination])
+    assert.deepStrictEqual(page.server.social, ["google", "github", "github"].map((provider) => ({ provider, callbackURL: "/signin?mode=in" })))
     await page.close()
 
-    assert.strictEqual(restoreHomeDraft().prompt, brief)
+    const restored = restoreHomeDraft()
+    assert.strictEqual(restored.prompt, brief)
+    assert.sameMembers(restored.attachments.map(({ name }) => name), [image.name, html.name])
     const session = Promise.withResolvers<void>()
     const signingIn = mountApp("/", { sessionReady: session.promise })
     const quota = vi.spyOn(window.sessionStorage, "setItem").mockImplementationOnce(() => {

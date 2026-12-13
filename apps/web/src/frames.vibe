@@ -5,6 +5,7 @@
 import { BuilderPlanSchema, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { may } from "./shell/may.ts"
+import { SignInRefused, viewer } from "./session.vibe"
 import { watchCells } from "./transport.vibe"
 
 export schema OrgFrame {
@@ -775,6 +776,20 @@ export function workspaceChoices(person: PersonId, orgs: ReadonlyArray<OrgId>, p
     if (unavailable) return { kind: "unavailable" as const }
     return billing ? { kind: "billing" as const, org: billing } : { kind: "closed" as const, members: frames }
   })
+}
+
+export effect function draftDestination(person?: PersonId) {
+  const result = try Stream.runHead(viewer)
+  if (Option.isNone(result)) throw new SignInRefused({ reason: "Could not check your session." })
+  const current = result.value
+  if (person && person !== current?.id) throw new SignInRefused({ reason: "Your account changed. Reload and try again." })
+  if (!current) return { kind: "signin" as const, to: "/signin?mode=join" }
+  if (!current.orgs.length) return { kind: "continue" as const, to: "/start" }
+  const workspace = try firstOpenWorkspace(current.id, current.orgs.map(({ id }) => id), "build")
+  if (workspace.kind === "unavailable") throw new SignInRefused({ reason: "Could not check your organizations. Try again." })
+  if (workspace.kind === "billing") return { kind: "continue" as const, to: "/start" }
+  if (workspace.kind === "closed") return { kind: "continue" as const, to: "/account/closed" }
+  return { kind: "open" as const, org: workspace.org, person: current.id }
 }
 
 export effect function firstOpenWorkspace(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build") {

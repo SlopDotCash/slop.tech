@@ -1098,6 +1098,10 @@ Steering, answering a question or confirming a plan keeps the earlier
 instructions and their files until a revision has been pushed.
 
 The browser saves file contents across sign-in before leaving the page.
+This includes sign-in from the header. Before redirecting, check that the
+browser can read the current text, model and ordered files back. A failed
+check leaves the live draft intact. If I leave sign-in, a slow provider
+response cannot later redirect me away from my new work.
 When accepting uploads, Slop verifies size and encoding, stores the bytes
 privately for this thread and uses the file details and checksum in working
 records. Retrying a send reuses a matching file. A second tab cannot
