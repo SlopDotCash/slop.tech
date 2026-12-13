@@ -26,6 +26,12 @@ before the check finishes leaves that earlier draft and its files intact.
 When the same person returns, they can restore the most recent saved draft
 or keep their current brief and discard the older drafts. Files stay with
 the brief they were added to, even if they finish loading after sign-in.
+If the browser cannot save the draft under the confirmed owner, keep it
+in the open tab, warn the person and remove the anonymous copy. Returning
+to a failed first message with attachments restores it only for the same
+owner, submitted prompt and ordered files. Older history entries without
+a prompt still require the same owner and ordered files. Missing or changed
+files never restore just the text of that message.
 Submitting a brief clears only the submitted work. Signing out or confirming
 a different account removes the previous account's drafts and files.
 Opening the workspace or submitting the brief resolves the first available

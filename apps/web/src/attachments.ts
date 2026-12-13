@@ -404,21 +404,26 @@ export function isPromptAttachment(value: unknown): value is PromptAttachment {
 }
 
 const HOME_DRAFT_KEY = "slop.home-draft.v1"
-type Drafts = readonly [HomeDraft, ...HomeDraft[]]
-const blank = (person?: string): HomeDraft => ({ person, prompt: "", attachments: [] })
+type StoredDraft = HomeDraft & { readonly revision?: string }
+type Drafts = readonly [StoredDraft, ...StoredDraft[]]
+const blank = (person?: string): StoredDraft => ({ person, prompt: "", attachments: [] })
 const hasContent = (draft: HomeDraft) => draft.prompt.trim() !== "" || draft.attachments.length > 0
-let memoryDrafts: Drafts | undefined
+const sameBrief = (a: HomeDraft, b: HomeDraft) => a.prompt.trim() === b.prompt.trim() &&
+  a.attachments.length === b.attachments.length && a.attachments.every((file, index) => file.id === b.attachments[index]?.id)
+let memoryDrafts: { readonly items: Drafts; readonly saved: boolean } | undefined
 let person: string | undefined
 let edit = 0
 
 export const draftOwner = () => person
 
-function readDraft(raw: unknown): HomeDraft | undefined {
+function readDraft(raw: unknown): StoredDraft | undefined {
   if (!raw || typeof raw !== "object" || !("prompt" in raw) || typeof raw.prompt !== "string") return
   const owner = "person" in raw ? raw.person : undefined
   if (owner !== undefined && (typeof owner !== "string" || !owner)) return
   if (!("attachments" in raw) || !Array.isArray(raw.attachments)) return
-  return { prompt: raw.prompt, attachments: raw.attachments.filter(isPromptAttachment), person: owner }
+  const revision = "revision" in raw ? raw.revision : undefined
+  if (revision !== undefined && (typeof revision !== "string" || !revision)) return
+  return { prompt: raw.prompt, attachments: raw.attachments.filter(isPromptAttachment), person: owner, revision }
 }
 
 function storedDrafts(): Drafts {
@@ -438,15 +443,16 @@ function storedDrafts(): Drafts {
   }
 }
 
-const drafts = () => (memoryDrafts ??= storedDrafts())
+const drafts = () => (memoryDrafts ??= { items: storedDrafts(), saved: true }).items
+export const homeDraftUnsaved = () => memoryDrafts?.saved === false
 
-export function loadHomeDraft(): HomeDraft {
+export function loadHomeDraft(): StoredDraft {
   const [current] = drafts()
   return current.person && current.person !== person ? blank() : current
 }
 
 export function restoreHomeDraft(): HomeDraft {
-  memoryDrafts = storedDrafts()
+  memoryDrafts = undefined
   return loadHomeDraft()
 }
 
@@ -472,8 +478,8 @@ function writeDrafts([current, ...previous]: Drafts): boolean {
 
 function persist(next: Drafts, forgetOwner = false): boolean {
   const before = drafts()
-  memoryDrafts = next
   const saved = writeDrafts(next)
+  memoryDrafts = { items: next, saved }
   if (!saved && forgetOwner) writeDrafts([blank()])
   if (before.length !== next.length || before[0].attachments !== next[0].attachments) {
     releaseDraftFiles(before.flatMap((draft) => draft.attachments))
@@ -488,7 +494,7 @@ export function scopeHomeDraft(next: string | undefined) {
   const retained = previous.filter((draft) => next && draft.person === next)
   if (active.person === next && retained.length === previous.length) return
   if (changed) edit++
-  persist([changed ? blank(next) : { ...active, person: next }, ...retained], changed || retained.length < previous.length)
+  persist([changed ? blank(next) : { ...active, person: next }, ...retained], true)
 }
 
 export function saveHomeDraft(draft: HomeDraft): boolean {
@@ -498,7 +504,8 @@ export function saveHomeDraft(draft: HomeDraft): boolean {
     edit++
     if (hasContent(active)) previous.unshift(active)
   }
-  return persist([draft, ...previous])
+  const revision = draft.attachments.length === 0 ? undefined : sameBrief(active, draft) ? active.revision : crypto.randomUUID()
+  return persist([{ ...draft, revision }, ...previous])
 }
 
 export function reserveHomeDraftEdit(owner?: string) {
@@ -521,10 +528,14 @@ export function resolveHomeDraft(owner: string, choice: "restore" | "keep"): Hom
   return loadHomeDraft()
 }
 
+export function submittedDraft(submitted: HomeDraft): StoredDraft | undefined {
+  const [current] = drafts()
+  return submitted.person === current.person && current.person === person && sameBrief(current, submitted) ? current : undefined
+}
+
 export function clearSubmittedDraft(submitted: HomeDraft) {
-  const [current, ...previous] = drafts()
-  if (submitted.person !== current.person || current.person !== person || current.prompt.trim() !== submitted.prompt.trim() ||
-      current.attachments.length !== submitted.attachments.length || current.attachments.some((file, index) => file.id !== submitted.attachments[index]?.id)) return
+  if (!submittedDraft(submitted)) return
+  const [, ...previous] = drafts()
   edit++
   persist([blank(person), ...previous])
 }
