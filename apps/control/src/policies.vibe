@@ -7,6 +7,8 @@ import { Clock, ids, type ProviderInputsShape, type UsageSink, type BuildOwner, 
 import { parsePersonId } from "./lists.vibe"
 import { parseProject } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { surplusJournal } from "./surplus-meter.vibe"
 import { edgeViewer, membership } from "./edge.auth.vibe"
 import { generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
@@ -89,8 +91,8 @@ effect function queuedWork(cells: WorkCells, org: OrgId, project: ProjectId, ope
   return try interactiveWork(cells, org, project, operation, id)
 }
 
-export function usageSink(command: Cells.Shape["command"]): UsageSink {
-  return (reading) => effect {
+export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
+  const deliver: UsageSink = (reading) => effect {
     const org = ids.parse("OrgId", reading.org)
     if (!org || !ids.parse("ProjectId", reading.project)) throw { retryable: false }
     const value = reading.kind === "surplus" ? [reading.model, reading.buyerCostMicro, reading.inputTokens, reading.outputTokens] : [reading.platform, reading.seconds]
@@ -101,6 +103,7 @@ export function usageSink(command: Cells.Shape["command"]): UsageSink {
     if (Exit.isFailure(result)) throw { retryable: true }
     if (result.value.kind !== "ack") throw { retryable: false }
   }
+  return Object.assign(deliver, { surplus: surplusJournal(db) })
 }
 
 export function usageAdmission(cells: WorkCells): NonNullable<ProviderInputsShape["admitUsage"]> {

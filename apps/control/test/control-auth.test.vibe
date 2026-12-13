@@ -1,13 +1,13 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
 import { approvals } from "@vc/approvals"
-import { billing, BuilderPlanSchema } from "@vc/billing"
+import { billing, BuilderPlanSchema, UsageReceiptSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
-import { artifactsRepoName, cellName, ids, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
+import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { inCells, scratchDir, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -46,6 +46,7 @@ import { activeBuilds } from "../src/active-builds.vibe"
 import { builderRoster, membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
 import { projectAdmission, usageSink } from "../src/policies.vibe"
 import { usageCron } from "../src/scheduled.vibe"
+import { drainSurplus } from "../src/surplus-meter.vibe"
 import { managedAreas } from "../src/production.vibe"
 import { productionAreas, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { handleBrowserAuth } from "../src/browser-auth-cookies.vibe"
@@ -274,12 +275,12 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
 }
 
 it.live(`Meter Boat usage through a restart and lost settlement acknowledgement (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
-  provide startTwins(["boat", "clock"]) {
+  provide startTwins(["boat", "clock", "llm"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let interrupt = false
     const mem = memoryD1(({ sql }) => {
-      if (!interrupt || !sql.startsWith("DELETE FROM control_boat_meter")) return false
+      if (!interrupt || !(sql.startsWith("DELETE FROM control_boat_meter") || sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL"))) return false
       interrupt = false
       return true
     })
@@ -299,7 +300,8 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
       const viewer = releaseOwner(org, ids.make("PersonId"))
       try runtime.command(ref, { kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "fund" })
       const provider = makeBoatProviderLayer({ BOAT_API_KEY: "boat_twin_key" }, endpoints)
-      const reopen = () => activeBuilds(mem.db, provider, undefined, usageSink(runtime.command))
+      const reopenUsage = () => usageSink(runtime.command, mem.db)
+      const reopen = () => activeBuilds(mem.db, provider, undefined, reopenUsage())
       const meter = reopen().boatMeter
       if (!meter) return try Effect.die("Missing usage meter")
       provide provider, Cells = runtime {
@@ -329,6 +331,50 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
         assert.deepStrictEqual(lines.map((row) => [row.project, row.seconds]), [[project, 600], [project, 1200]])
         assert.isAbove(lines.reduce((amount, row) => amount + row.charged, 0), 0)
       }
+      const usage = reopenUsage()
+      const attempt = { org, project, key: "inference-1", model: "gpt-6.2-sol" as const }
+      const entry = { ...attempt, receipt: "message-1", requestId: "request-1", inputTokens: 30, outputTokens: 20, buyerCostMicro: 100_000 }
+      try usage.surplus.begin(attempt)
+      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
+      try usage.surplus.finish(attempt.key, "declined")
+      try usage.surplus.begin(attempt)
+      try usage.surplus.record(entry)
+      assert.isTrue(Result.isFailure(try Effect.result(usage.surplus.finish(entry.key, "declined"))))
+      assert.isTrue(Result.isFailure(try Effect.result(usage.surplus.record({ ...entry, buyerCostMicro: 1 }))))
+      interrupt = true
+      assert.isTrue(Result.isFailure(try Effect.result(recoverSurplus(entry, usage, "", ""))))
+      const charges = () => effect {
+        const frame = try runtime.read(ref, "billing", "" as InstanceKey, viewer)
+        return frame?.rows?.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "surplus")
+          .map((row) => [row.buyerCostMicro, row.charged]) ?? []
+      }
+      assert.deepStrictEqual(try charges(), [[100_000, 25]])
+      const unknown = { ...attempt, key: "no-provider-id" }
+      try usage.surplus.begin(unknown)
+      const origin = endpoints.llm.replace(/\/llm$/, "")
+      const lookup = "/llm/v1/requests/request-2"
+      const fault = (body: unknown) => promise(() => sendHttp("POST", `${origin}/__control/fault`, { body }))
+      try fault({ method: "POST", path: "/llm/anthropic/v1/messages", status: 200, headers: { "x-request-id": "request-2" },
+        body: { id: "message-2", usage: { input_tokens: 30, output_tokens: 20 } } })
+      try fault({ method: "GET", path: lookup, status: 503 })
+      const request = { base: endpoints.llm, apiKey: "sk-ant-twin-key", content: "Plan the next edit", maxTokens: 128 }
+      const generation = { org, project, operation: ids.make("IdemKey"), usage }
+      assert.isTrue(Result.isFailure(try Effect.result(generateSurplus(generation, request))))
+      try fault({ method: "GET", path: lookup, status: 200, body: { request_id: "request-2", buyer_cost_micro: 200_000 } })
+      provide Cells = runtime {
+        const sweep = drainSurplus(mem.db, reopenUsage(), endpoints.llm, request.apiKey)
+        try dispatchScheduled(usageCron, try clock.now, {}, undefined, sweep)
+        try dispatchScheduled(usageCron, try clock.now, {}, undefined, sweep)
+      }
+      const capture = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=GET&path=${lookup}`))
+      const log = try Schema.decodeUnknownEffect(Schema.Struct({
+        requests: Schema.Array(Schema.Struct({ headers: Schema.Struct({ authorization: Schema.String }) })),
+      }))(capture.json)
+      assert.deepStrictEqual(log.requests.map((r) => r.headers.authorization), ["Bearer sk-ant-twin-key", "Bearer sk-ant-twin-key"])
+      assert.deepStrictEqual(try charges(), [[200_000, 50], [100_000, 25]])
+      assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(unknown))))
+      assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
 })

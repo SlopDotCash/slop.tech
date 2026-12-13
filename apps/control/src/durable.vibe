@@ -12,6 +12,7 @@ import { swarmWithAdmission } from "@vc/swarm"
 import type { AreaModule, CellDef, CellKind, CellRef, CellRuntime, ClockShape, Command, CourierShape, Endpoints, Frame, InstanceKey, Acting, Policies, ProviderInputsShape, Reply, Signal, SqlDriver } from "@vc/kit"
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
+import { drainSurplus } from "./surplus-meter.vibe"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
 import { loadSigningIdentity, nativeAuthority, nativeBuilds, publicDownload } from "./native.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
@@ -364,11 +365,11 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
         return try Effect.promise(() => membershipCeiling(db, org, person))
       },
     }
-    const usage = usageSink((ref, command) => effect {
+    const usage = isD1Like(env?.DB) ? usageSink((ref, command) => effect {
       if (!reach.namespaces) return { kind: "refused" as const, why: { kind: "NoLease" as const } }
       const { name, stub } = try stubOf(reach.namespaces, ref)
       return try stub.command(name, command)
-    })
+    }, env.DB) : undefined
     const admitUsage = usageAdmission(workCells)
     const builds = boatKey && isD1Like(env?.DB) ? activeBuilds(env.DB, makeBoatProviderLayer({ BOAT_API_KEY: boatKey }, endpoints), git, usage, admitUsage) : undefined
     const enabled = builds !== undefined && git !== undefined && isD1Like(routes) && Boolean(accountId) && Boolean(token) && Boolean(dispatchNamespace)
@@ -513,7 +514,8 @@ export function controlWorker(
         )
       }),
     }
-    const usage = usageSink(runtimeCells.command)
+    const usage = usageSink(runtimeCells.command, db)
+    const surplus = drainSurplus(db, usage, wired.inputs.endpoints.llm, wired.inputs.secrets.LLM_API_KEY?.trim() ?? "")
     const admitUsage = usageAdmission({ ...runtimeCells, membershipCeiling: (org, person) => Effect.promise(() => membershipCeiling(db, org, person)) })
     const builds = wired.inputs.secrets.BOAT_API_KEY?.trim()
       ? activeBuilds(db, makeBoatProviderLayer(wired.inputs.secrets, wired.inputs.endpoints), gitConfig, usage, admitUsage) : undefined
@@ -531,7 +533,7 @@ export function controlWorker(
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
           return Effect.provideService(
             Effect.provideService(
-              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds)),
+              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus)),
               Cells,
               cells,
             ),

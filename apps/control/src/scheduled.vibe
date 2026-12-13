@@ -2,6 +2,7 @@
 import type { ActiveBuilds, CellRef, OrgId, ProjectId } from "@vc/kit"
 import { cellName } from "@vc/kit"
 import { Cells } from "./cells.vibe"
+import type { drainSurplus } from "./surplus-meter.vibe"
 import { reconcileGitHub } from "./source.vibe"
 import { ListsService, type ListProjectionUpdate } from "./lists.vibe"
 
@@ -98,9 +99,11 @@ export effect function dispatchScheduled(
   now: number,
   targets: ScheduledTargets = {},
   builds?: ActiveBuilds,
+  surplus?: ReturnType<typeof drainSurplus>,
 ): (DispatchedSweep | undefined)!!(Cells) {
-  if (cron === usageCron && builds) {
-    builds.drain() catch effect () => { try Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep") }
+  if (cron === usageCron) {
+    if (surplus) surplus catch effect () => { try Effect.logWarning("Pending Surplus charges will retry on the next sweep") }
+    if (builds) builds.drain() catch effect () => { try Effect.logWarning("Pending Boat usage or build cleanup will retry on the next sweep") }
   }
   const spec = scheduleForCron(cron)
   if (spec === undefined) return undefined

@@ -3,6 +3,7 @@ import { ids, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { builds, parseState } from "../gen/identity.effect.vibe"
 import { memberRoles } from "./auth.vibe"
 import { activeBuildTables } from "./active-builds.vibe"
+import { surplusTables } from "./surplus-meter.vibe"
 import type { Cells, MemberRole, MembershipCeiling } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
@@ -104,6 +105,7 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
     )`),
     db.prepare(`CREATE INDEX IF NOT EXISTS control_membership_pending ON control_membership (org_id, person) WHERE pending = 1`),
     ...activeBuildTables(db),
+    ...surplusTables(db),
     db.prepare(membershipTrigger("INSERT")),
     db.prepare(membershipTrigger("UPDATE")),
     db.prepare(membershipTrigger("DELETE")),
