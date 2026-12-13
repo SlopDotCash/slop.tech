@@ -48,7 +48,25 @@ export service BillingProviders {
 
 export const stripeApiVersion = "2025-03-31.basil"
 
-const gone: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"])
+const paid = { id: Schema.NonEmptyString, status: Schema.Literal("paid"), currency: Schema.NonEmptyString }
+const PaidInvoice = Schema.Struct({
+  ...paid, amount_paid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  parent: Schema.Struct({ subscription_details: Schema.Struct({ subscription: Schema.NonEmptyString }) }),
+})
+const PaidPayment = Schema.Struct({
+  ...paid, invoice: Schema.NonEmptyString, amount_paid: Schema.Int.check(Schema.isGreaterThan(0)),
+  payment: Schema.Struct({ type: Schema.Literal("payment_intent"), payment_intent: Schema.NonEmptyString }),
+})
+const refundOf = Schema.decodeUnknownOption(Schema.Struct({
+  id: Schema.NonEmptyString, object: Schema.Literal("refund"), payment_intent: Schema.NonEmptyString,
+  status: Schema.NonEmptyString, amount: Schema.Int.check(Schema.isGreaterThan(0)), currency: Schema.NonEmptyString,
+}))
+const gone = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmptyString, status: Schema.Literals(["canceled", "incomplete_expired"]) }))
+const stripeError = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) }))
+
+function incomplete(path: string) {
+  return new BillingProviderError({ message: `stripe did not confirm ${path}`, retryable: true })
+}
 
 export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
@@ -137,10 +155,41 @@ export function billingProvidersLayer(
         return json as T
       }
 
-      effect function refunded(payment: string, idempotencyKey: string) {
+      effect function paidRows<T extends { readonly id: string }>(path: string, filter: Record<string, string>, item: Schema.Codec<T>): ReadonlyArray<T>!BillingProviderError {
+        const decode = Schema.decodeUnknownOption(Schema.Struct({ data: Schema.Array(item), has_more: Schema.Boolean }))
+        const query = new URLSearchParams({ ...filter, status: "paid", limit: "100" })
+        const rows = new Map<string, T>()
+        let more = true
+        while (more) {
+          const { status, json } = try answered("GET", `/v1/${path}?${query}`, {})
+          const page = decode(json)
+          if (status !== 200 || Option.isNone(page)) throw incomplete(path)
+          const last = page.value.data.at(-1)
+          if (last === undefined) throw incomplete(path)
+          for (const row of page.value.data) {
+            if (rows.has(row.id)) throw incomplete(path)
+            rows.set(row.id, row)
+          }
+          query.set("starting_after", last.id)
+          more = page.value.has_more
+        }
+        return [...rows.values()]
+      }
+
+      effect function refunded(payment: string, idempotencyKey: string, expected?: typeof PaidPayment.Type) {
         const { status, json } = try answered("POST", "/v1/refunds", { payment_intent: payment, reason: "requested_by_customer" }, idempotencyKey)
-        const code = (json as { readonly error?: { readonly code?: string } }).error?.code
-        if (status >= 400 && code !== "charge_already_refunded") throw failed("refunds", status)
+        if (status >= 400) {
+          const error = stripeError(json)
+          if (status === 400 && Option.isSome(error) && error.value.error.code === "charge_already_refunded") return
+          throw failed("refunds", status)
+        }
+        const receipt = refundOf(json)
+        if (status !== 200 || Option.isNone(receipt) || receipt.value.payment_intent !== payment) throw incomplete("refund")
+        if (expected !== undefined && (receipt.value.amount !== expected.amount_paid || receipt.value.currency !== expected.currency)) throw incomplete("refund amount")
+        if (receipt.value.status === "succeeded") return
+        const current = refundOf(try stripe<unknown>("GET", `/v1/refunds/${encodeURIComponent(receipt.value.id)}`))
+        if (Option.isNone(current) || current.value.id !== receipt.value.id || current.value.payment_intent !== payment || current.value.status !== "succeeded"
+          || current.value.amount !== receipt.value.amount || current.value.currency !== receipt.value.currency) throw incomplete("refund")
       }
 
       effect function ensureProduct(plan: PaidPlan) {
@@ -230,11 +279,14 @@ export function billingProvidersLayer(
           return session.url
         },
         effect cancelSubscription(subscription) {
-          const { status } = try answered("DELETE", `/v1/subscriptions/${encodeURIComponent(subscription)}`, {}, `cancel-${subscription}`)
-          if (status < 400 || status === 404) return
+          const path = `/v1/subscriptions/${encodeURIComponent(subscription)}`
+          const { status, json } = try answered("DELETE", path, {}, `cancel-${subscription}`)
           if (status >= 500 || status === 429) throw failed("subscription cancel", status)
-          const read = try found<{ readonly status?: string }>(`/v1/subscriptions/${encodeURIComponent(subscription)}`)
-          if (read !== undefined && !gone.has(read.status ?? "")) throw failed("subscription cancel", status)
+          const read = status >= 400 ? try answered("GET", path, {}) : { status, json }
+          const error = stripeError(read.json)
+          if (read.status === 404 && Option.isSome(error) && error.value.error.code === "resource_missing") return
+          const ended = gone(read.json)
+          if (read.status !== 200 || Option.isNone(ended) || ended.value.id !== subscription) throw incomplete("subscription cancel")
         },
         effect endAtPeriodEnd(input) {
           try stripe<unknown>("POST", `/v1/subscriptions/${encodeURIComponent(input.subscription)}`, { cancel_at_period_end: "true" }, input.idempotencyKey)
@@ -286,14 +338,19 @@ export function billingProvidersLayer(
         },
         refundPayment: (input) => refunded(input.payment, input.idempotencyKey),
         effect refundSubscription(subscription) {
-          const invoices = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/invoices?${new URLSearchParams({ subscription, status: "paid", limit: "100" })}`)
-          for (const invoice of invoices.data ?? []) {
-            const payments = try stripe<{ readonly data?: ReadonlyArray<{ readonly status?: string; readonly payment?: { readonly payment_intent?: string | null } }> }>("GET", `/v1/invoice_payments?${new URLSearchParams({ invoice: invoice.id, limit: "100" })}`)
-            for (const each of payments.data ?? []) {
-              const intent = each.payment?.payment_intent
-              if (each.status === "paid" && typeof intent === "string") try refunded(intent, `refund-${invoice.id}-${intent}`)
+          const refunds = new Map<string, typeof PaidPayment.Type>()
+          for (const invoice of try paidRows("invoices", { subscription }, PaidInvoice)) {
+            if (invoice.parent.subscription_details.subscription !== subscription) throw incomplete("subscription invoices")
+            if (invoice.amount_paid === 0) continue
+            const payments = try paidRows("invoice_payments", { invoice: invoice.id }, PaidPayment)
+            if (payments.reduce((sum, each) => sum + each.amount_paid, 0) !== invoice.amount_paid) throw incomplete("invoice amount")
+            for (const each of payments) {
+              const intent = each.payment.payment_intent
+              if (each.invoice !== invoice.id || each.currency !== invoice.currency || refunds.has(intent)) throw incomplete("invoice payments")
+              refunds.set(intent, each)
             }
           }
+          for (const [intent, each] of refunds) try refunded(intent, `refund-${each.invoice}-${intent}`, each)
         },
         effect scheduledPlan(schedule) {
           const read = try found<Schedule>(`/v1/subscription_schedules/${encodeURIComponent(schedule)}?expand[]=phases.items.price`)
