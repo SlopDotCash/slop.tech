@@ -1,9 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Button, Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@repo/ui"
-import { surplusModels, surplusQuote, type SurplusTier } from "@vc/kit"
+import { surplusQuote, type SurplusTier } from "@vc/kit"
 import { useId, useRef, useState } from "react"
 import { Icon } from "./Icon.tsx"
 import { attempt } from "./run.ts"
+import { modelName } from "./screens/chat/chatFrames.ts"
 import type { AppRuntime } from "./shell/watches.ts"
 
 const levels = ["Normal", "High"] as const
@@ -16,8 +17,6 @@ interface ModelPickerProps {
   readonly side?: "top" | "bottom"
   readonly align?: "start" | "end"
 }
-
-export const modelName = (tier: SurplusTier) => surplusModels[tier].name
 
 type Quotes = {
   readonly prices: Partial<Record<SurplusTier, string>>

@@ -19,7 +19,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId, surplusModels } from "@vc/kit"
+import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -61,6 +61,7 @@ import {
   revisionChecks,
   revisionSource,
   mergeSidebarThreads,
+  modelName,
   planReady,
   projectStateOf,
   reconcileMessages,
@@ -305,7 +306,7 @@ function ChatMessagesCard({
                 {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
                   ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
                   : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
-                {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {surplusModels[msg.tier].name}</p> : null}
+                {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {modelName(msg.tier)}</p> : null}
                 {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips

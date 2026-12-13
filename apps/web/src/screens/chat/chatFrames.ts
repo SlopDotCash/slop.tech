@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 import type { PreviewPosition } from "../PreviewPicker.tsx"
-import { checksRunKey, ids, ListingSchema, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { checksRunKey, ids, ListingSchema, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -16,6 +16,8 @@ import {
   type Watch,
 } from "../../frames.vibe"
 import type { SentTurn } from "../../location.ts"
+
+export const modelName = (tier: SurplusTier) => surplusModels[tier].name
 
 export const ThreadStateSchema = Schema.Literals(["unstarted", "working", "waiting", "review", "done"])
 export const ThreadNeedSchema = Schema.Literals(["NoNeed", "Question", "Approval", "Retry"])
