@@ -114,8 +114,7 @@ class Studio extends HTMLElement {
 }
 customElements.define("slop-studio", Studio)
 
-const panel = (root: ParentNode) => root.querySelector<Studio>("slop-studio[data-inspection]")
-  ?? (root.querySelector(".dialog") ?? root).querySelector<Studio>('slop-studio[view="model"]')
+const panel = 'slop-studio[data-inspection], slop-studio[view="model"]'
 
 function keepPanel(root: HTMLElement, current: Element, next: Element): boolean {
   const parent = current.parentElement
@@ -128,6 +127,7 @@ function keepPanel(root: HTMLElement, current: Element, next: Element): boolean 
   for (const { name, value } of Array.from(next.attributes)) {
     if (current.getAttribute(name) !== value) current.setAttribute(name, value)
   }
+  if (parent === root) return true
   const siblings = Array.from(incoming.childNodes)
   const index = siblings.indexOf(next)
   while (current.previousSibling) current.previousSibling.remove()
@@ -138,15 +138,25 @@ function keepPanel(root: HTMLElement, current: Element, next: Element): boolean 
 }
 
 export function paint(root: HTMLElement, markup: string) {
-  const previous = panel(root)
-  if (!previous) {
+  if (!root.querySelector(panel)) {
     root.innerHTML = markup
     return
   }
   const template = document.createElement("template")
   template.innerHTML = markup
-  const next = panel(template.content)
-  if (next && previous.isEqualNode(next) && !!previous.closest("fieldset[disabled]") === !!next.closest("fieldset[disabled]") &&
-      keepPanel(root, previous, next)) return
-  root.replaceChildren(template.content)
+  const sections = Array.from(root.childNodes)
+  const incoming = Array.from(template.content.childNodes)
+  for (const [index, section] of incoming.entries()) {
+    const current = sections[index]
+    if (!current) {
+      root.append(section)
+      continue
+    }
+    const previous = current instanceof Element && current.querySelector(panel)
+    const next = section instanceof Element && section.querySelector(panel)
+    if (previous && next && previous.isEqualNode(next) && !!previous.closest("fieldset[disabled]") === !!next.closest("fieldset[disabled]") &&
+        keepPanel(root, previous, next)) continue
+    current.replaceWith(section)
+  }
+  for (const obsolete of sections.slice(incoming.length)) obsolete.remove()
 }

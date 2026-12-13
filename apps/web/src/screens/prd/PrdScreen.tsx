@@ -26,7 +26,7 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { callTool, launchTool } from "../../transport.vibe"
 
 const RuleState = Schema.Literals(["proved", "tested", "failing", "unchecked"])
 const Drift = Schema.Literals(["ok", "prd", "spec", "both"])
@@ -164,7 +164,7 @@ function ProposedSection({ where, section, openStory, current, conversation }: S
             <DocumentText body={story.body} />
             {current ? (
               <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
-                <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link>
+                {!conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
                 <Link to={to.spine(where.org, project, "design", thread, focus)}>View in Design</Link>
                 {revision ? <Link to={to.spine(where.org, project, "build", thread, focus)}>Build checks</Link> : null}
               </div>
@@ -208,10 +208,10 @@ function SectionCard(props: SectionProps) {
     if (conversation) {
       const message = `Revise the “${section.title}” section of the PRD to read as follows. Keep the other sections and update affected stories and the design.\n\n${draft.trim()}`
       const answering = conversation.state === "waiting"
-      const result = await attempt(where.runtime, callTool(answering ? "chat_answer" : "chat_steer", {
+      const result = await attempt(where.runtime, launchTool(where.viewer.id, answering ? "chat_answer" : "chat_steer", {
         org: where.org, project: projectId, thread: conversation.id, tier: props.tier, expectedPlan: openedPlan, attachments: [],
         ...(answering ? { answer: message } : { note: message, mode: conversation.mode ?? "build" }),
-      }))
+      }, ids.make("IdemKey")))
       setBusy(false)
       if (result.kind !== "ok" || result.value.kind !== "done") {
         toast({ title: replyFailureMessage(result, "Could not update the plan") ?? "Update unconfirmed", variant: "danger" })
@@ -269,7 +269,7 @@ function SectionCard(props: SectionProps) {
 
       {editing ? (
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void save() }}>
-          {changed ? <Alert variant="warn">This section changed while you were editing. Copy your draft before reopening it.</Alert> : null}
+          {changed && !conversation?.savedBuild ? <Alert variant="warn">This section changed while you were editing. Copy your draft before reopening it.</Alert> : null}
           <Label htmlFor={`prd-edit-${section.id}`} className="sr-only">{section.title}</Label>
           <Textarea className="min-h-48" id={`prd-edit-${section.id}`} value={draft} onChange={(e) => setDraft(e.target.value)} />
           <div className="flex justify-end gap-2">
@@ -337,6 +337,8 @@ export function PrdScreen({ where }: { readonly where: Where }) {
   const [starting, setStarting] = useState(false)
   const [editing, setEditing] = useState<SectionRow>()
   const visible = focused ? [focused] : sections
+  const savedProposal = active?.savedBuild && (editing?.proposal || visible.some((section) => section.proposal))
+    ? to.chat(where.org, projectId, active.id) : undefined
   const removed = editing && !visible.some((section) => section.id === editing.id)
   const ready = canBuild && active && planReady(active)
   const designUrl = to.spine(where.org, projectId, "design", thread, {
@@ -350,7 +352,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
     }
     setStarting(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setStarting(false)
     if (failure) toast({ title: failure, variant: "danger" })
     else if (from === window.location.href) navigate(designUrl)
@@ -382,12 +384,18 @@ export function PrdScreen({ where }: { readonly where: Where }) {
         <div className="flex flex-wrap items-center justify-between gap-4 pb-6">
           <h2 className="text-3xl font-bold tracking-tight">Product requirements</h2>
           <div className="flex flex-wrap items-center gap-2">
-            {!openStory && canBuild ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
+            {!openStory && canBuild && !savedProposal ? <Button asChild variant="outline" size="sm"><Link to={chatUrl} kept={focused ? { prompt: `Update “${focused.title}” in the plan and prototype. ` } : undefined}>Ask for a change</Link></Button> : null}
             {ready ? <ModelPicker runtime={where.runtime} tier={tier} side="bottom" disabled={starting || !!editing} onChange={(tier) => setSelection({ thread: threadId, tier })} /> : null}
             {ready ? <Button size="sm" disabled={starting || !!editing} onClick={() => void build()}>Approve plan & build</Button>
               : !openStory ? <Button asChild size="sm"><Link to={designUrl}>View design</Link></Button> : null}
           </div>
         </div>
+        {savedProposal ? (
+          <Alert className="mb-4">
+            {editing?.proposal ? "Copy your draft before leaving this page. " : null}
+            <Link to={savedProposal}>Review the saved build in Chat</Link> before changing the proposed plan.
+          </Alert>
+        ) : null}
         {current && !focused ? <p className="mb-4 text-muted-foreground">That section has moved. Showing the full PRD.</p> : null}
         {(editing && removed ? [editing, ...visible] : visible).map((section) => {
           const conversation = section.proposal ? active : undefined
@@ -400,7 +408,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
               openStory={openStory}
               editing={editing?.id === section.id}
               setEditing={(next) => setEditing(next ? section : undefined)}
-              canBuild={canBuild && !removed && (!editing || editing?.id === section.id) && !starting && conversation?.state !== "done" && conversation?.state !== "working"}
+              canBuild={canBuild && !removed && (!editing || editing?.id === section.id) && !starting && !conversation?.savedBuild && conversation?.state !== "done" && conversation?.state !== "working"}
               conversation={conversation}
               tier={tier}
             />

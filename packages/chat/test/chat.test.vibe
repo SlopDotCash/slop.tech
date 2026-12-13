@@ -17,7 +17,7 @@ import {
   repositoryCommand,
   validateAttachmentBatch,
 } from "../src/index.ts"
-import type { ChatMetaRow, PromptAttachmentInput, ThreadBuildState, ThreadSnapshot } from "../src/index.ts"
+import type { ChatMetaRow, ProjectReadiness, PromptAttachmentInput, ThreadBuildState, ThreadSnapshot } from "../src/index.ts"
 import { memberOf } from "./session.auth.vibe"
 
 module git {
@@ -131,7 +131,7 @@ function checksPassed(cell: Extract<CellRef, { kind: "thread" }>, runKey: Instan
   }
 }
 
-it.live(`Talk to one chat per project: mode switching, thread start triggers coordinator LLM job via endpoints.llm, steering, and discard (${storyChat}; ${storyWires})`, () => effect {
+it.live(`Talk to one chat per project: mode switching, thread start triggers coordinator LLM job via endpoints.llm, steering, and private saved builds at the spending cap (${storyChat}; ${storyWires}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -141,10 +141,18 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const acting = memberOf(org)
     const person = builderPerson(acting)
     let tenure: string | undefined
-    const admitted = chatWithAdmission((_cell, _operation, requester, owner) =>
-      Effect.succeed(requester && requester === person && owner?.tenure === tenure && (!owner || owner.person === requester)
-        ? "ready" as const : "membership" as const))
-    const cells = try inCells([admitted], { secrets: buildSecrets })
+    let access: ProjectReadiness = "ready"
+    let afterReceipt: ProjectReadiness = "ready"
+    const admitted = chatWithAdmission((_cell, operation, requester, owner) => effect {
+      if (!requester || requester !== person || owner?.tenure !== tenure || (owner && owner.person !== requester)) return "membership" as const
+      return operation === "deliverReply" ? "ready" as const : access
+    })
+    const cells = try inCells([admitted], {
+      secrets: buildSecrets,
+      usage: (reading) => effect {
+        if (reading.kind === "surplus") access = afterReceipt
+      },
+    })
     const transport = cells.transport(acting)
     const base = { org, project, thread }
 
@@ -166,9 +174,12 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
 
     try cells.deliverAll()
 
-    const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
-    try check(recorded.length >= 1, "coordinate job called real endpoints.llm")
+    const orders = () => effect {
+      const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)).messages
+    }
+    const recorded = (try orders()).length
+    try check(recorded >= 1, "coordinate job called real endpoints.llm")
     const paid = cells.usageReadings().filter((r) => r.kind === "surplus")
     try same(paid.map((r) => [r.org, r.project, r.model]), [[org, project, "gpt-6.2-sol"], [org, project, "gpt-6.3-astra"]])
     try check(paid.every((r) => r.buyerCostMicro > 0), "each accepted completion has a provider receipt")
@@ -215,9 +226,8 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same(try answer(1), "failed")
     try same(try answer(2, ids.make("PersonId")), "failed")
     try same(try answer(3, person), "waiting")
-    const afterAnswers = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(afterAnswers.json)
-    try same(log.messages.length, recorded.length + 2)
+    const afterAnswers = (try orders()).length
+    try same(afterAnswers, recorded + 2)
     if (!person) throw new UnexpectedReply({ label: "builder identity" })
     tenure = "rejoined"
     try scriptReplies(endpoints.llm, { kind: "text", text: "Plan for the new membership" }, { kind: "text", text: "Fresh plan" })
@@ -232,9 +242,106 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const fresh = try done<ThreadSnapshot>(try current.tool("chat_readThread", another, ids.make("IdemKey")), "read fresh plan")
     try same(fresh.buildState.phase, "waiting")
     try check(!JSON.stringify(fresh).includes(tenure), "membership tenure stays out of the thread snapshot")
-    const completed = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const consumed = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(completed.json)
-    try same(consumed.messages.length, log.messages.length + 2)
+    const consumed = (try orders()).length
+    try same(consumed, afterAnswers + 2)
+
+    const build = { org, project: ids.make("ProjectId"), thread: ids.make("ThreadId") }
+    const empty = try createRepo(endpoints.artifacts, org, build.project)
+    const targetBuild = { kind: "thread" as const, ...build }
+    const buildKey = build.thread as unknown as InstanceKey
+    const view = (viewer = current) => effect {
+      const frames = try (viewer.watch(targetBuild, "chat", buildKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      const meta = frames[0]?.rows?.[0] as ChatMetaRow | undefined
+      if (meta?.kind !== "chat_meta") throw new UnexpectedReply({ label: "read the saved build" })
+      try check(!JSON.stringify(frames).includes("Buy bread"), "the waiting files stay out of the conversation")
+      return meta
+    }
+    const refuse = (input: unknown, viewer = current) => effect {
+      const result = viewer.tool("chat_answer", input, ids.make("IdemKey")) catch (failure) => failure
+      try same(result.kind, "NotAnInput")
+    }
+    try scriptReplies(endpoints.llm, appReply("Weekly menu"), appReply("Seasonal menu"))
+    afterReceipt = "paused"
+    const ingredients = { name: "ingredients.txt", mimeType: "text/plain", bytes: 5, content: "chili" }
+    try done(try current.tool("chat_startThread", {
+      ...build, mode: "Build", prompt: "Build a weekly menu", attachments: [ingredients],
+    }, ids.make("IdemKey")), "build with the last credit")
+    try cells.advance(1)
+    try cells.crash(targetBuild)
+    const held = try view()
+    const turnId = held.savedBuild?.turnId
+    if (!turnId) throw new UnexpectedReply({ label: "the builder can resume after a restart" })
+    try same([held.buildState.phase, held.turns.at(-1)?.id], ["waiting", turnId])
+    try check(held.turns.at(-1)?.text.includes("Implemented Weekly menu.") === true, "the paid summary is visible at the cap")
+    const colleague = ids.make("PersonId")
+    const teammate = cells.transport({ ...memberOf(org, "Developer", colleague), owner: { person: colleague, tenure } })
+    try same((try view(teammate)).savedBuild, {})
+    const shared = try done<ThreadSnapshot>(try teammate.tool("chat_readThread", build, ids.make("IdemKey")), "another builder reads the thread")
+    try same([shared.state.stage, shared.state.need, shared.savedBuild], ["Waiting", "Question", {}])
+    try check(!JSON.stringify(shared).includes("Buy bread"), "reading the thread does not expose the saved files")
+    const resume = { ...build, resumeBuild: turnId }
+    access = "ready"
+    try cells.advance(1000)
+    const late = wireSignal({ kind: "org", org }, targetBuild, buildKey, "approvalsAnswerChat", {
+      thread: build.thread, person, owner: { person, tenure },
+    }, 7)
+    try (try cells.at(targetBuild)).command({ kind: "signal", signal: late })
+    try cells.settle()
+    try refuse(resume, teammate)
+    try refuse(resume, transport)
+    try refuse(resume, cells.transport({ ...acting, owner: { person, tenure: "first" } }))
+    const draft = { name: "shopping.txt", mimeType: "text/plain", bytes: 4, content: "rice" }
+    for (const input of [
+      { ...build, answer: "Retry build" }, { ...resume, answer: "Change the menu" },
+      { ...resume, tier: "High" }, { ...resume, attachments: [draft] },
+    ]) try refuse(input)
+    try same(try view(), held)
+    try same((try orders()).length, consumed + 1)
+    try done(try current.tool("chat_attachFile", { ...build, ...draft }, ids.make("IdemKey")), "attach a new list")
+    try refuse(resume)
+    try same((try view()).draftAttachments.map((file) => file.name), [draft.name])
+    try done(try current.tool("chat_clearAttachments", build, ids.make("IdemKey")), "remove the unsubmitted list")
+    afterReceipt = "subscription"
+    const change = { ...build, answer: "Replace the menu with seasonal dishes" }
+    const replace = { ...change, replaceBuild: turnId }
+    try refuse(change)
+    try done(try current.tool("chat_answer", replace, ids.make("IdemKey")), "replace the saved build")
+    try cells.advance(1)
+    const replacement = try view()
+    const saved = replacement.savedBuild?.turnId
+    if (!saved || saved === turnId) throw new UnexpectedReply({ label: "exhausting trial credit saves the replacement turn" })
+    try check(replacement.turns.at(-1)?.text.includes("Implemented Seasonal menu.") === true, "the last trial credit buys the seasonal menu")
+    access = "ready"
+    try refuse(resume)
+    try refuse(change)
+    try refuse(replace)
+    try same(try view(), replacement)
+    const resumeId = ids.make("IdemKey")
+    const publish = () => current.tool("chat_answer", { ...build, resumeBuild: saved }, resumeId)
+    try done(try publish(), "resume on a subscription with the managed publisher unavailable")
+    try cells.advance(1)
+    try cells.crash(targetBuild)
+    const retained = try view()
+    try same([retained.buildState.phase, retained.savedBuild?.turnId], ["waiting", retained.turns.at(-1)?.id])
+    try check(retained.savedBuild?.turnId !== saved && retained.turns.at(-1)?.text.includes("Implemented Seasonal menu.") === true, "publishing failure retains the same work under a fresh confirmation")
+    try done(try publish(), "replay the acknowledged resume after restart")
+    try refuse({ ...build, resumeBuild: saved })
+    try same(try view(), retained)
+    afterReceipt = "ready"
+    try scriptReplies(endpoints.llm, appReply("Lunch menu"))
+    try done(try current.tool("chat_answer", {
+      ...build, answer: "Replace it with lunch only", replaceBuild: retained.savedBuild?.turnId,
+    }, ids.make("IdemKey")), "start another generation with funding available")
+    try cells.advance(1)
+    try cells.crash(targetBuild)
+    const unavailable = try view()
+    try check(!!unavailable.savedBuild?.turnId && unavailable.turns.at(-1)?.text.includes("Implemented Lunch menu.") === true, "the first publication failure keeps funded work available")
+    try done(try current.tool("chat_discard", build, ids.make("IdemKey")), "discard the held work")
+    try cells.crash(targetBuild)
+    try same((try view()).savedBuild, undefined)
+    try same(try head(empty, `thread/${build.thread}`), undefined)
+    const submitted = (try orders()).slice(consumed)
+    try same(submitted.map((order) => JSON.stringify(order).includes(ingredients.name)), [true, false, false])
   }
 })
 

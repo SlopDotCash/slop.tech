@@ -274,6 +274,53 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
   }
 }
 
+import { TestClock } from "effect/testing"
+
+module stalled {
+  export function stalledBody(path: string) {
+    const arrived = Promise.withResolvers<void>()
+    const headers = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<AbortSignal>()
+    const request: typeof globalThis.fetch = async (input, init) => {
+      const response = await fetch(input, init)
+      if (new URL(response.url).pathname !== path) return response
+      const signal = init?.signal
+      if (!signal || response.status !== 200) throw new Error("Expected an interruptible successful twin response")
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      arrived.resolve()
+      await headers.promise
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 1))
+          signal.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+        },
+        pull() { reading.resolve(signal) },
+      }, { highWaterMark: 0 })
+      return new Response(body, { status: response.status, headers: response.headers })
+    }
+    return { request, arrived: arrived.promise, release: headers.resolve, reading: reading.promise }
+  }
+}
+import { stalledBody } from stalled
+
+effect function stalledRead(path: string, budgetMs: number, operation: unknown!{ readonly retryable: boolean }) {
+  const body = try Effect.try(() => stalledBody(path))
+  provide TestClock.layer(), FetchHttpClient.Fetch = body.request {
+    const running = fork Effect.result(operation)
+    try promise(() => body.arrived)
+    try TestClock.adjust(1000)
+    try Effect.sync(() => body.release())
+    const signal = try promise(() => body.reading)
+    try TestClock.adjust(budgetMs - 1001)
+    assert.isFalse(signal.aborted)
+    try TestClock.adjust(1)
+    assert.isTrue(signal.aborted)
+    const result = try Fiber.join(running)
+    if (Result.isSuccess(result)) return try Effect.die("A partial response cannot complete the order")
+    return result.failure.retryable
+  }
+}
+
 it.live(`Meter Boat usage through a restart and lost settlement acknowledgement (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
   provide startTwins(["boat", "clock", "llm"]) {
     const { endpoints } = try Twins
@@ -375,6 +422,31 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
       assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
       assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(unknown))))
       assert.isTrue(Result.isFailure(try Effect.result(reopenUsage().surplus.begin(attempt))))
+
+      const next = { ...generation, operation: ids.make("IdemKey") }
+      const order = () => generateSurplus(next, request)
+      const messages = "/llm/anthropic/v1/messages"
+      const requestId = "request-3"
+      const receipt = `/llm/v1/requests/${requestId}`
+      try fault({ method: "POST", path: messages, status: 200, headers: { "x-request-id": requestId },
+        body: { id: "message-3", usage: { input_tokens: 12, output_tokens: 17 } } })
+      assert.isTrue(try stalledRead("/llm/api/markets/gpt-6.2-sol", 8_000, order()))
+      assert.isFalse(try stalledRead(messages, 180_000, order()))
+      const key = try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE requestId=? AND retryAt IS NOT NULL").bind(requestId).first<string>("key"))
+      if (!key) return try Effect.die("Missing request id after the provider body stalled")
+      assert.isTrue(Result.isFailure(try Effect.result(order())))
+      const orders = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
+      const history = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(orders.json)
+      assert.lengthOf(history.requests, 2)
+      const paid = () => fault({ method: "GET", path: receipt, status: 200, body: { request_id: requestId, buyer_cost_micro: 300_000 } })
+      try paid()
+      const unresolved = { ...attempt, key, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }
+      assert.isFalse(try stalledRead(receipt, 8_000, recoverSurplus(unresolved, reopenUsage(), request.base, request.apiKey)))
+      assert.deepStrictEqual(try charges(), [[200_000, 50], [100_000, 25]])
+      try paid()
+      for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
+      assert.deepStrictEqual(try charges(), [[300_000, 75], [200_000, 50], [100_000, 25]])
+      assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
 })
@@ -958,14 +1030,26 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           body: JSON.stringify({ method, path: `/boat/sandboxes${path}`, status, count: 1 }),
         })
       const reserve = (operation: string) => Effect.runPromise(builds.reserve({ ...job, owner: rejoined.owner, operation }))
-      const delayed = await reserve("delayed-delete")
+      const editor = { ...job, project, kind: "editor" as const, owner: rejoined.owner, operation: "delayed-delete" }
+      const delayed = await Effect.runPromise(builds.reserve(editor))
       const deleting = await createBox(delayed)
       await Effect.runPromise(builds.attach(delayed, deleting))
       await boatFault("DELETE", `/${deleting.id}`, 202)
       assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(builds.remove(deleting.id)))))
       assert.strictEqual((await Effect.runPromise(boat.getSandbox(deleting.id)))?.id, deleting.id)
+      const resumeEditor = { ...editor, resumePublication: true as const }
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.reserve(resumeEditor)))))
       await Effect.runPromise(afterRestart.drain())
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(deleting.id)))
+      for (const blocked of [editor, { ...resumeEditor, owner: job.owner }, { ...resumeEditor, project: ids.make("ProjectId") }]) {
+        assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.reserve(blocked)))))
+      }
+      const replaced = await Effect.runPromise(afterRestart.reserve(resumeEditor))
+      assert.notStrictEqual(replaced.idempotencyKey, delayed.idempotencyKey)
+      assert.deepStrictEqual(await Effect.runPromise(afterRestart.reserve(resumeEditor)), replaced)
+      const replacement = await createBox(replaced)
+      await Effect.runPromise(afterRestart.attach(replaced, replacement))
+      await Effect.runPromise(afterRestart.remove(replacement.id))
       const expire = (name: string, secondsAgo: number) => mem.db.prepare(
         "UPDATE control_active_build SET expires = unixepoch() - ? WHERE name = ?"
       ).bind(secondsAgo, name).run()
@@ -1010,6 +1094,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       if (snapshot.kind !== "ready") throw new Error("Expected to read the published planner after editor cleanup")
       assert.deepStrictEqual([snapshot.sha, snapshot.files["src/App.tsx"]], [published.sha, first.files[0]?.content])
       assert.deepStrictEqual(await Effect.runPromise(replayed.executeWorkspace(first)), published)
+      assert.isTrue(Result.isFailure(await Effect.runPromise(Effect.result(afterRestart.reserve({ ...resumeEditor, operation: first.operationId })))))
+      assert.deepStrictEqual(await Effect.runPromise(replayed.executeWorkspace({ ...first, resumePublication: true })), published)
       assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, commitMessage: "Another operation" }))).pushed)
       assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({ ...first, baseSha: null }))).pushed)
       assert.isFalse((await Effect.runPromise(replayed.executeWorkspace({
@@ -1027,7 +1113,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
       }))
       assert.isTrue(edited.pushed)
-      assert.isFalse((await Effect.runPromise(replayed.executeWorkspace(first))).pushed)
+      const obsolete = await Effect.runPromise(replayed.executeWorkspace(first))
+      assert.isTrue(!obsolete.pushed && obsolete.changed)
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
@@ -2861,7 +2948,7 @@ it.live(`Start a project from a prompt: cold-start brand-new user signs in, crea
   }
 })
 
-it.live(`Talk to one chat per project: creating a todo app streams chat_meta rows over /api/v1/watch and projects live threads, running, activity, and project counts into D1 lists through review and merge (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
+it.live(`Talk to one chat per project: creating a todo app streams chat_meta rows over /api/v1/watch and projects live threads, running, activity, and project counts into D1 lists through saved build recovery, review and merge (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/hosting/index.md, "Story: Preview every change"; spec/identity/index.md, "Story: Answer a support question")`, () => effect {
   provide startTwins(["clock", "email", "llm", "boat", "artifacts"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -2884,10 +2971,14 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     })
     const chat = chatWithAdmission(admit, undefined, builds)
     const modules = areas.map((area) => area.name === "chat" ? chat : area)
+    const command: Cells.Shape["command"] = (ref, event) => effect {
+      return try (try cells.at(ref)).command(event)
+    }
     const cells = try inCells(modules, {
       bindHosts: projectLists(lists),
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
+      usage: usageSink(command, mem.db),
       dir: scratchDir(),
       secrets,
     })
@@ -2898,12 +2989,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       clock,
       endpoints,
       secrets: { AUTH_SECRET: authSecret, STAFF_SECRET: staffSecret, VC_ORIGIN: base, CF_EMAIL_TOKEN: emailTwinToken, EMAIL_FROM: "auth@slop.test" },
-      cells: {
-        read,
-        command: (ref, command) => effect {
-          return try (try cells.at(ref)).command(command)
-        },
-      },
+      cells: { read, command },
     })
     const handler = try serveLocal(modules, {
       at: cells.at,
@@ -2936,14 +3022,19 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     }))
     const orgBody = try Schema.decodeUnknownEffect(Schema.Struct({ id: Schema.String }))(orgCreated.body)
     const createdOrg = ids.parse("OrgId", orgBody.id)
+    if (!createdOrg) return try Effect.die(new Error("Missing Todo Cloud organization"))
 
     const projectId = ids.make("ProjectId")
     const threadId = ids.make("ThreadId")
-    const created = try promise(() => httpCall(handler, `${base}/api/v1/tools/projects_create`, {
+    const target = { project: projectId, thread: threadId }
+    const tool = (name: string, key: string, input: Record<string, unknown>) => promise(() => httpCall(handler, `${base}/api/v1/tools/${name}`, {
       method: "POST",
-      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-create-todo" },
-      body: JSON.stringify({ org: createdOrg, project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app" }),
+      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": key },
+      body: JSON.stringify({ org: createdOrg, ...input }),
     }))
+    const created = try tool("projects_create", "e2e-create-todo", {
+      project: projectId, origin: "Prompted", name: "Simple Todo", prompt: "a simple todo app",
+    })
     try cells.deliverAll()
     const listProjects = () => promise(() => httpCall(handler, `${base}/api/v1/lists/projects?org=${createdOrg}`, { headers: { cookie } }))
     const projectStatus = effect {
@@ -2958,29 +3049,33 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       provisioned = try projectStatus
     }
     try Effect.try(() => assert.strictEqual(provisioned, "Active"))
-    try promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
+    const setCap = (cap: number) => effect {
+      const changed = try tool("billing_changeCap", ids.make("IdemKey"), { cap })
+      assert.strictEqual(changed.status, 200)
+    }
+    try setCap(1)
+    const summary = "Created the task list."
+    const script = () => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
-      body: JSON.stringify({ reply: { kind: "text", text: JSON.stringify({
-        summary: "Created the task list.",
+      body: JSON.stringify({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: JSON.stringify({
+        summary,
         files: [
           { path: "src/App.tsx", content: 'import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"Buy bread"})}>Buy bread</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }' },
         ],
       }) } }),
     }))
+    try script()
     const privateDetail = "Orchid payroll draft"
-    const started = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_startThread`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-start-todo" },
-      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId, mode: "build", prompt: `a simple todo app for ${privateDetail}` }),
-    }))
+    const started = try tool("chat_startThread", "e2e-start-todo", { ...target, mode: "build", prompt: `a simple todo app for ${privateDetail}` })
 
-    const threadSub = encodeURIComponent(`thread:${createdOrg}/${projectId}/${threadId}/chat/${threadId}`)
-    const watchedStart = try promise(async () => {
-      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
+    const threadSub = (thread = threadId) => encodeURIComponent(`thread:${createdOrg}/${projectId}/${thread}/chat/${thread}`)
+    const watched = (sub = threadSub()) => promise(async () => {
+      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${sub}`, { cookie })
       const frame = await opened.next()
       await opened.close()
       return { status: opened.status, frame: frame?.[1] }
     })
+    const watchedStart = try watched()
 
     const threadsWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningWhileWorking = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
@@ -2994,27 +3089,142 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       body: JSON.stringify({ org: createdOrg }),
     }))
 
-    try cells.deliverAll()
-    try cells.advance(60_000)
-
-    const watchedBuilt = try promise(async () => {
-      const opened = await openSse(handler, `${base}/api/v1/watch?sub=${threadSub}`, { cookie })
-      const frame = await opened.next()
-      await opened.close()
-      return { status: opened.status, frame: frame?.[1] }
-    })
-
-    const merged = try promise(() => httpCall(handler, `${base}/api/v1/tools/chat_mergeThread`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie, origin: base, "idempotency-key": "e2e-merge-todo" },
-      body: JSON.stringify({ org: createdOrg, project: projectId, thread: threadId }),
+    const settled = effect {
+      try cells.deliverAll()
+      try cells.advance(60_000)
+    }
+    const repo = artifactsRepoName({ org: createdOrg, project: projectId })
+    const refs = effect {
+      const result = try promise(() => twinJson(`${endpoints.artifacts}/__twin/refs?account=${secrets.CF_ACCOUNT_ID}&repo=${repo}`))
+      return (try Schema.decodeUnknownEffect(Schema.Struct({ refs: Schema.String }))(result)).refs
+    }
+    const paidOrders = (count: number) => effect {
+      const log = try promise(() => twinJson(`${endpoints.llm}/__twin/messages`))
+      const { messages } = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log)
+      const wallet = try watched(encodeURIComponent(`org:${createdOrg}/billing/`))
+      const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({
+        frame: Schema.Struct({ rows: Schema.Array(Schema.Unknown) }),
+      }))(wallet.frame)
+      const charges = frame.rows.filter(Schema.is(UsageReceiptSchema)).filter((row) => row.meter === "surplus")
+      assert.lengthOf(messages, count)
+      assert.deepEqual(charges.map((row) => [row.project, row.charged]), Array.from({ length: count }, () => [projectId, 1]))
+    }
+    const held = (thread = threadId) => effect {
+      const snapshot = try watched(threadSub(thread))
+      assert.strictEqual(snapshot.status, 200)
+      assert.notInclude(JSON.stringify(snapshot.frame), "Buy bread")
+      const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
+        state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
+        rows: Schema.Array(Schema.Struct({
+          kind: Schema.Literal("chat_meta"),
+          savedBuild: Schema.Struct({ turnId: Schema.NonEmptyString }),
+          turns: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, role: Schema.String, text: Schema.String })),
+        })),
+      }) }))(snapshot.frame)
+      const row = frame.rows[0]
+      if (!row) return try Effect.die(new Error("Missing saved build"))
+      const last = row.turns.at(-1)
+      assert.strictEqual(last?.id, row.savedBuild.turnId)
+      assert.strictEqual(last?.role, "assistant")
+      assert.include(last?.text ?? "", summary)
+      return row.savedBuild.turnId
+    }
+    const originalRefs = try refs
+    try settled
+    try cells.crash({ kind: "thread", org: createdOrg, ...target })
+    const resumeBuild = try held()
+    try paidOrders(1)
+    assert.strictEqual(try refs, originalRefs)
+    try setCap(2)
+    try settled
+    assert.strictEqual(try held(), resumeBuild)
+    for (const invalid of [{ resumeBuild: "stale" }, { answer: "Retry" }, { resumeBuild, message: "Also change the layout" }]) {
+      const refused = try tool("chat_answer", ids.make("IdemKey"), { ...target, ...invalid })
+      assert.strictEqual(refused.status, 400)
+    }
+    try settled
+    assert.strictEqual(try held(), resumeBuild)
+    assert.strictEqual(try refs, originalRefs)
+    try paidOrders(1)
+    try promise(() => twinJson(`${new URL(endpoints.artifacts).origin}/__control/fault`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        method: "POST", status: 503, count: 1,
+        path: `/artifacts/client/v4/accounts/${secrets.CF_ACCOUNT_ID}/artifacts/namespaces/${secrets.ARTIFACTS_NAMESPACE}/tokens`,
+      }),
     }))
+    const interrupted = try tool("chat_answer", "e2e-interrupt-todo", { ...target, resumeBuild })
+    assert.strictEqual(interrupted.status, 200)
+    try settled
+    try cells.crash({ kind: "thread", org: createdOrg, ...target })
+    const retry = try held()
+    assert.notStrictEqual(retry, resumeBuild)
+    assert.strictEqual(try refs, originalRefs)
+    try paidOrders(1)
+    try promise(() => twinJson(`${new URL(endpoints.boat).origin}/__control/fault`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method: "POST", path: "/boat/sandboxes", status: 402, count: 1 }),
+    }))
+    const declined = try tool("chat_answer", "e2e-declined-todo", { ...target, resumeBuild: retry })
+    assert.strictEqual(declined.status, 200)
+    try settled
+    const approved = try held()
+    assert.notStrictEqual(approved, retry)
+    assert.strictEqual(try refs, originalRefs)
+    try paidOrders(1)
+    try promise(() => mem.db.prepare("UPDATE control_active_build SET expires = unixepoch() - 1 WHERE sandbox IS NULL AND kind = 'editor'").run())
+    const resume = () => tool("chat_answer", "e2e-resume-todo", { ...target, resumeBuild: approved })
+    const resumed = try resume()
+    assert.strictEqual(resumed.status, 200)
+    try settled
+    const watchedBuilt = try watched()
+    const builtRefs = try refs
+    assert.include(builtRefs, `refs/heads/thread/${threadId} `)
+    const replay = try resume()
+    assert.strictEqual(replay.status, 200)
+    assert.deepEqual(replay.body, resumed.body)
+    try settled
+    assert.strictEqual(try refs, builtRefs)
+    try paidOrders(1)
+
+    const concurrent = { project: projectId, thread: ids.make("ThreadId") }
+    try script()
+    const another = try tool("chat_startThread", "e2e-start-parallel", { ...concurrent, mode: "build", prompt: "A separate task list" })
+    assert.strictEqual(another.status, 200)
+    try settled
+    const saved = try held(concurrent.thread)
+    try paidOrders(2)
+    assert.strictEqual(try refs, builtRefs)
+    try setCap(5000)
+    const merged = try tool("chat_mergeThread", "e2e-merge-todo", target)
+    try cells.deliverAll()
+    const mergedRefs = try refs
+    assert.include(mergedRefs, "refs/heads/main ")
+    assert.notStrictEqual(mergedRefs, builtRefs)
+    const moved = try tool("chat_answer", "e2e-resume-parallel", { ...concurrent, resumeBuild: saved })
+    assert.strictEqual(moved.status, 200)
+    try settled
+    const stale = try watched(threadSub(concurrent.thread))
+    const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
+      state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
+      rows: Schema.Array(Schema.Struct({ requiresFreshInstruction: Schema.Literal(true), savedBuild: Schema.optional(Schema.Unknown) })),
+    }) }))(stale.frame)
+    assert.deepEqual(frame.rows, [{ requiresFreshInstruction: true }])
+    assert.strictEqual(try refs, mergedRefs)
+    try paidOrders(2)
+    const discarded = try tool("chat_discard", "e2e-discard-parallel", concurrent)
+    assert.strictEqual(discarded.status, 200)
     try cells.deliverAll()
     const threadsAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/threads?org=${createdOrg}&project=${projectId}`, { headers: { cookie } }))
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
     const projectsAfterMerge = try listProjects()
 
     try cells.close()
+    const delivered = cells.webhookDeliveries()
+    for (const provider of ["artifacts", "boat"]) {
+      const accepted = delivered.filter((entry) => entry.vendor === provider && entry.status === 200 && entry.accepted > 0)
+      assert.isAbove(accepted.length, 0)
+    }
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(created.status, 200)
@@ -3054,6 +3264,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
 
       const builtFrame = (watchedBuilt.frame as { readonly frame?: { readonly state?: { readonly stage?: string; readonly checksPassed?: boolean }; readonly rows?: ReadonlyArray<Record<string, unknown>> } })?.frame
       assert.strictEqual(builtFrame?.state?.stage, "Review")
+      assert.isUndefined(builtFrame?.rows?.[0]?.savedBuild)
       const builtMeta = builtFrame?.rows?.[0] as { readonly buildState?: { readonly phase?: string; readonly previewUrl?: string; readonly diffFiles?: ReadonlyArray<{ readonly path: string; readonly patch: string }>; readonly runKey?: string; readonly sha?: string } } | undefined
       assert.strictEqual(builtFrame?.state?.checksPassed, true)
       assert.strictEqual(builtMeta?.buildState?.phase, "previewing")
@@ -3065,7 +3276,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
 
       assert.strictEqual(merged.status, 200)
       const mergedThreads = (threadsAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
-      assert.strictEqual(mergedThreads[0]?.stage, "Done")
+      assert.strictEqual(mergedThreads.find((thread) => thread.thread_id === threadId)?.stage, "Done")
       const runningDone = (runningAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []
       assert.strictEqual(runningDone.length, 0)
       const projectsDone = (projectsAfterMerge.body as { readonly items?: ReadonlyArray<Record<string, unknown>> }).items ?? []

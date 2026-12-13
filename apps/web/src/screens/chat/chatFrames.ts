@@ -126,6 +126,7 @@ export const ThreadSchema = Schema.Struct({
   failures: Schema.optional(Schema.Number),
   steers: Schema.optional(Schema.Number),
   stopped: Schema.optional(Schema.Boolean),
+  savedBuild: Schema.optional(Schema.Struct({ turnId: Schema.optional(Schema.NonEmptyString) })),
   requiresFreshInstruction: Schema.optional(Schema.Boolean),
   restarted: Schema.optional(Schema.Boolean),
   paused: Schema.optional(Schema.Boolean),
@@ -162,7 +163,7 @@ export function remainingWork(requirements?: string) {
 export type Thread = Schema.Schema.Type<typeof ThreadSchema>
 
 export const planReady = (thread: Thread): boolean =>
-  thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+  !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
   !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim())
 export type ChatMessage = Schema.Schema.Type<typeof MessageSchema>
 export type ChatFrame = Schema.Schema.Type<typeof ChatFrameSchema>

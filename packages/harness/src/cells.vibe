@@ -129,6 +129,38 @@ function collectUsage(sink: UsageSink | undefined) {
   return { usage: Object.assign(usage, { surplus: sink?.surplus }), readings }
 }
 
+effect function outbox(live: ReadonlyMap<string, Live>, clock: ClockShape, maxSettleRounds = 200) {
+  effect function dueIn(served: Live) {
+    const at = try clock.now
+    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
+  }
+
+  const drainLock = try Semaphore.make(1)
+  let pumping = false
+  const drain = effect {
+    const maxRounds = Math.max(1, maxSettleRounds)
+    for (let round = 0; round < maxRounds; round++) {
+      const busy: Live[] = []
+      for (const served of live.values()) if ((try dueIn(served)).length > 0) busy.push(served)
+      if (busy.length === 0) return
+      try Effect.ensuring(effect {
+        pumping = true
+        for (const served of busy) try served.runtime.pump
+      }, Effect.sync(() => { pumping = false }))
+    }
+    const remaining: string[] = []
+    for (const served of live.values()) {
+      const due = try dueIn(served)
+      if (due.length > 0) remaining.push(`${cellName(served.ref)}(${due.length})`)
+    }
+    if (remaining.length > 0) {
+      try die(new Error(`inCells settle() did not converge after ${maxRounds} rounds; pending outbox work remains in: ${remaining.join(", ")}`))
+    }
+  }
+
+  return { dueIn, drain: Semaphore.withPermit(drainLock, drain), isPumping: () => pumping }
+}
+
 export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options: CellsOptions = {}) {
   const { endpoints, webhookTo } = try Twins
   const { namespace = DEFAULT_NAMESPACE, dir = scratchDir(), policy = defaultPolicy, bindHosts, afterPump } = options
@@ -191,10 +223,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     return live.get(cellName(ref)) ?? (try open(ref))
   }
 
-  effect function dueIn(served: Live) {
-    const at = try now
-    return served.db.rows<{ readonly id: string; readonly kind: string }>("select id, kind from outbox where due <= ?", at)
-  }
+  const { dueIn, drain, isPumping } = try outbox(live, clock, options.maxSettleRounds)
 
   effect function pumpOnce(served: Live) {
     const expected = (try dueIn(served)).filter((row) => row.kind === "signal" && !waiting.has(row.id)).map((row) => row.id)
@@ -215,21 +244,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       for (const served of [...live.values()]) try pumpOnce(served)
       return
     }
-    const maxRounds = Math.max(1, options.maxSettleRounds ?? 200)
-    for (let round = 0; round < maxRounds; round++) {
-      const busy: Live[] = []
-      for (const served of live.values()) if ((try dueIn(served)).length > 0) busy.push(served)
-      if (busy.length === 0) return
-      for (const served of busy) try served.runtime.pump
-    }
-    const remaining: string[] = []
-    for (const served of live.values()) {
-      const due = try dueIn(served)
-      if (due.length > 0) remaining.push(`${cellName(served.ref)}(${due.length})`)
-    }
-    if (remaining.length > 0) {
-      try die(new Error(`inCells settle() did not converge after ${maxRounds} rounds; pending outbox work remains in: ${remaining.join(", ")}`))
-    }
+    try drain
   }
 
   effect function deliver(index: number) {
@@ -284,7 +299,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     return moved.now as Instant
   }
 
-  effect function receiveWebhook(vendor: string, headers: Headers, body: string | Uint8Array): WebhookResult!! {
+  effect function receiveWebhook(vendor: string, headers: Headers, body: string | Uint8Array, loopback = false): WebhookResult!! {
     const bytes = toUtf8Bytes(body)
     const text = new TextDecoder().decode(bytes)
     const at = try now
@@ -310,7 +325,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
       const reply = try target.runtime.command({ kind: "outside", type: event.type, body: event.body, id: receipt ?? `${delivery}/${index}`, receipt })
       if (reply.kind === "refused") return { status: 409, accepted: index, error: "event was not applied" }
     }
-    if (events.length > 0) try settle()
+    if (events.length > 0 && !(loopback && isPumping())) try settle()
     const result: WebhookResult = { status: 200, accepted: events.length }
     deliveries.push({ vendor, status: 200, accepted: events.length, namespace: ns, at, headers: headersRecord(headers), body: text })
     return result
@@ -321,7 +336,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   if (wantWebhooks) {
     webhookServer = try orDie(
       Effect.tryPromise(() =>
-        startWebhookServer(namespace, (vendor, headers, body) => Effect.runPromise(receiveWebhook(vendor, headers, body))),
+        startWebhookServer(namespace, (vendor, headers, body) => Effect.runPromise(receiveWebhook(vendor, headers, body, true))),
       ),
     )
   }

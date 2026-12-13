@@ -338,6 +338,13 @@ const JOURNEYS = [
       await page.evaluate(() => VC.render());
       const target = '[aria-label="Place a mark on the preview"]';
       if (refresh) {
+        at("choose a model in New project without losing a pending preview mark");
+        await tap(".project-switch");
+        await tap('.menu-pop [data-act="new-project"]');
+        await chooseModel("Normal", "High");
+        if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("the dialog lost its model choice");
+        await press("Cancel", dialog());
+        at("keep the open preview picker through a background update");
         const picker = page.locator(target);
         await picker.scrollIntoViewIfNeeded();
         const bounds = await picker.boundingBox();

@@ -44,7 +44,7 @@ import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { callTool, launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   type BuildStep,
@@ -341,7 +341,7 @@ function ChatMessagesCard({
                     <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
                       View checks
                     </Button>
-                    {canBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
+                    {canBuild && !active.savedBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
                       <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
                         Retry
                       </Button>
@@ -813,6 +813,15 @@ function WaitingBanner({
   if (active.requiresFreshInstruction) {
     return active.error ? null : <Alert variant="warn">The preview changed. Send a new instruction for the latest version.</Alert>
   }
+  if (active.savedBuild) {
+    return (
+      <Alert variant="info">
+        {!active.savedBuild.turnId ? "Only the original builder can resume these saved changes."
+          : active.mode === "build" && mode === "build" ? "Resume to use the saved files." : "Switch to Build to resume the saved files."}
+        {canBuild ? " A new instruction replaces the saved work." : null}
+      </Alert>
+    )
+  }
   if (active.need === "Question" && (active.error || active.buildState?.phase === "failed")) return null
   const ready = mode === "plan" && planReady(active)
   return (
@@ -860,6 +869,7 @@ interface ChatDraft {
     readonly tool: ReturnType<typeof sendActionFor>["tool"]
     readonly thread: string
     readonly clientId: IdemKey
+    readonly replaceBuild?: string
   }
 }
 
@@ -895,7 +905,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
   const busy = draft.busy === true || active.merging === true
   const stage = async (files: ReadonlyArray<PromptAttachment>, next: ReadonlyArray<PromptAttachment>) => {
     for (const file of files) {
-      const outcome = await attempt(where.runtime, callTool("chat_attachFile", { ...address, ...toAttachmentInput(file) }))
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_attachFile", { ...address, ...toAttachmentInput(file) }, ids.make("IdemKey")))
       if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
         update({ attachments: next, stagedIds: [...stagedIds], busy: false, retry: undefined, attachError: `Could not sync ${file.name}. The files are still in your draft and will be included when you send.` })
         return
@@ -921,7 +931,7 @@ function useChatDraft(where: Where, project: ProjectId, active: Thread, canBuild
     const keepIds = remaining.filter((file) => stagedIds.has(file.id)).map((file) => file.id)
     if (keepIds.length !== stagedIds.size) {
       update({ busy: true })
-      const outcome = await attempt(where.runtime, callTool("chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }))
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_clearAttachments", { ...address, keepIds, expectedIds: [...stagedIds] }, ids.make("IdemKey")))
       if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
         update({ busy: false, attachError: "Could not update the attached files. Refresh to review the latest draft before removing them again." })
         return
@@ -965,14 +975,19 @@ function createChatActions(args: {
   }
 
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string | ((receipt: unknown) => string | undefined), after?: () => void) => {
-    if ((tool === "chat_answer" || tool === "chat_steer") && draftFiles.attachments.length) {
+    const message = tool === "chat_answer" || tool === "chat_steer"
+    if (message && draftFiles.attachments.length) {
       draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
     }
     setBusy(true)
     const from = window.location.href
-    const attachments = tool === "chat_answer" || tool === "chat_steer" ? { attachments: [], tier } : {}
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...attachments, ...input }))
+    const target = { org: where.org, project: projectId }
+    const payload = tool === "chat_answer" && typeof input.resumeBuild === "string"
+      ? { ...target, thread: active.id, resumeBuild: input.resumeBuild }
+      : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
+    const request = message ? launchTool(where.viewer.id, tool, payload, ids.make("IdemKey")) : callTool(tool, payload)
+    const outcome = await attempt(where.runtime, request)
     setBusy(false)
     const failure = replyFailureMessage(outcome, "Action could not be completed")
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
@@ -991,16 +1006,22 @@ function createChatActions(args: {
 
   const handleModeChange = async (next: "plan" | "build") => {
     if (draftFiles.busy) return
+    if (canBuild && ids.parse("ThreadId", active.id)) {
+      setBusy(true)
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setMode", {
+        org: where.org,
+        project: projectId,
+        thread: active.id,
+        mode: next === "plan" ? "Plan" : "Build",
+      }, ids.make("IdemKey")))
+      setBusy(false)
+      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
+        const message = "Could not switch mode"
+        toast({ title: replyFailureMessage(outcome, message) ?? message, variant: "danger" })
+        return
+      }
+    }
     setModeByThread((prev) => ({ ...prev, [scope]: next }))
-    if (!canBuild || !ids.parse("ThreadId", active.id)) return
-    const outcome = await attempt(where.runtime, callTool("chat_setMode", {
-      org: where.org,
-      project: projectId,
-      thread: active.id,
-      mode: next === "plan" ? "Plan" : "Build",
-    }))
-    const failure = replyFailureMessage(outcome, "Could not switch mode")
-    if (failure !== undefined) toast({ title: failure, variant: "danger" })
   }
 
   const sendMessage = async () => {
@@ -1021,11 +1042,13 @@ function createChatActions(args: {
       tier,
       thread: active.state === "done" ? ids.make("ThreadId") : active.id,
       clientId: ids.make("IdemKey"),
+      replaceBuild: active.savedBuild ? active.messages?.findLast((entry) => entry.from === "agent" && entry.kind === "summary")?.id : undefined,
     }
-    const { tool, thread, clientId } = command
+    const { tool, thread, clientId, replaceBuild } = command
     const attachments = loaded.value
     const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId, command.tier)
-    const outcome = await attempt(where.runtime, callTool(tool, mark ? { ...input, expectedSha: mark.sha } : input, clientId))
+    const payload = replaceBuild ? { ...input, replaceBuild } : mark ? { ...input, expectedSha: mark.sha } : input
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, payload, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
       const refused = confirmedRefusal(outcome) || (mark && outcome.kind === "ok" && outcome.value.kind === "refused")
       if (mark && !refused) followChanges(from)
@@ -1071,7 +1094,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setBusy(false)
     if (failure) {
       toast({ title: failure, variant: "danger" })
@@ -1279,6 +1302,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
   const sendAction = sendActionFor(active, mode, goalActive)
+  const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction
+    ? active.savedBuild?.turnId : undefined
   const sha = active.buildState?.sha
   const target = canBuild && canMerge && preview.state === "Live" && thread && sha && sendAction.tool === "chat_steer"
     ? { sha, url: preview.url } : undefined
@@ -1429,7 +1454,19 @@ export function ChatScreen({ where }: { readonly where: Where }) {
 
         {canBuild && (!draftFiles.retry || live?.threads.some((entry) => entry.id === active.id)) ? (
           <>
-            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id} />
+            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id}
+              whenCovered={!savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
+                <span>Remove your draft files to resume, or send them with a new instruction.</span>
+              ) : active.mode !== "build" || mode !== "build" ? (
+                <Button type="button" size="sm" disabled={busy} onClick={() => void handleModeChange("build")}>
+                  Switch to Build
+                </Button>
+              ) : (
+                <Button type="button" size="sm" disabled={busy}
+                  onClick={() => void runAction("chat_answer", { resumeBuild: savedTurn }, "Resuming saved build")}>
+                  Resume saved build
+                </Button>
+              )} />
             {mark ? (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
                 <span role="status" className="min-w-0 flex-1">

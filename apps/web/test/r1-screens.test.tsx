@@ -788,9 +788,15 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
 
   clickByText("Plan")
   const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
+  await vi.waitFor(() => {
+    assert.deepEqual(page.server.toolCalls.find((c) => c.tool === "chat_setMode")?.input, { ...target, mode: "Plan" })
+    assert.isFalse(composer.disabled)
+  })
   setInputValue(composer, "Draft the refund state machine")
   clickByText("Send plan")
-  await vi.waitFor(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_steer")))
+  await vi.waitFor(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_steer")?.input, {
+    ...target, mode: "plan", note: "Draft the refund state machine",
+  }))
   act(() => navigate(`/${chatOrg}`))
   await page.shows("Approve deposit policy")
   clickByText("Approve deposit policy", "a")

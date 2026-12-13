@@ -27,6 +27,7 @@ interface Workspace {
 }
 
 interface EditorOperation {
+  readonly resumePublication?: true
   readonly operationId: IdemKey
   readonly owner?: BuildOwner
   readonly canPublish: boolean!!
@@ -300,20 +301,19 @@ const verifyHead = [
   "git rev-parse HEAD",
 ]
 
-const publishHead = (createOnly = false) => [
-  createOnly
-    ? 'upstream push --force-with-lease="$target:" "$SLOP_REPO_URL" "HEAD:$target"'
-    : 'upstream push "$SLOP_REPO_URL" "HEAD:$target"',
+const publishHead = [
+  'upstream push "$SLOP_REPO_URL" "HEAD:$target"',
   ...verifyHead,
 ]
 
-const publishCheckedHead = [
+const publishCheckedHead = (createOnly: boolean) => [
+  createOnly ? 'expected=""' : 'expected="$SLOP_SHA"',
   'commit="$(git rev-parse HEAD)"',
-  'test "$(git show -s --format=%P "$commit")" = "$SLOP_SHA" || { echo SLOP_INVALID_EDIT >&2; exit 1; }',
-  'if ! upstream push --force-with-lease="$target:$SLOP_SHA" "$SLOP_REPO_URL" "$commit:$target"; then',
+  'test -z "$expected" || test "$(git show -s --format=%P "$commit")" = "$expected" || { echo SLOP_INVALID_EDIT >&2; exit 1; }',
+  'if ! upstream push --force-with-lease="$target:$expected" "$SLOP_REPO_URL" "$commit:$target"; then',
   '  refs="$(upstream ls-remote "$SLOP_REPO_URL" "$target")"',
   '  actual="$(printf "%s" "$refs" | cut -f1)"',
-  '  if test "$actual" != "$SLOP_SHA" && test "$actual" != "$commit"; then echo SLOP_BASE_CHANGED >&2; exit 1; fi',
+  '  if test "$actual" != "$expected" && test "$actual" != "$commit"; then echo SLOP_BASE_CHANGED >&2; exit 1; fi',
   '  test "$actual" = "$commit"',
   'fi',
   ...verifyHead,
@@ -367,6 +367,7 @@ process.stdout.write(snapshot());
 const writeFilesScript = ({ createOnly, expectedSha }: WorkspaceExecInput) => [
   ...gitSetup,
   'target="$threadRef"',
+  ...(createOnly ? ['if hasRef "$target"; then echo SLOP_BASE_CHANGED >&2; exit 1; fi'] : []),
   ...(expectedSha ? ['hasRef "$target" || { echo SLOP_BASE_CHANGED >&2; exit 1; }'] : []),
   'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
   'if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; fi',
@@ -402,7 +403,7 @@ for (const [name, content] of writes) {
 '`,
   "git add --force --ignore-removal -- .",
   'if ! git diff --cached --quiet; then git commit -q -m "$SLOP_MESSAGE"; fi',
-  ...(expectedSha ? publishCheckedHead : publishHead(createOnly)),
+  ...(expectedSha || createOnly ? publishCheckedHead(Boolean(createOnly)) : publishHead),
 ].join("\n")
 
 const checkedThread = [
@@ -432,7 +433,7 @@ const mergeScript = [
   'if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q -B main FETCH_HEAD; fi',
   ...checkedThread,
   'if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
-  ...publishHead(),
+  ...publishHead,
 ].join("\n")
 
 function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
@@ -450,6 +451,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
     const reservation = activeBuilds && input.owner ? try activeBuilds.reserve({
       kind: "editor", org: input.org, project: input.project, owner: input.owner, ttlSeconds,
       operation: reading ? `snapshot:${ids.make("IdemKey")}` : input.operationId,
+      resumePublication: reading ? undefined : input.resumePublication,
     }) : undefined
     const name = reservation?.name ?? `slop-${input.org}-${input.project}-${input.thread}`
     if (reservation?.sandboxId) {
@@ -466,10 +468,13 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
       }
     }
     const headers = { ...boatHeaders, "idempotency-key": reservation?.idempotencyKey ?? `${reading ? "snapshot" : "editor"}:${input.operationId}` }
-    const raw = try editorRequest(postJson(sandboxes, headers, {
+    const raw = editorRequest(postJson(sandboxes, headers, {
       name, type: "default", ttlSeconds, noEnv: true,
       ...(reservation ? { labels: { slop: reservation.idempotencyKey } } : {}),
-    }))
+    })) catch effect (failure) => {
+      if ("paymentRequired" in failure && failure.paymentRequired && activeBuilds && reservation) try activeBuilds.declineEditor(reservation)
+      throw failure
+    }
     const reply = Schema.decodeUnknownEffect(BoatSandboxReply)(raw) catch effect () => { throw terminal }
     if (reply.type !== "sandbox.created" || reply.sandbox.name !== name) throw terminal
     if (activeBuilds && reservation) {
@@ -697,6 +702,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (activeBuilds && publication) {
       const replay = try Effect.result(activeBuilds.recoverPush(publication))
       if (Result.isFailure(replay)) return blocked
+      if (replay.success === "changed") return { pushed: false, changed: true, message: "The published branch changed. Review the latest version." }
       if (replay.success) {
         if (!(try input.canPublish)) return blocked
         return { pushed: true, ...replay.success }

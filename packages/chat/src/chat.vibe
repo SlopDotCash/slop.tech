@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 import {
-  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, threadNumberOf, wholeState,
+  BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
-  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
+  Acting, ActiveBuilds, BuildOwner, CellRef, GenMachine, IdemKey, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
@@ -12,6 +12,7 @@ import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_B
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
+  AppFile,
   chatSystemPrompt,
   computeUnifiedDiff,
   deriveThreadTitle,
@@ -32,7 +33,11 @@ export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
 export type ThreadGroup = "Unstarted" | "Working" | "Waiting on you" | "Ready for review" | "Done"
 
-export interface ThreadSnapshot {
+interface SavedBuildView {
+  readonly savedBuild?: { readonly turnId?: string }
+}
+
+export interface ThreadSnapshot extends SavedBuildView {
   readonly state: Thread
   readonly group: ThreadGroup
   readonly title: string
@@ -54,7 +59,7 @@ export interface ThreadSnapshot {
   readonly buildState: ThreadBuildState
 }
 
-export interface ChatMetaRow {
+export interface ChatMetaRow extends SavedBuildView {
   readonly kind: "chat_meta"
   readonly requiresFreshInstruction?: true
   readonly title: string
@@ -192,6 +197,9 @@ interface StoredTurn extends ThreadTurn {
   readonly preview?: typeof PreviewContext.Type
 }
 
+const freshRequest = (text: string | undefined, attachments: ReadonlyArray<PromptAttachment>) =>
+  attachments.length > 0 || (!!text?.trim() && !/^retry(?: build)?$/i.test(text.trim()))
+
 const requiresFreshInstruction = (turns: ReadonlyArray<StoredTurn>) =>
   turns.findLast((turn) => turn.kind !== "progress" && turn.kind !== "ack")?.preview?.kind === "retired"
 
@@ -216,6 +224,8 @@ effect function readTurns(key: InstanceKey): ReadonlyArray<StoredTurn>!! {
   }))
 }
 
+const turnId = (seq: number) => `turn_${seq}`
+
 effect function appendTurn(
   key: InstanceKey,
   turn: Omit<StoredTurn, "seq" | "id">,
@@ -225,7 +235,7 @@ effect function appendTurn(
   const entry: ThreadTurn = {
     ...turn,
     seq,
-    id: `turn_${seq}`,
+    id: turnId(seq),
   }
   const next: ReadonlyArray<ThreadTurn> = [...existing, entry]
   try writeRowJson("turns", key, next)
@@ -265,8 +275,9 @@ const threadView = (person?: PersonId) => ({
   write: (key: InstanceKey, accepted: Thread) => effect {
     try baseThreadLens.write(key, withDraft(accepted, []), undefined)
     const store = try CellStore
+    if (!Chat.hasAStarter(accepted)) store.run("delete from row where area = 'chat' and kind = 'savedBuild' and id = ?", key)
     if (accepted.stage === "Done") {
-      store.run("delete from row where area = 'chat' and id = ? and (kind like 'draft:%' or kind = 'draft_attachments')", key)
+      store.run("delete from row where area = 'chat' and id = ? and (kind like 'draft:%' or kind in ('draft_attachments', 'savedBuild'))", key)
     } else if (person && accepted.draftAttachments === 0) {
       store.run("delete from row where area = 'chat' and kind = ? and id = ?", `draft:${person}`, key)
     }
@@ -278,6 +289,7 @@ const threadView = (person?: PersonId) => ({
     const buildState = try readBuildState(key)
     const meta: ChatMetaRow = {
       kind: "chat_meta",
+      ...(buildState.phase === "waiting" ? try savedBuildView(key, person) : {}),
       ...(requiresFreshInstruction(turns) ? { requiresFreshInstruction: true } : {}),
       title,
       turns,
@@ -299,7 +311,7 @@ const threadLens = {
   receipt: ({ value, before, after, ...reply }: Extract<Reply, { kind: "done" }>) => ({
     ...reply, before: publicState(before), after: publicState(after),
     value: typeof value === "object" && value !== null && "state" in value
-      ? { ...value, state: publicState(value.state), draftAttachments: [] } : value,
+      ? { ...value, state: publicState(value.state), draftAttachments: [], ...("savedBuild" in value ? { savedBuild: {} } : {}) } : value,
   }),
 }
 
@@ -308,7 +320,9 @@ effect function snapshotFor(key: InstanceKey, state: Thread, acting: Acting): Th
   const draftAttachments = state.draftAttachments === 0 ? [] : (try readDraftAttachments(key, draftOwner(acting)))
   const turns = try readTurns(key)
   const buildState = try readBuildState(key)
-  return snapshotOf(state, { title, draftAttachments, turns, buildState })
+  const snapshot = snapshotOf(state, { title, draftAttachments, turns, buildState })
+  if (state.stage !== "Waiting") return snapshot
+  return { ...snapshot, ...(try savedBuildView(key, draftOwner(acting))) }
 }
 
 function normalizeMode(raw: "plan" | "build" | "Plan" | "Build" | undefined): Mode | undefined {
@@ -396,6 +410,8 @@ schema SteerInput {
 }
 
 schema AnswerInput {
+  resumeBuild?: string
+  replaceBuild?: string
   expectedPlan?: string
   approvePlan?: boolean
   org: string
@@ -448,6 +464,8 @@ interface ThreadLink {
 }
 
 interface ThreadDetail extends ThreadLink {
+  readonly resumeBuild?: string
+  readonly replaceBuild?: string
   readonly tier?: SurplusTier
   readonly queuedAt?: number
   readonly prdPrompt?: string
@@ -483,6 +501,8 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
 type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
 
 interface CoordinateJobInput {
+  readonly commitMessage?: string
+  readonly publication?: IdemKey
   readonly tier?: SurplusTier
   readonly prepared?: PreparedChanges & { readonly baseSha: string | null }
   readonly expectedSha?: string
@@ -511,7 +531,40 @@ interface CoordinateJobInput {
   readonly branch: string
 }
 
+const SavedBuilder = Schema.Struct({ turnId: Schema.NonEmptyString, owner: BuildOwnerSchema })
+const SavedBuild = Schema.Struct({
+  ...SavedBuilder.fields,
+  commitMessage: Schema.NonEmptyString,
+  publication: Schema.NonEmptyString,
+  org: Schema.NonEmptyString,
+  project: Schema.NonEmptyString,
+  thread: Schema.NonEmptyString,
+  queuedAt: Schema.Int,
+  tier: Schema.optional(SurplusTier),
+  branch: Schema.NonEmptyString,
+  threadSha: Schema.optional(Revision),
+  requirements: Schema.optional(Schema.String),
+  listing: Schema.optional(ListingSchema),
+  repairs: Schema.optional(Schema.Int),
+  previousFiles: Schema.Record(Schema.String, Schema.String),
+  prepared: Schema.Struct({
+    kind: Schema.Literal("changes"),
+    summary: Schema.String,
+    files: Schema.Array(AppFile),
+    baseSha: Schema.NullOr(Revision),
+    listing: Schema.optional(ListingSchema),
+    requirements: Schema.optional(Schema.String),
+  }),
+})
+
+effect function savedBuildView(key: InstanceKey, person?: PersonId): SavedBuildView!! {
+  const saved = try readRowJson<unknown>("savedBuild", key)
+  if (!Schema.is(SavedBuilder)(saved)) return {}
+  return { savedBuild: saved.owner.person === person ? { turnId: saved.turnId } : {} }
+}
+
 type CoordinateJobResult =
+  | { readonly kind: "held"; readonly publication: IdemKey; readonly message: string }
   | { readonly kind: "prepared"; readonly input: CoordinateJobInput }
   | { readonly kind: "queued" }
   | { readonly kind: "reported" }
@@ -616,6 +669,19 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const admission = check(jobInput.rebaseSha === undefined && !jobInput.recovery ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
+    const publication = jobInput.publication ?? operationId
+    const hold = (message: string) => effect {
+      if (!jobInput.prepared || !jobInput.owner) return stopped(message)
+      const status = try check("deliverReply")
+      if (status === "superseded") return []
+      if (status !== "ready") return stopped(blockedWork[status])
+      return { events: [{ type: "ask" as const, what: "Question" as Need }], result: { kind: "held" as const, publication, message } }
+    }
+    const blocked = (status: Exclude<ProjectReadiness, "ready" | "removed"> | "superseded") => effect {
+      if (status === "superseded") return []
+      if (status === "paused" || status === "subscription") return try hold(blockedWork[status])
+      return stopped(blockedWork[status])
+    }
     const ready = try admission
     if (ready === "superseded") return []
     if (jobInput.reportOnly) return {
@@ -625,7 +691,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (ready === "provisioning" && now - jobInput.queuedAt < 10 * 60_000) {
       return { events: [], result: { kind: "queued" as const } }
     }
-    if (ready !== "ready") return stopped(blockedWork[ready])
+    if (ready !== "ready") return try blocked(ready)
     if (jobInput.repairs && !Chat.mayAttemptRepair(jobInput.repairs, Boolean(jobInput.person))) {
       return stopped(jobInput.person ? "Three automatic repairs failed. Review the failed check in Build and tell me what to change." : blockedWork.membership)
     }
@@ -677,7 +743,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       return { events: [{ type: "handIn" as const }], result }
     }
     const effectivePrompt = jobInput.latestText.trim()
-    if (effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
+    const commitMessage = jobInput.commitMessage ?? (effectivePrompt !== ""
+      ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
+      : `Build thread ${jobInput.thread}`)
+    if (!jobInput.prepared && effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
     const seed = jobInput.prepared
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
@@ -727,7 +796,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       const reply = completed.success
       if (jobInput.mode !== "Plan") generated = parseGeneratedApp(reply.text, Boolean(previousFiles["src/App.tsx"]))
-      const afterGeneration = try (generated?.kind === "changes" ? admission : check("deliverReply"))
+      const afterGeneration = try (generated?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
       if (jobInput.mode === "Plan") {
@@ -743,7 +812,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       if (jobInput.owner) {
         const prepared = {
-          ...jobInput, prepared: { ...generated, baseSha: base }, previousFiles,
+          ...jobInput, prepared: { ...generated, baseSha: base }, previousFiles, commitMessage,
+          expectedSha: jobInput.threadSha ? base ?? undefined : jobInput.expectedSha,
           requirements, listing,
         } satisfies CoordinateJobInput
         return { events: [], result: { kind: "prepared" as const, input: prepared } }
@@ -759,19 +829,16 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
     }
-    const commitMessage = effectivePrompt !== ""
-      ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
-      : `Build thread ${jobInput.thread}`
     const beforePush = try admission
-    if (beforePush === "superseded") return []
-    if (beforePush !== "ready") return stopped(blockedWork[beforePush])
+    if (beforePush !== "ready") return try blocked(beforePush)
     const context = {
       format: "slop.tech/1" as const,
       listing: generated.listing ?? listing,
       requirements: generated.requirements ?? requirements,
     }
     const exec: WorkspaceExecResult = providers.executeWorkspace({
-      operationId,
+      operationId: publication,
+      resumePublication: jobInput.publication ? true : undefined,
       canPublish,
       owner: jobInput.owner,
       org: jobInput.org,
@@ -788,7 +855,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       commitMessage,
     }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
     if (!exec.pushed) {
+      if (exec.changed && jobInput.publication) return stopped("The branch changed since this build was saved. Review the latest version and send a new instruction.", { retirePreview: true })
       if (jobInput.expectedSha && exec.changed) return stalePreview()
+      if (jobInput.prepared && !exec.changed) return try hold(exec.message)
       const result: CoordinateJobResult = { kind: "error", message: exec.message }
       return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
     }
@@ -807,110 +876,140 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     return { events: [{ type: "handIn" as const }], result }
   }
 
+const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before, accepted, event, detail, now }) => effect {
+  if (event.type === "halt") {
+    const stage = Chat.parseState(before)?.stage
+    const build = try readBuildState(key)
+    const interrupted = stage === "Review" && !accepted.merging && build.phase === "checking"
+    if (interrupted || stage === "Working" || stage === "Waiting") {
+      const text = "Stopped: project deleted"
+      try writeBuildState(key, {
+        ...build, phase: "done", currentStep: text, runKey: undefined, previewUrl: undefined, updatedAt: now,
+        error: interrupted ? "Project deletion stopped checks. Send a new instruction in Chat to check this branch again." : undefined,
+        steps: build.steps.map((step) => step.status === "running"
+          ? { ...step, status: "failed" as const, detail: text, finishedAt: now } : step),
+      })
+      try appendTurn(key, { role: "system", kind: "progress", text, attachments: [], createdAt: now })
+    }
+    return { kind: "skip" as const }
+  }
+  const origin = detail as ThreadDetail | undefined
+  if (event.type === "answer" || event.type === "steer") {
+    const stored = try readRowJson<unknown>("savedBuild", key)
+    if (origin?.resumeBuild !== undefined || origin?.replaceBuild !== undefined || stored !== undefined) {
+      const store = try CellStore
+      const clear = () => store.run("delete from row where area = 'chat' and kind = 'savedBuild' and id = ?", key)
+      if (origin?.resumeBuild !== undefined) {
+        const saved = Option.getOrUndefined(Schema.decodeUnknownOption(SavedBuild)(stored))
+        if (event.type !== "answer" || cell.kind !== "thread" || accepted.mode !== "Build" ||
+            !saved || saved.turnId !== origin.resumeBuild ||
+            saved.org !== cell.org || saved.project !== cell.project || saved.thread !== cell.thread ||
+            origin.person !== saved.owner.person || origin.owner?.person !== saved.owner.person ||
+            origin.owner.tenure !== saved.owner.tenure || (saved.threadSha && !saved.prepared.baseSha)) {
+          throw { kind: "NotAnInput" as const, issues: "This saved build is unavailable for this account or turn. Review the latest conversation." }
+        }
+        const input: CoordinateJobInput = {
+          ...saved, publication: saved.publication as IdemKey, person: saved.owner.person, mode: "Build", steers: accepted.steers,
+          expectedSha: saved.threadSha ? saved.prepared.baseSha ?? undefined : undefined,
+          latestText: "", attachments: [], history: [],
+        }
+        clear()
+        const build = try readBuildState(key)
+        try writeBuildState(key, { ...build, phase: "writing", currentStep: "Resuming saved build", updatedAt: now })
+        return { kind: "run" as const, input }
+      }
+      if (!Schema.is(SavedBuilder)(stored) || origin?.replaceBuild !== stored.turnId) throw { kind: "NotAnInput" as const, issues: "Resume the saved build or send a new instruction." }
+      clear()
+    }
+  }
+  if (event.type === "startThread") {
+    if (origin?.section !== undefined && origin.storyId !== undefined) {
+      try writeRowJson("link", key, { section: origin.section, storyId: origin.storyId, prdVersion: origin.prdVersion } satisfies ThreadLink)
+      if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
+    } else if (origin?.reviewKey !== undefined) {
+      try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
+      if (origin.reviewPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.reviewPrompt, [], undefined)
+    }
+  }
+  const turns = try readTurns(key)
+  if (event.type === "startThread" || event.type === "chatStartThread") {
+    const prompt = turns.find((turn) => turn.role === "user" && turn.action === "startThread")?.text
+    const title = prompt?.trim() ? deriveThreadTitle(prompt) : undefined
+    try writeRowJson("meta", key, { title, starter: origin?.person })
+  }
+  const previousFiles = try readFiles(key)
+  const buildState = try readBuildState(key)
+  if (event.type === "rebase") {
+    try writeBuildState(key, {
+      ...buildState,
+      phase: "writing",
+      currentStep: "Rebasing on main",
+      mergeError: undefined,
+      runKey: undefined,
+      updatedAt: Date.now(),
+    })
+  }
+  const checking = event.type === "recordChecks" || event.type === "reopen"
+  const repairing = checking && buildState.repairable === true
+  const repairs = repairing ? (buildState.repairs ?? 0) + 1 : 0
+  let requester: ThreadDetail | undefined = origin
+  if (checking) {
+    const submitted = try readRowJson<unknown>("submission", key)
+    requester = Schema.is(Submission)(submitted) && submitted.runKey === buildState.runKey ? submitted : undefined
+  }
+  if (repairing) {
+    try writeBuildState(key, {
+      ...buildState,
+      repairs,
+      phase: "writing",
+      currentStep: repairs > Chat.automaticRepairLimit ? "Reviewing failed checks" : `Repairing failed checks · ${repairs} of ${Chat.automaticRepairLimit}`,
+      error: undefined,
+      steps: updateBuildStep(buildState, "code", { status: "running", startedAt: now, detail: buildState.error }),
+      updatedAt: now,
+    })
+  }
+  const { latest, ...pending } = pendingContext(turns)
+  if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
+    throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
+  }
+  const org = cell.kind === "thread" ? (cell.org as string) : ""
+  const project = cell.kind === "thread" ? (cell.project as string) : ""
+  const input: CoordinateJobInput = {
+    queuedAt: checking ? requester?.queuedAt ?? 0 : origin?.queuedAt ?? now,
+    person: requester?.person,
+    owner: requester?.owner,
+    org,
+    project,
+    thread: key as string,
+    ...(event.type === "startThread" ? { recovery: origin?.recovery } : {}),
+    ...(event.type === "rebase" ? { rebaseSha: buildState.sha ?? "" } : {}),
+    planBase: buildState.planBase,
+    threadSha: buildState.threadSha ?? buildState.sha,
+    tier: requester?.tier ?? latest?.tier ?? "Normal",
+    mode: repairing ? "Build" : accepted.mode,
+    steers: accepted.steers,
+    repairs,
+    reportOnly: checking && !repairing,
+    latestText: repairing
+      ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
+      : latest?.text ?? "",
+    requirements: buildState.requirements,
+    listing: buildState.listing,
+    ...pending,
+    previousFiles,
+    ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
+    branch: buildState.branch ?? `thread/${key as string}`,
+  }
+  return { kind: "run" as const, input }
+}
+
 const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): ReadonlyArray<ChatJob> => [
   {
     name: "coordinate",
     when: (accepted, event) =>
       (event.type === "halt" && event.why === "Deleted") || (accepted.stage === "Working"
       && (event.type === "startThread" || event.type === "chatStartThread" || event.type === "steer" || event.type === "answer" || event.type === "rebase" || event.type === "recordChecks" || event.type === "reopen")),
-    prepare: ({ cell, key, before, accepted, event, detail, now }) => effect {
-      if (event.type === "halt") {
-        const stage = Chat.parseState(before)?.stage
-        const build = try readBuildState(key)
-        const interrupted = stage === "Review" && !accepted.merging && build.phase === "checking"
-        if (interrupted || stage === "Working" || stage === "Waiting") {
-          const text = "Stopped: project deleted"
-          try writeBuildState(key, {
-            ...build, phase: "done", currentStep: text, runKey: undefined, previewUrl: undefined, updatedAt: now,
-            error: interrupted ? "Project deletion stopped checks. Send a new instruction in Chat to check this branch again." : undefined,
-            steps: build.steps.map((step) => step.status === "running"
-              ? { ...step, status: "failed" as const, detail: text, finishedAt: now } : step),
-          })
-          try appendTurn(key, { role: "system", kind: "progress", text, attachments: [], createdAt: now })
-        }
-        return { kind: "skip" as const }
-      }
-      const origin = detail as ThreadDetail | undefined
-      if (event.type === "startThread") {
-        if (origin?.section !== undefined && origin.storyId !== undefined) {
-          try writeRowJson("link", key, { section: origin.section, storyId: origin.storyId, prdVersion: origin.prdVersion } satisfies ThreadLink)
-          if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
-        } else if (origin?.reviewKey !== undefined) {
-          try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
-          if (origin.reviewPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.reviewPrompt, [], undefined)
-        }
-      }
-      const turns = try readTurns(key)
-      if (event.type === "startThread" || event.type === "chatStartThread") {
-        const prompt = turns.find((turn) => turn.role === "user" && turn.action === "startThread")?.text
-        const title = prompt?.trim() ? deriveThreadTitle(prompt) : undefined
-        try writeRowJson("meta", key, { title, starter: origin?.person })
-      }
-      const previousFiles = try readFiles(key)
-      const buildState = try readBuildState(key)
-      if (event.type === "rebase") {
-        try writeBuildState(key, {
-          ...buildState,
-          phase: "writing",
-          currentStep: "Rebasing on main",
-          mergeError: undefined,
-          runKey: undefined,
-          updatedAt: Date.now(),
-        })
-      }
-      const checking = event.type === "recordChecks" || event.type === "reopen"
-      const repairing = checking && buildState.repairable === true
-      const repairs = repairing ? (buildState.repairs ?? 0) + 1 : 0
-      let requester: ThreadDetail | undefined = origin
-      if (checking) {
-        const submitted = try readRowJson<unknown>("submission", key)
-        requester = Schema.is(Submission)(submitted) && submitted.runKey === buildState.runKey ? submitted : undefined
-      }
-      if (repairing) {
-        try writeBuildState(key, {
-          ...buildState,
-          repairs,
-          phase: "writing",
-          currentStep: repairs > Chat.automaticRepairLimit ? "Reviewing failed checks" : `Repairing failed checks · ${repairs} of ${Chat.automaticRepairLimit}`,
-          error: undefined,
-          steps: updateBuildStep(buildState, "code", { status: "running", startedAt: now, detail: buildState.error }),
-          updatedAt: now,
-        })
-      }
-      const { latest, ...pending } = pendingContext(turns)
-      if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
-        throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
-      }
-      const org = cell.kind === "thread" ? (cell.org as string) : ""
-      const project = cell.kind === "thread" ? (cell.project as string) : ""
-      const input: CoordinateJobInput = {
-        queuedAt: checking ? requester?.queuedAt ?? 0 : origin?.queuedAt ?? now,
-        person: requester?.person,
-        owner: requester?.owner,
-        org,
-        project,
-        thread: key as string,
-        ...(event.type === "startThread" ? { recovery: origin?.recovery } : {}),
-        ...(event.type === "rebase" ? { rebaseSha: buildState.sha ?? "" } : {}),
-        planBase: buildState.planBase,
-        threadSha: buildState.threadSha ?? buildState.sha,
-        tier: requester?.tier ?? latest?.tier ?? "Normal",
-        mode: repairing ? "Build" : accepted.mode,
-        steers: accepted.steers,
-        repairs,
-        reportOnly: checking && !repairing,
-        latestText: repairing
-          ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
-          : latest?.text ?? "",
-        requirements: buildState.requirements,
-        listing: buildState.listing,
-        ...pending,
-        previousFiles,
-        ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
-        branch: buildState.branch ?? `thread/${key as string}`,
-      }
-      return { kind: "run" as const, input }
-    },
+    prepare: prepareCoordinate,
     perform: coordinate(admit, readFile),
     complete: (key, input, raw) => effect {
       const result = raw as CoordinateJobResult | undefined
@@ -930,6 +1029,28 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       }
       const detail: ThreadDetail = { org: job.org, project: job.project, thread: job.thread, person: job.person, owner: job.owner }
       if (result.kind === "reported") return { kind: "accepted" as const, detail }
+      if (result.kind === "held") {
+        if (!job.prepared || !job.owner || job.person !== job.owner.person || !Chat.hasAStarter(state)) return { kind: "stale" as const }
+        const turns = try appendTurn(key, {
+          role: "assistant",
+          kind: "summary",
+          mode: "Build",
+          text: `${job.prepared.summary}\n\n${result.message} I saved the files so you can resume without another model charge.`,
+          attachments: [],
+          createdAt: now,
+        })
+        try writeRowJson("savedBuild", key, {
+          commitMessage: job.commitMessage ?? `Build thread ${job.thread}`,
+          turnId: turnId(turns.length), publication: result.publication, owner: job.owner, org: job.org, project: job.project, thread: job.thread,
+          queuedAt: job.queuedAt, tier: job.tier, branch: job.branch, threadSha: job.threadSha, repairs: job.repairs,
+          prepared: job.prepared, previousFiles: job.previousFiles, listing: job.listing, requirements: job.requirements,
+        } satisfies typeof SavedBuild.Type)
+        try writeBuildState(key, {
+          ...current, phase: "waiting", currentStep: "Build saved", updatedAt: now,
+          steps: updateBuildStep(current, "code", { status: "done", finishedAt: now, detail: "Generated files saved" }),
+        })
+        return { kind: "accepted" as const, detail }
+      }
       if (result.kind === "plan") {
         try appendTurn(key, {
           role: "assistant",
@@ -1407,6 +1528,16 @@ const chatTools = bindTools(
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
         try requireReviewedPlan(key, input, current, actor)
+        if (input.resumeBuild !== undefined) {
+          if (input.replaceBuild !== undefined || input.answer !== undefined || input.message !== undefined || input.tier !== undefined ||
+              input.expectedPlan !== undefined || input.approvePlan !== undefined || input.attachments?.length ||
+              current.draftAttachments || current.mode !== "Build" || current.stage !== "Waiting" || current.need !== "Question" ||
+              actor !== "Person" || !input.resumeBuild) {
+            throw { kind: "NotAnInput" as const, issues: "Resume only the saved build. Send a new instruction to include changes or files." }
+          }
+          const { after } = try send(key, { type: "answer" }, actor, { ...detail, resumeBuild: input.resumeBuild })
+          return try snapshotFor(key, after as Thread, acting)
+        }
         const answer = input.answer ?? input.message
         if (!current.draftAttachments && !input.attachments?.length && (!answer?.trim() || /^retry(?: build)?$/i.test(answer.trim())) &&
             requiresFreshInstruction(try readTurns(key))) {
@@ -1414,9 +1545,12 @@ const chatTools = bindTools(
         }
         const turnAttachments = try stageInlineAttachments(key, input.attachments, acting, detail, send)
         if (input.approvePlan) try send(key, { type: "setMode", m: "Build" }, actor, detail)
+        if (input.replaceBuild !== undefined && !freshRequest(answer, turnAttachments)) {
+          throw { kind: "NotAnInput" as const, issues: "Send a new instruction to replace the saved build." }
+        }
         const text = input.approvePlan && !answer?.trim() ? "Build the approved plan." : answer
         try recordUserAndAck(key, "answer", input.approvePlan ? "Build" : current.mode, text, turnAttachments, input.clientId, input.tier)
-        const { after } = try send(key, { type: "answer" }, actor, detail)
+        const { after } = try send(key, { type: "answer" }, actor, { ...detail, replaceBuild: input.replaceBuild })
         return try snapshotFor(key, after as Thread, acting)
       },
     },
