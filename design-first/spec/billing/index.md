@@ -543,12 +543,14 @@ pure def canAuthorizeUsage(a: Account, operation: str, source: str, kind: UsageK
   usageAt(a, operation).id == "" and not(a.usages.some(u => u.pending)) and reserveUnits <= left(a)
 pure def authorizeUsage(a: Account, operation: str, source: str, kind: UsageKind, reserveUnits: int, by: Party): Account =
   { ...a, held: a.held + reserveUnits, usages: a.usages.append({ ...noUsage, id: operation, source: source, kind: kind, reserved: reserveUnits, final: false }) }
-pure def canSettleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): bool =
+pure def matchesUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str): bool =
   val u = usageAt(a, operation)
-  by == Platform and u.id != "" and u.source == source and not(u.final) and
+  u.id != "" and u.source == source and not(u.final) and
   u.reserved >= 0 and u.reserved <= a.held and u.debited >= 0 and
   (buyerMicro == -1 or (buyerMicro >= 0 and buyerMicro >= u.buyerMicro and debitOf(u.kind, buyerMicro) >= u.debited)) and
   (u.request == "" or request == u.request)
+pure def canSettleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): bool =
+  by == Platform and matchesUsage(a, operation, source, buyerMicro, request)
 pure def settleUsage(a: Account, operation: str, source: str, buyerMicro: int, request: str, final: bool, by: Party): Account =
   val u = usageAt(a, operation)
   val debit = if (buyerMicro < 0) u.debited else debitOf(u.kind, buyerMicro)
@@ -700,7 +702,7 @@ pure def creditsDue(a: Account, order: str, payment: str): bool =
 pure def canOrderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): bool =
   by == Stripe and fresh(a, eventId) and payment != "" and ordered(a, order) and
   (waitsForPayment(a, order) or orderAt(a, order).stage == Ended) and
-  (creditsDue(a, order, payment) implies canGrantCredits(a, payment, orderAt(a, order).amount, by))
+  (creditsDue(a, order, payment) implies canGrantCredits(a, payment, orderAt(a, order).amount, Stripe))
 pure def orderPaid(a: Account, eventId: str, order: str, payment: str, by: Party): Account =
   val credited = if (creditsDue(a, order, payment))
     grantCredits(a, payment, orderAt(a, order).amount, by) else a
