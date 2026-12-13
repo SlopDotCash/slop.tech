@@ -148,6 +148,7 @@ async function toolFor(run: Run, key: string, event: Event, by: unknown) {
     case "autoConflictWithMain":
     case "autoMergeThread":
     case "chatStartThread":
+    case "syncWorker":
     case "conflictWithMain":
     case "finishGoal":
     case "halt":

@@ -431,7 +431,12 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.strictEqual(unmatchedEmits.length, 0, `unmatched emits: ${unmatchedEmits.join(", ")}`)
       assert.strictEqual(unmatchedAccepts.length, 0, `unmatched accepts: ${unmatchedAccepts.join(", ")}`)
       assert.strictEqual(mismatchedEndpoints.length, 0, `mismatched wire endpoints: ${mismatchedEndpoints.join(", ")}`)
-      assert.strictEqual(emitMap.size, 81, `expected 81 matched wire pairs, got ${emitMap.size}`)
+      assert.strictEqual(emitMap.size, 87, `expected 87 matched wire pairs, got ${emitMap.size}`)
+      for (const wire of ["chatConflictSwarm", "chatMergeSwarm", "chatReleasedMergeSwarm", "chatDiscardSwarm"]) {
+        assert.deepStrictEqual(emitMap.get(wire), { from: "chat", to: "swarm", area: "chat" })
+      }
+      assert.deepStrictEqual(emitMap.get("swarmTaskChat"), { from: "swarm", to: "chat", area: "swarm" })
+      assert.deepStrictEqual(emitMap.get("swarmReviewChecks"), { from: "swarm", to: "checks", area: "swarm" })
       assert.deepStrictEqual(emitMap.get("projectsPurgeChat"), { from: "projects", to: "chat", area: "projects" })
       const snapshots = areas.flatMap((area) => area.listens.filter((listener) => listener.snapshotRevision)
         .map((listener) => [area.name, listener.type] as const))

@@ -72,6 +72,7 @@ const VC_PROJECT_DRAFT = (prompt = "", attachments = [], tier = "Normal") => ({
 
 const VC_MARA = { name: "Mara Okafor", email: "mara@tidewater.example", staff: true };
 
+const VC_PILOT_THREADS = ["t6", "t5", "t4", "t1", "t2", "t3", "t7"];
 const VC_SEED = {
   ui: {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
@@ -151,7 +152,7 @@ const VC_SEED = {
      startedMin and endedMin are minutes ago; a thread with no endedMin is still open.
      costCents is what the thread has been billed: below, its boxes' awake seconds at their rates and its device sessions; the clock adds to it while they run.
      A thread whose boxes are gone keeps the cents they were billed. */
-  goal: { text: "Ship the Port of Astoria pilot by Friday", done: 2, total: 7 },
+  goal: { text: "Ship the Port of Astoria pilot by Friday", done: 2, total: VC_PILOT_THREADS.length, threads: VC_PILOT_THREADS },
   threads: [
     { id: "t1", title: "Drag a stay to another berth", by: "mara@tidewater.example", state: "working", account: "a1", container: "hb-2", branch: "berth-drag", costCents: 0, startedMin: 46, summary: "Drag a stay on the calendar to a berth that fits; no stay can overlap after a move.", diff: [184, 22] },
     { id: "t2", title: "Deposit and refund rules", by: "mara@tidewater.example", state: "waiting", account: "a2", container: "hb-3", branch: "deposits", costCents: 0, startedMin: 190, summary: "Needs your call: refund the deposit in full up to 48 hours before arrival, or prorate?", diff: [96, 8] },
@@ -179,7 +180,7 @@ const VC_SEED = {
   messages: {
     root: [
         { from: "me", text: "/goal Ship the Port of Astoria pilot by Friday. Dale needs the harbormaster report and both phone apps." },
-        { from: "agent", text: "Seven pieces of work, five at a time. Each phone app is made ready for its store; you start the store builds from Ship.", plan: ["t6", "t5", "t4", "t1", "t2", "t3", "t7"] },
+        { from: "agent", text: "Seven pieces of work, five at a time. Each phone app is made ready for its store; you start the store builds from Ship.", plan: VC_PILOT_THREADS },
         { from: "agent", text: "Tide tables and the double-booking fix are merged. The daily report is ready for you to look at.", card: { kind: "review", thread: "t4" } },
         { from: "agent", text: "When Claude Max's 5-hour window fills, the next thread opens on ChatGPT Pro.", card: { kind: "limit", account: "a1" } },
         { from: "agent", needs: true },

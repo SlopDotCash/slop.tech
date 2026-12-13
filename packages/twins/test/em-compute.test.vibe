@@ -502,6 +502,22 @@ it.live(`Harness emulator serves Codex, Antigravity, and Muse usage surfaces, Gr
       body: { agent: "codex-1", repository: "https://github.com/acme/shop", branch: "feat/api", commitSha: "deadbeef", uncommittedFiles: ["src/api.ts"], note: "Finish pagination" },
     }))
     const codexHandoffGet = try promise(() => http("GET", `${harness}/codex/v1/handoff/${String(codexHandoff.json.id)}`, { headers: nsA }))
+    const task = { prompt: "Implement pagination", branch: "swarm/shop/1" }
+    const launch = (key: string, body = task, namespace = nsA) => promise(() => http("POST", `${harness}/codex/v1/handoff`, {
+      headers: { ...namespace, "idempotency-key": key }, body,
+    }))
+    const [first, duplicate] = try.all [launch("launch-1"), launch("launch-1")]
+    const second = try launch("launch-2")
+    const other = try launch("launch-1", task, nsB)
+    const changed = try launch("launch-1", { ...task, prompt: "Deploy instead" })
+    const moved = try launch("launch-1", { ...task, branch: "swarm/shop/2" })
+    const retried = try launch("launch-1", { branch: task.branch, prompt: task.prompt })
+    try same([first.status, duplicate.status, second.status, other.status, changed.status, moved.status, retried.status], [201, 201, 201, 201, 409, 409, 201])
+    try same(new Set([first.json.id, second.json.id, other.json.id]).size, 3)
+    try same([duplicate.json, retried.json], [first.json, first.json])
+    const launches = try promise(() => http("GET", `${origin}/__control/state`, { headers: nsA }))
+    const handoffs = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ id: Schema.String })))(launches.json.state.twins.harness.handoffs)
+    try same(handoffs.map(({ id }) => id), [codexHandoff.json.id, first.json.id, second.json.id])
     const agyFreeDenied = try promise(() => http("POST", `${harness}/antigravity/v1/remote-agents`, {
       headers: nsA,
       body: { repository: "https://github.com/acme/shop", branch: "main", planTier: "free" },

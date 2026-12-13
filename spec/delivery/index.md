@@ -74,6 +74,13 @@ two changes in the same millisecond. Erasure supersedes all older reports.
 While delivery is slow, keep one report in flight and remember only the
 latest update. A stalled write cannot block reporting indefinitely.
 
+When one step starts several tasks, save one outgoing job per task in
+that step. Each job has its own delivery key and retry schedule. A
+failure delivering one job does not replay its accepted siblings.
+An event affecting several threads sends a separate message on the
+declared wire for each affected thread. Each has its own outbox ID and
+carries the same committed event position for ordering at its target.
+
 For a complete membership or billing roster snapshot from the sign-in
 service, the cell remembers the latest committed revision for that listener
 and key. An older or repeated snapshot is acknowledged without overwriting

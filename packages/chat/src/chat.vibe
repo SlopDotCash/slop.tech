@@ -1,13 +1,14 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
+// spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
   BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
-  Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
+  Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
-import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread } from "../gen/chat.effect.vibe"
+import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
@@ -33,15 +34,19 @@ export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
 export type ThreadGroup = "Unstarted" | "Working" | "Waiting on you" | "Ready for review" | "Done"
 
+interface ThreadHeading {
+  readonly title: string
+  readonly workerGoal?: string
+}
+
 interface PublicationView {
   readonly savedBuild?: { readonly turnId?: string; readonly checkpoint?: true }
   readonly applyingCheckpoint?: true
 }
 
-export interface ThreadSnapshot extends PublicationView {
+export interface ThreadSnapshot extends PublicationView, ThreadHeading {
   readonly state: Thread
   readonly group: ThreadGroup
-  readonly title: string
   readonly running: {
     readonly agents: number
     readonly subagents: number
@@ -60,10 +65,9 @@ export interface ThreadSnapshot extends PublicationView {
   readonly buildState: ThreadBuildState
 }
 
-export interface ChatMetaRow extends PublicationView {
+export interface ChatMetaRow extends PublicationView, ThreadHeading {
   readonly kind: "chat_meta"
   readonly requiresFreshInstruction?: true
-  readonly title: string
   readonly turns: ReadonlyArray<ThreadTurn>
   readonly draftAttachments: ReadonlyArray<PromptAttachment>
   readonly buildState: ThreadBuildState
@@ -243,9 +247,26 @@ effect function appendTurn(
   return next
 }
 
-effect function readTitle(key: InstanceKey): string!! {
-  const meta = try readRowJson<{ readonly title?: string }>("meta", key)
-  return typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : "New thread"
+effect function readHeading(key: InstanceKey): ThreadHeading!! {
+  const meta = try readRowJson<Partial<ThreadHeading>>("meta", key)
+  const title = typeof meta?.title === "string" && meta.title.trim() !== "" ? meta.title : "New thread"
+  return typeof meta?.workerGoal === "string" ? { title, workerGoal: meta.workerGoal } : { title }
+}
+
+const WorkerCursor = Schema.Struct({
+  goal: Schema.String, task: Schema.NonEmptyString, seq: Schema.Int.check(Schema.isGreaterThan(0)),
+  released: Schema.optional(Schema.Literal(true)),
+  reserved: Schema.optional(Schema.Boolean),
+})
+
+effect function readWorker(key: InstanceKey) {
+  const row = try readRowJson<unknown>("worker", key)
+  return Schema.is(WorkerCursor)(row) ? row : undefined
+}
+
+effect function managedByGoal(key: InstanceKey) {
+  const cursor = try readWorker(key)
+  return cursor !== undefined && !cursor.released
 }
 
 effect function readFiles(key: InstanceKey): Readonly<Record<string, string>>!! {
@@ -301,7 +322,7 @@ const threadView = (person?: PersonId) => ({
     }
   },
   rows: (key: InstanceKey) => effect {
-    const title = try readTitle(key)
+    const heading = try readHeading(key)
     const turns = try readTurns(key)
     const draftAttachments = try readDraftAttachments(key, person)
     const buildState = try readBuildState(key)
@@ -310,7 +331,7 @@ const threadView = (person?: PersonId) => ({
       ...(buildState.phase === "waiting" ? try savedBuildView(key, person) : {}),
       ...(try applyingCheckpoint(key) ? { applyingCheckpoint: true as const } : {}),
       ...(requiresFreshInstruction(turns) ? { requiresFreshInstruction: true } : {}),
-      title,
+      ...heading,
       turns,
       draftAttachments,
       buildState,
@@ -339,11 +360,12 @@ const threadLens = {
 }
 
 effect function snapshotFor(key: InstanceKey, state: Thread, acting: Acting): ThreadSnapshot!! {
-  const title = try readTitle(key)
+  const { title, workerGoal } = try readHeading(key)
   const draftAttachments = state.draftAttachments === 0 ? [] : (try readDraftAttachments(key, draftOwner(acting)))
   const turns = try readTurns(key)
   const buildState = try readBuildState(key)
   const snapshot = snapshotOf(state, { title, draftAttachments, turns, buildState })
+  if (workerGoal !== undefined) return { ...snapshot, workerGoal }
   if (state.stage === "Working" && (try applyingCheckpoint(key))) return { ...snapshot, applyingCheckpoint: true }
   if (state.stage !== "Waiting") return snapshot
   return { ...snapshot, ...(try savedBuildView(key, draftOwner(acting))) }
@@ -491,6 +513,8 @@ interface ThreadLink {
 }
 
 interface ThreadDetail extends ThreadLink {
+  readonly worker?: typeof WorkerCursor.Type
+  readonly assignment?: { readonly title: string; readonly cursor: typeof WorkerCursor.Type; readonly branch: string }
   readonly checkpoint?: Checkpoint
   readonly resumeBuild?: string
   readonly replaceBuild?: string
@@ -909,6 +933,20 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     return { events: [{ type: "handIn" as const }], result }
   }
 
+const workerProgress = {
+  WorkerWorking: ["idle", "Waiting for the swarm worker’s update"],
+  WorkerRetrying: ["idle", "Starting a replacement worker"],
+  WorkerWaiting: ["waiting", "The task needs a retry"],
+  WorkerReview: ["checking", "The worker submitted the change for review"],
+  WorkerPassed: ["previewing", "Checks passed"],
+  WorkerChecksFailed: ["failed", "Checks failed"],
+  WorkerConflicted: ["failed", "The branch conflicts with main"],
+  WorkerStopped: ["done", "Scheduling stopped. The external worker may still be running."],
+  WorkerMerged: ["done", "Merged to main"],
+  WorkerDropped: ["done", "Closed without merging. The external worker may still be running."],
+} as const satisfies Record<Exclude<WorkerReport, "WorkerReleaseDuringMerge">, readonly [ThreadBuildState["phase"], string]>
+const goalActions = new Set<Event["type"]>(["stopAgent", "discard", "setAutoMerge"])
+
 const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before, accepted, event, detail, now }) => effect {
   if (event.type === "halt") {
     const stage = Chat.parseState(before)?.stage
@@ -927,6 +965,40 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     return { kind: "skip" as const }
   }
   const origin = detail as ThreadDetail | undefined
+  if (event.type === "chatStartThread" || event.type === "syncWorker") {
+    if (!origin?.assignment) throw { kind: "NotAnInput" as const, issues: "A swarm thread needs an accepted worker assignment." }
+    const { title, cursor, branch } = origin.assignment
+    const source = origin.source
+    try writeRowJson("worker", key, cursor)
+    if (Chat.parseState(before)?.stage === "Unstarted") {
+      try writeRowJson("meta", key, { title, starter: origin.person, workerGoal: cursor.released ? undefined : cursor.goal })
+    } else if (cursor.released) {
+      const meta = try readRowJson<ThreadHeading>("meta", key)
+      try writeRowJson("meta", key, { ...meta, workerGoal: undefined })
+    }
+    const report = event.type === "syncWorker" ? event.report : "WorkerWorking"
+    if (report === "WorkerReleaseDuringMerge") return { kind: "skip" as const }
+    const [phase, currentStep] = workerProgress[report]
+    if (cursor.released) {
+      const build = try readBuildState(key)
+      if (build.sha === source?.sha && build.phase === phase && build.currentStep === currentStep) return { kind: "skip" as const }
+    }
+    const initial = event.type === "chatStartThread"
+    try appendTurn(key, {
+      role: "system", kind: initial ? "ack" : "progress", mode: accepted.mode, tier: origin.tier,
+      text: initial ? `A swarm worker accepted ${cursor.task} on branch ${branch}.` : currentStep, attachments: [], createdAt: now,
+    })
+    try writeBuildState(key, {
+      ...idleBuildState(now, branch), phase, currentStep,
+      ...(source && { sha: source.sha }),
+      ...(source && phase !== "done" && { threadSha: source.sha, runKey: checksRunKey(source.ref, source.sha) }),
+    })
+    return { kind: "skip" as const }
+  }
+  if (event.type !== "startThread" && (try managedByGoal(key))) {
+    throw { kind: "NotAnInput" as const, issues: "This task is managed by a swarm. Use the task controls in the project goal." }
+  }
+  if (goalActions.has(event.type)) return { kind: "skip" as const }
   if (event.type === "answer" || event.type === "steer") {
     const stored = try readRowJson<unknown>("savedBuild", key)
     if (origin?.resumeBuild !== undefined || origin?.replaceBuild !== undefined || stored !== undefined) {
@@ -965,7 +1037,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     }
   }
   const turns = try readTurns(key)
-  if (event.type === "startThread" || event.type === "chatStartThread") {
+  if (event.type === "startThread") {
     const prompt = turns.find((turn) => turn.role === "user" && turn.action === "startThread")?.text
     const title = prompt?.trim() ? deriveThreadTitle(prompt) : undefined
     try writeRowJson("meta", key, { title, starter: origin?.person })
@@ -1048,6 +1120,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
   {
     name: "coordinate",
     when: (accepted, event) =>
+      event.type === "syncWorker" || goalActions.has(event.type) ||
       (event.type === "halt" && event.why === "Deleted") || (accepted.stage === "Working"
       && (event.type === "startThread" || event.type === "chatStartThread" || event.type === "steer" || event.type === "answer" || event.type === "rebase" || event.type === "recordChecks" || event.type === "reopen")),
     prepare: prepareCoordinate,
@@ -1268,7 +1341,10 @@ const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
         ? { org: job.org, project: job.project, ref, sha: outcome.sha, id: pushId(job, ref, outcome.sha) }
         : undefined
       try recordMerge(key, current, outcome)
-      const detail: ThreadDetail = { source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link }
+      const detail: ThreadDetail = {
+        source, reviewedSha: job.sha, person: job.person, owner: job.owner, ...job.link,
+        worker: try readWorker(key),
+      }
       return { kind: "accepted" as const, detail, applyAs: "Person" as const }
     },
   })
@@ -1562,7 +1638,7 @@ const chatTools = bindTools(
         const { phase, currentStep } = try readBuildState(key)
         return {
           org, project, thread, computerId, id, queued: true,
-          state: after, title: try readTitle(key), buildState: { phase, currentStep },
+          state: after, title: (try readHeading(key)).title, buildState: { phase, currentStep },
         }
       },
     },
@@ -1570,7 +1646,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        const { after } = try send(key, { type: "discard" }, actorFor(acting), baseDetail(acting, input))
+        const { after } = try send(key, { type: "discard" }, actorFor(acting), { ...baseDetail(acting, input), worker: try readWorker(key) })
         const current = try readBuildState(key)
         try writeBuildState(key, { ...current, phase: "done", currentStep: "Closed without merging", updatedAt: Date.now() })
         return try snapshotFor(key, after as Thread, acting)
@@ -1641,7 +1717,7 @@ const chatTools = bindTools(
         const detail = baseDetail(acting, input)
         if (!detail.person) throw { kind: "Rejected" as const, event: "continueThread" }
         const { after } = try send(key, { type: "continueThread" }, actorFor(acting), detail)
-        try writeRowJson("meta", key, { title: try readTitle(key), starter: detail.person })
+        try writeRowJson("meta", key, { ...(try readHeading(key)), starter: detail.person })
         return try snapshotFor(key, after as Thread, acting)
       },
     },
@@ -1767,11 +1843,74 @@ schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string; repairable?: boolean }
 const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
+const SwarmDispatchMsg = Schema.Struct({
+  ...TurnMsg.fields,
+  thread: Schema.String.check(Schema.makeFilter((id) => ids.parse("ThreadId", id) !== undefined)),
+  handoff: Schema.Struct({
+    id: Schema.NonEmptyString.check(Schema.isTrimmed()),
+    status: Schema.String.check(Schema.isPattern(/^(queued|pending|running|completed)$/i)),
+    task: Schema.NonEmptyString,
+    branch: SourceRecovery.fields.branch,
+  }),
+})
+const SwarmTaskMsg = Schema.Struct({
+  ...SwarmDispatchMsg.fields,
+  handoff: Schema.optional(SwarmDispatchMsg.fields.handoff),
+  reservation: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  released: WorkerCursor.fields.released,
+  state: Schema.Literals(["Working", "Retrying", "Waiting", "Review", "Passed", "ChecksFailed", "Conflicted", "Stopped", "Merged", "Dropped"]),
+  source: Schema.optional(SourceRevisionSchema), runKey: Schema.optional(Schema.NonEmptyString),
+})
+
+effect function receiveWorker(msg: typeof SwarmDispatchMsg.Type | typeof SwarmTaskMsg.Type, cause: LogPosition, key: InstanceKey, target: CellRef) {
+  const from = cause.cell
+  if (cause.area !== "swarm" || from.kind !== "project" || target.kind !== "thread" ||
+      target.org !== from.org || target.project !== from.project || target.thread !== msg.thread || key !== msg.thread ||
+      !Number.isSafeInteger(cause.seq) || cause.seq <= 0) return []
+  const update = "state" in msg ? msg : undefined
+  const reserved = !msg.handoff
+  if (reserved && (!update?.reservation || (update.state !== "Waiting" && update.state !== "Retrying" &&
+      update.state !== "Stopped" && update.state !== "Dropped"))) return []
+  const task = msg.handoff?.task ?? `${cause.key || from.project}-t${update?.reservation}`
+  const branch = msg.handoff?.branch ?? `thread/${msg.thread}`
+  const ordinal = /-t([1-9]\d*)$/.exec(task)?.[1]
+  if (!ordinal || task !== `${cause.key || from.project}-t${ordinal}` || branch !== `thread/${msg.thread}`) return []
+  const source = update?.source
+  const state = update?.state
+  if (update?.released && state !== "Waiting" && state !== "Review" && state !== "Passed" && state !== "ChecksFailed" && state !== "Conflicted") return []
+  if (state === "Review" || state === "Passed" || state === "ChecksFailed" || state === "Conflicted" || state === "Merged") {
+    const ref = state === "Merged" ? "refs/heads/main" : `refs/heads/${branch}`
+    if (!source || source.org !== from.org || source.project !== from.project ||
+        source.ref !== ref || /^0+$/.test(source.sha) || source.id !== pushId(from, ref, source.sha) ||
+        update?.runKey !== checksRunKey(ref, source.sha)) return []
+  } else if (source || update?.runKey) return []
+  const prior = try readWorker(key)
+  if (prior ? prior.released || (!update && !prior.reserved) || prior.goal !== cause.key || prior.task !== task || prior.seq >= cause.seq
+    : (try readThreadState(key)).stage !== "Unstarted") return []
+  const title = deriveThreadTitle(`Swarm task ${ordinal}${cause.key ? ` · ${cause.key}` : ""}`)
+  const cursor = { goal: cause.key, task, seq: cause.seq, released: update?.released, reserved }
+  const releasing = update?.released && (try readThreadState(key)).merging
+  const event = state || prior
+    ? { type: "syncWorker" as const, report: releasing ? "WorkerReleaseDuringMerge" as const : `Worker${state ?? "Working"}` as const }
+    : { type: "chatStartThread" as const }
+  return [{ event, detail: { person: msg.person, tier: msg.tier, source, assignment: { title, cursor, branch } } satisfies ThreadDetail }]
+}
+
 const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
   version: Schema.optional(Schema.Number), prompt: Schema.optional(Schema.String),
 })
 const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String), prompt: Schema.optional(Schema.String) })
+
+function workerMerge(wire: typeof Chat.emitChatMergeSwarm.instance | typeof Chat.emitChatReleasedMergeSwarm.instance, released: boolean) {
+  return emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly goal: string; readonly source: SourceRevision; readonly reviewedSha: string }>(
+    wire,
+    (_after, _before, detail, key) => detail?.worker && Boolean(detail.worker.released) === released && detail.source?.ref === "refs/heads/main" && detail.reviewedSha
+      ? { thread: key, goal: detail.worker.goal, source: detail.source, reviewedSha: detail.reviewedSha }
+      : undefined,
+    (msg, from) => ({ cell: projectOf(from), key: msg.goal as InstanceKey }),
+  )
+}
 
 const chatEmits = [
   emit<Thread, ThreadDetail | undefined, { readonly thread: string }>(
@@ -1786,6 +1925,20 @@ const chatEmits = [
     Chat.emitChatDiscardChecks.instance,
     (_after, _before, _detail, key) => ({ thread: key as string, spent: 0 }),
     (msg, from) => ({ cell: projectOf(from), key: msg.thread as InstanceKey }),
+  ),
+  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly goal: string; readonly reviewedSha: string }>(
+    Chat.emitChatConflictSwarm.instance,
+    (_after, _before, detail, key) => detail?.worker && !detail.worker.released && detail.reviewedSha
+      ? { thread: key, goal: detail.worker.goal, reviewedSha: detail.reviewedSha }
+      : undefined,
+    (msg, from) => ({ cell: projectOf(from), key: msg.goal as InstanceKey }),
+  ),
+  workerMerge(Chat.emitChatMergeSwarm.instance, false),
+  workerMerge(Chat.emitChatReleasedMergeSwarm.instance, true),
+  emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly goal: string }>(
+    Chat.emitChatDiscardSwarm.instance,
+    (_after, _before, detail, key) => detail?.worker?.released ? { thread: key, goal: detail.worker.goal } : undefined,
+    (msg, from) => ({ cell: projectOf(from), key: msg.goal as InstanceKey }),
   ),
   emit<Thread, ThreadDetail | undefined, SourceRevision & { readonly owner?: BuildOwner; readonly thread: string; readonly runKey: InstanceKey; readonly trigger: "Push" | "Merge"; readonly merged: boolean }>(
     Chat.emitChatHandInChecks.instance,
@@ -1896,7 +2049,7 @@ const chatAccepts = [
           target.thread !== msg.threadId || msg.threadId !== key) return []
       const build = try readBuildState(key)
       if (!build.sha || build.phase !== "checking" || msg.runKey !== build.runKey ||
-          msg.runKey !== checksRunKey(`refs/heads/thread/${key}`, build.sha)) return []
+          msg.runKey !== checksRunKey(`refs/heads/thread/${key}`, build.sha) || (try managedByGoal(key))) return []
       const current = try readThreadState(key)
       if (current.checksPassed || !Chat.canRecordChecks(current, "Checks")) return []
       const now = Date.now()
@@ -1933,8 +2086,14 @@ const chatAccepts = [
   ),
   accept(
     Chat.acceptSwarmDispatchChat.instance,
-    TurnMsg,
-    (msg, cause) => ({ event: { type: "chatStartThread" as const }, detail: { person: msg.person, owner: msg.owner, tier: msg.tier, queuedAt: cause.at ?? 0 } }),
+    SwarmDispatchMsg,
+    receiveWorker,
+    () => Effect.succeed("ProjectChat" as Actor),
+  ),
+  accept(
+    Chat.acceptSwarmTaskChat.instance,
+    SwarmTaskMsg,
+    receiveWorker,
     () => Effect.succeed("ProjectChat" as Actor),
   ),
   accept(
@@ -1996,7 +2155,9 @@ export const chatWithAdmission = (admit?: ProjectAdmission, readFile?: Attachmen
       if (current.sha !== expected || !Chat.canMergeThread(try readThreadState(key), "Person")) return []
       try recordMerge(key, current, { merged: true, sha: source.sha })
       const link = try readRowJson<ThreadLink>("link", key)
-      return [{ event: { type: "mergeThread" as const }, detail: { source, reviewedSha: expected, ...link } }]
+      return [{ event: { type: "mergeThread" as const }, detail: {
+        source, reviewedSha: expected, ...link, worker: try readWorker(key),
+      } satisfies ThreadDetail }]
     },
     sender: () => Effect.succeed("Person" as Actor),
   }],

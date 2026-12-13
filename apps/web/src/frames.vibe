@@ -119,6 +119,7 @@ export schema ThreadRow {
   readonly id: string
   readonly project: string
   readonly title: string
+  readonly workerGoal?: string
   readonly state: "unstarted" | "working" | "waiting" | "review" | "done"
   readonly need?: "NoNeed" | "Question" | "Approval" | "Retry"
   readonly mode?: "Plan" | "Build"
@@ -658,6 +659,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       threads: [{
         id: String(watch.key),
         title,
+        ...(typeof metaRec?.workerGoal === "string" ? { workerGoal: metaRec.workerGoal } : {}),
         state,
         need: normalizeThreadNeed(raw.need),
         mode: raw.mode === "Plan" ? "plan" : "build",

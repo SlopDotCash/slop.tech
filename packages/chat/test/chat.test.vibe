@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, ids } from "@vc/kit"
+import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -345,10 +345,10 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
   }
 })
 
-it.live(`See what is running and decide what waits on me: accept wires for checks, pause, mirror, member-left, halt, and real providers (${storyRunning}; ${storyDecide})`, () => effect {
+it.live(`See what is running and decide what waits on me: accept wires for swarm, checks, pause, mirror, member-left, halt, and real providers (${storyRunning}; ${storyDecide}; spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "harness"]) {
     const { endpoints } = try Twins
-    const cells = try inCells([chat], { secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    const cells = try inCells([chat], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
     const org = ids.make("OrgId")
     const project = ids.make("ProjectId")
     const thread = ids.make("ThreadId")
@@ -359,6 +359,133 @@ it.live(`See what is running and decide what waits on me: accept wires for check
     const orgCell: CellRef = { kind: "org", org }
     const projectCell: CellRef = { kind: "project", org, project }
     const key = thread as unknown as InstanceKey
+
+    const assigned = { org, project, thread: ids.make("ThreadId") }
+    const target = { kind: "thread" as const, ...assigned }
+    const handoff = { id: "receipt-1", status: "queued", task: "recipes-t2", branch: `thread/${assigned.thread}` }
+    const signal = (seq: number, receipt?: typeof handoff, task = target, goal = "recipes", report?: { state: string; released?: true; reservation?: number }): Signal => ({
+      ...wireSignal(projectCell, task, task.thread as unknown as InstanceKey, report ? "swarmTaskChat" : "swarmDispatchChat", {
+        thread: task.thread, handoff: receipt, ...report,
+      }, seq),
+      cause: { cell: projectCell, area: "swarm", key: goal as InstanceKey, seq },
+    })
+    const readAssigned = (task = assigned) => effect {
+      return try done<ThreadSnapshot>(try transport.tool("chat_readThread", task, ids.make("IdemKey")), "read swarm thread")
+    }
+    const worker = try cells.at(target)
+    try worker.command({ kind: "signal", signal: signal(1) })
+    try worker.command({ kind: "signal", signal: signal(2, { ...handoff, status: "rejected" }) })
+    try worker.command({ kind: "signal", signal: signal(3, { ...handoff, branch: `thread/${thread}` }) })
+    try same((try readAssigned()).group, "Unstarted")
+    try worker.command({ kind: "signal", signal: signal(4, handoff) })
+    try cells.crash(target)
+    try (try cells.at(target)).command({ kind: "signal", signal: signal(5, handoff) })
+    try cells.deliverAll()
+    const active = try readAssigned()
+    try same([active.group, active.workerGoal, active.buildState.branch, active.turns, active.messages.map((m) => m.role)], ["Working", "recipes", handoff.branch, [], ["system"]])
+    try check(!JSON.stringify(active).includes(handoff.id), "Provider receipt is private")
+    const stop = transport.tool("chat_stopAgent", assigned, ids.make("IdemKey")) catch (failure) => failure
+    const steer = transport.tool("chat_steer", { ...assigned, note: "Start over" }, ids.make("IdemKey")) catch (failure) => failure
+    try same([stop.kind, steer.kind], ["NotAnInput", "NotAnInput"])
+    try same(try readAssigned(), active)
+    const ref = `refs/heads/${handoff.branch}`
+    const sha = "a".repeat(40)
+    const revision = { source: { org, project, ref, sha, id: pushId(assigned, ref, sha) }, runKey: checksRunKey(ref, sha) }
+    const report = (seq: number, state: string, change?: typeof revision, goal = "recipes") => effect {
+      const update = signal(seq, { ...handoff, task: `${goal}-t2` }, target, goal, { state, ...change })
+      try (try cells.at(target)).command({ kind: "signal", signal: update })
+      return try readAssigned()
+    }
+    const retrying = try report(5, "Retrying")
+    try same([retrying.group, retrying.running.agents, retrying.state.need], ["Working", 0, "NoNeed"])
+    try same((try report(7, "Waiting")).group, "Waiting on you")
+    try cells.crash(target)
+    try same((try report(6, "Working")).running.agents, 0)
+    try same((try report(8, "Working")).running.agents, 1)
+    try same((try report(9, "Passed", { ...revision, runKey: checksRunKey(ref, "b".repeat(40)) })).group, "Working")
+    try same((try report(10, "Review", revision)).buildState.sha, sha)
+    try same((try report(11, "Passed", revision)).checks, { passed: true, failed: false })
+    const conflicted = try report(12, "Conflicted", revision)
+    try same([conflicted.group, conflicted.canMerge], ["Ready for review", false])
+    try same(try report(13, "Stopped", undefined, "other"), conflicted)
+    const closed = try report(15, "Stopped")
+    try same([closed.group, closed.running.agents], ["Done", 0])
+    try same(try report(14, "Working"), closed)
+    try (try cells.at(target)).command({ kind: "signal", signal: signal(16, handoff) })
+    try same(try readAssigned(), closed)
+    const delayed = { ...assigned, thread: ids.make("ThreadId") }
+    const other = { kind: "thread" as const, ...delayed }
+    const late = { ...handoff, id: "receipt-2", task: `${project}-t1`, branch: `thread/${other.thread}` }
+    const pending = try cells.at(other)
+    const namedRef = `refs/heads/${late.branch}`
+    const passed = {
+      state: "Passed", runKey: checksRunKey(namedRef, sha),
+      source: { org, project, ref: namedRef, sha, id: pushId(delayed, namedRef, sha) },
+    }
+    try pending.command({ kind: "signal", signal: signal(20, late, other, "", passed) })
+    try pending.command({ kind: "signal", signal: signal(19, late, other, "") })
+    const latest = try readAssigned(delayed)
+    try same([latest.group, latest.workerGoal, latest.messages.length], ["Ready for review", "", 1])
+    const frames = try (transport.watch(other, "chat", delayed.thread as unknown as InstanceKey) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    try same((frames[0]?.rows?.[0] as ChatMetaRow | undefined)?.workerGoal, "")
+    try check(!JSON.stringify(frames).includes(late.id), "the stream keeps the worker receipt private")
+    const main = { org, project, ref: "refs/heads/main", sha: "b".repeat(40), id: pushId(delayed, "refs/heads/main", "b".repeat(40)) }
+    const confirm = (expected: string) => pending.command({
+      kind: "outside", type: "chat.githubMerged", key: delayed.thread as unknown as InstanceKey, id: main.id + expected,
+      body: { thread: delayed.thread, expected, source: main },
+    })
+    try confirm("c".repeat(40))
+    try same(try readAssigned(delayed), latest)
+    try confirm(sha)
+    try confirm(sha)
+    try same((try readAssigned(delayed)).state.merged, true)
+    try same(cells.inFlight().flatMap(({ key, body }) => body.kind === "wire" && body.wire === "chatMergeSwarm" ? [{ key, msg: body.msg }] : []),
+      [{ key: "", msg: { thread: delayed.thread, goal: "", source: main, reviewedSha: sha } }])
+    try cells.deliverAll()
+    const remaining = { ...assigned, thread: ids.make("ThreadId") }
+    const survivor = { kind: "thread" as const, ...remaining }
+    const receipt = { ...handoff, branch: `thread/${remaining.thread}` }
+    const release = signal(30, receipt, survivor, "recipes", { state: "Waiting", released: true })
+    try (try cells.at(survivor)).command({ kind: "signal", signal: release })
+    try cells.crash(survivor)
+    const independent = try readAssigned(remaining)
+    try same([independent.group, independent.workerGoal], ["Waiting on you", undefined])
+    try (try cells.at(survivor)).command({ kind: "signal", signal: signal(31, receipt, survivor, "recipes", { state: "Working" }) })
+    try same(try readAssigned(remaining), independent)
+    const discarded = try done<ThreadSnapshot>(try transport.tool("chat_discard", remaining, ids.make("IdemKey")), "close released task")
+    try same(discarded.group, "Done")
+    try same(cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "chatDiscardSwarm" ? [body.msg] : []),
+      [{ goal: "recipes", thread: remaining.thread }])
+    try cells.deliverAll()
+    const refusedStart = { ...assigned, thread: ids.make("ThreadId") }
+    const refusedTarget = { kind: "thread" as const, ...refusedStart }
+    const reserved = try cells.at(refusedTarget)
+    try reserved.command({ kind: "signal", signal: signal(40, undefined, refusedTarget, "recipes", { state: "Waiting", reservation: 2 }) })
+    const noWorker = try readAssigned(refusedStart)
+    try same([noWorker.group, noWorker.workerGoal, noWorker.running.agents], ["Waiting on you", "recipes", 0])
+    const launched = { ...handoff, branch: `thread/${refusedStart.thread}` }
+    try reserved.command({ kind: "signal", signal: signal(41, launched, refusedTarget) })
+    try same((try readAssigned(refusedStart)).running.agents, 1)
+    const heldRef = `refs/heads/${launched.branch}`
+    const submitted = {
+      state: "Review", runKey: checksRunKey(heldRef, sha),
+      source: { org, project, ref: heldRef, sha, id: pushId(refusedStart, heldRef, sha) },
+    }
+    try reserved.command({ kind: "signal", signal: signal(42, launched, refusedTarget, "recipes", submitted) })
+    const taskTool = (tool: string) => reserved.command({ kind: "tool", tool, acting, input: refusedStart, idem: ids.make("IdemKey") })
+    const merging = try done<ThreadSnapshot>(try taskTool("chat_mergeThread"), "merge submitted task")
+    try same([merging.workerGoal, merging.state.merging], ["recipes", true])
+    try reserved.command({ kind: "signal", signal: signal(43, launched, refusedTarget, "recipes", { ...submitted, released: true }) })
+    const free = try done<ThreadSnapshot>(try taskTool("chat_readThread"), "read released pending merge")
+    try same([free.workerGoal, free.state.merging, free.buildState.sha], [undefined, true, sha])
+    try reserved.command({ kind: "outside", type: "chat.githubMerged", key: refusedStart.thread as unknown as InstanceKey, id: main.id,
+      body: { thread: refusedStart.thread, expected: sha, source: main } })
+    const afterRelease = try readAssigned(refusedStart)
+    try same([afterRelease.state.merged, afterRelease.workerGoal], [true, undefined])
+    try same(cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "chatReleasedMergeSwarm" ? [body.msg] : []),
+      [{ goal: "recipes", thread: refusedStart.thread, source: main, reviewedSha: sha }])
+    try cells.deliverAll()
+    try same(cells.usageReadings(), [])
 
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", base, ids.make("IdemKey")), "startThread")
 
@@ -891,6 +1018,7 @@ export default function App({ state }: AppProps) {
     } }])
     try same(wires("chatMergePrd"), [{ key: "tasks", msg: { section: "tasks", id: 7 } }])
     try same(wires("chatMergeReview"), [{ key: "review", msg: { merged: 0, reviewKey: "review" } }])
+    try same(wires("chatMergeSwarm"), [])
     try cells.deliverAll()
     const merged = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read after merge")
     try same(try head(repo, "main"), updatedHead)

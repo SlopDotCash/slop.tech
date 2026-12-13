@@ -537,7 +537,29 @@ pure def stepFinishedOnlyOpens(before: Run, after: Run): bool =
         after == { ...before, opened: true, shows: after.shows, openedIn: after.openedIn }))
 ```
 
-### Nothing happens to a passed or cancelled run
+### A late task hand-in can retrieve its own completed checks
+
+When the worker hands in a task after its push was checked, Swarm can
+retrieve the result for that exact commit while it is still the latest
+push to the task's thread. When the final task is merged or dropped,
+the goal can likewise retrieve the result for its latest merge while
+that commit is still current on main. A failure is available once it
+has opened in chat. The receipt leaves the run unchanged. No stage
+runs again, no time is billed and no second preview is published.
+
+```quint
+pure def canReplayTaskChecks(r: Run): bool =
+  (r.trigger == Push or r.trigger == Merge) and
+    (r.result == Passed or (r.result == Failed and r.opened))
+pure def replayTaskChecks(r: Run): Run = r
+
+pure def lawTaskReceiptPreservesTheRun(r: Run): bool = replayTaskChecks(r) == r
+
+pure val eval_witness_canReplayTaskChecks =
+  (("arrive", Push), ("failStage", 1), "openInThread", "replayTaskChecks")
+```
+
+### Nothing changes a passed or cancelled run
 
 No stage runs, fails or is reused in it, it does not arrive again, no push,
 merge, closed thread, deleted project or suspension cancels it and it is
@@ -613,6 +635,9 @@ An authenticated push carries the same repository, branch and commit into
 the selected runner. Only an internal run requests a container. The container needs its normal
 organization lease before it can provision the build. An accepted update to
 main tells Hosting which revision arrived before any checks finish.
+Swarm receives a result for the exact pushed thread revision or main
+merge, including a run that failed during setup before its first stage.
+An unrelated revision cannot satisfy another task's checks.
 
 ```quint
 import wire as W from "../kinds/wire"
@@ -648,19 +673,24 @@ pure val emitChecksResultChat: W::Wire = {
   after: Set("runStage", "reuseStage", "failStage", "openInThread"), to: "chat",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
+pure val acceptSwarmReviewChecks: W::Wire = {
+  name: "swarmReviewChecks", side: W::Accept, from: "swarm",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask"), to: "checks",
+  does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
+}
 pure val emitChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "replayTaskChecks"), to: "swarm",
   does: "passTask", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
-  after: Set("failStage", "openInThread"), to: "swarm",
+  after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksStoreCache: W::Wire = {

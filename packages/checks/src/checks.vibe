@@ -1,4 +1,4 @@
-// spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
+// spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
 import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
@@ -9,6 +9,7 @@ import {
   acceptIdentityStopChecks,
   acceptProjectsImportChecks,
   acceptProjectsStopChecks,
+  acceptSwarmReviewChecks,
   mayRepairSource,
   emitChecksFailSwarm,
   emitChecksBuildRevision,
@@ -19,6 +20,7 @@ import {
   emitChecksPassSwarm,
   emitChecksResultChat,
   emitChecksStoreCache,
+  canReplayTaskChecks,
   canReuseStage,
   toolReadChecks,
   upNext,
@@ -175,6 +177,11 @@ const ChatRevision = Schema.Struct({
   merged: Schema.Boolean,
   runKey: Schema.String,
 })
+const TaskReview = Schema.Struct({
+  thread: Schema.optional(Schema.String),
+  source: SourceRevisionSchema,
+  runKey: Schema.String,
+})
 schema ReadChecksInput { org: string; project: string; key?: string }
 schema RepoPushedBody {
   owner?: BuildOwnerSchema
@@ -274,6 +281,10 @@ function decodeState(value: unknown) {
 const baseChecksLens = wholeState<Run, Run>(decodeState, initial)
 const StoredSource = Schema.fromJsonString(SourceRevisionSchema)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
+
+function matchesPush(key: InstanceKey, source: SourceRevision) {
+  return key === checksRunKey(source.ref, source.sha) && source.id === pushId(source, source.ref, source.sha)
+}
 
 effect function currentRevision(key: InstanceKey) {
   if ((try resolveLatestRunKey(key)) !== key) return Option.none()
@@ -473,7 +484,7 @@ const checksLens: Lens<Run, Run, unknown> = {
   load: baseChecksLens.load,
   write: (key: InstanceKey, accepted: Run, detail: unknown) => effect {
     try baseChecksLens.write(key, accepted, undefined)
-    try persistChecksDetail(key, accepted, detail)
+    if (!Schema.is(TaskReview)(detail)) try persistChecksDetail(key, accepted, detail)
   },
   rows: (key: InstanceKey) => effect {
     const run = try baseChecksLens.load(key)
@@ -821,6 +832,25 @@ const StoredArtifact = Schema.Struct({
 })
 schema ArtifactWrite { storedArtifact: StoredArtifact }
 
+function swarmRevision(run: Run, detail: unknown, key: InstanceKey) {
+  if (run.result !== "Passed" && !(run.result === "Failed" && run.opened)) return undefined
+  if (Schema.is(TaskReview)(detail)) return detail.source
+  const report = Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))
+  if (!report || report.outcome.kind !== (run.result === "Passed" ? "passed" : "failed")) return undefined
+  return matchesPush(key, report.source) ? report.source : undefined
+}
+
+const taskChecks = (result: "Passed" | "Failed") => emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision }>(
+  result === "Passed" ? emitChecksPassSwarm : emitChecksFailSwarm,
+  (after, _before, detail, key) => {
+    if (after.trigger !== "Push" || after.result !== result) return undefined
+    const source = swarmRevision(after, detail, key)
+    const thread = ids.parse("ThreadId", threadFromRunKey(key))
+    return thread && source?.ref === `refs/heads/thread/${thread}` ? { runKey: key, source } : undefined
+  },
+  (msg, from) => ({ cell: from, key: msg.runKey }),
+)
+
 const checksEmits = [
   emit<Run, unknown, {
     readonly thread: number
@@ -888,30 +918,16 @@ const checksEmits = [
       return { cell: { kind: "thread", org: from.org, project: from.project, thread: msg.threadId } as CellRef, key: msg.threadId as unknown as InstanceKey }
     },
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly thread: number }>(
-    emitChecksPassSwarm,
-    (after, _before, detail, key) => {
-      if (after.result !== "Passed" || after.trigger !== "Push") return undefined
-      const threadId = threadFromDetailOrKey(key, detail)
-      return { runKey: key, thread: threadNumberOf(threadId !== "" ? threadId : (key as string)) }
-    },
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
-  ),
-  emit<Run, unknown, { readonly runKey: string; readonly trigger: Trigger; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"] }>(
-    emitChecksFailSwarm,
-    (after, _before, _detail, key) =>
-      after.result === "Failed" && after.opened
-        ? { runKey: key, trigger: after.trigger, stage: upNext(after), shows: after.shows, openedIn: after.openedIn }
-        : undefined,
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
-  ),
-  emit<Run, unknown, { readonly runKey: string; readonly passed: boolean; readonly stage: Stage }>(
+  taskChecks("Passed"),
+  taskChecks("Failed"),
+  emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision; readonly passed: boolean; readonly stage: Stage }>(
     emitChecksFinalSwarm,
-    (after, _before, _detail, key) =>
-      after.trigger === "Merge" && (after.result === "Passed" || after.result === "Failed")
-        ? { runKey: key, passed: after.result === "Passed", stage: upNext(after) }
-        : undefined,
-    (msg, from) => ({ cell: from, key: (msg.runKey !== "" ? msg.runKey : "") as InstanceKey }),
+    (after, _before, detail, key) => {
+      if (after.trigger !== "Merge") return undefined
+      const source = swarmRevision(after, detail, key)
+      return source?.ref === "refs/heads/main" ? { runKey: key, source, passed: after.result === "Passed", stage: upNext(after) } : undefined
+    },
+    (msg, from) => ({ cell: from, key: msg.runKey }),
   ),
   emit<Run, unknown, typeof StoredArtifact.Type>(
     emitChecksStoreCache,
@@ -927,7 +943,24 @@ const checksEmits = [
   ),
 ]
 
-const checksAccepts = [
+const checksAccepts = (managed: boolean) => [
+  accept<ChecksEvent, unknown, typeof TaskReview.Type, typeof TaskReview.Type>(
+    acceptSwarmReviewChecks,
+    TaskReview,
+    (msg, cause, key, target) => effect {
+      const { source, thread, runKey } = msg
+      const from = cause.cell
+      if (!managed || target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
+          from.kind !== "project" || cause.area !== "swarm" || from.org !== target.org || from.project !== target.project ||
+          runKey !== key || !matchesPush(key, source)) return []
+      if (thread === undefined ? source.ref !== "refs/heads/main"
+        : !ids.parse("ThreadId", thread) || source.ref !== `refs/heads/thread/${thread}`) return []
+      const current = try currentRevision(key)
+      if (Option.isNone(current) || !sameRevision(current.value, source) || !canReplayTaskChecks(try baseChecksLens.load(key))) return []
+      return [{ event: { type: "replayTaskChecks" as const }, detail: msg }]
+    },
+    () => checksSelf,
+  ),
   accept<ChecksEvent, unknown, void, StopPayload>(
     acceptIdentityStopChecks,
     StopPayload,
@@ -986,8 +1019,7 @@ const importedRevision = (allowed?: (source: SourceRevision) => boolean) => acce
     const from = cause.cell
     if (target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
         from.kind !== "project" || cause.area !== "projects" || String(cause.key) !== from.project ||
-        from.org !== target.org || from.project !== target.project ||
-        key !== checksRunKey(source.ref, source.sha) || source.id !== pushId(source, source.ref, source.sha)) return []
+        from.org !== target.org || from.project !== target.project || !matchesPush(key, source)) return []
     return try arriveRevision({ ...source, queuedAt: cause.at ?? 0 }, allowed)
   },
   () => checksSelf,
@@ -1000,8 +1032,7 @@ const revisionHandIn = (allowed: (source: SourceRevision) => boolean) => accept<
     const from = cause.cell
     if (target.kind !== "project" || target.org !== msg.org || target.project !== msg.project ||
         from.kind !== "thread" || cause.area !== "chat" || String(cause.key) !== from.thread ||
-        from.org !== target.org || from.project !== target.project || msg.runKey !== key ||
-        key !== checksRunKey(msg.ref, msg.sha) || msg.id !== pushId(msg, msg.ref, msg.sha)) return []
+        from.org !== target.org || from.project !== target.project || msg.runKey !== key || !matchesPush(key, msg)) return []
     const thread = msg.merged ? "main" : from.thread
     const ref = msg.merged ? "refs/heads/main" : `refs/heads/thread/${thread}`
     if (msg.thread !== thread || msg.ref !== ref || msg.trigger !== (msg.merged ? "Merge" : "Push")) return []
@@ -1078,7 +1109,7 @@ const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonl
 )
 
 function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: ExternalChecks): AreaModule<"checks"> {
-  const accepts = [...checksAccepts, importedRevision(allowed)]
+  const accepts = [...checksAccepts(allowed !== undefined), importedRevision(allowed)]
   const managedHost = {
     ...checksHost,
     jobs: [runActionsChecks(actions), collectLeasedChecks, openFailureJob],

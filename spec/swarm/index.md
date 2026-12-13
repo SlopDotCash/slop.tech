@@ -16,6 +16,30 @@ Workers use that plan when dispatched, including after a rejected handoff.
 Scheduling a worker again leaves the existing plan and its debit unchanged.
 If planning itself failed, the person can request another attempt using
 the goal's selected model.
+If no worker service is configured, do not spend credits planning a
+goal that cannot be handed off.
+
+The scheduler reserves a separate branch, thread identifier and delivery
+for each task it starts. A retry after a lost response uses the same
+delivery key. A worker that has already accepted that key returns its
+original receipt for the same branch and instructions and rejects a
+different request using that key. A refused start releases only that
+task's place. Trying it again keeps its branch and thread, even when
+another task has started in the meantime. Sending work back after review
+keeps the same task, branch and thread. Worker results must name that
+thread, the current attempt and its accepted receipt. An old result
+cannot advance a sibling or a replacement worker on the same thread.
+Dropping one task never abandons a pending plan for the remaining tasks.
+Only the planner settles its own request. Tasks waiting for a plan are
+released together once the planner reports success or failure. They never
+time out a planner that might still return a paid result.
+
+Each task uses the ordinary thread branch. A worker handing in a change
+identifies its project, branch and revision. Only a check for that exact
+revision can advance its review. Progress reports use the goal's event
+order and reach each affected thread, even when a stop affects several.
+Only the confirmed merge of the reviewed revision into main counts as
+merged. Final checks must identify that main commit.
 
 > As a builder, I want to state a goal once and have the chat split it into
 > tasks, run them, retry what fails and finish only when the result passes
@@ -83,6 +107,9 @@ pure def canPlanGoal(g: Goal, tasks: int, startable: int, limit: int): bool =
     startable <= tasks and 1 <= limit and limit <= maxLimit
 pure def planGoal(g: Goal, tasks: int, startable: int, limit: int): Goal =
   { ...g, phase: Running, limit: limit, blocked: tasks - startable, ready: startable }
+
+pure def canSettlePlan(g: Goal, by: Actor): bool = by == Chat and g.phase == Running
+pure def settlePlan(g: Goal, by: Actor): Goal = g
 
 pure def alwaysUnplannedIsEmpty(g: Goal): bool =
   g.phase == Draft implies (total(g) == 0 and g.branches == 0 and g.elsewhere == 0)
@@ -301,7 +328,10 @@ for a ready task and its branch is kept; a pending retry goes with it. A
 task that asks me a question or waits for an approval is running here,
 since it keeps its place. When the task was the last one ahead of those
 blocked, it releases at least one of them: dependencies never form a
-circle.
+circle. A task can report the number of dependent tasks at hand-in.
+When the merge or drop happens, other tasks may have finished too.
+Release at most the number still blocked and at least one if this was
+the last remaining dependency.
 
 A task that is running is Working and one retrying is Retrying; one that
 waits on me is Stuck; one ready for review is Conflicted when it is marked
@@ -314,6 +344,12 @@ pure def readyForReview(which: Mine): bool =
 pure def releases(unblocks: int, g: Goal): bool =
   0 <= unblocks and unblocks <= g.blocked and
   ((g.blocked > 0 and ahead(g) == 1) implies unblocks > 0)
+pure def currentRelease(hint: int, g: Goal): int =
+  if (hint > g.blocked) g.blocked
+  else if (releases(hint, g)) hint
+  else if (releases(0, g)) 0 else 1
+pure def lawCurrentReleaseMatchesRemainingDependencies(hint: int, g: Goal): bool =
+  g.blocked >= 0 implies releases(currentRelease(hint, g), g)
 pure def mineOf(which: Mine, g: Goal): int =
   if (which == Working) g.running
   else if (which == Retrying) g.retrying
@@ -534,6 +570,21 @@ pure def dispatch(g: Goal): Goal =
   { ...g, ready: g.ready - starting, running: g.running + starting, branches: g.branches + starting }
 ```
 
+### The project chat reports a worker handoff for an active task
+
+Dispatch reserves the place. The first accepted worker receipt opens the
+task's thread, without using a second place or launching another worker.
+If no worker accepted the reserved task, I see the thread waiting for a
+retry. A later acceptance updates the same thread.
+The scheduler records the receipt for the current attempt only. A late
+reply after the task or goal stopped cannot open a thread.
+
+```quint
+pure def canConfirmHandoff(g: Goal, by: Actor): bool =
+  g.phase == Running and active(g) > 0 and by == Chat
+pure def confirmHandoff(g: Goal, by: Actor): Goal = g
+```
+
 ### A queued start that loses generation access waits for the person
 
 The worker checks the trial or subscription again when it starts. If
@@ -602,15 +653,28 @@ Its running and retrying tasks stop as Close without merging stops a thread
 and keep their branches; a task that asks me a question or waits for an
 approval is running here, so it stops too. A stopped goal starts, retries or
 sends back nothing again, and only a stopped goal has stopped
-tasks. Its other tasks, ready for review or waiting on me, stay where they
+tasks. Slop stops scheduling and ignores late results for stopped or
+dropped tasks. Until a provider confirms cancellation, tell me before
+I stop a goal or drop an active task that an external worker may still
+be running. Its other tasks, ready for review or waiting on me, stay where they
 stood and are ordinary threads of the project from then on: I steer,
 try again, rebase, merge or close each as any thread
 ([Chat](../chat/index.md#a-project-has-one-goal-open-at-most)). The rules
 here on steering, trying again and rebasing a task hold only while its goal
 runs; of what I do to those threads, only merging or dropping one still
 counts in the goal.
+The thread can acquire a new revision and resolve a conflict after
+release. Chat reports the completed merge on main for that thread. The
+goal records it once, even if the old revision was still waiting on me
+or needed a rebase when I stopped the goal.
 
 ```quint
+pure def canRecordReleasedMerge(g: Goal, which: Mine, unblocks: int, by: Actor): bool =
+  by == Chat and g.phase == Stopped and not(g.suspended) and
+    (readyForReview(which) or which == Stuck) and mineOf(which, g) > 0 and releases(unblocks, g)
+pure def recordReleasedMerge(g: Goal, which: Mine, unblocks: int, by: Actor): Goal =
+  mergeTask(g, unblocks, which, by)
+
 pure def canStopGoal(g: Goal, by: Actor): bool = g.phase == Running and by == Person
 pure def stopGoal(g: Goal, by: Actor): Goal =
   { ...g, phase: Stopped, stopped: g.stopped + active(g), running: 0, retrying: 0 }
@@ -719,8 +783,15 @@ import tool as T from "../kinds/tool"
 
 pure val emitSwarmDispatchChat: W::Wire = {
   name: "swarmDispatchChat", side: W::Emit, from: "swarm",
-  after: Set("dispatch"), to: "chat",
+  after: Set("confirmHandoff"), to: "chat",
   does: "chatStartThread", as: "ProjectChat", onRefused: W::Drop, machine: reflected
+}
+pure val emitSwarmTaskChat: W::Wire = {
+  name: "swarmTaskChat", side: W::Emit, from: "swarm",
+  after: Set("confirmHandoff", "handIn", "failTask", "retryTask", "dropTask", "mergeTask", "autoMergeTask",
+    "steerTask", "rebase", "reopen", "passTask", "failChecks", "conflictWithMain", "autoConflictWithMain",
+    "deferDispatch", "stopGoal", "setSuspended"), to: "chat",
+  does: "syncWorker", as: "ProjectChat", onRefused: W::Drop, machine: reflected
 }
 pure val emitSwarmFinishChat: W::Wire = {
   name: "swarmFinishChat", side: W::Emit, from: "swarm",
@@ -743,19 +814,44 @@ pure val acceptProjectsMirrorSwarm: W::Wire = {
   after: Set("startMirror", "stopMirror"), to: "swarm",
   does: "setMirrored", as: "Person", onRefused: W::Drop, machine: reflected
 }
+pure val emitSwarmReviewChecks: W::Wire = {
+  name: "swarmReviewChecks", side: W::Emit, from: "swarm",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask"), to: "checks",
+  does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatConflictSwarm: W::Wire = {
+  name: "chatConflictSwarm", side: W::Accept, from: "chat",
+  after: Set("conflictWithMain"), to: "swarm",
+  does: "conflictWithMain", as: "Person", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatDiscardSwarm: W::Wire = {
+  name: "chatDiscardSwarm", side: W::Accept, from: "chat",
+  after: Set("discard"), to: "swarm",
+  does: "dropTask", as: "Person", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatReleasedMergeSwarm: W::Wire = {
+  name: "chatReleasedMergeSwarm", side: W::Accept, from: "chat",
+  after: Set("mergeThread", "autoMergeThread", "mergeReady"), to: "swarm",
+  does: "recordReleasedMerge", as: "Chat", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChatMergeSwarm: W::Wire = {
+  name: "chatMergeSwarm", side: W::Accept, from: "chat",
+  after: Set("mergeThread"), to: "swarm",
+  does: "mergeTask", as: "Person", onRefused: W::Drop, machine: reflected
+}
 pure val acceptChecksPassSwarm: W::Wire = {
   name: "checksPassSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "replayTaskChecks"), to: "swarm",
   does: "passTask", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
-  after: Set("failStage", "openInThread"), to: "swarm",
+  after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",
-  after: Set("runStage", "reuseStage", "failStage"), to: "swarm",
+  after: Set("runStage", "reuseStage", "failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "recordChecks", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 

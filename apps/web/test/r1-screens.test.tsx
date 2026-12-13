@@ -64,7 +64,7 @@ interface FakeServerOptions {
   readonly closed?: boolean
   readonly membership?: Readonly<Record<string, unknown>>
   readonly authResponse?: (path: string) => Response | Promise<Response> | undefined
-  readonly handoffResponse?: (tool: string) => Response | undefined
+  readonly chatResponse?: (tool: string) => Response | undefined
   readonly chatFrame?: ChatFrame
   readonly setAside?: boolean
   readonly getAssertion?: () => Promise<Credential>
@@ -264,10 +264,10 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const next = recoveryResponses.shift()
         if (next) return next()
       }
-      if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint") {
+      if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint" || tool === "swarm_stopGoal") {
         if (tool !== "handoff_handOff" && headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
-        const handoff = options.handoffResponse?.(tool)
-        if (handoff) return handoff
+        const reply = options.chatResponse?.(tool)
+        if (reply) return reply
       }
       if (options.stepUpTools?.has(tool)) {
         return jsonResponse({ kind: "refused", why: { kind: "NeedsBrowser", url: "/approve/ask-1" } }, 403)
@@ -687,7 +687,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   const decisions: Response[] = []
   const done = (value: unknown) => jsonResponse({ kind: "done", seq: 1, value })
   const options = {
-    handoffResponse: (tool: string) => {
+    chatResponse: (tool: string) => {
       if (tool === "handoff_readHandoff") return done({
         ...target, thread: readThread, key: "", replaceable,
         state: { access: pairing?.status === "pending" ? "CodeShown" : pairing || occupied ? "SignedIn" : "SignedOut",
@@ -695,7 +695,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
         pairing: pairing && { ...computer, ...pairing, agent: pairing.disconnected ? undefined : { name: "Slop CLI", clientId: "founder" },
           checkpointVersion: 1, checkpoint },
       })
-      if (tool === "chat_applyCheckpoint") return decisions.shift()
+      if (tool === "chat_applyCheckpoint" || tool === "swarm_stopGoal") return decisions.shift()
       if (tool === "handoff_handOff") return done({ after: handoffAfter })
       if (tool === "handoff_confirmCode") {
         pairing = { status: "paired" }
@@ -794,9 +794,16 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "chat_rebase")))
   await page.shows("Rebase started")
 
+  decisions.push(done({ state: { phase: "Running" } }), done({ state: { phase: "Stopped" } }))
   clickByText("Stop goal")
-  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "swarm_stopGoal")))
-  await page.shows("Swarm goal stopped")
+  await waitForUi(() => {
+    assert.lengthOf(decisions, 1)
+    assert.isTrue([...document.querySelectorAll("button")].some((el) => el.textContent === "Stop goal" && !el.disabled))
+  })
+  clickByText("Stop goal")
+  await page.shows("Scheduling stopped. External workers may still be running.")
+  assert.lengthOf(page.server.toolCalls.filter((c) => c.tool === "swarm_stopGoal"), 2)
+  assert.notInclude(page.text(), "Stop goal")
 
   clickByText("Checks")
   await page.shows("pnpm check: all green")

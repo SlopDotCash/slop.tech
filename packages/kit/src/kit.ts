@@ -347,7 +347,14 @@ export interface JobPreparation<Ev, Proof> {
   readonly now: Instant
 }
 
-export type JobPlan = { readonly kind: "skip" } | { readonly kind: "run"; readonly input: unknown }
+export type JobPlan =
+  | { readonly kind: "skip" }
+  | { readonly kind: "run"; readonly input: unknown }
+  | {
+    readonly kind: "many"
+    readonly inputs: ReadonlyArray<unknown>
+    readonly reports?: ReadonlyArray<{ readonly wire: WireInstance & { readonly side: "Emit" }; readonly details: ReadonlyArray<unknown> }>
+  }
 export type JobOutcome<Ev> = ReadonlyArray<Ev> | {
   readonly events: ReadonlyArray<Ev>
   readonly result: unknown

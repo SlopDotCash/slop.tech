@@ -80,6 +80,7 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
   switch (event.type) {
     case "retryTask": return { tool: "swarm_retryTask", input: base };
     case "mergeTask": return { tool: "swarm_mergeTask", input: { ...base, which: event.which, unblocks: event.unblocks } };
+    case "recordReleasedMerge": return undefined;
     case "dropTask": return { tool: "swarm_dropTask", input: { ...base, which: event.which, unblocks: event.unblocks } };
     case "steerTask": return { tool: "swarm_steerTask", input: { ...base, which: event.which } };
     case "rebase": return { tool: "swarm_rebase", input: base };
@@ -89,6 +90,8 @@ function toolFor(run: Run, key: string, event: Event, by: unknown): { readonly t
     case "autoConflictWithMain":
     case "autoMergeTask":
     case "conflictWithMain":
+    case "confirmHandoff":
+    case "settlePlan":
     case "deferDispatch":
     case "dispatch":
     case "failChecks":

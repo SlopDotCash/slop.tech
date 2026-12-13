@@ -142,6 +142,7 @@ const mapListItems = (kind: ListRef["kind"], items: ReadonlyArray<unknown>): Rec
           project: str(row.project_id ?? row.project),
           title: str(row.title) || "Thread",
           state: threadStateOf(row.state ?? row.stage),
+          ...(typeof row.workerGoal === "string" ? { workerGoal: row.workerGoal } : {}),
           ...(need !== undefined ? { need } : {}),
           ...(mode !== undefined ? { mode } : {}),
           ...(updatedAt > 0 ? { updatedAt } : {}),

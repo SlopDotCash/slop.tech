@@ -484,13 +484,17 @@ const JOURNEYS = [
     at("old mail cannot stop a later subscription"); await open("design"); await tap("#design-share"); await open("review"); await see("You approved v5"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     await open(stop); await press("Stop emailing me"); await open("review"); await see("Version emails on", "You approved v5");
   }],
-  ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog }) => {
+  ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog, thread }) => {
     at("the 5-hour window fills"); await demo("limit"); await toast("ChatGPT Pro");
     at("the current account moves"); await see("Claude Max to ChatGPT Pro");
     at("the next vendor fills"); await demo("limit"); await toast("AI Ultra");
     at("a second account of the same vendor asks first"); await demo("limit"); await tap('[data-name="inbox"]'); await expect('.drawer [data-act="agents-ask-yes"]', "no Switch to Claude work seat? in Waiting on you"); await see("Switch to Claude work seat?");
     at("switch"); await tap('.drawer [data-act="agents-ask-yes"]'); await toast("Claude work seat"); if (await has(".drawer")) await press("Close");
     at("the next thread opens on it and says why"); await project("harbor"); await fill("#chat-input", "Add a waitlist"); await press("Send"); await see("A goal is open"); await press("Stop Ship the Port of Astoria pilot by Friday and start this"); await see("Then this starts: Add a waitlist"); await press("Stop the goal", dialog()); await see("Goal stopped", "on Claude work seat, because Claude Max is full");
+    at("an earlier goal’s reviewed work stays separate from the waitlist");
+    await thread("t4"); await press("Merge"); await toast("Merged");
+    await thread("root");
+    if (!await page.evaluate(() => VC.state.goal?.text === "Add a waitlist" && VC.state.goal.done === 0 && VC.state.goal.total === 1)) throw new Error("the previous goal advanced the waitlist");
   }],
   ["Ship to the stores", "ship", async ({ at, press, toast, see, route, wait, tap, dialog, page, passkey, expect, reach, fill, nav }) => {
     const head = () => page.locator(".ship-head .btn.primary").filter({ visible: true }).first();

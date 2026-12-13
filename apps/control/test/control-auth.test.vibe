@@ -7,6 +7,7 @@ import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
+import { makeSwarmProviders, SwarmProviders } from "@vc/swarm"
 import { artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver } from "@vc/kit"
 import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -416,7 +417,7 @@ function readCells(cells: Effect.Success<ReturnType<typeof inCells>>): Cells.Sha
 import { TestClock } from "effect/testing"
 
 module stalled {
-  export function stalledBody(path: string) {
+  export function stalledBody(path: string, status: number) {
     const arrived = Promise.withResolvers<void>()
     const headers = Promise.withResolvers<void>()
     const reading = Promise.withResolvers<AbortSignal>()
@@ -424,7 +425,7 @@ module stalled {
       const response = await fetch(input, init)
       if (new URL(response.url).pathname !== path) return response
       const signal = init?.signal
-      if (!signal || response.status !== 200) throw new Error("Expected an interruptible successful twin response")
+      if (!signal || response.status !== status) throw new Error("Expected an interruptible successful twin response")
       const bytes = new Uint8Array(await response.arrayBuffer())
       arrived.resolve()
       await headers.promise
@@ -442,8 +443,8 @@ module stalled {
 }
 import { stalledBody } from stalled
 
-effect function stalledRead(path: string, budgetMs: number, operation: unknown!{ readonly retryable: boolean }) {
-  const body = try Effect.try(() => stalledBody(path))
+effect function stalledRead(path: string, budgetMs: number, operation: unknown!{ readonly retryable: boolean }, status = 200) {
+  const body = try Effect.try(() => stalledBody(path, status))
   provide TestClock.layer(), FetchHttpClient.Fetch = body.request {
     const running = fork Effect.result(operation)
     try promise(() => body.arrived)
@@ -460,8 +461,8 @@ effect function stalledRead(path: string, budgetMs: number, operation: unknown!{
   }
 }
 
-it.live(`Meter Boat usage through a restart and lost settlement acknowledgement (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it")`, () => effect {
-  provide startTwins(["boat", "clock", "llm"]) {
+it.live(`Meter Boat usage through a restart and lost settlement acknowledgement, recover a stalled worker handoff (spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/swarm/index.md, "Story: Give a goal and let it run")`, () => effect {
+  provide startTwins(["boat", "clock", "llm", "harness"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let interrupt = false
@@ -586,6 +587,20 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement 
       for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
       assert.deepStrictEqual(try charges(), [[300_000, 75], [200_000, 50], [100_000, 25]])
       assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      provide makeSwarmProviders(cells.secrets, endpoints) {
+        const path = "/harness/codex/v1/handoff"
+        const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
+        assert.isTrue(try stalledRead(path, 10_000, launch, 201))
+        const worker = try launch
+        const snapshot = try promise(() => sendHttp("GET", `${origin}/__control/state`))
+        const handoffs = try Schema.decodeUnknownEffect(Schema.Struct({
+          state: Schema.Struct({ twins: Schema.Struct({ harness: Schema.Struct({ handoffs: Schema.Array(Schema.Struct({ id: Schema.String })) }) }) }),
+        }))(snapshot.json)
+        assert.deepStrictEqual(handoffs.state.twins.harness.handoffs, [{ id: worker.id }])
+        try fault({ method: "POST", path, status: 307, headers: { location: path }, body: { id: "redirect" } })
+        const redirected = try Effect.result(launch)
+        assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable)
+      }
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
 })

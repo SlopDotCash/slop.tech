@@ -27,16 +27,18 @@ schema Wallet {
 
 schema Access { phase: string; suspended: boolean }
 schema Timers { trial?: number; empty?: number }
-schema Policy { stopAt: number | null; paused: boolean; funded: boolean; halted?: boolean }
+schema Policy { stopAt: number | null; paused: boolean; funded: boolean; halted?: boolean; suspensionSeq?: number }
 schema Delivery { stopped: boolean; paused: boolean }
 schema Funding { stopped: boolean; funded: boolean }
+schema Suspension { on: boolean; suspensionSeq?: number }
 const Enrollment = Schema.Struct({ seq: Schema.Int, stop_at: Schema.NullOr(Schema.Int), funded: Schema.Literals([0, 1]), paused: Schema.Literals([0, 1]) })
 const hour = 3_600_000
 const policyJob = "dispatch_production_policy"
 const hostingWires = new Set(["billingPauseHostingBuilds", "billingResumeHostingBuilds", "billingStopHostingProd", "billingRestartHostingProd"])
 const fundingWires = new Set(["billingEmptyWalletProjects", "billingFillWalletProjects", "billingStopProdProjects"])
 const nativeWires = new Set(["identityStopBuilds", "billingPauseBuilds"])
-const policyWires = new Set([...hostingWires, ...fundingWires, ...nativeWires, "billingPauseChecks"])
+const suspendSwarm = "identitySuspendSwarm"
+const policyWires = new Set([...hostingWires, ...fundingWires, ...nativeWires, "billingPauseChecks", suspendSwarm])
 
 function deadline(wallet: Wallet, store: SqlDriver, now: number) {
   if (!wallet.productionUp || wallet.dormantClosed) return 0
@@ -48,7 +50,10 @@ function deadline(wallet: Wallet, store: SqlDriver, now: number) {
 }
 
 function policyOf(store: SqlDriver, now: number, area: string, key: string, accepted: unknown): Policy | undefined {
-  const [held] = store.rows<{ readonly state: string }>("SELECT state FROM machine WHERE area = 'billing' AND key = ''")
+  const [held] = store.rows<{ state: string | null; prior: string | null }>(`SELECT
+    (SELECT state FROM machine WHERE area = 'billing' AND key = '') AS state,
+    (SELECT body FROM row WHERE area = 'dispatch' AND kind = 'policy' AND id = '') AS prior`)
+  const prior = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Policy))(held?.prior))
   const selected = area === "billing"
     ? Schema.decodeUnknownOption(Wallet)(accepted)
     : Schema.decodeUnknownOption(Schema.fromJsonString(Wallet))(held?.state)
@@ -59,10 +64,15 @@ function policyOf(store: SqlDriver, now: number, area: string, key: string, acce
   const access = area === "identity" ? Option.getOrUndefined(Schema.decodeUnknownOption(Access)(accepted)) : undefined
   const closed = !!others?.closed || (area === "identity" && access?.phase !== "Active")
   const halted = closed || !!others?.suspended || !!access?.suspended
-  if (Option.isNone(selected) || !selected.value.made) return halted ? { stopAt: closed ? 0 : null, paused: true, funded: false, halted } : undefined
+  const suspensionSeq = halted && !prior?.halted
+    ? 1 + Number(store.rows<{ body: string }>("SELECT body FROM row WHERE area = '~kit' AND kind = 'counter' AND id = 'outbox'")[0]?.body ?? 0)
+    : prior?.suspensionSeq
+  if (Option.isNone(selected) || !selected.value.made) {
+    return halted || prior?.halted ? { stopAt: closed ? 0 : null, paused: true, funded: false, halted, suspensionSeq } : undefined
+  }
   const paused = halted || selected.value.buildsPaused
   const funded = selected.value.balance + selected.value.included + selected.value.trialCredit > 0
-  return { stopAt: closed ? 0 : deadline(selected.value, store, now), paused, funded, halted }
+  return { stopAt: closed ? 0 : deadline(selected.value, store, now), paused, funded, halted, suspensionSeq }
 }
 
 export effect function restorePolicy(db: D1DatabaseLike, org: string, store: SqlDriver, now: number) {
@@ -132,7 +142,18 @@ effect function policyProjects(db: D1DatabaseLike, org: OrgId, seq: number, poli
   })
 }
 
-function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string): Job<unknown, unknown> {
+effect function deliverPolicy(courier: CourierShape, cell: Extract<CellRef, { kind: "org" }>, project: ProjectId, seq: number,
+  stream: "production" | "funding" | "checks" | "native" | "swarm", wire: string, msg: unknown) {
+  const reply = courier.deliver({
+    id: `${cellName(cell)}:${seq}:${stream}:${project}`, from: cell, to: { kind: "project", org: cell.org, project },
+    key: (stream === "funding" ? String(project) : "") as InstanceKey,
+    cause: { cell, area: wire === "identityStopBuilds" || wire === suspendSwarm ? "identity" : "billing", key: "" as InstanceKey, seq },
+    body: { kind: "wire", wire, msg },
+  }) catch () => undefined
+  return reply !== undefined && reply.kind !== "refused"
+}
+
+function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string, hasSwarm: boolean): Job<unknown, unknown> {
   return {
     name: policyJob,
     when: () => true,
@@ -149,25 +170,21 @@ function publishPolicy(db: D1DatabaseLike, courier: CourierShape, area: string):
     perform: (_key, _accepted, idem, { cell, input, now, lastAttempt }) => effect {
       const parsed = Schema.decodeUnknownOption(Policy)(input)
       if (cell.kind !== "org" || Option.isNone(parsed)) throw { retryable: false }
-      const { stopAt, paused, funded, halted } = parsed.value
+      const { stopAt, paused, funded, halted, suspensionSeq } = parsed.value
       const seq = Number(idem.slice(idem.lastIndexOf(":") + 1))
       const targets = policyProjects(db, cell.org, seq, parsed.value) catch () => undefined
       let pending = targets === undefined
       const stopped = stopAt !== null && now >= stopAt
-      const send = (project: ProjectId, stream: "production" | "funding" | "checks" | "native", wire: string) => effect {
-        const reply = courier.deliver({
-          id: `${idem}:${stream}:${project}`, from: cell, to: { kind: "project", org: cell.org, project },
-          key: (stream === "funding" ? String(project) : "") as InstanceKey,
-          cause: { cell, area: wire === "identityStopBuilds" ? "identity" : "billing", key: "" as InstanceKey, seq },
-          body: { kind: "wire", wire, msg: { stopped, paused, funded } },
-        }) catch () => undefined
-        if (!reply || reply.kind === "refused") pending = true
+      const send = (project: ProjectId, stream: "production" | "funding" | "checks" | "native" | "swarm", wire: string) => effect {
+        const msg = wire === suspendSwarm ? { on: halted, suspensionSeq } : { stopped, paused, funded }
+        if (!(try deliverPolicy(courier, cell, project, seq, stream, wire, msg))) pending = true
       }
       for (const project of targets?.live ?? []) {
         try send(project, "production", stopped ? "billingStopHostingProd" : "billingRestartHostingProd")
       }
       for (const project of targets?.projects ?? []) {
         if (halted !== undefined) try send(project, "native", halted ? "identityStopBuilds" : "billingPauseBuilds")
+        if (hasSwarm && halted !== undefined) try send(project, "swarm", suspendSwarm)
         try send(project, "funding", funded ? "billingFillWalletProjects" : "billingEmptyWalletProjects")
         try send(project, "checks", "billingPauseChecks")
       }
@@ -218,7 +235,12 @@ effect function releaseDomains(db: D1DatabaseLike, domains: DomainService | unde
   return true
 }
 
-function publishProjectPolicy(db: D1DatabaseLike, domains?: DomainService): Job<unknown, unknown> {
+effect function swarmSuspended() {
+  const [suspended] = (try CellStore).rows("SELECT 1 FROM row WHERE area = 'dispatch' AND kind = 'suspended' AND id = 'swarm'")
+  return !!suspended
+}
+
+function publishProjectPolicy(db: D1DatabaseLike, swarm: CourierShape | undefined, domains?: DomainService): Job<unknown, unknown> {
   return {
     name: "dispatch_project_policy",
     when: () => true,
@@ -231,7 +253,8 @@ function publishProjectPolicy(db: D1DatabaseLike, domains?: DomainService): Job<
         ON CONFLICT(area, kind, id) DO UPDATE SET body = excluded.body WHERE row.body <> excluded.body RETURNING id`, JSON.stringify(active))
       return changed || phase === "Purged" ? { kind: "run" as const, input: active } : { kind: "skip" as const }
     },
-    perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
+    readForDelivery: swarmSuspended,
+    perform: (_key, accepted, idem, { cell, input, lastAttempt, currentState }) => effect {
       if (cell.kind !== "project" || typeof input !== "boolean") throw { retryable: false }
       const seq = 1 + Number(idem.slice(idem.lastIndexOf(":") + 1))
       const policy = Effect.tryPromise(async () => {
@@ -244,7 +267,10 @@ function publishProjectPolicy(db: D1DatabaseLike, domains?: DomainService): Job<
       const released = purging && policy !== undefined
         ? (releaseDomains(db, domains, cell.org, cell.project) catch () => false)
         : true
-      const pending = policy === undefined || !released
+      let pending = policy === undefined || !released
+      if (swarm && Schema.is(Enrollment)(policy) && !policy.paused && (try currentState) === true) {
+        pending = !(try deliverPolicy(swarm, { kind: "org", org: cell.org }, cell.project, policy.seq, "swarm", suspendSwarm, { on: false }))
+      }
       if (pending && !lastAttempt) throw { retryable: true }
       return { events: [], result: pending ? true : policy }
     },
@@ -256,6 +282,7 @@ function publishProjectPolicy(db: D1DatabaseLike, domains?: DomainService): Job<
       if (!policy.paused) {
         advancePolicy(store, "checks", policy.seq)
         advancePolicy(store, "native", policy.seq)
+        if (swarm) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'seq', 'swarm', ?)", String(policy.seq))
       }
       const events = fundingEvents(store, key, policy.seq, { funded: policy.funded === 1, stopped: policy.stop_at !== null && policy.stop_at <= now })
       return { kind: "accepted" as const, detail: undefined, events }
@@ -269,7 +296,7 @@ const mirrorChat = "projectsMirrorChat"
 const purgeChat = "projectsPurgeChat"
 const threadWires = new Set([haltChat, mirrorChat, purgeChat])
 const threadPage = 32
-const activity = ["startThread", "chatStartThread", "steer", "answer", "rebase", "continueThread", "requestMerge", "startGoal", "addToGoal"] as const
+const activity = ["startThread", "chatStartThread", "syncWorker", "steer", "answer", "rebase", "continueThread", "requestMerge", "startGoal", "addToGoal"] as const
 const registerActivity = Schema.is(Schema.Struct({ type: Schema.Literals(activity) }))
 const deletedHalt = Schema.is(Schema.Struct({ type: Schema.Literal("halt"), why: Schema.Literal("Deleted") }))
 const draft = Schema.is(Schema.Struct({ type: Schema.Literals(["attachFile", "setMode"]) }))
@@ -443,6 +470,7 @@ function currentCheck(rule: CheckReceiver): CheckReceiver {
 schema HostingState { paused: boolean; stopped: boolean }
 
 export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1DatabaseLike | undefined, courier: CourierShape, lists?: ListsStore, storage?: unknown, services?: { readonly domains?: DomainService; readonly dispatch?: DispatchConfig }): ReadonlyArray<AreaModule<string>> {
+  const hasSwarm = areas.some((area) => area.name === "swarm")
   return areas.map((area) => {
     if (area.name === "chat" && lists) return chatPolicy(area)
     if (area.name === "projects") return {
@@ -451,7 +479,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       hosts: area.hosts.map((host) => host.cell === "project"
         ? { ...host, jobs: [
           ...host.jobs,
-          ...(db ? [publishProjectPolicy(db, services?.domains), purgeTenantScripts(db, services?.dispatch)] : []),
+          ...(db ? [publishProjectPolicy(db, hasSwarm ? courier : undefined, services?.domains), purgeTenantScripts(db, services?.dispatch)] : []),
           ...(lists ? [publishToThreads(area, lists, courier)] : []),
           ...(storage ? [purgeProjectFiles(storage)] : []),
         ] } : host),
@@ -464,6 +492,35 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       }),
     }
     if (!db) return area
+    if (area.name === "swarm") return {
+      ...area,
+      listens: area.listens.map((listener) => listener.type !== "swarm.plan" ? listener : {
+        ...listener,
+        event: (input, key) => effect {
+          if (try swarmSuspended()) return []
+          const plan = listener.event(input, key)
+          return Effect.isEffect(plan) ? try plan : plan
+        },
+      }),
+      accepts: area.accepts.map((rule) => rule.wire.name !== suspendSwarm ? rule : {
+        ...rule, decode: Suspension,
+        event: (msg: Suspension, cause, key, target) => effect {
+          if (key !== "" || !validSource(cause, target, "identity")) return []
+          const store = try CellStore
+          const missed = !msg.on && msg.suspensionSeq !== undefined && Number.isSafeInteger(msg.suspensionSeq) &&
+            msg.suspensionSeq > 0 && msg.suspensionSeq < cause.seq && advancePolicy(store, "swarm", msg.suspensionSeq)
+          if (!advancePolicy(store, "swarm", cause.seq)) return []
+          if (msg.on) store.run("INSERT OR IGNORE INTO row(area, kind, id, body) VALUES ('dispatch', 'suspended', 'swarm', 'true')")
+          else store.run("DELETE FROM row WHERE area = 'dispatch' AND kind = 'suspended' AND id = 'swarm'")
+          const goals = store.rows<{ key: InstanceKey; running: number }>(`SELECT key, json_extract(state, '$.phase') = 'Running' AS running
+            FROM machine WHERE area = 'swarm' AND (json_extract(state, '$.suspended') <> ? OR (? AND running))`,
+            Number(msg.on), Number(missed))
+          const change = (key: InstanceKey, on: boolean) => ({ key, event: { type: "setSuspended", on }, detail: undefined })
+          return goals.flatMap((goal) => missed && goal.running
+            ? [change(goal.key, true), change(goal.key, false)] : [change(goal.key, msg.on)])
+        },
+      }),
+    }
     if (area.name === "builds") return {
       ...area,
       accepts: area.accepts.map((rule) => !nativeWires.has(rule.wire.name) ? rule : {
@@ -505,7 +562,7 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       ...area,
       emits: area.emits.filter((rule) => !policyWires.has(rule.wire.name)),
       hosts: area.hosts.map((host) => host.cell === "org"
-        ? { ...host, jobs: [...host.jobs, publishPolicy(db, courier, area.name)] } : host),
+        ? { ...host, jobs: [...host.jobs, publishPolicy(db, courier, area.name, hasSwarm)] } : host),
     }
     if (area.name !== "hosting") return area
     return {

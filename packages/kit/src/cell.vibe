@@ -252,11 +252,18 @@ effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { rea
   const lens = lensFor(host, person)
   const jobs = host.jobs.filter((job) => job.when(after, event))
   const planned: Array<{ readonly name: string; readonly input?: unknown }> = []
+  const reports = new Map<string, ReadonlyArray<unknown>>()
   for (const job of jobs) {
     const prepare = job.prepare
     const plan: JobPlan = prepare === undefined ? { kind: "run", input: undefined }
       : try inArea(area, prepare({ cell: r.cell.ref, key, before, accepted: after, event, detail, now: r.now as Instant }))
     if (plan.kind === "run") planned.push({ name: job.name, input: plan.input })
+    if (plan.kind === "many") {
+      for (const input of plan.inputs) planned.push({ name: job.name, input })
+      for (const { wire, details } of plan.reports ?? []) {
+        reports.set(wire.name, [...(reports.get(wire.name) ?? []), ...details])
+      }
+    }
   }
   try inArea(area, lens.write(key, after, detail))
   const seq = try logged(r, area, key, host.redact(event), by, cause)
@@ -280,18 +287,20 @@ effect function recordStep(r: Run, host: AnyHost, key: InstanceKey, event: { rea
   const here = { ...position(r.cell, area, key, seq), at: r.now as Instant }
   for (const rule of r.cell.def.emits) {
     if (rule.wire.from !== area || !rule.wire.after.includes(event.type)) continue
-    const msg = rule.payload(after, before, detail, key)
-    if (msg === undefined) continue
-    const target = rule.to(msg, r.cell.ref)
-    const body: Signal["body"] = { kind: "wire", wire: rule.wire.name, msg }
-    if (!sameCell(target.cell, r.cell.ref)) {
-      try signal(r, target.cell, target.key, body, here)
-      continue
-    }
-    const outcome = try acceptWire(r, rule.wire.name, msg, target.key, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}`)
-    if (outcome === "noLease") {
-      try signal(r, r.cell.ref, target.key, body, here)
-      r.pending.ask = true
+    for (const item of reports.get(rule.wire.name) ?? [detail]) {
+      const msg = rule.payload(after, before, item, key)
+      if (msg === undefined) continue
+      const target = rule.to(msg, r.cell.ref)
+      const body: Signal["body"] = { kind: "wire", wire: rule.wire.name, msg }
+      if (!sameCell(target.cell, r.cell.ref)) {
+        try signal(r, target.cell, target.key, body, here)
+        continue
+      }
+      const outcome = try acceptWire(r, rule.wire.name, msg, target.key, here, `${r.cell.name}:${area}:${key}:${seq}:${rule.wire.name}`)
+      if (outcome === "noLease") {
+        try signal(r, r.cell.ref, target.key, body, here)
+        r.pending.ask = true
+      }
     }
   }
   return { before, after, seq }
