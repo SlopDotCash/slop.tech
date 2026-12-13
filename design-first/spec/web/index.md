@@ -31,7 +31,9 @@ Why: [PRD, Product map](../product/prd.md#product-map),
 > first, with what I may do to each in its menu, so that I find my work at a
 > glance and keep it in order.
 
-Projects is the first page after sign-in. New project asks only what to
+Sign-in opens Projects by default. A link to a project returns the person
+to the same tab after sign-in, with access checked for the account they
+used. New project asks only what to
 make, and the name comes from it: who or what the project is for, so "A page
 for my book club" or "A booking page for my restaurant so guests can book" is
 named Book Club or Restaurant, or else the prompt's first words, or Untitled
@@ -764,7 +766,9 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 > new calls, so that I always know what I can still do and what more costs.
 
 The top bar of every signed-in page says "N calls left", a whole number, and
-leads to Plan and billing. Pricing shows the four plans by their price, the
+leads to Plan and billing. The payment failure email and each reminder
+about a plan that ended open Plan and billing, even when the person has
+to sign in first. Pricing shows the four plans by their price, the
 calls each gives a month, what one message at each size uses and what Create
 app and Update app use. Plan and billing shows the plan, the calls left of the
 plan's number and, while the plan renews, the day they return and how many
@@ -1408,8 +1412,10 @@ for each story it works on, waiting, working, being tidied up ("Nothing for
 you to do") or done, with a rough time left; Stop ends it, using nothing,
 until its work is merged and checked: then it says "Almost done" and offers
 no Stop. Only someone who may build sees Stop, Try again or Close.
-Leaving and coming back, on any device, shows it where it is. A finished
-build shows a banner in the project until it is dismissed, and the project's
+Leaving and coming back, on any device, shows it where it is. The email
+about a ready or failed build opens that project's App tab, asking the
+person to sign in first if needed. A finished build shows a banner in
+the project until it is dismissed, and the project's
 card says so at once, on a Projects page already open too; a failed one says "Something went wrong. Try again" and used
 nothing. Update app lists what changed since the app was built, and its
 build names only the stories that changed. The preview shows its address
