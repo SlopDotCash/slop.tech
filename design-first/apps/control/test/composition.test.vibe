@@ -172,6 +172,8 @@ it.live(`Work runs only while the team may work: every area with a spec composes
       assert.deepStrictEqual(health.body, { ok: true })
       assert.strictEqual(listedTools.status, 200)
       assert.deepStrictEqual(manifestTools.map((t) => t.name).sort(), listedNames(gen.tools))
+      assert.deepStrictEqual(gen.tools.filter((tool) => tool.surfaces.includes("Page")), [{ fullName: "review_reportApp", surfaces: ["Page"] }])
+      assert.deepStrictEqual([...manifestTools.map((t) => t.name), "review_reportApp"].sort(), [...fullNames].sort())
       assert.ok(manifestTools.every((t) => t.inputSchema?.type === "object"), "every tool inputSchema must be object")
       assert.deepStrictEqual(bootedCells, allCellKinds)
       assert.deepStrictEqual([madeOwn.kind, signedIn.kind], ["done", "done"])

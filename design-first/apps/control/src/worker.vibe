@@ -218,7 +218,7 @@ effect function health() {
 }
 
 effect function listTools(edge: Edge) {
-  return json({ tools: try manifest(edge.tools.filter((tool) => tool.instance.surfaces.length > 0)) })
+  return json({ tools: try manifest(edge.tools) })
 }
 
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
@@ -430,7 +430,7 @@ export effect function edge(areas: ReadonlyArray<AreaModule<string>>) {
   if (shared.length > 0) {
     throw new SharedVendor({ vendors: `each vendor's webhooks must belong to one area: ${shared.join("; ")}` })
   }
-  const publicTools = tools.filter((tool) => tool.instance.fullName !== "review_reportApp")
+  const publicTools = tools.filter((tool) => tool.instance.surfaces.some((surface) => surface === "Web" || surface === "Run"))
   return served(publicTools, new Map(areas.flatMap((area) => area.webhooks.map((h) => [h.vendor, h] as const))), areas.flatMap((area) => area.hosts))
 }
 
