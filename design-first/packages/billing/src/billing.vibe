@@ -99,7 +99,7 @@ export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> 
   initial,
   apply: (current, event, by) =>
     apply(current, event, by as never).pipe(Effect.mapError(() => ({ kind: "Rejected" as const }))),
-  decodeEvent: (raw) => decodeEvent(typeof raw === "object" && raw !== null && "type" in raw && raw.type === "tell" && !("project" in raw) ? { ...raw, project: initial.told } : raw),
+  decodeEvent,
   decodeState: decodeAccount,
 }
 
