@@ -14,6 +14,7 @@ import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { modelName, spine }
+export { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
 
 declare const VC: { act: (action: string, data: Record<string, string>) => void; render: () => void }
 export const sampleEdits = {

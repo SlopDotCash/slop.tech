@@ -185,35 +185,32 @@
     return true;
   };
 
-  const keep = (s) => {
-    s.ui.signinStep = "choose";
-    const atts = s.ui.promptAttachments || [];
-    if (s.ui.prompt.trim() || atts.length) {
-      Object.assign(s.ui, { newProject: VC_PROJECT_DRAFT(s.ui.prompt, atts, s.ui.promptTier), prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "" });
-    }
-  };
-  VC.on("signin-back", (el) => {
+  const resume = (el, purpose) => {
     const s = VC.state;
+    const code = route().params.code;
     s.me.signedIn = true;
+    s.ui.signinStep = "choose";
     s.ui.joinKey = null;
     VC.toast(`Signed in with ${el.dataset.how}`);
-    if (route().params.code) { s.ui.signinStep = "choose"; return; }
-    const prompt = s.ui.prompt.trim() || (s.ui.promptAttachments || []).length > 0;
-    keep(s);
+    if (code || !VC.chooseWorkspace(purpose)) return;
+    const prompt = purpose === "build" && VC.keepHomeDraft();
     VC.go("projects");
     if (prompt) s.ui.dialog = "new-project";
-  });
+  };
+  VC.on("signin-back", (el) => resume(el, "open"));
   VC.on("signin-device-join", () => {
     const s = VC.state;
     if (!join(s, s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED)) return;
     s.ui.signinStep = "choose";
     VC.toast("Trial started");
   });
-  VC.on("signin-join", () => {
+  VC.on("signin-join", (el) => {
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
+    if (email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
     if (!join(s, email)) return;
-    keep(s);
+    s.ui.signinStep = "choose";
+    VC.keepHomeDraft();
     s.ui.startDone = null;
     VC.toast(`${email} confirmed. Trial started`);
     VC.go("start");
@@ -326,10 +323,11 @@
   VC.dialog("orgs", {
     title: "Organizations",
     render: (s) => {
-      const owner = (o) => o.team.some((m) => m.email === s.me.email && m.role === "Owner");
-      const sees = (team) => VC.MAY.usage.includes((team.find((m) => m.email === s.me.email) || {}).role);
-      const orgs = [...(s.org.deleted ? [] : [{ ...s.org, here: true, projects: s.projects.length, spent: VC.may("usage") && s.billing.spentCents }]), ...s.orgs.filter((o) => !o.org.deleted).map((o) => ({ ...o.org, projects: o.projects.length, spent: sees(o.team) && o.billing.spentCents }))];
-      const closed = [s, ...s.orgs].filter((o) => o.org.deleted && owner(o));
+      const memberships = VC.memberships();
+      const orgs = memberships.filter((o) => !o.org.deleted).map((o) => ({
+        ...o.org, here: o === s, projects: o.projects.length, spent: VC.MAY.usage.includes(VC.role(o)) && o.billing.spentCents,
+      }));
+      const closed = memberships.filter((o) => o.org.deleted && VC.role(o) === "Owner");
       return `<div class="stack"><div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
           ${ui.dot(o.here ? "ok" : "off", o.here ? "open" : "")}<span class="stack tight grow"><strong class="clip">${esc(o.name)}</strong><span class="small quiet">${esc(o.plan)}, ${ui.plural(o.projects, "project")}</span></span>${o.spent === false ? "" : ui.money(o.spent)}</button>`).join("")}
           ${closed.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } })}</div>`).join("")}</div>
@@ -338,14 +336,16 @@
   });
   VC.on("org-open", (el) => {
     const s = VC.state;
+    const o = VC.memberships().find((x) => !x.org.deleted && x.org.name === el.dataset.name);
+    if (!o) return;
     s.ui.dialog = null;
-    if (el.dataset.name !== s.org.name) { VC.switchOrg(el.dataset.name); VC.toast(`Now in ${s.org.name}`); }
+    if (o !== s) { VC.switchOrg(o.org.name); VC.toast(`Now in ${s.org.name}`); }
     VC.go("projects");
   });
   VC.on("org-restore", (el) => {
     const s = VC.state;
-    const o = [s, ...s.orgs].find((x) => x.org.name === el.dataset.name && x.org.deleted);
-    if (!o || !o.team.some((m) => m.email === s.me.email && m.role === "Owner")) return;
+    const o = VC.memberships().find((x) => x.org.name === el.dataset.name && x.org.deleted);
+    if (!o || VC.role(o) !== "Owner") return;
     const ids = o.org.deleted.projects || [];
     o.projects = o.deleted.filter((p) => ids.includes(p.id)).map(({ daysLeft, ...p }) => p);
     o.deleted = o.deleted.filter((p) => !ids.includes(p.id));
@@ -358,11 +358,10 @@
   });
   VC.screen("closed", {
     shell: "public", title: "Organizations closed",
-    render: (s) => {
-      const list = [s, ...s.orgs].filter((o) => o.org.deleted && o.team.some((m) => m.email === s.me.email && !m.pending));
-      const owner = (o) => o.team.some((m) => m.email === s.me.email && m.role === "Owner");
+    render: () => {
+      const list = VC.memberships().filter((o) => o.org.deleted);
       return `<div class="page signin"><h1>Your organizations are closed</h1>
-        <div class="card flush list">${list.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${owner(o) ? ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } }) : ""}</div>`).join("")}</div>
+        <div class="card flush list">${list.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${VC.role(o) === "Owner" ? ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } }) : ""}</div>`).join("")}</div>
         <div class="row wrap">${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}${ui.btn("Sign out", "account-sign-out", { kind: "ghost" })}</div></div>`;
     },
   });
@@ -371,7 +370,8 @@
     const s = VC.state;
     let name = `${s.me.name.split(" ")[0]}'s organization`;
     for (let i = 2; taken(s, name); i += 1) name = `${s.me.name.split(" ")[0]}'s organization ${i}`;
-    Object.assign(s.ui, { orgName: name, dialog: "new-org", focus: "org-new-name" });
+    const dialogArg = s.ui.dialog === "orgs" ? s.ui.dialogArg : null;
+    Object.assign(s.ui, { orgName: name, dialog: "new-org", dialogArg, focus: "org-new-name" });
   });
   VC.dialog("new-org", {
     title: "New organization",
@@ -385,7 +385,8 @@
     if (taken(s, name)) { VC.toast(`${name} is taken`); return; }
     s.orgs.push(newOrg(s, name, s.me, false));
     VC.switchOrg(name);
-    s.ui.dialog = null;
+    if (s.ui.dialogArg === "home-draft") VC.keepHomeDraft();
+    s.ui.dialogArg = null;
     VC.toast(`${name} created. Add a card to start building`);
     VC.go("projects");
   });
