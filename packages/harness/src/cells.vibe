@@ -212,7 +212,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     const finish = (work: void!never) => afterPump ? Effect.andThen(work, () => afterPump(ref, db, clockRef.lastMs)) : work
     const opened: Live = {
       ref, db, pumps: new Set(),
-      runtime: { ...runtime, pump: finish(runtime.pump), pumpBatch: (done) => finish(runtime.pumpBatch(done)) },
+      runtime: { ...runtime, pump: finish(runtime.pump), pumpBatch: (observer) => finish(runtime.pumpBatch(observer)) },
     }
     live.set(cellName(ref), opened)
     return opened
@@ -225,22 +225,25 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   const { drain, isPumping } = try outbox(live, clock, options.maxSettleRounds)
 
   effect function pumpOnce(served: Live) {
-    const jobsDone = try Deferred.make<ReadonlyArray<string>>()
-    const fiber = fork.detached served.runtime.pumpBatch((ids) => effect { try Deferred.succeed(jobsDone, ids) })
-    served.pumps.add(fiber)
-    const pending: string[] = []
-    const handedOff = effect {
-      const signals = try Deferred.await(jobsDone)
+    const jobsDone = try Deferred.make<void>()
+    const pending = new Map<string, Deferred.Deferred<void>>()
+    const claim = (signals: ReadonlyArray<string>) => effect {
       for (const id of signals) {
-        if (waiting.has(id)) continue
         const arrived = Deferred.makeUnsafe<void>()
         arrivals.set(id, arrived)
-        pending.push(id)
-        try Deferred.await(arrived)
+        pending.set(id, arrived)
       }
     }
+    const fiber = fork.detached served.runtime.pumpBatch({
+      claim, jobsDone: effect { try Deferred.succeed(jobsDone, undefined) },
+    })
+    served.pumps.add(fiber)
+    const handedOff = effect {
+      try Deferred.await(jobsDone)
+      for (const arrived of pending.values()) try Deferred.await(arrived)
+    }
     try ensuring(Effect.raceFirst(Fiber.join(fiber), handedOff), sync(() => {
-      for (const id of pending) arrivals.delete(id)
+      for (const [id, arrived] of pending) if (arrivals.get(id) === arrived) arrivals.delete(id)
     }))
   }
 
