@@ -55,9 +55,11 @@ const chatProject = ids.make("ProjectId")
 const chatThread = ids.make("ThreadId")
 const finishedThread = ids.make("ThreadId")
 const chatSha = "b".repeat(40)
-const chatRun = `refs/heads/thread/${chatThread}:${chatSha}`
+const chatRef = `refs/heads/thread/${chatThread}`
+const chatRun = `${chatRef}:${chatSha}`
 const chatHosting = `project:${chatOrg}/${chatProject}/hosting/`
-const chatChecks = `project:${chatOrg}/${chatProject}/checks/${chatRun}`
+const branchChecks = `project:${chatOrg}/${chatProject}/checks/${chatRef}`
+const chatChecks = `${branchChecks}:${chatSha}`
 const chatPreview = `https://tenant.slop.tech/_slop/preview/${"f".repeat(64)}/${chatSha}/`
 const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
 
@@ -362,15 +364,16 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       }
       if (sub === `list:${chatOrg}:waiting` || (sub === `list:${chatOrg}:projects` && role !== "Billing")) return sseResponse([], true)
       if (sub === `list:${chatOrg}:deleted` && (role === "Owner" || role === "Admin")) return sseResponse([], true)
-      if (Object.hasOwn(scenes, sub)) {
+      const key = sub === branchChecks ? chatChecks : sub
+      if (Object.hasOwn(scenes, key)) {
         const rows = sub === chatHosting ? [{
           kind: "hosting_detail",
           previews: [{ thread: threadNumberOf(chatThread), threadId: chatThread, sha: chatSha, previewUrl: chatPreview, state: "Live" }],
-        }] : sub === chatChecks ? [{
+        }] : key === chatChecks ? [{
           kind: "checks_detail", thread: chatThread, sha: chatSha, runKey: chatRun, checkLog: "pnpm check: all green",
           stages: ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"].map((name) => ({ name, status: "ok" })),
         }] : undefined
-        const frame = { seq: count, state: scenes[sub], rows }
+        const frame = { seq: count, state: scenes[key], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
           if (sub === secretsSub) sendSecrets = send
           if (sub === chatSub) sendChat = send

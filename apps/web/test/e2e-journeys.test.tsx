@@ -1849,9 +1849,11 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
   const host = "tenant.slop.tech"
   const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
-  srv.publish(`project:${org}/${project}/checks/${runKey}`, { trigger: "Push", position: 10, result: "Passed" }, [{
-    kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
-  }])
+  for (const key of [runKey, `refs/heads/thread/${threadId}`]) {
+    srv.publish(`project:${org}/${project}/checks/${key}`, { trigger: "Push", position: 10, result: "Passed" }, [{
+      kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
+    }])
+  }
   srv.publish(`project:${org}/${project}/hosting/`, { pushed: 1, production: 0, paused: false, stopped: false }, [{
     kind: "hosting_detail", previews: [{ thread, threadId, sha, previewUrl, state: "Live" }],
   }])
