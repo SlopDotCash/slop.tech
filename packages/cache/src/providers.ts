@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import type { Endpoints } from "@vc/kit";
+import { fetchWithoutRedirect } from "@vc/kit/fetch";
 import { sha256Hex, uploadBytes, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
 export interface StoredCacheObject {
@@ -95,12 +96,11 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
             headers["x-amz-meta-signed-at"] = String(signedAt);
             headers["x-amz-meta-manifest-sig"] = manifestSignature;
           }
-          const response = await globalThis.fetch(url, {
+          const response = await fetchWithoutRedirect(url, {
             method: "PUT",
             signal,
             headers,
             body: bytes,
-            redirect: "error",
           });
           await response.body?.cancel();
           if (!response.ok) {
@@ -120,7 +120,7 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
         try: async (signal) => {
           const key = cacheObjectKey(namespace, kind, hash);
           const url = `${baseUrl}/${bucket}/${key}`;
-          const response = await globalThis.fetch(url, { method: "GET", signal, headers: authHeaders, redirect: "error" });
+          const response = await fetchWithoutRedirect(url, { method: "GET", signal, headers: authHeaders });
           if (response.status !== 200) {
             await response.body?.cancel();
             if (response.status === 404) return undefined;
@@ -159,11 +159,10 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
       Effect.tryPromise({
         try: async (signal) => {
           const clean = objectKey.replace(/^\/+/, "");
-          const response = await globalThis.fetch(`${baseUrl}/${bucket}/${clean}`, {
+          const response = await fetchWithoutRedirect(`${baseUrl}/${bucket}/${clean}`, {
             method: "DELETE",
             headers: authHeaders,
             signal,
-            redirect: "error",
           });
           await response.body?.cancel();
           if (!response.ok && response.status !== 404) {
@@ -180,11 +179,10 @@ export function makeCacheR2Layer(secrets: Readonly<Record<string, string>>, endp
       Effect.tryPromise({
         try: async (signal) => {
           const params = new URLSearchParams({ prefix });
-          const response = await globalThis.fetch(`${baseUrl}/${bucket}?${params.toString()}`, {
+          const response = await fetchWithoutRedirect(`${baseUrl}/${bucket}?${params.toString()}`, {
             method: "GET",
             headers: authHeaders,
             signal,
-            redirect: "error",
           });
           if (!response.ok) await response.body?.cancel();
           if (response.status === 404) return [];

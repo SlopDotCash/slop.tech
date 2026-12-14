@@ -7,7 +7,7 @@ import { SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRev
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
-import { fetchWithoutRedirect } from "./fetch.platform.ts"
+import { fetchWithoutRedirect } from "@vc/kit/fetch"
 import { packageKey } from "./revision-work.vibe"
 import { assetLimits, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
 
@@ -22,7 +22,7 @@ module platform {
         !/\.(?:blob\.core\.windows\.net|githubusercontent\.com|github\.com)$/.test(signed.hostname)))) {
       throw new Error("Invalid artifact redirect")
     }
-    return fetch(signed, { redirect: "error" })
+    return fetchWithoutRedirect(signed)
   }
 }
 import { download } from platform

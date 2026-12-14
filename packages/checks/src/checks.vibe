@@ -353,6 +353,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   network: "A network request was blocked during the build. Check the dependency source and use an approved service.",
   timeout: "The check reached its time limit. Look for a stalled task or a test waiting for an unavailable service.",
   invalidReport: "The verifier did not return a complete result. Check the Vibestack version and rerun verification.",
+  previewUpload: "The app passed its checks, but Slop could not save the preview. Retry checks on this revision.",
   invalidArtifact: "The preview bundle is incomplete or belongs to a different revision. Rebuild from the current commit.",
   serverEntry: "The backend did not build. Check the Worker entry point, its imports and the server build output.",
   serverBinding: "This backend needs additional services. Review the bindings in its deployment configuration before publishing.",

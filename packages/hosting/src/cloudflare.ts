@@ -1,4 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"
+import { fetchWithoutRedirect } from "@vc/kit/fetch";
 import { Schema } from "effect";
 
 export interface CloudflareConfig {
@@ -161,7 +162,7 @@ async function storageRequest(config: DispatchConfig, url: string, init: Pick<Re
   const token = appStorageToken(config);
   if (!token) throw new AppStorageUnavailable();
   const headers = cfHeaders({ ...config, token }, init.body ? { "content-type": "application/json" } : {});
-  const response = await fetch(url, { ...init, headers, redirect: "error" });
+  const response = await fetchWithoutRedirect(url, { ...init, headers });
   if (response.status === 401 || response.status === 403) throw new AppStorageUnavailable();
   return response;
 }

@@ -88,6 +88,13 @@ it.live('Connect the agent I already use: device code pairing, 15m code expiry, 
       assert.strictEqual(output.stdout, "heavy-check-ok")
       const failed = try Effect.result(provider.runContainerCommand({ sandboxId, command: "exit 7" }, idem()))
       assert.isTrue(Result.isFailure(failed))
+      const path = "/harness/grok/v1/agents"
+      const armed = try tryPromise(() => sendHttp("POST", `${new URL(world.endpoints.harness).origin}/__control/fault`, {
+        body: { method: "POST", path, status: 307, headers: { location: path } },
+      }))
+      assert.strictEqual(armed.status, 200)
+      const redirected = try Effect.result(provider.dispatchVendorCloud({ ...destination, prompt: "Continue" }, idem()))
+      assert.isTrue(Result.isFailure(redirected) && !redirected.failure.retryable)
     }
     provide makeHandoffProviderLayer({}, world.endpoints) {
       const provider = try HandoffProvider

@@ -46,7 +46,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest, tenantInvoker } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -698,6 +698,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
         scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
     }
     const preview = try uploadPreview(first, 1)
+    try promise(() => checkPreviewStorageInWorker(registry.raw, dispatch, branch))
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
       ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
@@ -2249,6 +2250,15 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
             }
             observations.failure = undefined
+            const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)
+            unavailable = true
+            const transient = try Effect.result(work.build(source, outageSandbox.sandboxId))
+            try check(Result.isFailure(transient) && transient.failure.retryable, "a temporary route outage can retry")
+            const exhausted = try work.build(source, outageSandbox.sandboxId, undefined, undefined, true)
+            unavailable = false
+            try work.remove(outageSandbox.sandboxId)
+            if (exhausted.outcome.kind !== "failed") return try Effect.die("Expected preview upload failure")
+            try same([exhausted.outcome.seconds.length, "issue" in exhausted.outcome ? exhausted.outcome.issue : undefined], [9, "previewUpload"])
             try same((try serve(fixed.previewUrl)).headers.get("x-slop-revision"), replacement)
           }
           const legacy = openDatabase(dbPathFor(dir, projectRef))

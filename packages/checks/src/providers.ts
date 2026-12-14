@@ -1,5 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
 import { boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
+import { fetchWithoutRedirect } from "@vc/kit/fetch";
 import { Schema } from "effect";
 import type { Stage } from "../gen/checks.ts";
 
@@ -146,7 +147,7 @@ export async function lookupStageCache(config: ChecksProviderConfig, input: Stag
   for (const trusted of [true, false]) {
     const receipt = stageReceipt(config, input, trusted);
     if (!receipt) return miss;
-    const response = await fetch(receipt.url, { headers: receipt.headers, redirect: "error" });
+    const response = await fetchWithoutRedirect(receipt.url, { headers: receipt.headers });
     if (response.status !== 200 || response.headers.get("content-length") !== String(receiptBytes)) {
       await response.body?.cancel();
       if (response.status === 404) continue;
@@ -171,11 +172,10 @@ export async function storeStageCache(config: ChecksProviderConfig, input: Stage
   const body = new Uint8Array(receiptBytes);
   new DataView(body.buffer).setFloat64(0, at);
   body.set(new Uint8Array(signature), 8);
-  const response = await fetch(receipt.url, {
+  const response = await fetchWithoutRedirect(receipt.url, {
     method: "PUT",
     headers: { ...receipt.headers, "content-type": "application/octet-stream" },
     body,
-    redirect: "error",
   });
   await response.body?.cancel();
   return response.ok;

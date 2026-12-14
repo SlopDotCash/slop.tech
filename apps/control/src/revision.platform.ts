@@ -3,7 +3,7 @@ import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
-import { fetchWithoutRedirect } from "./fetch.platform.ts";
+import { fetchWithoutRedirect } from "@vc/kit/fetch";
 import { digest } from "./edge.web.ts";
 
 export const assetLimits = {

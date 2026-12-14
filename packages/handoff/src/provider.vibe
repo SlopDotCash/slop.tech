@@ -1,5 +1,6 @@
 // spec/handoff/index.md, "Story: Start on my computer, continue in the browser"
 import type { Endpoints, IdemKey } from "@vc/kit"
+import { fetchWithoutRedirect } from "@vc/kit/fetch"
 
 const field = Schema.NonEmptyString.check(Schema.isTrimmed())
 export const Destination = Schema.Struct({
@@ -28,8 +29,8 @@ export service HandoffProvider {
 
 module webhttp {
   export async function postJson(url: string, key: string | undefined, body: unknown, idem: string) {
-    const response = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(35_000),
+    const response = await fetchWithoutRedirect(url, {
+      method: "POST", signal: AbortSignal.timeout(35_000),
       headers: { "content-type": "application/json", "idempotency-key": idem, ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify(body),
     })

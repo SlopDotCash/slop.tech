@@ -7,7 +7,7 @@ import { startTwins, Twins } from "@vc/twins"
 module issuer {
   export function actions(endpoint: string) {
     const keys: typeof globalThis.fetch = async (url, init) => {
-      if (url !== "https://token.actions.githubusercontent.com/.well-known/jwks" || init?.redirect !== "error") throw new Error("Unexpected key source")
+      if (url !== "https://token.actions.githubusercontent.com/.well-known/jwks" || init?.redirect !== "manual") throw new Error("Unexpected key source")
       return fetch(endpoint + "/.well-known/jwks", init)
     }
     const issue = async (payload: unknown, header: object = {}, source = endpoint) => {
@@ -40,6 +40,8 @@ it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and 
     }
     const verify = (patch: object, header?: object) => Effect.tryPromise(async () => verifyNativeWorkflow(await issue({ ...claims, ...patch }, header), identity, keys))
     assert.isTrue(try verify({}))
+    assert.isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims), identity,
+      async () => Response.redirect(endpoints.githubusercontent + "/.well-known/jwks", 307))))
     assert.isTrue(try verify({ sub: "repo:Publisher/Studio:environment:Release%3Aprod" }))
     for (const changed of [
       { iss: "https://example.invalid" }, { aud: "another approval" }, { sub: "repo:Publisher/Studio:ref:refs/heads/main" },

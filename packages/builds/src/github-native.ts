@@ -1,6 +1,7 @@
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
 import { Schema } from "effect";
 import { BuildOwnerSchema } from "@vc/kit";
+import { fetchWithoutRedirect } from "@vc/kit/fetch";
 import nativeTemplate from "@repo/native/slop-native.json" with { type: "json" };
 import { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt } from "@repo/native";
 export { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt };
@@ -140,7 +141,7 @@ function nativeApi(authority: NativeGitHubAuthority, api: string) {
     const location = new URL(response.headers.get("location") ?? "");
     if (location.protocol !== "https:" || location.username || location.password ||
         !(location.hostname.endsWith(".blob.core.windows.net") || location.hostname.endsWith(".githubusercontent.com"))) fail("Untrusted artifact download location");
-    const blob = await fetch(location, { redirect: "error", signal: AbortSignal.timeout(60_000) });
+    const blob = await fetchWithoutRedirect(location, { signal: AbortSignal.timeout(60_000) });
     if (!blob.ok) throw new RunnerError(blob.status, "Artifact download failed");
     return blob;
   }

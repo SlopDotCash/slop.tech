@@ -4,7 +4,7 @@ import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnec
 import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
-import { fetchWithoutRedirect } from "./fetch.platform.ts"
+import { fetchWithoutRedirect } from "@vc/kit/fetch"
 import { applicationResourceName, tenantInvoker } from "./revision.platform.ts"
 
 // spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
