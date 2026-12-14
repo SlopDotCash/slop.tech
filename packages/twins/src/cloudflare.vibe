@@ -64,7 +64,7 @@ module node {
       if (!mod) throw new Error("Missing Worker module")
       return { type: "ESModule" as const, path, contents: mod.bytes }
     })
-    const databases = script.bindings.filter(b => b.type === "d1").map(b => [String(b.name), String(b.id)])
+    const databases = script.bindings.filter(b => b.type === "d1").map(b => [String(b.name), String(b.database_id)])
     const buckets = script.bindings.filter(b => b.type === "r2_bucket").map(b => [String(b.name), String(b.bucket_name)])
     const worker = new Miniflare(convertV4MiniflareOptions({
       cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
@@ -1339,7 +1339,7 @@ function assetsModule(w: CfWorld, script: Script) {
 effect function cfBoot(w: CfWorld, script: Script) {
   const databases = script.bindings.filter(binding => binding.type === "d1")
   if (databases.length > 0) {
-    if (!databases.every(binding => w.d1Databases.get(String(binding.id))?.account === script.account)) return unstarted("Database unavailable")
+    if (!databases.every(binding => w.d1Databases.get(String(binding.database_id))?.account === script.account)) return unstarted("Database unavailable")
     const runtime = tryPromise(() => serveApplication(w.root, script, assetsModule(w, script))) catch (error) => unstarted(String(error))
     script.runtime = runtime
     return runtime

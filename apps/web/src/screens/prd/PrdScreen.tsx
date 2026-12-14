@@ -158,8 +158,8 @@ function BackendChecks({ checks, detail, unlinked }: { readonly checks?: typeof 
     <div className="grid min-w-0 gap-1 text-sm">
       <h4 className="font-medium">Expected backend checks</h4>
       <ul className="grid gap-1 text-muted-foreground">
-        {checks.map(({ story, method, path, status }, index) => (
-          <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
+        {checks.map(({ story, method, path, status }) => (
+          <li key={`${method} ${path} ${status} ${story}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
             {unlinked ? <span className="text-foreground">{story}</span> : null}
             <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
             {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}

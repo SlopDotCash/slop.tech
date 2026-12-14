@@ -629,7 +629,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       { kind: "tool_use", name: "build", input: { summary: "Limit the feed to ten posts.", requirements, files: [] } },
       { kind: "tool_use", name: "build", input: { summary: "Migrate the job history.", requirements, files: [
         { path: "server/migrations/0002_normalize.sql", content: "UPDATE jobs SET cron = 'changed';" },
-        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron FROM jobs;" },
+        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,origin FROM jobs;" },
       ] } },
     ]
     try same((try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))).status, 200)
@@ -795,7 +795,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(Result.isFailure(try Effect.result(publication.activate(invalid, 4, false))), "Migrations cannot rewrite history")
     const conflicting = try upload(try submit("migrate"), "refs/heads/main", 5)
     try check(Result.isFailure(try Effect.result(publication.activate(conflicting, 5, false))), "A migration can fail against existing data")
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *" }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
     try same(try posts(), ["First post"])
     try same((try promise(() => serve(live + "/api/ticks"))).headers.get("x-slop-revision"), first.sha)
     try promise(() => storeProjectPolicy(db, org, project, 2, false))

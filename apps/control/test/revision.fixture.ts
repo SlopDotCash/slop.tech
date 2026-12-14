@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
+import { ApiChecks } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -148,7 +149,9 @@ export async function packageCommit(remote: string, branch: string, sha: string,
       "fetch", "--no-tags", "--depth=1", remote, branch]);
     await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
     assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
-    const plan = JSON.parse(readFileSync(join(cwd, "slop.project.json"), "utf8"));
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ apiChecks: ApiChecks, requirements: Schema.String })))(
+      readFileSync(join(cwd, "slop.project.json"), "utf8"),
+    );
     assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
     assert.equal(plan.requirements, discussionProject.requirements);
     mkdirSync(join(cwd, "dist"));

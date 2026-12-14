@@ -130,7 +130,7 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
   const { bindings, connections } = await resolveConnections(config, revision, server)
   if (server && (server.database || server.buckets.length)) {
     if (!config.storage || !appStorageToken(config)) throw new AppStorageUnavailable()
-    if (server.database) bindings.push({ type: "d1", name: server.database, id: await config.storage(revision, null, signal) })
+    if (server.database) bindings.push({ type: "d1", name: server.database, database_id: await config.storage(revision, null, signal) })
     for (const name of server.buckets) {
       bindings.push({ type: "r2_bucket", name, bucket_name: await config.storage(revision, name, signal) })
     }

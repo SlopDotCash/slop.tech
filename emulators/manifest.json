@@ -69,7 +69,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "f9c4abf893a7929c0daf9b50f6cabe7a550e9ae0b4f63fd2baa44c21a40d373e",
+      "contractHash": "3f9f76edfabf381030e3fc64fc5d0701c5923cf5504e46e14477cdb1378ce3eb",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
