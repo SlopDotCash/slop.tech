@@ -207,18 +207,33 @@ service, a mail sender or server secrets. The project supplies binding
 names and any required service entrypoint. The platform resolves them
 only within the same account, namespace, organization, project and
 branch. A repository cannot choose a provider resource by identifier.
-Never create a paid service as a side effect of a build. Block a missing
-connection and identify its kind. Recheck the approved connections and
-the exact uploaded script before activation, including a rollback.
+Never create a paid service as a side effect of a build. Report every
+missing connection by kind and binding name in one result. Keep credentials,
+provider identifiers and account details private. A declaration in Settings
+or an export is not an approved runtime binding. Recheck the required
+connections and the exact uploaded script before activation, including
+a rollback. Adding an unrelated grant leaves the checked application valid.
 
 The optional `APP_CONNECTIONS` entry in the encrypted control configuration
 is an array of grants. Each grant names `accountId`, `namespace`, `org`,
 `project`, `ref` and `bindings`. A binding has a `name` and a Cloudflare
 `type`. Use `hyperdrive` with `id`, `service` with `service` and any
 `entrypoint`, `send_email` with `allowed_sender_addresses` and
-`allowed_destination_addresses`, or `secret_text` with `text`.
+`allowed_destination_addresses`, `secret_text` for credentials or
+`plain_text` for ordinary settings, both with `text`. Settings such as
+a deployment mode may have the same value in different environments.
 Require distinct resources for preview and production. Never send a
 grant to the model, browser, source repository or build machine.
+
+An app can ask for its own signing keys by name in `generatedKeys`.
+Derive each with a separate HMAC purpose bound to the hosting account,
+namespace, organization, project, full branch and name. A rebuild uses
+the same key so existing sessions remain valid. Preview and production
+never share one. Keep the root in control. Rotating the control secret
+invalidates these keys. Only use them for replaceable signatures, never
+for encryption of stored data or as a substitute for a provider credential.
+Bind the release to the required values with a keyed fingerprint. Never
+put those values or an unkeyed digest of them in a public identifier.
 
 ```quint
 pure def alwaysEachThreadKeepsItsPreview(a: App): bool =
@@ -388,8 +403,8 @@ earlier changes from the attempted release unapplied too. Refuse to
 replace a recorded migration. A code rollback never reapplies
 or undoes an earlier migration. A failed preparation keeps the old route.
 
-Scheduled work belongs to the live release. Deliver the original schedule
-and minute only to the current active production Worker. Reserve each
+Scheduled work belongs to the live release. Deliver the original schedule,
+minute and active application origin only to the current production Worker. Reserve each
 scheduled minute once for the project and schedule. Skip paused, suspended,
 deleted and unapproved applications and every preview. A public request
 cannot invoke the platform's database preparation or scheduler.

@@ -163,6 +163,7 @@ export function makeLeasedRevisionWork(
           try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: {
             kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue,
+            ...(uploaded.failure.missing ? { missing: uploaded.failure.missing } : {}),
           } }
         }
         const artifact = uploaded.success

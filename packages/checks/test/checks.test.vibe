@@ -489,6 +489,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["serverPersistence", 9, "Preview", true],
           ["serverPostgres", 9, "Preview", false],
           ["serverBinding", 9, "Preview", false],
+          ["serverBrowser", 9, "Preview", true],
+          ["serverClient", 9, "Preview", true],
+          ["serverInteraction", 9, "Preview", true],
+          ["serverBrowserSetup", 9, "Preview", false],
           ["network", 9, "Preview", false],
           [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],
@@ -510,6 +514,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
                   kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
                   ...(issue === "serverJourney" ? { probe: { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
+                  ...(issue === "serverBinding" ? { missing: [
+                    { name: "WEATHER", kind: "secret_text", text: "private-token" },
+                    { name: "PIPELINE", kind: "service", service: "private-token" },
+                  ] } : {}),
                 },
               } },
               cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
@@ -528,6 +536,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
+          if (issue === "serverBinding") try check(report.diagnostic.includes("WEATHER") && report.diagnostic.includes("PIPELINE"), "list all missing grants without credentials")
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
         const startup = try fail(failures.length, undefined, 0, "checkout")

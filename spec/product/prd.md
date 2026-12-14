@@ -187,6 +187,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Chromium. It exercises the main action and checks what another reader
   can see. Browser and API checks use the same disposable data. A broken
   page or a failed backend action stops the build before publication.
+  Slop creates signing keys for the app separately in each environment.
+  When an outside service needs approval, Build lists the missing
+  connections together. An owner can arrange access and retry that
+  revision without another generation.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the

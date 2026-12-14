@@ -29,8 +29,9 @@ export const discussionProject = {
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
   ] satisfies typeof ApiChecks.Type,
-  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
-  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL);",
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], origins: ["SITE"],
+    generatedKeys: ["SESSION_KEY"], settings: ["RUN_MODE"], sessionCookie: "__Host-discussion" }),
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, site TEXT NOT NULL);",
   client: `import { useState } from "react"
     export default function App() {
       const [posts, update] = useState<string[]>([])
@@ -53,16 +54,23 @@ export const discussionProject = {
   ]`,
   server: `import { schema } from "./schema.mjs"
     export default {
-      async scheduled({ scheduledTime, cron }, { DB }, ctx) {
-        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?)").bind(scheduledTime,cron).run())
+      async scheduled({ scheduledTime, cron }, { DB, SITE }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,SITE).run())
       },
-      async fetch(request,{DB, EVIDENCE, APP_KEY}) {
+      async fetch(request,{DB, EVIDENCE, APP_KEY, SESSION_KEY, RUN_MODE, SITE}) {
       const url = new URL(request.url)
-      if (!APP_KEY) return new Response(null,{status:503})
+      if (!APP_KEY || SESSION_KEY?.length !== 64 || !RUN_MODE || !SITE) return new Response(null,{status:503})
       const cookie = request.headers.get("cookie")
       if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
       const path = url.pathname.slice(5)
+      if (path === "session-proof") {
+        const enc = new TextEncoder()
+        const key = await crypto.subtle.importKey("raw",enc.encode(SESSION_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"])
+        const proof = await crypto.subtle.sign("HMAC",key,enc.encode("discussion"))
+        return new Response(Array.from(new Uint8Array(proof),n => n.toString(16).padStart(2,"0")).join(""))
+      }
+      if (path === "mode") return new Response(RUN_MODE)
       if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
       if (path === "events") return new Response(new ReadableStream({
         start(controller) { controller.enqueue(new TextEncoder().encode("data: connected\\n\\n")) }
@@ -115,7 +123,9 @@ export const discussionProject = {
       return new Response(null,{status:404})
     } }`,
   check: `import assert from "node:assert/strict"
+    export const testBindings = { RUN_MODE: "discussion" }
     export default async function check(request, site) {
+      assert.equal(await (await request("/api/mode")).text(), "discussion")
       assert.deepEqual(await (await request("/api/ticks")).json(), [])
       const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
       const writer = await (await post("join")).json()
@@ -626,6 +636,7 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    generations: number;
     generating?: boolean;
     loseGenerationStart?: boolean;
     serverFailure?: string;
@@ -649,7 +660,7 @@ export function stubBoatRevision(
     githubDefaultBranch: string;
     githubCreates: number;
     statuses: Array<{ sha: string; state: string }>;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
+  } = { commands, sha, disposed: 0, created: 0, generations: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
@@ -841,7 +852,8 @@ export function stubBoatRevision(
       function respond(output: Record<string, unknown>) {
         if (!command.detached || !id) return Response.json(output);
         const processId = commands.length;
-        const generation = command.command.includes("spec.js gen");
+        const generation = /^node \S+ gen$/m.test(command.command);
+        if (generation) observations.generations += 1;
         processes.set(processId, { processId, mode: "detached", sandboxId: id, command: command.command, generation, output });
         if (generation && observations.loseGenerationStart) {
           observations.loseGenerationStart = false;

@@ -13,7 +13,8 @@ export interface CloudflareConfig {
 export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & {
   readonly r2ApiUrl?: string;
   readonly connections?: string;
-  readonly invoke?: (script: string, headers: Record<string, string>) => Promise<number>;
+  readonly signingKey?: string;
+  readonly invoke?: (script: string, headers: Record<string, string>, origin?: string) => Promise<number>;
 };
 
 export interface WorkerModule {
@@ -117,10 +118,14 @@ function toBase64(bytes: Uint8Array): string {
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
-  const view = new Uint8Array(digest);
-  let hex = "";
-  for (const b of view) hex += b.toString(16).padStart(2, "0");
-  return hex;
+  return Schema.encodeSync(Schema.Uint8ArrayFromHex)(new Uint8Array(digest));
+}
+
+export async function signApplicationInput(secret: string, input: readonly unknown[]): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const proof = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify(["slop.tech/app/v1", ...input])));
+  return Schema.encodeSync(Schema.Uint8ArrayFromHex)(new Uint8Array(proof));
 }
 
 function cfHeaders(config: DispatchConfig, extra: Readonly<Record<string, string>> = {}): Record<string, string> {

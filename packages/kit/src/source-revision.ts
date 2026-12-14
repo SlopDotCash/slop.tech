@@ -119,6 +119,8 @@ export const AppResources = Schema.Struct({
   postgres: Schema.optionalKey(AppBinding),
   services: Schema.optionalKey(Schema.Array(AppService).check(Schema.isMaxLength(16))),
   secrets: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(32))),
+  settings: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(16))),
+  generatedKeys: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   email: Schema.optionalKey(AppBinding),
   schedules: Schema.optionalKey(Schema.Array(AppSchedule).check(Schema.isMaxLength(8))),
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
@@ -137,11 +139,24 @@ export type RevisionServer = typeof AppResources.Type & {
   readonly mode: "api" | "worker"
 }
 
+export const AppRequirements = Schema.Array(Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("service"), ...AppService.fields }),
+  Schema.Struct({ kind: Schema.Literals(["secret_text", "plain_text", "hyperdrive", "send_email", "generated"]), name: AppBinding }),
+])).check(Schema.isBetweenLength(1, 74))
+
+export const AppConnectionPin = Schema.Struct({
+  ref: SourceRevisionSchema.fields.ref,
+  requirements: AppRequirements,
+  stamp: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+})
+
+export type AppConnectionPin = typeof AppConnectionPin.Type
+
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
   storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles", "postgres", "postgresAndFiles"])),
-  connections: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  connections: Schema.optionalKey(AppConnectionPin),
   schedules: AppResources.fields.schedules,
   sessionCookie: AppResources.fields.sessionCookie,
   migrations: AppResources.fields.migrations,
@@ -181,6 +196,7 @@ export const RevisionChecksSchema = Schema.Struct({
       failedSeconds: stageSeconds,
       issue: Schema.optionalKey(revisionIssue),
       probe: Schema.optionalKey(ServerProbe),
+      missing: Schema.optionalKey(AppRequirements),
     }),
     Schema.Struct({
       kind: Schema.Literal("failed"),

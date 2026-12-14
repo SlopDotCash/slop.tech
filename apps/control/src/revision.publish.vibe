@@ -322,7 +322,13 @@ const scheduledReleases = `FROM dispatch_routes r
     AND q.active = 1 AND q.seq > 0 AND json_extract(r.payload,'$.status') = 'active'
     AND json_extract(r.payload,'$.env') = 'production'`
 
-export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNullable<DispatchConfig["invoke"]>, now: number) {
+function applicationOrigin(org: string, project: string, stage: "staging" | "production", custom?: string) {
+  if (custom) return `https://${custom}`
+  if (stage === "staging") return stagingAppOrigin(org, project)
+  return `https://${org.toLowerCase().replace("_", "-")}--${project.toLowerCase().replace("_", "-")}.slop.tech`
+}
+
+export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNullable<DispatchConfig["invoke"]>, now: number, stage: "staging" | "production") {
   const minute = Math.floor(now / 60_000)
   const at = minute * 60_000
   const exists = await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_routes'").bind().first()
@@ -352,7 +358,8 @@ export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNul
         WHERE dispatch_tick.minute < excluded.minute RETURNING minute`)
         .bind(route_key, cron, minute, script, at, route_key, script, cron).first()
       if (!claim) return
-      const status = await invoke(script, { "x-slop-cron": cron, "x-slop-time": String(at) }).catch(() => 502)
+      const origin = applicationOrigin(route.orgId, route.projectId, stage, route.customHostname)
+      const status = await invoke(script, { "x-slop-cron": cron, "x-slop-time": String(at) }, origin).catch(() => 502)
       const saved = await db.prepare("UPDATE dispatch_tick SET status = ? WHERE route_key = ? AND cron = ? AND minute = ? AND script = ?")
         .bind(status, route_key, cron, minute, script).run()
       if (!saved.success) throw new Error("Could not record application job")
@@ -376,8 +383,13 @@ export function tenantPublication(
       },
       catch: () => ({ retryable: true }),
     }),
-    registerPreview: (preview) => Effect.tryPromise({
-      try: () => registerPrivatePreview(database, ingress, preview, Date.now()),
+    registerPreview: ({ connections, ...preview }) => Effect.tryPromise({
+      try: async () => {
+        if (connections && (!dispatch || !preview.threadId || !await currentConnections(dispatch, {
+          org: preview.org, project: preview.project, ref: `refs/heads/thread/${preview.threadId}`,
+        }, connections))) return ""
+        return registerPrivatePreview(database, ingress, preview, Date.now())
+      },
       catch: () => ({ retryable: true }),
     }),
     issuePreview: (preview) => Effect.tryPromise({
@@ -432,14 +444,9 @@ export function tenantPublication(
         catch: () => ({ retryable: true }),
       })
       if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
-      if (route.kind === "custom") {
-        if (active.customHostname !== route.hostname) throw { retryable: false }
-        return `https://${route.hostname}`
-      }
-      if (active.revisionSha !== source.sha) throw { retryable: false }
-      if (target !== "production" && active.scriptName.endsWith("-live")) return stagingAppOrigin(org, project)
-      if (target !== "production") return `https://${ingress}${stagingAppPath(orgSlug, projectSlug)}`
-      return `https://${orgSlug}--${projectSlug}.slop.tech`
+      if (active.revisionSha !== source.sha || active.customHostname !== (route.kind === "custom" ? route.hostname : undefined)) throw { retryable: false }
+      if (target !== "production" && !active.customHostname && !active.scriptName.endsWith("-live")) return `https://${ingress}${stagingAppPath(orgSlug, projectSlug)}`
+      return applicationOrigin(org, project, target === "production" ? target : target.stage, active.customHostname)
     },
   }
 }

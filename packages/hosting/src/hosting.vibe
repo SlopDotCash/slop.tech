@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
+import { AppConnectionPin, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, LogPosition, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
@@ -714,6 +714,7 @@ schema DeployPreviewJobInput {
   version: number
   scriptName: string
   sessionCookie?: string
+  connections?: AppConnectionPin
   uploadedAlready: boolean
   previewHtml?: string
   previewBundle?: string
@@ -748,6 +749,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           scriptName,
           uploadedAlready: artifact !== undefined,
           ...(artifact?.sessionCookie ? { sessionCookie: artifact.sessionCookie } : {}),
+          ...(artifact?.connections ? { connections: artifact.connections } : {}),
           ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
           ...(hostingDetail?.previewBundle !== undefined ? { previewBundle: hostingDetail.previewBundle } : {}),
         } satisfies DeployPreviewJobInput,
@@ -787,6 +789,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             scriptName: jobInput.scriptName,
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
             ...(jobInput.sessionCookie ? { sessionCookie: jobInput.sessionCookie } : {}),
+            ...(jobInput.connections ? { connections: jobInput.connections } : {}),
             previewDomain: domain,
           }) catch effect (failure) => {
             if (failure.retryable && !lastAttempt) throw failure
