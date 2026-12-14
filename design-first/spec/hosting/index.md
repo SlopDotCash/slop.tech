@@ -532,7 +532,10 @@ and sign people in: the checks run them beside `vc-box app-api`, a local
 stand-in for `/_slop/` that answers the same routes from the same code as
 every address, empty for each run. It sends no mail: the sign-in mail it
 would send waits in a local inbox the tests read, and opening `/_slop/maker`
-there makes whoever opens it a maker. Neither exists on slop.tech.
+there makes whoever opens it a maker. Neither exists on slop.tech. It
+takes no ask for sign-in mail without a worked puzzle, as a noted address
+does, so a build that asks anywhere without one fails its checks before
+any address refuses its people.
 
 ### Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them
 
