@@ -609,7 +609,7 @@ effect function execute(
         try: () => downloadArtifact(boatConfig, sandbox.id, archivePath, archiveLimit),
         catch: () => invalidArchive,
       })
-      return { ...result, bytes: try checkedBytes(bytes, result) }
+      return { kind: "archive" as const, archive: result, bytes: try checkedBytes(bytes, result) }
     }, effect {
       try Effect.ignore(meter ? meter.close(sandbox.id) : boat.deleteSandbox(sandbox.id))
     })
@@ -1049,8 +1049,8 @@ effect function prepareExport(
   const prepared = try Effect.result(effect {
     if (!isBucket(storage) || !canPurge(storage)) throw "Private export storage is unavailable."
     const result = try execute(cell, access, try exportOptions(cell, selection, viewer))
-    if (result.kind !== "export") throw invalidArchive
-    const { bytes, ...archive } = result
+    if (result.kind !== "archive") throw invalidArchive
+    const { bytes, archive } = result
     const path = projectFiles(cell, "exports") + ticket
     const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
     const stored = try Effect.tryPromise({
