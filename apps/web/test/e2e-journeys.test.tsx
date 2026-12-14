@@ -135,6 +135,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff === true
   let signedIn = options.signedIn ?? true
+  let user = options.firstOrg === undefined
+    ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+    : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
   let failSession = options.failFirstSession
   let stallWatch = options.stallFirstWatchError
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
@@ -483,12 +486,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 503, {})
         }
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
-        const user = options.firstOrg === undefined
-          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
-          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
         return writeJson(req, res, 200, { user })
       }
-      if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
+      if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== user.id) {
         return writeJson(req, res, 403, { code: "ACCOUNT_CHANGED" })
       }
       if (path.startsWith("/auth/agent-connections")) {
@@ -810,6 +810,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
 
       if (path.startsWith("/api/v1/tools/")) {
+        const expected = req.headers["x-slop-person"]
+        if (expected !== undefined && (!signedIn || expected !== user.id)) return writeJson(req, res, 401, {})
         const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
         const body = await readJsonBody(req)
         const idem = req.headers["idempotency-key"]
@@ -967,7 +969,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
         if (tool === "billing_readInvoices" && body.org === organizationId && typeof body.reportMonth === "string") {
-          if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 401, {})
+          if (!signedIn || expected !== user.id) return writeJson(req, res, 401, {})
           await exportDelays.shift()
           const month = body.reportMonth
           const date = new Date(month + "-01T00:00:00Z")
@@ -1240,6 +1242,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     stopEmailResponses,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
+    switchAccount: (next: typeof user) => {
+      user = next
+      scenes[`org:${organizationId}/identity/${user.id}`] = { name: "Tidewater Studio", role, ...active }
+    },
     stop,
   }
 }
@@ -1760,9 +1766,29 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     const restart = quote(monthly, "start", 2500, 3000, 0)
     publish({ ...plan, frozen: 2100, phase: "quoted", quote: restart })
     await approve(restart)
-    publish({ ...active, offer: monthly, current: 3000, rollover: 2100, frozen: 0 })
+    publish({ ...active, offer: monthly, current: 3000, rollover: 2100, frozen: 0 }, { ...base, cap: 20000 })
     await page.shows("Suspended paid points0.00 points")
     await page.shows("Rollover points70.00 points")
+    await clickButton("Cap 666.67 points")
+    setInput(document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("Missing cap editor"), "100")
+    page.srv.switchAccount({ id: "jo", name: "Jo Reyes", email: "jo@tidewater.example" })
+    await clickButton("Save cap")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/jo`))
+    await page.shows("Cap 666.67 points")
+    assert.isEmpty(calls("billing_changeCap"))
+    assert.isNull(document.querySelector("#cap-amount"))
+    select("workspace-plan", "Business")
+    const previous = page.srv.planQuote()
+    page.srv.switchAccount({ id: "sam", name: "Sam Bell", email: "sam@tidewater.example" })
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/sam`))
+    assert.strictEqual(page.srv.planQuote(), previous)
+    await page.shows("Update payment method")
+    const beforeSwitch = calls("billing_managePlan")
+    page.srv.switchAccount({ id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" })
+    await clickButton("Update payment method")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/mara`))
+    assert.deepStrictEqual(calls("billing_managePlan"), beforeSwitch)
   } finally {
     redirect.mockRestore()
     await page.close()

@@ -362,11 +362,12 @@ type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat
   | "chat_setMode" | "chat_setAutoMerge" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
   | "swarm_retryTask" | "swarm_steerTask" | "swarm_rebase" | "swarm_dropTask" | "swarm_stopGoal"
   | "handoff_readHandoff" | "handoff_confirmCode" | "handoff_forgetComputer"
-  | "billing_readInvoices"
+  | "billing_readInvoices" | "billing_changeCap" | "billing_quotePlan" | "billing_approvePlan"
+  | "billing_stopRenewal" | "billing_managePlan" | "billing_topUp" | "billing_refund"
 
-export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey) {
+export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey, approval?: ToolApproval) {
   provide ExpectedPerson = person {
-    const reply = try callTool(name, input, idem)
+    const reply = try callTool(name, input, idem, approval)
     if (reply.kind === "refused" && reply.why.kind === "NotPermitted" && reply.why.needs === "a session") {
       refreshViewer() catch () => undefined
       throw reply.why
