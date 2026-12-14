@@ -497,17 +497,18 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 10. The first subscription is paid on Stripe's hosted Checkout. Changing the
     plan, the card and reading receipts happen in Stripe's Customer Portal,
     opened from Plan and billing.
-11. Moving to a larger plan changes access at once; the verified paid proration invoice grants credits. Moving to a smaller plan takes effect at the end of the
-    paid month.
+11. Moving to a larger plan changes access at once. The verified paid
+    proration invoice grants points. Moving to a smaller plan takes effect
+    at the end of the paid term.
 12. Cancelling takes two clicks from Plan and billing and no conversation.
-13. After cancelling, the paid plan lasts to the end of the paid month.
+13. After cancelling, the paid plan lasts to the end of the paid term.
     Published apps keep running for 30 more days, with a reminder by email at
     the start, at 14 days and at 3 days. Then they are paused, not deleted,
     and return when the person takes a plan again.
 14. A person's plan is whatever their Stripe subscription says it is. An
     event from Stripe that cannot be matched to a subscription changes
     nothing.
-15. A failed monthly payment keeps the plan while Stripe retries, tells the
+15. A failed subscription payment keeps the plan while Stripe retries, tells the
     person by email and in Plan and billing, and then counts as a
     cancellation.
 16. A domain is paid for on a one-off Stripe Checkout, apart from the plan.
@@ -516,7 +517,7 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
     owner's plan: the owner downloads both on Free. Someone invited to edit
     downloads them while they are an editor, which takes a paid plan of their
     own.
-18. The product shows credits and estimates before work, never charges another person's wallet, and never hides charges until after the
+18. The product shows points and estimates before work, never charges another person's wallet, and never hides charges until after the
     button is pressed.
 19. When a provider disconnects, the reservation stays open. Billing checks the original request again without repeating the work.
     A missing Boat ID is recovered from the payer and operation labels. Only a unique match and a stopped meter can settle it.

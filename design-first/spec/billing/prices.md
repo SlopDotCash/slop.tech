@@ -124,16 +124,21 @@ pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
 ### A built app keeps 100 MiB at each of its addresses on Free, 1 GiB on $20 and $25, 5 GiB on $100 and 10 GiB on $200
 
 The plan is its owner's, and the preview and the published app each have
-that much room of their own. A larger plan never keeps less. Free builds no
+that much room of their own. Each cap starts at the equivalent monthly list
+price, regardless of billing interval. Every paid plan starts at 1 GiB,
+rises to 5 GiB at $100 and reaches 10 GiB at $200. A larger monthly price
+never buys less room. Free builds no
 app, so a Free app is one whose owner's paid plan ended: it keeps running
 in the smaller room.
 
 ```quint
 pure val mebibyte = 1048576
 pure def addressBytesOf(p: Plan): int =
-  if (p == Free) 100 * mebibyte else if (p == P100) 5120 * mebibyte else if (p == P200) 10240 * mebibyte else 1024 * mebibyte
+  val price = tierOf(p).monthly
+  if (price == 0) 100 * mebibyte else if (price < 10000) 1024 * mebibyte else if (price < 20000) 5120 * mebibyte else 10240 * mebibyte
+pure def largerRoomAvailable(p: Plan): bool = addressBytesOf(p) < addressBytesOf(P200)
 pure def lawALargerPlanNeverKeepsLess(a: Plan, b: Plan): bool =
-  priceOf(a) <= priceOf(b) implies addressBytesOf(a) <= addressBytesOf(b)
+  tierOf(a).monthly <= tierOf(b).monthly implies addressBytesOf(a) <= addressBytesOf(b)
 pure def lawEveryPlanKeepsAtLeast100MiB(p: Plan): bool = addressBytesOf(p) >= 100 * mebibyte
 ```
 

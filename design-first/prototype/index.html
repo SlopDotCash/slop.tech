@@ -3026,7 +3026,7 @@ const VC_SEED = VC.model.seed();
   /* A receipt is its date, what it was for, the amount, and its download. */
   const receipts = (sub) => `<ul class="card flush list receipts">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span>${esc(x.when)}</span><span class="small quiet clip">${esc(x.what)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt of ${x.when}, ${x.what}`, data: { i } })}</li>`).join("")}</ul>`;
 
-  // spec/product/prd.md, "Plans and payments"
+  // spec/billing/prices.md, "Pro and Business have eleven monthly allowances and two billing intervals"
   VC.part("planCards", (s, opts = {}) => {
     const at = s.signedIn ? model.planOf() : null;
     const current = opts.current || at?.id;

@@ -143,7 +143,7 @@ const knownPlans: ReadonlyArray<PaidPlan> = ["P20", "Builder", "P100", "P200", .
 const planName = (plan: PaidPlan) => {
   const points = tierOf(plan).points
   const product = points === 0 ? plan : (businessPlan(plan) ? "Business" : "Pro") + " " + String(points)
-  return "slop.tech " + product + (annualPlan(plan) ? " · yearly" : " · monthly")
+  return "slop.tech Design Studio " + product + (annualPlan(plan) ? " · yearly" : " · monthly")
 }
 
 const recurringPrice = Schema.Struct({

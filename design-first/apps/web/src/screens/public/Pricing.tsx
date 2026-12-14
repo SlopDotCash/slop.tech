@@ -2,7 +2,7 @@
 import { Alert, Button, Select, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowed, annualPlan, businessPlan, allowanceOf, pointCents, costOf, type PaidPlan, type Plan, plans, tierOf, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
+import { addressBytesOf, allowed, annualPlan, businessPlan, allowanceOf, pointCents, costOf, type PaidPlan, type Plan, plans, tierOf, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
 import { sizes } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
@@ -18,7 +18,7 @@ import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
 import { count, priceText, periodText } from "../account/words.ts"
-import { sizeHints } from "../project/words.ts"
+import { roomSaid, sizeHints } from "../project/words.ts"
 
 const gives = (plan: Plan) => plan === "Free"
   ? ["Surplus Normal", "Design, stories and version history", "Share with anyone"]
@@ -146,7 +146,7 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
             <strong>{plan === "Free" ? plan : businessPlan(plan) ? "Business" : "Pro"}</strong>
             <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{plan === "Free" ? "$0" : priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">{periodText(plan)}</span>}</h2>
             <p><strong className="tabular-nums">{count(pointCents(allowanceOf(plan)) / 100)}</strong> points a month</p>
-            <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives(plan).map((give) => <li key={give}>{give}</li>)}</ul>
+            <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives(plan).map((give) => <li key={give}>{give}</li>)}<li>{roomSaid(addressBytesOf(plan))} per app address</li></ul>
             <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
           </li>
         ))}

@@ -193,7 +193,7 @@ const reminderText: Readonly<Record<number, { readonly subject: string; readonly
   3: { subject: "Your published apps pause in 3 days", text: "Your published apps pause in 3 days. Take a plan in Plan and billing to keep them running." },
 }
 
-const pastDueText = { subject: "Your slop.tech payment failed", text: "Your monthly payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
+const pastDueText = { subject: "Your slop.tech payment failed", text: "Your Design Studio subscription payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
 
 const buildText = {
   ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open it on slop.tech:" },

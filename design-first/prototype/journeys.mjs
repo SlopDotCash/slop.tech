@@ -921,7 +921,7 @@ const JOURNEYS = [
     if (await w.page.evaluate(() => VC.state.me.plan.units) !== balance) throw new Error("Build exceeded its reserved estimate");
   }],
 
-  // spec/product/prd.md, "Plans and payments"
+  // spec/billing/index.md, "A larger plan changes access at once, and credits arrive only after payment"
   ["Approve a workspace upgrade and schedule a smaller plan", "billing", async (w) => {
     await w.press("Change plan");
     await w.page.locator("#plan-points").selectOption("200");
@@ -970,7 +970,7 @@ const JOURNEYS = [
   }],
 
 
-  // spec/product/prd.md, "Plans and payments"
+  // spec/billing/index.md, "A paid plan adds 50 points through the existing Stripe checkout"
   ["Top up points without changing the subscription", "billing", async (w) => {
     await w.press("Add 50 points · $15");
     await w.route("checkout?for=credits");
@@ -988,7 +988,7 @@ const JOURNEYS = [
     if (plan.id !== "builder" || plan.units !== 75000000 || plan.lots[0].units !== 30000000) throw new Error("Top-up changed the existing subscription or balance");
   }],
 
-  // spec/product/prd.md, "Plans and payments"; spec/product/prd.md, "Identity"
+  // spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses"; spec/identity/index.md, "Story: Sign in and stay signed in"
   ["Annual workspace approval, monthly releases, suspension and resume", "billing", async (w) => {
     await w.demo("new-person");
     await w.account("Plan and billing");
@@ -1026,7 +1026,7 @@ const JOURNEYS = [
     if (remaining.some((lot) => lot.expiresAt === initial.lots[0].expiresAt)) throw new Error("Expired annual points remained available");
   }],
 
-  // spec/product/prd.md, "Identity"; spec/product/prd.md, "Plans and payments"
+  // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"
   ["Chosen offer survives cancelled passkey sign-in", "pricing", async (w) => {
     await w.account("Settings");
     await w.press("Add a passkey");

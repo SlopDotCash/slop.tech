@@ -152,7 +152,7 @@ export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Pe
 
 export const namerOf = (viewer: string, people: ReadonlyArray<Person>): Namer => (who) => senderSaid(who, viewer, people)
 
-export const roomSaid = (bytes: number): string => (bytes >= 1_073_741_824 ? `${(bytes / 1_073_741_824).toLocaleString("en-US")} GB` : `${(bytes / 1_048_576).toLocaleString("en-US")} MB`)
+export const roomSaid = (bytes: number): string => (bytes >= 1_073_741_824 ? `${(bytes / 1_073_741_824).toLocaleString("en-US")} GiB` : `${(bytes / 1_048_576).toLocaleString("en-US")} MiB`)
 
 const protectionWords: Readonly<Record<Exclude<Protection, "Protected" | "NothingToPress">, string>> = {
   PublishToProtect: "Publish to turn on the newest sign-in protection.",

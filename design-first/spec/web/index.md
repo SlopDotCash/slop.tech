@@ -6,10 +6,10 @@ App tabs, its Domain and its Version history, the places of the account menu:
 Plan and billing, People, Settings and Help, and, apart from all of them, the
 staff console.
 There is no sidebar: one top bar on every signed-in page, with the logo back
-to Projects, the credits left, and the account menu. The rules of the projects
+to Projects, the points left, and the account menu. The rules of the projects
 themselves are in [Projects](../projects/), those of the design and its
 stories in [Design](../design/); who may do what, teams and the Advanced
-switch are in [Identity](../identity/), and plans and credits in
+switch are in [Identity](../identity/), and plans and points in
 [Billing](../billing/).
 Why: [PRD, Product map](../product/prd.md#product-map),
 [Projects](../product/prd.md#projects),
@@ -766,26 +766,29 @@ pure val leadsValues = Set(List(), List({ from: 1, to: 6 }), List({ from: 6, to:
 
 ## Story: Choose a plan and know what is left
 
-> As a person, I want to see how many credits I have left wherever I am,
-> compare the four plans, pay for one on Stripe's page and come back to my
-> new credits, so that I always know what I can still do and what more costs.
+> As a person, I want to see my remaining points, compare Free, Pro and
+> Business, and see the full charge before paying on Stripe's page.
 
-The top bar of every signed-in page shows the available credits to two
+The top bar of every signed-in page shows the available points to two
 decimal places and leads to Plan and billing. Payment failure emails and
 reminders about a plan that ended open Plan and billing, even when the
-person has to sign in first. Pricing shows the four plans, their prices,
-the credits each paid invoice grants, the actual-cost markup and estimates
-for creating and updating apps. The composer shows current provider rates
-for each tier. Plan and billing shows the plan, available credits, usage,
-pending reservations, the next renewal and a waiting change. It shows a failed payment or a plan
-that ends or moves at the end of the paid month, with Keep my plan beside
-a plan that ends or moves. Change plan opens Pricing. Card and
-receipts and Keep my plan open Stripe's portal. Cancel plan takes two clicks
-and no visit to Stripe: it asks once in its dialog, says what stays, and its
-confirmation cancels the plan at the end of the paid month. Choosing a paid
-plan with none yet opens the Checkout the platform opened for it; back from
-Stripe, the person returns to the project they came from or to Plan and
-billing. New points appear only after confirmed payment. The Pricing page offers the eleven point levels on Pro and Business, payable monthly or yearly. Billing lists every released, unspent allocation and expiry, locked points, the next annual release and the price of a 50-point top-up. Pricing reached
+person has to sign in first. Pricing offers eleven monthly point allowances
+for Pro and Business, payable monthly or yearly. It shows the charge, the
+markup on provider costs and estimates for creating and updating apps. The
+composer shows current provider rates for each tier.
+
+Plan and billing shows available points, usage, pending reservations, the
+next renewal and any scheduled change. It lists released points and their
+expiry dates, locked points, the next monthly release on an annual plan
+and the price of a 50-point top-up. It shows any failed payment. Keep my
+plan appears beside a plan set to change or end. Change plan opens Pricing.
+Card and receipts and Keep my plan open Stripe's portal. Cancel plan opens
+a confirmation dialog that explains what stays. Confirming schedules
+cancellation at the end of the paid term without a visit to Stripe.
+
+Choosing a first paid plan opens its Stripe Checkout. After checkout the
+person returns to the project they came from or to Plan and billing. New
+points appear only after confirmed payment. Pricing reached
 from a project offers a way back to it by name. A signed-out person choosing a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
 Checkout. If Stripe's page has not opened after half a minute, the person is
@@ -793,7 +796,7 @@ told it did not open. If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).
 
-### Available credits are shown to two decimal places, never below zero or above total grants
+### Available points are shown to two decimal places, never below zero or above total grants
 
 ```quint
 import billing as B from "../billing"
@@ -820,7 +823,7 @@ pure val accountValues = Set(
 )
 ```
 
-### The next renewal shows the next plan’s included credits only while it renews
+### The next renewal shows the next plan’s included points only while it renews
 
 Amounts are shown in points. The renewal estimate is one monthly allocation even for an annual invoice. A past-due payment or ending plan replaces the renewal estimate with an
 alert. The estimate does not add to the available balance.
@@ -929,12 +932,12 @@ keeps the focus after a send. Until the design and the conversation have
 loaded, the chat shows that they are loading, never the first project's
 question. The size picker offers the sizes the plan sends at, each with its hint
 and what one message at it uses; on Free the others say "On paid plans".
-Send labels estimated points. actual cost settles even when work fails. With too few credits left
-for the size, one calm prompt that says when the credits renew and offers See
+Send shows an estimate in points. Actual cost settles even when work fails. With too few points left
+for the size, one calm prompt that says when the points renew and offers See
 plans takes Send's place. The prompt a project was made from is its first
 message. On Stories, Save and update design and Update design are sends at
 the size chosen in the composer; when billing would not hold one, it is off
-and says what it uses and how many credits are left. A person who cannot edit
+and says what it uses and how many points are left. A person who cannot edit
 sees neither the conversation nor the composer, and one line says why. The
 conversation's own rules are in
 [Chat](../chat/), and what a send holds and uses in [Billing](../billing/).
@@ -1857,8 +1860,8 @@ of the largest size
 Beside a full address, someone who may build reads that it is full and
 what its users save next may be refused, how much the owner's plan keeps
 at each address, and what to do: remove what it no longer needs in See
-what your app keeps, or, on any plan but the largest, move to a larger
-plan, which the owner is offered with See plans and anyone else is told to
+what your app keeps, or, below the largest storage cap, move to a plan
+with more room, which the owner is offered with See plans and anyone else is told to
 ask the owner for. A larger plan lifts it as soon as the app hears the
 plan, without anything removed. Until the app has heard its owner's plan,
 as when it is new, just restored or older than plans, App says nothing of
@@ -1869,7 +1872,7 @@ the app changes, so App can be behind what was saved since.
 ```quint
 pure def fullAt(kept: int, a: H::App): bool = a.planHeard and H::roomFull(kept, a.plan)
 
-pure def largerPlanOffered(a: H::App): bool = Pr::priceOf(a.plan) < Pr::priceOf(Pr::P200)
+pure def largerPlanOffered(a: H::App): bool = Pr::largerRoomAvailable(a.plan)
 
 pure val keptValues = Set(0, 104792064, 104792065, 1073676288, 1073676289, 5368643584, 5368643585, 10737352704, 10737352705)
 
@@ -1877,10 +1880,10 @@ pure def lawFullOnlyPastWhatThePlanKeeps(kept: int, a: H::App): bool =
   fullAt(kept, a) implies kept + H::recordBytes > Pr::addressBytesOf(a.plan)
 
 pure def lawTheLargestPlanOffersNoLarger(a: H::App): bool =
-  a.plan == Pr::P200 implies not(largerPlanOffered(a))
+  Pr::addressBytesOf(a.plan) >= Pr::addressBytesOf(Pr::P200) implies not(largerPlanOffered(a))
 
 pure def lawEveryOtherPlanOffersALargerOne(a: H::App): bool =
-  a.plan != Pr::P200 implies largerPlanOffered(a)
+  Pr::addressBytesOf(a.plan) < Pr::addressBytesOf(Pr::P200) implies largerPlanOffered(a)
 
 pure def lawAnUnheardPlanIsNeverSaidFull(kept: int, a: H::App): bool =
   not(a.planHeard) implies not(fullAt(kept, a))

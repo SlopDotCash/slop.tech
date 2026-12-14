@@ -1,6 +1,6 @@
 # Billing
 
-One person's account: the plan their Stripe subscription names, the month
+One person's account records the plan their Stripe subscription names, the term
 it runs to, the credits granted, debited and reserved, and what happens to their
 published apps after a paid plan lapses. A plan belongs to a person, never
 to a team or a project, and nobody pays for another person's action. Credits
@@ -10,20 +10,20 @@ milliseconds. Why: [PRD, Plans and payments](../product/prd.md#plans-and-payment
 ## Story: Choose a plan
 
 > As a person, I want to start on Free, take a paid plan on Stripe's
-> Checkout, change or cancel it in Stripe's portal, and have my credits
+> Checkout, change or cancel it, and have my points
 > follow what I pay for, so that I always know what I have.
 
-Plan and billing shows the plan, available points to two decimal places, the next renewal, and Change plan and Cancel, which open the
-portal. A paid plan's month follows its Stripe subscription; Free's month
-starts the day the person signs up. A subscription counts
-once Stripe says it is active or trialing: a Checkout whose payment is not
-done yet gives nothing.
+Plan and billing shows the plan, available points to two decimal places,
+the next renewal and the actions to change or cancel the plan. A paid
+term follows the monthly or annual Stripe subscription. Free's month
+starts the day the person signs up. Access follows Stripe's active or
+trialing status. Only a confirmed payment grants paid points.
 
 ### An account holds its plan, Stripe subscription, credit ledger and reservations
 
-The month is known by its number and by when it began and ends, and Free's
-months by the moment they count from. It also holds the plan that takes effect at the next month, whether the
-subscription ends at the end of the paid month or its payment is past due,
+The account records each billing period's number, start and end and the
+anchor date for Free's months. It also holds the plan that takes effect
+at renewal, whether the subscription ends then or its payment is past due,
 when Stripe made the latest event taken about the subscription,
 the Stripe customer, the plan a Checkout was started for and the page the
 person comes back to from it, the Checkout session still open and the
@@ -160,10 +160,10 @@ pure def canPortalOpened(a: Account, url: str, plan: Plan, by: Party): bool = by
 pure def portalOpened(a: Account, url: str, plan: Plan, by: Party): Account = { ...a, portal: url }
 ```
 
-### A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid month
+### A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid term
 
 Cancel plan and its one confirmation ask Stripe to end the subscription at
-the end of the paid month, with no visit to Stripe's page. Only a running
+the end of the paid term, with no visit to Stripe's page. Only a running
 subscription that is not already ending is cancelled, and asking changes neither the
 plan nor its credits: the plan ends when Stripe's event says so, as every
 other change does.
@@ -182,7 +182,7 @@ pure def stepCancellingLeavesThePlanToStripe(before: Account, via: str, after: A
 ### A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is
 
 A new subscription is taken only while the account has none, never one
-that has ended, and starts a paid month. Credits arrive only from the verified paid invoice. Every later event must name the account's
+that has ended, and starts a paid term. Points arrive only from the verified paid invoice. Every later event must name the account's
 subscription; an ending that names another is only remembered, so that
 subscription is never taken. The plan is read from the subscription Stripe sent, never
 from what the person asked for, and a person has a paid plan exactly while
@@ -225,8 +225,8 @@ pure def lawAnEarlierEventChangesNothing(a: Account, eventId: str, sub: str, pla
 ### A larger plan changes access at once, and credits arrive only after payment
 
 An upgrade changes access when confirmed by Stripe. A higher price for equal monthly points also counts as an upgrade. Credits require a paid invoice. Moving down, or back to
-the same plan, sets what the next month will be. Stripe also says whether
-the subscription ends at the end of the paid month.
+the same plan, sets the plan for the next renewal. Stripe also says whether
+the subscription ends at the end of the paid term.
 
 ```quint
 pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, made: int, by: Party): bool =
@@ -244,9 +244,9 @@ Free's month begins again on its own once the last one ended, and a lapsed
 plan's Free month when the subscription ended. Free's months end on the
 same day of the month as the day they count from, at the same time of day,
 or on the last day of a shorter month. For a January 31 signup the trial
-refreshes on February 28 in a common year and again on March 31. A paid month ends when Stripe
-says. A renewal is ordered by the month it pays for, not by when Stripe made
-it, so it is taken whenever it comes. A month begins before it
+refreshes on February 28 in a common year and again on March 31. A paid term
+ends when Stripe says. Renewals are ordered by the period they pay for,
+so a late renewal still applies. A period begins before it
 ends. The trial balance stays between zero and the Free allowance. Refreshing the monthly trial replaces unused trial credit. Usage consumes expiring paid points first, followed by the trial balance and grandfathered cash purchases. Legacy balances never expire. Outstanding reservations survive a period boundary and provider receipts settle against their original operations.
 
 ```quint
@@ -312,7 +312,7 @@ pure val eval_witness_sometimesFreesSecondMonth = (
 )
 ```
 
-### A failed monthly payment keeps the plan while Stripe retries
+### A failed subscription payment keeps the plan while Stripe retries
 
 The person is told in Plan and billing and by an email whose link opens
 it, to update their card. When Stripe gives up,
@@ -327,7 +327,7 @@ pure def pastDue(a: Account, eventId: str, sub: str, made: int, by: Party): Acco
 
 ### When a subscription ends, the plan lapses to Free with Free's month
 
-A cancelled plan lasts to the end of the paid month, when Stripe ends it.
+A cancelled plan lasts to the end of the paid term, when Stripe ends it.
 An ended subscription is never taken again, even when Stripe says it ended
 before saying it began. On a closed account the ending is only recorded:
 the plan is Free, outstanding usage can still settle, no Free month begins and no
@@ -603,7 +603,7 @@ pure def remind(a: Account, now: int, by: Party): Account = { ...a, reminded: a.
 pure def alwaysAtMostThreeReminders(a: Account): bool = 0 <= a.reminded and a.reminded <= 3
 ```
 
-### Published apps are paused 30 days after the paid month ends, after the three reminders, and never while a paid plan runs
+### Published apps are paused 30 days after the paid term ends, after the three reminders, and never while a paid plan runs
 
 They are paused, not deleted.
 

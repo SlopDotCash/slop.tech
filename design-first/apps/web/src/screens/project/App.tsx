@@ -286,7 +286,7 @@ function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { read
           ) : (
             <>
               <strong>{app.published > 0 ? "Not published" : "Not published yet"}</strong>
-              <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. Publishing has no separate credit charge.`}</p>
+              <p className="text-sm text-muted-foreground">{`Publishing opens it to anyone at ${addresses.answers}. Publishing uses no extra points.`}</p>
               {canEdit ? (
                 <div className="flex flex-wrap gap-2">
                   {canRepublish(app, "Owner") ? publishAgain : null}
