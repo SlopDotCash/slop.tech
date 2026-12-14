@@ -4,6 +4,7 @@ import {
   Card,
   CopyButton,
   EmptyState,
+  Input,
   Label,
   Select,
   SelectOption,
@@ -39,6 +40,7 @@ const DesignFrameSchema = Schema.Struct({
     version: Schema.optional(Schema.Int),
     expiresAt: Schema.optional(Schema.Int),
     expired: Schema.optional(Schema.Boolean),
+    passwordProtected: Schema.optional(Schema.Boolean),
     opens: Schema.Number,
   }),
   comments: Schema.Array(ReviewComment),
@@ -60,6 +62,33 @@ const designOf = (org: OrgId, project: ProjectId): Watch<DesignFrame> => ({
   area: "review",
   key: "review" as InstanceKey,
 })
+
+function ShareAccess({ on, busy, change }: {
+  readonly on: boolean
+  readonly busy: boolean
+  readonly change: (password?: string) => void
+}) {
+  const [password, setPassword] = useState("")
+  const invalid = !!password && password.trim().length < 12
+  return (
+    <>
+      <div className="flex items-center justify-between gap-3">
+        <Label htmlFor="design-share">Share with a client</Label>
+        <Switch id="design-share" checked={on} disabled={busy || (!on && invalid)}
+          onCheckedChange={() => change(on ? undefined : password || undefined)} />
+      </div>
+      {!on ? (
+        <div className="grid gap-1.5">
+          <Label htmlFor="share-password">Password (optional)</Label>
+          <Input id="share-password" type="password" autoComplete="new-password" value={password} maxLength={128}
+            disabled={busy} aria-describedby="share-access" onChange={(e) => setPassword(e.target.value)} />
+          <span id="share-access" className="text-xs text-muted-foreground">{invalid ? "Use at least 12 characters." :
+            password ? "Send the password separately." : "Anyone with the link can view and comment."}</span>
+        </div>
+      ) : null}
+    </>
+  )
+}
 
 function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
   readonly where: Where
@@ -104,6 +133,7 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
         <Button variant="outline" size="sm" onClick={() => setRetry((n) => n + 1)}>Check again</Button>
       ) : null}
       <span className="text-xs text-muted-foreground">
+        {share.passwordProtected ? "Password required · " : ""}
         {ready && expiresAt ? `Expires ${new Date(expiresAt).toLocaleDateString()} · ` : ""}opened {share.opens} {share.opens === 1 ? "time" : "times"} by people outside the team
       </span>
       <Button variant="outline" size="sm" disabled={busy} onClick={changeExpiry}>
@@ -231,16 +261,11 @@ export function DesignScreen({ where }: { readonly where: Where }) {
 
       <aside aria-label="Sharing and comments" className="flex min-w-0 flex-col gap-4">
         <Card className="gap-3 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <Label htmlFor="design-share">Share with a client</Label>
-            <Switch
-              id="design-share"
-              checked={shareOn}
-              disabled={!canBuild || busy || (!shareOn && !preview)}
-              onCheckedChange={(on) => void run(on ? "review_share" : "review_stopSharing",
-                on ? { threadId: preview?.threadId, sha: preview?.sha } : { link: frame.share.link }, on ? "Share link on" : "Share link off")}
-            />
-          </div>
+          <ShareAccess key={`${projectId}/${preview?.threadId}/${preview?.sha}/${frame.share.link}`}
+            on={frame.share.on} busy={!canBuild || busy || (!shareOn && !preview)}
+            change={(password) => void (shareOn
+              ? run("review_stopSharing", { link: frame.share.link }, "Share link off")
+              : run("review_share", { threadId: preview?.threadId, sha: preview?.sha, ...(password && { password }) }, "Share link on"))} />
           {shareOn ? (
             <SharedReview
               where={where}
@@ -258,11 +283,12 @@ export function DesignScreen({ where }: { readonly where: Where }) {
 
         <span className="text-xs text-muted-foreground">{newRevision ? "Sharing this version starts a new vote." : `${frame.approvals} approved · ${frame.changes} asked for changes`}</span>
         <CommentThreads
+          version={version?.n}
           comments={comments}
           selected={selected}
           onSelect={setSelected}
           busy={busy}
-          onSend={canBuild ? (n) => void sendToAgent(n) : undefined}
+          onSend={canBuild && preview && preview.sha === frame.share.sha && preview.threadId === frame.share.threadId ? (n) => void sendToAgent(n) : undefined}
           onResolve={canBuild ? (n) => void run("review_markNoChangeNeeded", { comment: n }, `Comment ${n} resolved`) : undefined}
         />
       </aside>

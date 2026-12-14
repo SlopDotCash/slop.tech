@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying"
 import { Button, Checkbox, cn, Input, Label } from "@repo/ui"
-import { markupPercent, milliPerCent } from "@vc/billing"
+import { freeBuildSeconds, freePromptLimit, hourSeconds, markupPercent, milliPerCent } from "@vc/billing"
 import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { credits, usd } from "../../money.ts"
@@ -29,11 +29,12 @@ function Plans({ viewer }: { readonly viewer: Viewer | undefined }) {
   return (
     <div className="grid gap-4 md:grid-cols-2">
       <div className={card}>
-        <strong>Trial</strong>
-        <div className="flex items-baseline gap-2"><span className={big}>{credits(trial.cents, 0)}</span><span className="text-muted-foreground">to try Slop</span></div>
+        <strong>Free</strong>
+        <div className="flex flex-wrap items-baseline gap-2"><span className={big}>{freePromptLimit} prompts</span><span>+ {freeBuildSeconds / hourSeconds} hours of machine builds</span></div>
         <ul className="flex flex-col gap-2">
-          <li>Sign in to generate apps for up to {trial.days} days while trial credit remains.</li>
-          <li>No card required. Generation and internal compute use trial credits. Paid work pauses at zero or your cap.</li>
+          <li>One allowance for your first workspace. No card required.</li>
+          <li>{credits(trial.cents, 0)} for other usage and extra build time. Free ends after {trial.days} days or when those credits run out.</li>
+          <li>Automatic repairs and retries use the original prompt. Choose Builder for more prompts.</li>
         </ul>
         {start}
       </div>

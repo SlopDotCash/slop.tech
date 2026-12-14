@@ -110,18 +110,19 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
   },
   rows: (key) => effect {
     const sections = try storedSections(key, key === "")
-    return sections.filter(({ state }) => state.written).map(({ id, title, body, state, handoffs }) => {
-      const active = handoffs.find((sent) => sent.version === state.prdVersion && Prd.canCatchUpStory(state, sent.id))
-      return {
-        kind: "section" as const,
-        id, title, body,
-        version: state.prdVersion,
-        ...(active ? { thread: { id: active.thread, state: "requested" } } : {}),
-        stories: state.stories.map((story) => ({
+    return sections.filter(({ state }) => state.written).map(({ id, title, body, state, handoffs }) => ({
+      kind: "section" as const,
+      id, title, body,
+      version: state.prdVersion,
+      stories: state.stories.map((story) => {
+        const active = handoffs.find((sent) => sent.id === story && sent.version === state.prdVersion && Prd.canCatchUpStory(state, story))
+        return {
           spec: id, story: String(story), title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
-        })),
-      }
-    })
+          specVersion: Prd.storyOf(story, state).specVersion,
+          ...(active ? { thread: active.thread } : {}),
+        }
+      }),
+    }))
   },
 }
 
@@ -145,6 +146,17 @@ schema StoryInput {
   project: string
   section: string
   id: number
+}
+
+schema SyncSectionInput {
+  org: string
+  project: string
+  section: string
+  id: number
+  expectedVersion: number
+  expectedSpecVersion: number
+  body?: string
+  confirmWording?: boolean
 }
 
 schema SendToAgentInput {
@@ -206,7 +218,7 @@ const prdTools = bindTools(
     editPrd: EditSection,
     editSpec: StoryInput,
     sendToAgent: SendToAgentInput,
-    catchUpPrd: StoryInput,
+    catchUpPrd: SyncSectionInput,
     writeStory: StoryInput,
     removeStory: StoryInput,
     removeSection: SectionAddress,
@@ -254,9 +266,22 @@ const prdTools = bindTools(
     },
     catchUpPrd: {
       at: sectionAt,
-      run: (_acting, input, send) =>
-        send(input.section as InstanceKey, { type: "catchUpPrd", id: input.id }, undefined)
-          |> Effect.map(%, ({ after }) => sectionSnapshotOf(after as Section)),
+      run: (_acting, input, send) => effect {
+        const key = input.section as InstanceKey
+        const current = try readSection(key)
+        if (current.state.prdVersion !== input.expectedVersion || Prd.storyOf(input.id, current.state).specVersion !== input.expectedSpecVersion) {
+          throw { kind: "NotAnInput", issues: "This section or story changed. Review the latest version before saving." } satisfies ToolError
+        }
+        const reviewed = input.confirmWording
+          ? input.body === undefined && current.body.trim().length > 0
+          : input.body?.trim() && input.body.trim() !== current.body.trim()
+        if (!reviewed) {
+          throw { kind: "NotAnInput", issues: "Revise this section or confirm its wording still describes the story." } satisfies ToolError
+        }
+        const text = { title: current.title, body: input.body ?? current.body, handoffs: current.handoffs }
+        const { after } = try send(key, { type: "catchUpPrd", id: input.id }, undefined, { text } satisfies PrdDetail)
+        return { ...sectionSnapshotOf(after as Section), ...text }
+      },
     },
     writeStory: {
       at: sectionAt,

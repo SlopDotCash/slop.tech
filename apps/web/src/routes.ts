@@ -128,6 +128,7 @@ export interface SectionLinks {
 }
 
 export interface AliasFacts {
+  readonly conversation?: { readonly from: string; readonly thread: ThreadId }
   readonly running?: ReadonlyArray<{ readonly thread: string; readonly minutes: number }>
   readonly sections?: ReadonlyArray<SectionLinks>
   readonly home?: string
@@ -251,6 +252,10 @@ export function awaited(route: Route | undefined, hash: string): Awaited | undef
 
 export function canonical(url: Address, facts: AliasFacts = {}): string | undefined {
   const route = match(url.pathname, url.search)
+  if (facts.conversation?.from === `${url.pathname}${url.search}${url.hash}` &&
+      (route?.place === "chat" || route?.place === "build") && !route.params.thread && !url.search && !url.hash) {
+    return href(route.pattern, { ...route.params, thread: facts.conversation.thread })
+  }
   if (route?.place === "example" || route?.place === "reviewStop") return undefined
   if (route?.place === "start" && route.query.has("org")) return undefined
   const segments = segmentsOf(url.pathname)

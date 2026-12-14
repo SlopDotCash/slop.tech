@@ -200,6 +200,11 @@ it.live(`Share a prototype and comment/approve as a client: share link, anonymou
       try builder.tool("review_sendToAgent", { ...publication, comment: posted.posted }, ids.make("IdemKey")), "fix comment")
     const thread = ids.parse("ThreadId", work.thread)
     if (!thread) return try Effect.die("Expected a comment thread")
+    const handoff = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "reviewSendChat" ? [body.msg] : [])
+    const sentSource = try Schema.decodeUnknownEffect(Schema.Struct({
+      thread: Schema.NonEmptyString, reviewSource: Schema.Struct({ threadId: Schema.NonEmptyString, sha: Schema.NonEmptyString }),
+    }))(handoff.at(-1))
+    try same(sentSource, { thread, reviewSource: { threadId: selected.threadId, sha: selected.sha } })
     const projectRuntime = try cells.at(projectCell)
     const checkedKey = publication.review as InstanceKey
     const fix = { threadId: thread, sha: "c".repeat(40), registration: "d".repeat(32) }

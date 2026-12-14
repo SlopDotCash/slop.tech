@@ -68,6 +68,7 @@ export const BuildStateSchema = Schema.Struct({
   sandboxId: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
   runKey: Schema.optional(Schema.String),
+  repairable: Schema.optional(Schema.Boolean),
   mergeError: Schema.optional(Schema.String),
   sha: Schema.optional(Schema.String),
   diffFiles: Schema.optional(Schema.Array(DiffFileSchema)),
@@ -300,11 +301,32 @@ export const reconcileMessages = (
     pendingLocal.push(msg)
   }
 
-  return [...keptList, ...serverMessages, ...pendingLocal]
+  const transcript = serverMessages.filter((msg, index) => {
+    if (msg.kind === "ack") return index === serverMessages.length - 1 && thread.state === "working"
+    if (msg.kind !== "error") return true
+    if (msg.text.includes(legacySetupFailure)) return false
+    return index !== serverMessages.length - 1 || msg.text !== thread.error
+  })
+  return [...keptList, ...transcript, ...pendingLocal]
+}
+
+const legacySetupFailure = "The build machine could not complete the checks. Retry the build before changing the app."
+
+export function buildProblem(active: Thread) {
+  const error = active.error ?? active.buildState?.error
+  return error?.includes(legacySetupFailure) ? "Setup stopped before checks ran." : error
+}
+
+export function retryRevision(active: Thread) {
+  const build = active.buildState
+  if (active.workerGoal !== undefined || active.savedBuild || active.requiresFreshInstruction || active.paused || active.starterLeft ||
+      active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
+      !build.sha || build.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, build.sha)) return undefined
+  return build.sha
 }
 
 export const sendActionFor = (active: Thread, mode: "plan" | "build", goalActive: boolean): { readonly tool: SendTool; readonly label: string } => {
-  if (active.state === "waiting") return { tool: "chat_answer", label: "Send answer" }
+  if (active.state === "waiting") return { tool: "chat_answer", label: "Send" }
   const isUnstarted = active.id === "root" || active.unstarted === true || active.state === "unstarted"
   if (isUnstarted && mode === "build" && goalActive) return { tool: "chat_addToGoal", label: "Add to goal" }
   if (isUnstarted) return { tool: "chat_startThread", label: mode === "plan" ? "Send plan" : "Send" }
@@ -423,7 +445,7 @@ const mapCheckRow = (row: CheckStageRow): CheckStage => ({
   state: row.state,
   ...(row.secs !== undefined ? { secs: row.secs } : {}),
   ...(row.cached !== undefined ? { cached: row.cached } : {}),
-  ...(row.log !== undefined ? { log: row.log } : {}),
+  ...(row.log && row.log !== legacySetupFailure ? { log: row.log } : {}),
 })
 
 export const resolveChecks = (checksState: ChecksCellFrame | undefined): ResolvedChecks => {
@@ -435,7 +457,7 @@ export const resolveChecks = (checksState: ChecksCellFrame | undefined): Resolve
     .filter((s) => typeof s.log === "string" && s.log.trim() !== "")
     .map((s) => `[${s.label ?? s.name}]\n${s.log}`)
     .join("\n\n")
-  const checkLog = checksState?.checkLog ?? (stageLogs || undefined)
+  const checkLog = checksState?.checkLog?.split("\n").filter((line) => !line.includes(legacySetupFailure)).join("\n").trim() || stageLogs || undefined
   return {
     stages,
     checkLog,

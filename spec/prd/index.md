@@ -26,6 +26,14 @@ stories, including after reopening the project. Removing a section removes
 its wording from the plan. A reconciliation uses the selected story and the
 wording at the version the agent read.
 
+Each story has its own update action and thread. Choosing a story shows
+its rules and the wording it implements, without actions for other stories.
+If a story changes first, the builder reviews the section against it, then
+saves revised wording or explicitly confirms that the existing wording
+still describes the story. Save the wording and the new agreement together,
+only if neither version changed during review. A stale draft stays open.
+An edit to a conversation plan never sends unsent files from Chat.
+
 Sending a section starts one Chat thread with the saved wording, the
 selected story and the requesting builder. Only Chat generates the change.
 It checks that the builder still has access and the trial or subscription

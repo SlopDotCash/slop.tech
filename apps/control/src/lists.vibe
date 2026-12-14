@@ -8,7 +8,7 @@ import { cashBasisWallet, readWalletBonus } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
-import { BuildOwnerSchema, CellStore, Clock, cellName, ids, suspensionActivity } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Clock, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -243,6 +243,8 @@ interface WaitingAudience {
 
 export interface ListsStore {
   readonly ensureSchema: () => Promise<void>
+  readonly staffLogs: (query: typeof StaffLogQuery.Type, now: number) => Promise<typeof StaffLogPage.Type>
+  readonly recordDiscount: (key: string, kind: "issue" | "revoke", at: number) => Promise<void>
   readonly threadIds: (org: OrgId, project: ProjectId, after: string, limit: number) => Promise<ReadonlyArray<string>>
   readonly project: (update: ListProjectionUpdate) => Promise<void>
   readonly syncProjectCounts: (orgId: OrgId, projectId: ProjectId, updatedAt: number) => Promise<void>
@@ -255,6 +257,8 @@ export interface ListsStore {
     readonly limit: number
     readonly offset: number
     readonly now: number
+    readonly activityThrough?: number
+    readonly includeLeases?: boolean
   }) => Promise<ReadonlyArray<Record<string, unknown>>>
   readonly subscribe?: (scope: string, kind: ListKind) => Stream.Stream<ListInvalidation>
 }
@@ -296,6 +300,19 @@ const schemaStatements: ReadonlyArray<string> = [
   "CREATE TABLE IF NOT EXISTS lists_activity (org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_id TEXT NOT NULL, actor TEXT NOT NULL, event_kind TEXT NOT NULL, summary TEXT NOT NULL, occurred_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, event_id))",
   `CREATE INDEX IF NOT EXISTS lists_recent_activity ON lists_activity (org_id, ${activityOrder})`,
   `CREATE INDEX IF NOT EXISTS lists_project_activity ON lists_activity (org_id, project_id, ${activityOrder})`,
+  "CREATE INDEX IF NOT EXISTS lists_activity_time ON lists_activity (occurred_at)",
+  "CREATE TABLE IF NOT EXISTS staff_events (event_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, project_id TEXT NOT NULL, event_kind TEXT NOT NULL, occurred_at INTEGER NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS staff_events_time ON staff_events (occurred_at)",
+  ...["INSERT", "UPDATE"].map((event) =>
+    `CREATE TRIGGER IF NOT EXISTS staff_build_${event} AFTER ${event} ON lists_threads
+     WHEN json_extract(NEW.data_json, '$.phase') IN ('failed', 'previewing')
+     ${event === "UPDATE" ? "AND json_extract(NEW.data_json, '$.phase') IS NOT json_extract(OLD.data_json, '$.phase')" : ""}
+     BEGIN
+       INSERT INTO staff_events (event_id, org_id, project_id, event_kind, occurred_at)
+       VALUES (json_array(NEW.org_id, NEW.project_id, NEW.thread_id, NEW.seq, json_extract(NEW.data_json, '$.phase')),
+         NEW.org_id, NEW.project_id, 'build_' || json_extract(NEW.data_json, '$.phase'), NEW.updated_at)
+       ON CONFLICT (event_id) DO NOTHING;
+     END`),
   "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
@@ -575,6 +592,8 @@ async function queryListRows(
   limit: number,
   offset: number,
   now: number,
+  activityThrough = now,
+  includeLeases = false,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
   if (kind === "orphans") {
     const stmt = orgId !== undefined
@@ -679,7 +698,12 @@ async function queryListRows(
     return res.results
   }
   if (kind === "projects") {
-    const res = await db.prepare("SELECT * FROM lists_projects WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC, project_id LIMIT ? OFFSET ?").bind(orgId, limit, offset).all()
+    const leases = includeLeases ? `, (SELECT count(*) FROM control_boat_meter m
+      WHERE m.org = p.org_id AND m.project = p.project_id AND m.final IS NULL AND m.expires > unixepoch())
+      + (SELECT count(*) FROM control_revision_project r JOIN control_active_build b USING (marker)
+        WHERE r.project = p.project_id AND b.org = p.org_id AND b.sandbox IS NOT NULL
+          AND b.revoked = 0 AND b.deleted = 0 AND b.expires > unixepoch()) AS leases` : ""
+    const res = await db.prepare(`SELECT p.*${leases} FROM lists_projects p WHERE org_id = ? AND lower(status) NOT IN ('deleted','purged','absent') ORDER BY updated_at DESC, project_id LIMIT ? OFFSET ?`).bind(orgId, limit, offset).all()
     return res.results.map(decodeRow)
   }
   const table = `lists_${kind}`
@@ -689,7 +713,7 @@ async function queryListRows(
     threads: "updated_at DESC, project_id, thread_id",
     sections: "updated_at DESC, project_id, section_id",
   }[kind]
-  const bounds = kind === "activity" ? [activityStart(now), now] : []
+  const bounds = kind === "activity" ? [activityStart(now), Math.min(now, activityThrough)] : []
   const scope = kind === "activity"
     ? " AND w.occurred_at BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM lists_projects p WHERE p.org_id = w.org_id AND p.project_id = w.project_id AND p.status = 'Purged')"
     : ` AND ${visibleProject}`
@@ -697,6 +721,61 @@ async function queryListRows(
     ? db.prepare(`SELECT * FROM ${table} w WHERE org_id = ? AND project_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, projectId, ...bounds, limit, offset)
     : db.prepare(`SELECT * FROM ${table} w WHERE org_id = ?${scope} ORDER BY ${order} LIMIT ? OFFSET ?`).bind(orgId, ...bounds, limit, offset)
   return (await stmt.all()).results.map(decodeRow)
+}
+
+type ActivityLabel = { readonly category: typeof StaffLogCategory.Type; readonly summary: string }
+const activityLabels: ReadonlyMap<string, ActivityLabel> = new Map<string, ActivityLabel>([
+  ["identity_openSupportView", { category: "support", summary: "Opened a read-only support view" }],
+  ["identity_suspend", { category: "access", summary: suspensionActivity.identity_suspend.summary }],
+  ["identity_reinstate", { category: "access", summary: suspensionActivity.identity_reinstate.summary }],
+  ["discount_issue", { category: "discount", summary: "Issued a discount code" }],
+  ["discount_revoke", { category: "discount", summary: "Revoked a discount code" }],
+  ["projects_create", { category: "project", summary: "Created a project" }],
+  ["build_failed", { category: "build", summary: "Build failed" }],
+  ["build_previewing", { category: "build", summary: "Checks passed" }],
+  ["approvals_answer", { category: "approval", summary: "Answered a request" }],
+  ["approvals_approve", { category: "approval", summary: "Approved a request" }],
+  ["approvals_presentPasskey", { category: "approval", summary: "Approved a request" }],
+  ["approvals_refuse", { category: "approval", summary: "Declined a request" }],
+  ...Array.from(chatActivities, ([kind, summary]) => [kind, { category: "chat", summary }] as const),
+  ...Array.from(releaseActivities, ([kind, { label }]) => [kind, { category: "publish", summary: label }] as const),
+])
+export function activityLabel(kind: string): ActivityLabel {
+  return activityLabels.get(kind) ?? { category: "other", summary: "Organization activity" }
+}
+
+async function staffLogs(db: D1DatabaseLike, query: typeof StaffLogQuery.Type, now: number) {
+  const { from, through, category, org, project, before } = query
+  const kinds = Array.from(activityLabels).filter(([, label]) => category === "other" || category === label.category).map(([kind]) => kind)
+  const rows = await db.prepare(`
+    WITH events AS (
+      SELECT occurred_at AS at, 2 * rowid AS position, org_id, project_id, event_kind FROM lists_activity
+      UNION ALL
+      SELECT occurred_at, 2 * rowid + 1, org_id, project_id, event_kind FROM staff_events
+    )
+    SELECT e.at, e.position, e.event_kind, o.id AS org, o.name, NULLIF(e.project_id, '') AS project,
+      CASE WHEN instr(trim(json_extract(p.data_json, '$.prompt')), p.name) IS NOT 1 THEN NULLIF(p.name, '') END AS projectName
+    FROM events AS e
+    LEFT JOIN control_organization_bootstrap AS boot ON boot.org_id = e.org_id AND boot.ready = 1
+    LEFT JOIN organization AS o ON o.id = boot.org_id
+    LEFT JOIN lists_projects AS p ON p.org_id = e.org_id AND p.project_id = e.project_id
+    WHERE e.at BETWEEN ? AND ? AND (e.org_id = '' OR o.id IS NOT NULL) AND p.status IS NOT 'Purged'
+      ${org ? "AND e.org_id = ?" : ""}
+      ${project ? "AND e.project_id = ?" : ""}
+      ${category ? `AND e.event_kind ${category === "other" ? "NOT IN" : "IN"} (SELECT value FROM json_each(?))` : ""}
+      ${before ? "AND (e.at, e.position) < (?, ?)" : ""}
+    ORDER BY e.at DESC, e.position DESC LIMIT 51
+  `).bind(Math.max(activityStart(now), from ?? 0), Math.min(now, through ?? now),
+    ...(org ? [org] : []), ...(project ? [project] : []), ...(category ? [JSON.stringify(kinds)] : []),
+    ...(before ? [before.at, before.position] : [])).all()
+  const items = rows.results.slice(0, 50).map(({ at, position, org, name, project, projectName, event_kind }) => ({
+    at, position, ...activityLabel(Schema.decodeUnknownSync(Schema.String)(event_kind)),
+    ...(org ? { org, name } : {}), ...(project ? { project } : {}), ...(projectName ? { projectName } : {}),
+  }))
+  const last = items.at(-1)
+  return Schema.decodeUnknownSync(StaffLogPage)({
+    items, ...(last && rows.results.length > items.length ? { before: { at: last.at, position: last.position } } : {}),
+  })
 }
 
 export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListInvalidation) => void): ListsStore {
@@ -709,6 +788,15 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
 
   return {
     ensureSchema,
+    staffLogs: async (query, now) => {
+      await ensureSchema()
+      return staffLogs(db, query, now)
+    },
+    recordDiscount: async (key, kind, at) => {
+      await ensureSchema()
+      await db.prepare(`INSERT INTO staff_events (event_id, org_id, project_id, event_kind, occurred_at)
+        VALUES (?, '', '', ?, ?) ON CONFLICT (event_id) DO NOTHING`).bind(key, `discount_${kind}`, at).run()
+    },
     threadIds: async (org, project, after, limit) => {
       await ensureSchema()
       const rows = await db.prepare(
@@ -739,9 +827,9 @@ export function persistentListsStore(db: D1DatabaseLike, notify?: (event: ListIn
       ).bind(updatedAt, orgId, projectId).run()
       notify?.({ kind: "projects", scope: orgId, updatedAt })
     },
-    query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now }) => {
+    query: async ({ kind, orgId, projectId, waiting, cell, limit, offset, now, activityThrough, includeLeases }) => {
       await ensureSchema()
-      return queryListRows(db, kind, orgId, projectId, waiting, cell, limit, offset, now)
+      return queryListRows(db, kind, orgId, projectId, waiting, cell, limit, offset, now, activityThrough, includeLeases)
     },
   }
 }

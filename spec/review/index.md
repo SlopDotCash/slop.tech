@@ -20,6 +20,17 @@ the publication is current, the link is open and the project and organization
 allow previews. Stopping sharing ends access to both feedback and files.
 Turning sharing on again creates a new link.
 
+The builder can set a password before creating the link. The invitation
+never includes the password. A protected link admits a visitor only after
+the server checks the password, including for returning visitors and signed-in
+members. Before then it reveals no project or discussion, issues no file
+grant, accepts no feedback and counts no visit. A short-lived permission
+belongs to the visitor's browser and that one publication. The isolated
+tenant host validates signed, short-lived grants for protected files on
+every request. Changing the expiry keeps the password. Replacing the link
+requires choosing its protection again. The password never enters the
+project, notifications, URLs or browser storage. Limit guesses per link.
+
 When a builder opens a saved Design review, its thread and revision select
 one checked preview. Every supplied selector must match. An unqualified
 review opens the active share or, when sharing is off, the newest preview.
@@ -48,7 +59,7 @@ The builder is a member who may build in the project (an Owner, an Admin or
 a Developer, [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else));
 a Billing member only reads; a Reviewer reaches only the share link. The
 reviewer here is the client who opens the share link, who needs no account
-and is no member. Anyone with the link opens it, a signed-in member too; only
+and is no member. Anyone admitted to the link opens it, a signed-in member too; only
 an opening tells the two apart.
 
 ```quint
@@ -132,8 +143,8 @@ pure def sometimesLinkViewed(r: Review): bool = r.views > 0
 
 ### A reviewer comments, replies or gives a verdict only after giving a name, with no account
 
-The link opens to anyone while it is on and has not expired, and asks for
-nothing. A name is asked before a reviewer's first comment, reply or
+An unprotected link opens to anyone while it is on and has not expired.
+A protected link requires its password before opening. A name is asked before a reviewer's first comment, reply or
 verdict, and is all that is asked; an email is optional. From then on the
 prototype knows that reviewer by their number, and only a reviewer it knows
 comments, replies or gives a verdict. A reviewer is known by the browser that
@@ -217,6 +228,10 @@ theirs with Change my verdict, and the builder closes a comment without a
 change with No change needed. The builder's Preview shows the client page
 read-only.
 
+Clients can leave a general comment or pin it to a spot. Show a pin only
+on the version where it was placed. Earlier feedback stays in the discussion
+with its original version, without covering the current preview.
+
 ### Only a reviewer who gave a name comments
 
 ```quint
@@ -240,6 +255,13 @@ pure def alwaysRepliesAnswerComments(r: Review): bool = r.replies > 0 implies co
 ```
 
 ### The builder sends an open comment to an agent as a thread
+
+The builder can send feedback on the reviewed version. The new thread
+starts from that exact checked commit, even if the preview has not reached
+main. Chat checks the source branch before ordering work and checks the
+commit again before writing on its own new branch. If the reviewed branch
+is gone or has moved, ask for a new review. Never substitute an unrelated
+version. Earlier comments stay available to read and resolve.
 
 ```quint
 pure def canSendToAgent(r: Review, by: Actor): bool = by == Builder and r.openComments > 0

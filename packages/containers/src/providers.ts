@@ -103,8 +103,13 @@ export interface ExecCommandInput {
   readonly egressTargets?: ReadonlyArray<string>;
 }
 
+interface BoatRequestFailure {
+  readonly retryable: boolean;
+  readonly status?: number;
+}
+
 export interface BoatProviderShape {
-  readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
+  readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, BoatRequestFailure>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly extendSandbox: (sandboxId: string, ttlSeconds: number | null) => Effect.Effect<{ readonly id: string; readonly ttlSeconds: number | null }, { readonly retryable: boolean }>;
   readonly stopSandbox: (sandboxId: string) => Effect.Effect<void, { readonly retryable: boolean }>;
@@ -275,6 +280,11 @@ const SandboxPage = Schema.Struct({
   pageInfo: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.NullOr(Schema.NonEmptyString) }),
 });
 
+const DeclinedRetry = Schema.fromJsonString(Schema.Struct({
+  error: Schema.Struct({ details: Schema.Struct({ retryable: Schema.Literal(false) }) }),
+}));
+const HttpFailure = Schema.Struct({ status: Schema.Int, retryable: Schema.Boolean });
+
 function parseSandbox(raw: unknown): BoatSandboxInfo {
   const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const inner = (typeof obj.sandbox === "object" && obj.sandbox !== null ? obj.sandbox : obj) as Record<string, unknown>;
@@ -303,7 +313,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
     body?: unknown,
     extraHeaders?: Readonly<Record<string, string>>,
     allowStatuses: ReadonlyArray<number> = [],
-  ): Effect.Effect<{ readonly status: number; readonly data: Record<string, unknown> }, { readonly retryable: boolean }> {
+  ): Effect.Effect<{ readonly status: number; readonly data: Record<string, unknown> }, BoatRequestFailure> {
     if (baseUrl === "") {
       return Effect.fail({ retryable: false });
     }
@@ -315,17 +325,17 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         });
         const text = await response.text();
-        const parsed = text.trim() === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
         if (!response.ok && !allowStatuses.includes(response.status)) {
-          throw Object.assign(new Error(`boat ${method} ${path} failed (${response.status})`), {
-            retryable: classifyRetryable(response.status),
+          const declined = Option.isSome(Schema.decodeUnknownOption(DeclinedRetry)(text));
+          throw Object.assign(new Error("Boat request failed"), {
+            status: response.status, retryable: classifyRetryable(response.status) && !declined,
           });
         }
+        const parsed = text.trim() === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
         return { status: response.status, data: parsed };
       },
       catch: (error) => {
-        const retryable = typeof error === "object" && error !== null && "retryable" in error ? Boolean((error as { readonly retryable?: unknown }).retryable) : true;
-        return { retryable };
+        return Option.getOrElse(Schema.decodeUnknownOption(HttpFailure)(error), () => ({ retryable: true }));
       },
     });
   }
@@ -343,7 +353,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
           ...(input.labels === undefined ? {} : { labels: input.labels }),
           ...(input.env === undefined ? {} : { env: input.env }),
           ...(input.noEnv === undefined ? {} : { noEnv: input.noEnv }),
-          network: input.network ?? networkPolicyForTrial(input.trial === true),
+          ...(input.network !== undefined ? { network: input.network } : input.trial !== undefined ? { network: networkPolicyForTrial(input.trial) } : {}),
         },
         input.idempotencyKey === undefined ? undefined : { "idempotency-key": input.idempotencyKey },
       ).pipe(Effect.map(({ data }) => parseSandbox(data))),

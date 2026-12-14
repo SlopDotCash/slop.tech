@@ -190,7 +190,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const runKey = built.buildState.runKey as InstanceKey
     const diagnostic = "A network request was blocked during the build."
     const failure = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
-      runKey, threadId: thread, passed: false, failedStage: "Restore", diagnostic, repairable: false,
+      runKey, threadId: thread, passed: false, failedStage: "Restore", diagnostic, repairable: false, setupFailure: "network",
     }, 1)
     try (try cells.at(target)).command({ kind: "signal", signal: {
       ...failure, cause: { cell: from, area: "checks", key: runKey, seq: 1 },
@@ -199,7 +199,28 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read blocked build")
     try same([blocked.state.stage, blocked.state.need, blocked.buildState.phase, blocked.buildState.repairs ?? 0], ["Waiting", "Question", "failed", 0])
     try same([blocked.buildState.sha, blocked.buildState.runKey], [built.buildState.sha, runKey])
-    try check(blocked.buildState.error?.includes(diagnostic) === true, "retain guidance on the failed revision without rewriting source")
+    try same([blocked.buildState.error, blocked.buildState.setupFailure], [diagnostic, "network"])
+    const retry = { ...base, retryChecks: blocked.buildState.sha }
+    const mixed = transport.tool("chat_answer", { ...retry, message: "Add ratings" }, ids.make("IdemKey")) catch (error) => error
+    try same(mixed.kind, "NotAnInput")
+    const retryId = ids.make("IdemKey")
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", retry, retryId), "retry checks")
+    try cells.deliverAll()
+    const checked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read rechecked submission")
+    const branch = `thread/${thread}`
+    const latest = try tip(repo, branch)
+    try same([checked.state.stage, checked.buildState.phase, checked.buildState.sha, latest?.parents], ["Review", "checking", latest?.sha, [built.buildState.sha]])
+    try same([checked.buildState.requirements, checked.buildState.diff, checked.buildState.error, checked.buildState.setupFailure], [built.buildState.requirements, built.buildState.diff, undefined, undefined])
+    try check(!!checked.buildState.runKey && checked.buildState.runKey !== runKey, "verification has its own run")
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", retry, retryId), "same retry receipt")
+    const outdated = transport.tool("chat_answer", retry, ids.make("IdemKey")) catch (error) => error
+    try same(outdated.kind, "NotAnInput")
+    try cells.deliverAll()
+    try same([try head(repo, branch), (try orders()).length], [latest?.sha, recorded])
+    const appAt = (sha: string | undefined) => Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${sha}&path=src/App.tsx`, { headers: repoHeaders }))
+    const original = try appAt(built.buildState.sha)
+    const unchanged = try appAt(latest?.sha)
+    try same([original.status, unchanged.status, unchanged.text], [200, 200, original.text])
 
     const discarded = try done<ThreadSnapshot>(try transport.tool("chat_discard", base, ids.make("IdemKey")), "discard")
     try same(discarded.group, "Done")
@@ -1142,6 +1163,40 @@ effect function editorSession() {
   }
   return { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors }
 }
+
+it.live(`Send client feedback to an agent on the exact unmerged version, refusing an obsolete review (${storyChat}; ${storyWires}; spec/review/index.md, "The builder sends an open comment to an agent as a thread")`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, transport } = try editorSession()
+    const threadId = ids.make("ThreadId")
+    const prototype = { org, project, thread: threadId }
+    const requirements = "Show local tide times with every booking."
+    try scriptReplies(endpoints.llm, appReply("Port schedule", {
+      requirements, listing: { title: "Port schedule", description: "Plan your arrival." },
+      component: { path: "src/components/Tide.tsx", content: "export function Tide() { return <span>High tide</span> }" },
+    }), appReply("Port schedule with a clock"))
+    try done(try transport.tool("chat_startThread", { ...prototype, prompt: "Build a port schedule" }, ids.make("IdemKey")), "unmerged prototype")
+    try cells.deliverAll()
+    const branch = `thread/${threadId}`
+    const reviewed = try head(repo, branch)
+    if (!reviewed) return try Effect.die("Expected the client prototype branch")
+    effect function respond(sha: string, seq: number) {
+      const address = { org, project, thread: ids.make("ThreadId") }
+      const to = { ...address, kind: "thread" as const }
+      const from = { org, project, kind: "project" as const }
+      const input = { thread: address.thread, reviewKey: "review", reviewSource: { threadId, sha }, prompt: "Add a clock", person: ids.make("PersonId") }
+      const signal = wireSignal(from, to, address.thread as unknown as InstanceKey, "reviewSendChat", input, seq)
+      try (try cells.at(to)).command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "review", key: "review" as InstanceKey, seq } } })
+      try cells.deliverAll()
+      const { buildState } = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read feedback branch")
+      return { buildState, head: try tip(repo, `thread/${address.thread}`) }
+    }
+    const before = cells.usageReadings().length
+    const old = try respond("a".repeat(40), 1)
+    try same([old.buildState.phase, old.head, cells.usageReadings().length], ["failed", undefined, before])
+    const fix = try respond(reviewed, 2)
+    try same([fix.head?.parents, fix.buildState.requirements, try head(repo, branch), try head(repo, "main")], [[reviewed], requirements, reviewed, undefined])
+  }
+}, 90_000)
 
 it.live(`Decide what waits on me: confirm the plan, then recover an interrupted merge in the same editor (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {

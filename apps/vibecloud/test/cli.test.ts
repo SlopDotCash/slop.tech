@@ -69,6 +69,37 @@ async function execCli(
   return { code, stdout, stderr };
 }
 
+function vendorProcess(agent: "claude" | "codex", account: "subscription" | "key", edit?: string) {
+  const dir = makeTempDir("vendor");
+  const record = path.join(dir, "launch.json");
+  const status = path.join(dir, "verified-project.txt");
+  const filename = process.platform === "win32"
+    ? path.join(dir, "node_modules", agent === "codex" ? "@openai/codex/bin/codex.js" : "@anthropic-ai/claude-code/cli.js")
+    : path.join(dir, agent);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  const command = agent === "codex" ? "login status" : "auth status";
+  const response = agent === "codex"
+    ? account === "subscription" ? "Logged in using ChatGPT" : "API key configured - secret"
+    : JSON.stringify({ loggedIn: true, authMethod: account === "subscription" ? "claude.ai" : "api_key", email: "private@example.com" });
+  fs.writeFileSync(filename, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (process.env.SLOP_CONFIG_DIR || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY || process.env.NODE_OPTIONS) process.exit(1);
+if (args.join(" ") === ${JSON.stringify(command)}) {
+  fs.writeFileSync(${JSON.stringify(status)}, process.cwd());
+  process.${agent === "codex" ? "stderr" : "stdout"}.write(${JSON.stringify(response)});
+} else {
+  fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ directory: process.cwd(), args }));
+  ${edit === undefined ? "" : `fs.writeFileSync("src/App.tsx", ${JSON.stringify(edit)});`}
+}
+`, { mode: 0o700 });
+  const env = {
+    PATH: dir, HOME: dir, SystemRoot: process.env.SystemRoot, SLOP_CONFIG_DIR: dir,
+    ANTHROPIC_API_KEY: "private", OPENAI_API_KEY: "private", NODE_OPTIONS: "--not-a-real-option",
+  };
+  return { env, record, status };
+}
+
 interface TestServer {
   readonly url: string;
   readonly host: string;
@@ -161,7 +192,41 @@ async function initTempGitRepo(dir: string, branch = "main"): Promise<string> {
 }
 
 describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I already use")`, () => {
+  it(`Check a vendor sign-in locally and launch the configured project without sharing credentials (spec/agents/index.md, "Story: Bring my own subscriptions")`, async () => {
+    for (const agent of ["claude", "codex"] as const) {
+      const cwd = makeTempDir("project");
+      const key = vendorProcess(agent, "key");
+      const denied = await execCli(["connect", agent, "--open"], { cwd, env: key.env });
+      expect(denied.code).toBe(1);
+      expect(denied.stderr).not.toMatch(/secret|private/);
+      expect(fs.existsSync(key.record)).toBe(false);
+      expect(fs.readdirSync(cwd)).toEqual([]);
+
+      const vendor = vendorProcess(agent, "subscription");
+      const options = { cwd, env: vendor.env };
+      const report = await execCli(["connect", agent, "--status", "--json"], options);
+      expect(report.code, report.stderr).toBe(0);
+      expect(JSON.parse(report.stdout)).toEqual({ agent, signedInWith: agent === "codex" ? "ChatGPT" : "Claude" });
+      expect(fs.readFileSync(vendor.status, "utf8")).toBe(fs.realpathSync(cwd));
+      expect(fs.readdirSync(cwd)).toEqual([]);
+      expect(fs.existsSync(vendor.record)).toBe(false);
+
+      const launch = await execCli(["connect", agent, "--open"], options);
+      expect(launch.code, launch.stderr).toBe(0);
+      expect(JSON.parse(fs.readFileSync(vendor.record, "utf8"))).toEqual({ directory: fs.realpathSync(cwd), args: [] });
+      expect(launch.stdout).not.toMatch(/secret|private/);
+    }
+  });
+
   it(`connect configures all 5 agents idempotently, preserves user files, and respects --dry-run (spec/handoff/index.md, "Story: Connect the agent I already use")`, async () => {
+    const linked = makeTempDir("linked");
+    const outside = makeTempDir("other-project");
+    fs.symlinkSync(outside, path.join(linked, ".codex"), process.platform === "win32" ? "junction" : "dir");
+    const stopped = await execCli(["connect", "--all", "--json"], { cwd: linked });
+    expect(stopped.code).toBe(1);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(fs.readdirSync(linked)).toEqual([".codex"]);
+
     const dir = makeTempDir("connect");
     fs.writeFileSync(path.join(dir, "AGENTS.md"), "# My Team Notes\n\nKeep this untouched.\n", "utf8");
     const existing = { type: "http", url: "https://other.test/mcp", headers: { Authorization: "private-other-credential" } };
@@ -1058,6 +1123,25 @@ describe(`slop.tech user CLI (spec/handoff/index.md, "Story: Connect the agent I
       const config = fs.readFileSync(path.join(directory, ".git/config"), "utf8");
       expect(config).toContain(remote);
       for (const secret of [accessToken, gitToken, proof]) expect(config + download.stdout + download.stderr).not.toContain(secret);
+
+      const agent = vendorProcess("codex", "subscription", content);
+      const task = "Simplify checkout & keep the total";
+      const launch = await execCli(["handoff", "--target", "local", "--agent", "codex", "--task", task], { ...cliOptions, env: agent.env });
+      expect(launch.code, launch.stderr).toBe(0);
+      const result = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        directory: Schema.NonEmptyString, args: Schema.Array(Schema.String),
+      })))(fs.readFileSync(agent.record, "utf8"));
+      expect(result.directory).not.toBe(directory);
+      expect(result.directory).not.toBe(repoDir);
+      tempDirs.push(result.directory);
+      expect(fs.readFileSync(agent.status, "utf8")).toBe(result.directory);
+      expect(result.args).toEqual([expect.stringContaining(task)]);
+      expect(fs.readFileSync(path.join(result.directory, app), "utf8")).toBe(content);
+      expect(submissions).toEqual([]);
+      const localPreview = await execCli(["handoff", "--note", note, "--dir", result.directory, "--json"], cliOptions);
+      expect(localPreview.code, localPreview.stderr).toBe(0);
+      expect(JSON.parse(localPreview.stdout)).toMatchObject({ kind: "preview", paths: [app] });
+      expect(submissions).toEqual([]);
 
       const offer = (args: readonly string[] = [], message = note) => execCli([
         "handoff", "--thread", target.thread, "--note", message, "--dir", directory, "--json", ...args,

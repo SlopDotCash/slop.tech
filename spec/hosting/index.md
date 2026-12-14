@@ -1242,6 +1242,11 @@ Capture it once after confirmation, release it on a definitive refusal and
 keep it reserved while a result is unknown. A retry must reconcile the
 original order before any further submission. A renewal requires its own
 funded approval. Removing the hosting link leaves the registration intact.
+An expired offer can be priced again for the same name without repeating
+the search. A new price needs fresh approval. Once a live purchase is
+confirmed for this project, suggest its name under Address. Linking still
+requires a separate acceptance of the monthly hosting price. A sandbox
+order never supplies a name for production.
 
 ### An Owner or an Admin adds a domain after accepting its monthly fee and serves it after ownership and certificate verification
 

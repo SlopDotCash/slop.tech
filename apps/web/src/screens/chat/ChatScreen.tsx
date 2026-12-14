@@ -20,7 +20,7 @@ import {
   useToast,
 } from "@repo/ui"
 import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
-import { Schema } from "effect"
+import { Schema, Stream } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { DocumentText } from "../../DocumentText.tsx"
@@ -40,6 +40,7 @@ import { type Kept, navigate, useHere } from "../../location.ts"
 import { approvePlan, confirmedRefusal, replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
+import { Settle } from "../../Settle.tsx"
 import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
@@ -48,6 +49,7 @@ import { callTool, launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   type BuildStep,
+  buildProblem,
   buildSendInput,
   chatOf,
   checksOf,
@@ -60,6 +62,7 @@ import {
   hostingOf,
   revisionChecks,
   revisionSource,
+  retryRevision,
   mergeSidebarThreads,
   modelName,
   planReady,
@@ -284,7 +287,7 @@ function ChatMessagesCard({
           <h2 className="truncate text-base font-semibold">{title}</h2>
           <Badge variant={canMerge ? "success" : threadBadgeVariant(active.state)} dot>{canMerge ? "Ready for review" : threadStateLabel(active)}</Badge>
           {active.mode ? <Badge variant="neutral">{active.mode === "plan" ? "Plan" : "Build"}</Badge> : null}
-          {containerBadge ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
+          {containerBadge && showProgress ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
         </div>
         {active.harness || active.where || options ? (
           <div className="ml-auto flex min-w-0 items-center gap-2">
@@ -312,14 +315,12 @@ function ChatMessagesCard({
                       : "max-w-[95%] px-0 text-foreground",
                 )}
               >
-                {msg.kind === "ack" ? <span className="mb-1 block text-xs font-medium text-info">Acknowledged</span> : null}
                 {msg.kind === "question" && msg.mode !== "plan" ? <span className="mb-1 block text-xs font-medium text-warn">Question</span> : null}
                 {msg.kind === "error" ? <span className="mb-1 block text-xs font-medium text-destructive">Build error</span> : null}
                 {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
                   ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
                   : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
                 {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {modelName(msg.tier)}</p> : null}
-                {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
                 {msg.attachments && msg.attachments.length > 0 ? (
                   <AttachmentChips
                     attachments={msg.attachments}
@@ -346,8 +347,7 @@ function ChatMessagesCard({
               <Alert variant="destructive">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    {active.error
-                      ?? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "This build encountered an error.")}
+                    {buildProblem(active) ?? (checks.failedStage ? `Failed at ${checks.failedStage}.` : "Build stopped.")}
                   </span>
                   <div className="flex items-center gap-2">
                     <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
@@ -355,7 +355,7 @@ function ChatMessagesCard({
                     </Button>
                     {canBuild && !managed && !active.savedBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
                       <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
-                        Retry
+                        {retryRevision(active) ? "Retry checks" : "Retry build"}
                       </Button>
                     ) : null}
                   </div>
@@ -839,7 +839,7 @@ function WaitingBanner({
       </Alert>
     )
   }
-  if (active.need === "Question" && (active.error || active.buildState?.phase === "failed")) return null
+  if (active.need !== "Approval" && active.workerGoal === undefined && (active.error || active.buildState?.phase === "failed" || active.checksFailed)) return null
   const ready = mode === "plan" && planReady(active)
   return (
     <Alert variant={active.need === "Retry" ? "destructive" : mode === "plan" ? "info" : "warn"}>
@@ -1015,8 +1015,8 @@ function createChatActions(args: {
     setBusy(true)
     const from = window.location.href
     const target = { org: where.org, project: projectId }
-    const payload = tool === "chat_answer" && typeof input.resumeBuild === "string"
-      ? { ...target, thread: active.id, resumeBuild: input.resumeBuild }
+    const payload = tool === "chat_answer" && (typeof input.resumeBuild === "string" || typeof input.retryChecks === "string")
+      ? { ...target, ...input, thread: active.id }
       : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
     const worker = tool === "swarm_retryTask" || tool === "swarm_steerTask" ||
       tool === "swarm_rebase" || tool === "swarm_dropTask" || tool === "swarm_stopGoal"
@@ -1125,6 +1125,11 @@ function createChatActions(args: {
       return
     }
     if (active.state === "waiting") {
+      const retryChecks = retryRevision(active)
+      if (retryChecks) {
+        await runAction("chat_answer", { thread: active.id, retryChecks }, "Retrying checks")
+        return
+      }
       await runAction("chat_answer", { thread: active.id, answer: "Retry", message: "Retry" }, "Retrying build")
       return
     }
@@ -1164,7 +1169,8 @@ function useThreadWorkspace(where: Where) {
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild ? projectStateOf(where.org, projectId) : undefined, "missing"))
+  const projectFrame = useFrame(where.runtime, projectId && canBuild ? projectStateOf(where.org, projectId) : undefined, "missing")
+  const projectLive = valueOf(projectFrame)
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
 
   const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab?: InspectionTab } | undefined>(undefined)
@@ -1211,6 +1217,13 @@ function useThreadWorkspace(where: Where) {
   const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
+  const resumeThread = !selectedThread && !where.route.query.size && !here.hash && !here.kept.sentTurn &&
+    !here.kept.threadError && !live?.goal?.running && !showLoadingSkeleton && watchTrouble !== "broken" &&
+    active.state === "unstarted" && !active.draftAttachments?.length && projectLive && !projectLive.importRepo
+    ? listedThreads?.filter((row) => row.project === projectId && row.workerGoal === undefined && row.id !== active.id &&
+        (row.state === "working" || row.state === "waiting" || row.state === "review"))
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]?.id
+    : undefined
 
   const go = (place: "prd" | "design" | "build" | "chat") =>
     to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
@@ -1218,7 +1231,7 @@ function useThreadWorkspace(where: Where) {
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
   const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")
   return {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
+    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
     working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   }
@@ -1248,18 +1261,18 @@ function ThreadPlanContext({ focus, requirements, back }: { focus: ReturnType<ty
   )
 }
 
-function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction }: {
+function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction, retryBuild }: {
   readonly workspace: ReturnType<typeof useThreadWorkspace>
   readonly busy: boolean
   readonly reviewingPlan: boolean
   readonly context: ReactNode
   readonly recovery: ReactNode
   readonly inspector: ReactNode
+  readonly retryBuild: ReturnType<typeof createChatActions>["retryBuild"]
   readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
   const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, preview, release, canMerge, working, go, buildSteps } = workspace
-  const revision = active.buildState?.sha ?? source?.sha
-  const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+  const problem = projectLive?.importError ?? buildProblem(active) ?? active.buildState?.mergeError
   const outstanding = remainingWork(active.buildState?.requirements)
   const status = problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
@@ -1291,7 +1304,6 @@ function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspe
         <div role="status" aria-live="polite" className="space-y-2">
           <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
-          {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
         </div>
         {context}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
@@ -1307,8 +1319,8 @@ function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspe
             ))}
           </ol>
         ) : null}
-        {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
+          {canBuild && !workspace.stale && retryRevision(active) ? <Button disabled={busy} onClick={() => void retryBuild()}>Retry checks</Button> : null}
           {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
             : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
           {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
@@ -1334,16 +1346,13 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   } = workspace
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
-  const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
-  const [goalStopped, setGoalStopped] = useState(false)
+  const [stoppedGoal, setStoppedGoal] = useState<string>()
   const draftFiles = useChatDraft(where, projectId, active, canBuild, here.kept)
   const { scope, busy } = draftFiles
   const thread = ids.parse("ThreadId", active.id)
 
-  const serverAutoMerge = live?.autoMerge
-  const autoMerge = autoMergeOverride && autoMergeOverride.syncedFrom === serverAutoMerge
-    ? autoMergeOverride.value
-    : (serverAutoMerge ?? false)
+  const autoMerge = live?.autoMerge ?? false
+  const goalStopped = stoppedGoal !== undefined && stoppedGoal === live?.goal?.id
 
   const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
@@ -1363,7 +1372,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const { mark } = draftFiles
   const checkpointBase = active.state === "review" && active.checksPassed && checks.result === "Passed" && !stale &&
     active.buildState?.branch === `thread/${active.id}` && active.mode === "build" && mode === "build" &&
-    !autoMerge && serverAutoMerge === false && !active.paused && !active.starterLeft &&
+    live?.autoMerge === false && !active.paused && !active.starterLeft &&
     !active.conflict && !active.savedBuild && !active.draftAttachments?.length && !busy && !mark &&
     !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry ? sha : undefined
   const changedPreview = !!mark && (mark.sha !== target?.sha || mark.url !== target.url)
@@ -1407,6 +1416,11 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const reviewingPlan = mode === "plan" && planReady(active)
   const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
   const context = <ThreadPlanContext focus={focus} requirements={active.buildState?.requirements} back={go("prd")} />
+  const next = workspace.resumeThread
+  if (next && !busy && !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry && !messages.length) {
+    return <Settle runtime={where.runtime} id={`conversation/${here.href}/${next}`}
+      facts={() => Stream.succeed({ conversation: { from: here.href, thread: next } })} />
+  }
   if (stale && !showLoadingSkeleton) {
     return (
       <EmptyState title="This build has changed">
@@ -1417,7 +1431,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   if (build) {
     return (
       <CheckedBuild workspace={workspace} busy={busy} reviewingPlan={reviewingPlan}
-        context={context} recovery={recovery} inspector={inspector} runAction={runAction} />
+        context={context} recovery={recovery} inspector={inspector} runAction={runAction} retryBuild={retryBuild} />
     )
   }
   const resume = !savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
@@ -1473,7 +1487,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           busy={busy}
           onDismissThreadError={() => draftFiles.update({ dismissed: true })}
           onContinueThread={() => void runAction("chat_continueThread", { thread: active.id }, "Continuing thread on your account")}
-          onStopGoal={() => void runAction("swarm_stopGoal", { goal: live?.goal?.id }, goalStoppedMessage, () => setGoalStopped(true))}
+          onStopGoal={() => void runAction("swarm_stopGoal", { goal: live?.goal?.id }, goalStoppedMessage, () => setStoppedGoal(live?.goal?.id))}
           onHandOff={(confirmed) => void runAction("handoff_handOff", { thread: active.id, target: "Cloud" }, handoffMessage, confirmed)}
           onRebase={() => active.workerGoal !== undefined
             ? void runAction("swarm_rebase", { goal: active.workerGoal, thread: active.id }, "Task rebase queued")
@@ -1509,7 +1523,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             queued={!managed && threads.some((thread) => thread.id !== active.id && thread.state === "review")}
             showConflict={showConflict}
             showProgress={showProgress}
-            onToggleAutoMerge={(checked) => void runAction("chat_setAutoMerge", { thread: active.id, allowed: checked }, checked ? "Auto-merge enabled" : "Auto-merge disabled", () => setAutoMergeOverride({ value: checked, syncedFrom: serverAutoMerge }))}
+            onToggleAutoMerge={(checked) => void runAction("chat_setAutoMerge", { thread: active.id, allowed: checked }, checked ? "Auto-merge enabled" : "Auto-merge disabled")}
             onMergeReady={() => void runAction("chat_mergeReady", { thread: active.id }, `Merge requested for ${activeTitle}`)}
             onMergeThread={() => void runAction("chat_mergeThread", { thread: active.id }, `Merge requested for ${activeTitle}`)}
             onStopAgent={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}
@@ -1539,7 +1553,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         {showComposer ? (
           <>
             {active.savedBuild?.checkpoint && resume ? <div className="text-sm">{resume}</div> : null}
-            <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id}
+            <GenerationStatus where={where} compact
               whenCovered={active.savedBuild?.checkpoint ? null : resume} />
             {mark ? (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">

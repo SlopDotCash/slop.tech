@@ -1,12 +1,12 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { Button, Spinner } from "@repo/ui"
+import { Button } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, Suspense, useReducer } from "react"
 import { useLive } from "./live.ts"
 import { useHere } from "./location.ts"
 import { Connect } from "./screens/public/Connect.tsx"
 import { Home } from "./screens/public/Home.tsx"
-import { NotFound, PublicLayout } from "./screens/public/PublicLayout.tsx"
+import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { Gallery, GalleryLink, OpeningExample } from "./screens/public/Showcase.tsx"
 import { identity, viewer } from "./session.vibe"
 import type { AppRuntime } from "./shell/watches.ts"
@@ -25,7 +25,6 @@ const SessionPage = lazy(() => import("./SessionPage.tsx").catch(() => ({ defaul
 const Guest = lazy(() => import("./screens/guest/Guest.tsx").catch(() => ({ default: PageUnavailable })))
 
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
-  const [attempt, retry] = useReducer((previous: number) => previous + 1, 0)
   const { route } = useHere()
   if (route?.place === "example") {
     const { project } = route.params
@@ -33,7 +32,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
       <>
         <title>{route.title + " · slop.tech"}</title>
         {!project ? (
-          <PublicLayout place="example" signinMode={null} viewer={undefined}>
+          <PublicLayout place="example" viewer={undefined}>
             <div className="mx-auto max-w-6xl"><Gallery standalone /></div>
           </PublicLayout>
         )
@@ -43,22 +42,22 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
       </>
     )
   }
-  return <Site key={attempt} runtime={runtime} retry={retry} />
+  return <Site runtime={runtime} />
 }
 
-function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry: () => void }) {
+function Site({ runtime }: { readonly runtime: AppRuntime }) {
   const here = useHere()
   const { route } = here
   const landing = route?.place === "home" || route?.place === "connect"
   const needsWorkspace = !landing && route?.place !== "review" && route?.place !== "reviewStop"
   const [check, checkAgain] = useReducer((previous: number) => previous + 1, 0)
   const session = useLive(runtime, landing ? `identity/${check}` : "unopened", () => landing ? identity : Stream.never)
-  const account = useLive(runtime, needsWorkspace ? "viewer" : "unopened", () => needsWorkspace ? viewer : Stream.never)
+  const account = useLive(runtime, needsWorkspace ? `viewer/${check}` : "unopened", () => needsWorkspace ? viewer : Stream.never)
   const title = route?.title ? `${route.title} · slop.tech` : "slop.tech"
   if (landing) {
     const person = session.kind === "value" ? session.value : undefined
     return (
-      <PublicLayout place={route.place} signinMode={null} viewer={person ? { id: person } : undefined}>
+      <PublicLayout place={route.place} viewer={person ? { id: person } : undefined}>
         <title>{title}</title>
         {route.place === "home" ? <Home runtime={runtime} person={person} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
       </PublicLayout>
@@ -67,8 +66,8 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
   return (
     <>
       <title>{title}</title>
-      <Suspense fallback={<Spinner />}>
-        <SessionPage runtime={runtime} here={here} viewer={account} retry={retry} />
+      <Suspense fallback={<Bare><PageLoading>{here.kept.person && route?.place === "signin" ? "Workspace" : route?.title}</PageLoading></Bare>}>
+        <SessionPage runtime={runtime} here={here} viewer={account} retry={checkAgain} />
       </Suspense>
     </>
   )

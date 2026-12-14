@@ -422,6 +422,7 @@ const clickByText = (label: string, tag: "button" | "a" = "button") => {
 
 it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up redirects, SSE reconnect, passkey, OAuth, magic link, and invite acceptance (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
   let organizationReads = 0
+  let sessionReads = 0
   let accountChanged = false
   let deviceDecisions = 0
   const server = makeFakeServer({
@@ -429,6 +430,7 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
     dropFirstWatch: true,
     stepUpTools: new Set(["billing_refund"]),
     authResponse(path) {
+      if (path === "/auth/get-session") sessionReads++
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
       if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
@@ -474,8 +476,9 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   const linkEntry = await rt.runPromise(signIn({ kind: "email", email: "mara@tidewater.example" }, "in"))
   assert.deepStrictEqual(linkEntry, { kind: "linkSent", email: "mara@tidewater.example" })
 
-  const providerExit = await rt.runPromiseExit(signIn({ kind: "provider", provider: "GitHub" }, "in"))
-  assert.strictEqual(providerExit._tag, "Failure")
+  const providerEntry = await rt.runPromise(signIn({ kind: "provider", provider: "GitHub" }, "in"))
+  assert.deepStrictEqual(providerEntry, { kind: "redirecting", provider: "GitHub" })
+  assert.strictEqual(sessionReads, 1)
   assert.strictEqual(redirects[0], "https://github.com/login/oauth/authorize?state=abc")
 
   const deviceAsk = await rt.runPromise(askOf("HBRK4472"))
@@ -522,6 +525,60 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   await rt.runPromise(signOut())
   assert.isUndefined(await currentViewer(rt))
   await rt.dispose()
+})
+
+it(`Start signing up while the session loads, retry a failed check and resume from an email link (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
+  const session = Promise.withResolvers<Response>()
+  const provider = Promise.withResolvers<Response>()
+  const link = Promise.withResolvers<Response>()
+  let signingIn = false
+  let firstCheck = true
+  const submissions: string[] = []
+  const page = mountApp("/signin?mode=in", {
+    signedIn: false,
+    authResponse(path) {
+      if (path === "/auth/get-session") {
+        if (signingIn) return jsonResponse({ user: mara })
+        if (!firstCheck) return jsonResponse(null)
+        firstCheck = false
+        return session.promise
+      }
+      if (path === "/auth/organization/list") return jsonResponse([])
+      if (!path.startsWith("/auth/sign-in/")) return undefined
+      submissions.push(path)
+      return path.endsWith("/social") ? provider.promise : link.promise
+    },
+  })
+  await page.shows("Sign up")
+  clickByText("Sign up", "a")
+  assert.strictEqual(window.location.search, "?mode=join")
+  const email = document.querySelector<HTMLInputElement>('input[type="email"]') ?? assert.fail("no email field")
+  setInputValue(email, mara.email)
+  clickByText("Email me a link")
+  assert.isEmpty(submissions)
+  session.resolve(jsonResponse(null, 503))
+  await page.shows("Try again")
+  clickByText("Try again")
+  await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+  assert.isTrue(email.isConnected)
+  assert.strictEqual(email.value, mara.email)
+  const github = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "GitHub") ?? assert.fail("no GitHub sign-in")
+  act(() => github.click())
+  await waitForUi(() => assert.deepStrictEqual(submissions, ["/auth/sign-in/social"]))
+  assert.strictEqual(document.querySelector('button[aria-busy="true"]'), github)
+  clickByText("Google")
+  clickByText("Email me a link")
+  provider.resolve(jsonResponse(null, 502))
+  await waitForUi(() => assert.isFalse(email.disabled))
+  clickByText("Email me a link")
+  await waitForUi(() => assert.deepStrictEqual(submissions, ["/auth/sign-in/social", "/auth/sign-in/magic-link"]))
+  assert.isTrue(email.disabled)
+  link.resolve(jsonResponse({ ok: true }))
+  await page.shows("Check your email")
+  signingIn = true
+  clickByText("Continue")
+  await waitForUi(() => assert.strictEqual(window.location.pathname, "/start"))
+  assert.strictEqual((await currentViewer(page.runtime))?.id, mara.id)
 })
 
 it(`Recover the requested account page after session and organization failures and keep it open until sign-out succeeds (spec/identity/index.md, "Story: Sign in and stay signed in")`, async () => {
@@ -622,9 +679,13 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   assert.strictEqual(window.location.pathname, "/tidewater")
   assert.include(authReads, "/auth/organization/list")
   assert.isTrue(signedInHome.server.watchCounts.has("org:tidewater/identity/mara"))
+  const membershipReads = signedInHome.server.watchCounts.get("org:tidewater/identity/mara")
   const harborLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/chat"]') ?? assert.fail("no workspace link to harbor")
   act(() => harborLink.click())
   await waitForUi(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))
+  act(() => navigate("/tidewater"))
+  await signedInHome.shows("Harbor Booking")
+  assert.strictEqual(signedInHome.server.watchCounts.get("org:tidewater/identity/mara"), membershipReads)
   await signedInHome.close()
 
   const recovering = Promise.withResolvers<void>()
@@ -837,6 +898,10 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   pairing = { status: "paired" }
   await computers()
   await checked.shows("slop handoff --target local")
+  await pairAction("Claude Code")
+  const handoff = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop handoff --target local"]') ?? assert.fail("no handoff")
+  await act(() => handoff.click())
+  assert.strictEqual(await navigator.clipboard.readText(), "slop handoff --target local --agent claude")
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [
       { path: "src/App.tsx", content: "export default function App() { return <main>Refunds</main> }" },
@@ -1146,7 +1211,9 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   await devPage.close()
 
   const unknown = mountApp("/tidewater/billing", { membership: { owners: 1, watched: "Outsider" } })
-  await unknown.shows("This page could not load.")
+  await unknown.shows("Could not load Billing")
+  clickByText("Try again")
+  await waitForUi(() => assert.strictEqual(unknown.server.watchCounts.get("org:tidewater/identity/mara"), 2))
   assert.isFalse(unknown.server.watchCounts.has("org:tidewater/billing/"))
   assert.notInclude(unknown.text(), "Top up")
   await unknown.close()

@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import {
-  CellStore, ReviewComment, accept, bindTools, builderPerson, defineArea, emit, fingerprint, host, ids, randomKey, wholeState, type BuildOwner,
+  CellStore, ReviewComment, ReviewSource, accept, bindTools, builderPerson, defineArea, emit, fingerprint, host, ids, randomKey, wholeState, type BuildOwner,
 } from "@vc/kit"
 import type {
   Acting, CellRef, GenMachine, InstanceKey, Job, OrgId, ProjectId, SendIn, ThreadId,
@@ -46,9 +46,11 @@ const Pin = Schema.Struct({
   ...ReviewComment.fields, thread: Schema.optional(Schema.String),
   mergedSha: Schema.optional(Schema.String), resolvedIn: Schema.optional(Schema.Int),
 })
-const Binding = Schema.Struct({
-  link: Schema.String, registration: Schema.String, threadId: Schema.String, sha: Schema.String, version: Schema.Int,
+const CheckedPreview = Schema.Struct({
+  ...ReviewSource.fields, registration: Schema.String,
+  passwordProtected: Schema.optional(Schema.Boolean),
 })
+const Binding = Schema.Struct({ ...CheckedPreview.fields, link: Schema.String, version: Schema.Int })
 const BoardSchema = Schema.Struct({
   binding: Schema.optional(Binding), expiresAt: Schema.optional(Schema.Int),
   names: Schema.Record(Schema.String, Schema.String), comments: Schema.Array(Pin),
@@ -95,6 +97,7 @@ const reviewLens = {
       share: {
         on: state.linkOn, opens: state.views, expiresAt, expired: state.expiry === "Expired",
         link: state.linkOn && binding ? binding.link : "",
+        passwordProtected: binding?.passwordProtected,
         threadId: binding?.threadId, sha: binding?.sha, version: binding?.version,
       },
       approved: Review.approved(state), approvals: state.approvedBy.length, changes: state.changesBy.length,
@@ -142,7 +145,7 @@ schema ReviewAddress {
   project: string
   review?: string
   builderEmail?: string
-  checked?: { readonly registration: string; readonly threadId: string; readonly sha: string }
+  checked?: CheckedPreview
   link?: string
   comment?: number
 }
@@ -228,6 +231,7 @@ function reviewAt(input: { readonly org: string; readonly project: string; reado
 }
 
 interface ReviewDetail {
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly prompt?: string
   readonly thread?: string
   readonly person?: string
@@ -410,6 +414,7 @@ effect function clientAction(input: ReviewerInput, event: Event, send: SendIn) {
   if (event.type === "comment" && by && text) {
     comments = [...comments, {
       n: Review.commentsMade(state), v: state.version, x: input.x ?? 50, y: input.y ?? 50,
+      pinned: input.x !== undefined && input.y !== undefined,
       by, text, state: "open", replies: [],
     }]
   }
@@ -436,9 +441,12 @@ effect function actOnComment(acting: Acting, input: SendCommentInput, send: Send
   const board = try readBoard(key)
   const selected = board.comments.find((pin) => pin.n === input.comment && pin.state === "open")
   if (board.binding && !selected) throw rejectedReview
+  if (action === "sendToAgent" && board.binding && selected?.v !== board.binding.version) throw rejectedReview
   const thread = action === "sendToAgent" ? (selected ? ids.make("ThreadId") : input.thread ?? ids.make("ThreadId")) : undefined
-  const prompt = selected ? `Address client comment ${selected.n} on prototype v${selected.v} at (${selected.x}%, ${selected.y}%): ${selected.text}` : undefined
-  const detail: ReviewDetail = { thread, prompt, person: builderPerson(acting), owner: acting.owner }
+  const spot = selected && selected.pinned !== false ? ` at (${selected.x}%, ${selected.y}%)` : ""
+  const prompt = selected ? `Address client comment ${selected.n} on prototype v${selected.v}${spot}: ${selected.text}` : undefined
+  const reviewSource = board.binding && { threadId: board.binding.threadId, sha: board.binding.sha }
+  const detail: ReviewDetail = { thread, prompt, reviewSource, person: builderPerson(acting), owner: acting.owner }
   const stepped = try send(key, { type: action }, "Builder" as Actor, detail)
   if (selected) {
     const state = action === "sendToAgent" ? "sent" as const : "resolved" as const
@@ -553,6 +561,7 @@ const reviewEmits = [
       thread: detail?.thread ?? `review-${key as string}-${after.sentComments}`,
       reviewKey: key as string,
       ...(detail?.prompt ? { prompt: detail.prompt } : {}),
+      ...(detail?.reviewSource ? { reviewSource: detail.reviewSource } : {}),
       person: detail?.person,
       owner: detail?.owner,
     }),

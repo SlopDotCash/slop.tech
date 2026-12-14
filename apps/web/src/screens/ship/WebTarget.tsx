@@ -31,6 +31,8 @@ import { navigate } from "../../location.ts"
 import { agoText, credits } from "../../money.ts"
 import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
+import { may } from "../../shell/may.ts"
+import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { buildSendInput } from "../chat/chatFrames.ts"
 import { DomainRegistration } from "./DomainRegistration.tsx"
@@ -101,7 +103,12 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
   readonly canApprove: boolean
   readonly loading: boolean
 }) {
-  const [draft, setDraft] = useState("")
+  const [draft, setDraft] = useState<string>()
+  const meter = valueOf(useFrame(where.runtime, may(where.orgFrame?.role, "topUp") ? meterOf(project.org) : undefined, "missing"))
+  const registered = meter?.registration?.orders.find((order) => order.org === project.org && order.project === project.project &&
+    !order.sandbox && order.status === "registered" && order.approvedAt && order.registrationCents && order.expiresOn &&
+    Date.parse(order.expiresOn) > Date.now())
+  const address = draft ?? registered?.hostname ?? ""
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState<DomainInfo>()
@@ -114,9 +121,9 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
   const connected = app?.domain === "Serving" && provider?.status === "active"
   const live = connected && !app.stopped
   const quote = info?.quotes.domain
-  const canAdd = info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
+  const canAdd = !needsRelease && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
   const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
-  const hostname = draft.trim().toLowerCase()
+  const hostname = address.trim().toLowerCase()
   const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
   const refresh = () => {
     setRefreshing(info)
@@ -194,7 +201,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
         >
           <Label htmlFor="ship-domain">Link a domain you own</Label>
           <div className="flex flex-wrap items-center gap-2">
-            <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={draft} disabled={pending}
+            <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={address} disabled={pending}
               onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
             <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {credits(canAdd.quotedMonthlyCents)}/month</Button>
           </div>

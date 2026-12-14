@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
@@ -39,6 +39,7 @@ const StudioContext = Schema.Struct({
   listing: Schema.optional(ListingSchema),
 })
 type WorkspaceRead = Workspace & EditorOperation & {
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly threadSha?: string
   readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
 }
@@ -53,6 +54,7 @@ type WorkspaceSeed =
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type }
 
 export interface WorkspaceExecInput extends Workspace {
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly baseSha?: string | null
   readonly expectedSha?: string
   readonly createOnly?: boolean
@@ -81,6 +83,7 @@ export service ChatProviders {
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
   executeWorkspace(input: WorkspaceExecInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
   recoverBranch(input: Workspace & EditorOperation & { readonly recovery: SourceRecovery }): WorkspaceExecResult!{ readonly retryable: boolean }
+  recheckBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
   rebaseBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
   mergeBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceMergeResult!{ readonly retryable: boolean }
 }
@@ -107,7 +110,7 @@ schema BoatSandboxReply {
   sandbox: Sandbox
 }
 type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean; readonly reservation?: BuildReservation }
-type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
+type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" | "recheck" }))
 
 const Recovered = Schema.fromJsonString(Schema.Struct({
   sha: SourceRevisionSchema.fields.sha, diff: Schema.String, stats: Schema.String, truncated: Schema.Boolean,
@@ -270,7 +273,7 @@ const editorBootstrap = [
   'work="$(mktemp -d "$PWD/.slop-editor/install.XXXXXXXX")"',
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
-  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz',
+  `${downloadPinnedTool} --location "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz`,
   'printf "%s  node.tar.gz\\n" "$digest" | sha256sum --check --strict',
   'tar -xzf node.tar.gz ./bin/node',
   'test "$(./bin/node --version)" = "v26.13.0"',
@@ -364,13 +367,18 @@ process.stdout.write(snapshot());
 '`,
 ].join("\n")
 
-const writeFilesScript = ({ createOnly, expectedSha }: WorkspaceExecInput) => [
+const writeFilesScript = ({ createOnly, expectedSha, reviewSource }: WorkspaceExecInput) => [
   ...gitSetup,
   'target="$threadRef"',
   ...(createOnly ? ['if hasRef "$target"; then echo SLOP_BASE_CHANGED >&2; exit 1; fi'] : []),
   ...(expectedSha ? ['hasRef "$target" || { echo SLOP_BASE_CHANGED >&2; exit 1; }'] : []),
-  'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
-  'if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; fi',
+  ...(reviewSource ? [
+    'upstream fetch --no-tags "$SLOP_REPO_URL" "refs/heads/thread/$SLOP_REVIEW_THREAD" || { echo SLOP_BASE_CHANGED >&2; exit 1; }',
+    'git reset --mixed -q FETCH_HEAD',
+  ] : [
+    'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
+    'if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; fi',
+  ]),
   `${inspectStarter}
 if (baseSha !== undefined && (tracked.size ? git("rev-parse", "HEAD").trim() : null) !== baseSha) throw new Error("SLOP_BASE_CHANGED");
 const writes = new Map();
@@ -410,6 +418,26 @@ const checkedThread = [
   'upstream fetch --no-tags "$SLOP_REPO_URL" "$threadRef"',
   'test "$(git rev-parse FETCH_HEAD)" = "$SLOP_SHA"',
 ]
+
+const recheckScript = [
+  ...gitSetup,
+  'target="$threadRef"',
+  'changed() { echo SLOP_BASE_CHANGED >&2; exit 1; }',
+  'hasRef "$target" || changed',
+  'upstream fetch --no-tags --no-recurse-submodules "$SLOP_REPO_URL" "$target"',
+  'head="$(git rev-parse FETCH_HEAD)"',
+  'request="$(printf "%s" "$SLOP_RECHECK" | git hash-object --stdin)"',
+  'message="Retry verification ($request)"',
+  'if test "$head" = "$SLOP_SHA"; then',
+  '  head="$(git commit-tree "$SLOP_SHA^{tree}" -p "$SLOP_SHA" -m "$message")"',
+  'else',
+  '  test "$(git show -s --format=%P "$head")" = "$SLOP_SHA" || changed',
+  '  test "$(git show -s --format=%B "$head")" = "$message" || changed',
+  'fi',
+  'test "$(git rev-parse "$head^{tree}")" = "$(git rev-parse "$SLOP_SHA^{tree}")" || changed',
+  'git update-ref HEAD "$head"',
+  ...publishCheckedHead(false),
+].join("\n")
 
 const rebaseScript = [
   ...gitSetup,
@@ -487,7 +515,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   effect function waitForEditor(editor: Editor) {
     let current = editor.sandbox
     for (let attempt = 0; ; attempt += 1) {
-      if (["ready", "idle", "running"].includes(current.state)) return true
+      if (boatAcceptsCommands(current.state)) return true
       if (!["provisioning", "provisioned", "cloning"].includes(current.state)) return false
       try sleep(attempt === 0 ? "100 millis" : "1 second")
       const refreshed = try readSandbox(current.id)
@@ -528,6 +556,10 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   return { editorFor, startEditor, authorization, deleteSandbox }
 }
 
+const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
+const noEditor = { pushed: false as const, message: "Could not start a build machine. Check Boat availability and retry." }
+const blocked = { pushed: false as const, message: "Work stopped. Check your membership, project and billing status before retrying." }
+
 export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
   const llmBase = trimSlash(endpoints.llm)
   const artifactsBase = trimSlash(endpoints.artifacts)
@@ -557,10 +589,6 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     return try verifiedRepository(repoRaw, { name: repo, endpoint: artifactsBase, accountId: cfAccountId })
   }
 
-  const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
-  const noEditor = { pushed: false as const, message: "Could not start a build machine. Check Boat availability and retry." }
-  const blocked = { pushed: false as const, message: "Work stopped. Check your membership, project and billing status before retrying." }
-
   effect function mintToken(name: string, scope: "read" | "write") {
     const tokenRaw = Effect.timeout(postJson(`${nsUrl}/tokens`, repoAuth, { repo: name, scope, ttl: 300 }), "10 seconds") catch () => undefined
     const token = Schema.decodeUnknownOption(ArtifactsTokenReply)(tokenRaw)
@@ -576,13 +604,17 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const token = try mintToken(repo.name, "read")
     if (input.branch !== `thread/${input.thread}` || (input.threadSha !== undefined && !Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha))) throw terminal
     const branch = `refs/heads/${input.branch}`
+    const source = input.reviewSource
+    if (source && (input.threadSha || !ids.parse("ThreadId", source.threadId))) throw terminal
+    const refs = source ? [branch, `refs/heads/thread/${source.threadId}`] : input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]
     const head = input.threadSha !== undefined && !input.cache
       ? { ref: branch, sha: input.threadSha }
-      : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]))
+      : try editorRequest(workspaceHead(repo.remote, token, refs))
     if (input.threadSha === undefined && head?.ref === branch) {
       return { kind: "blocked", message: "This branch already exists outside the chat. Start a new thread to use the current project." }
     }
     if (!head && input.threadSha) return { kind: "blocked", message: "The thread branch is unavailable. Check the repository before continuing." }
+    if (source && head?.sha !== source.sha) return { kind: "blocked", message: "This review no longer matches the project. Share the current version and send new feedback." }
     if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
       return { kind: "blocked", message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }
     }
@@ -626,15 +658,18 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const writing = "files" in input
     const recovering = "recovery" in input
     const rebasing = !writing && !recovering && input.operation === "rebase"
+    const rechecking = "operation" in input && input.operation === "recheck"
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
-      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rebasing ? rebaseScript : mergeScript,
+      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rechecking ? recheckScript : rebasing ? rebaseScript : mergeScript,
       timeoutSeconds: 120,
       ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
       env: {
         SLOP_REPO_URL: repo.remote,
         SLOP_REPO_AUTH: token,
         SLOP_BRANCH: input.branch,
+        ...(writing && input.reviewSource ? { SLOP_REVIEW_THREAD: input.reviewSource.threadId } : {}),
         GIT_TERMINAL_PROMPT: "0",
+        ...(rechecking ? { SLOP_RECHECK: input.operationId } : {}),
         ...(recovering ? { SLOP_TASK: JSON.stringify({ ...input.recovery, kind: "recover" }) } : writing ? { SLOP_MESSAGE: input.commitMessage, SLOP_SHA: input.expectedSha } : { SLOP_SHA: input.sha }),
       },
     }), "130 seconds") catch () => undefined
@@ -654,6 +689,9 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       if (success && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
         return { pushed: true, sha, sandboxId: sandbox }
       }
+      if (!success && rechecking && stderr?.includes("SLOP_BASE_CHANGED")) {
+        return { pushed: false, changed: true, message: "This version changed. Review the latest version before retrying checks." }
+      }
       if (!success && writing && stderr?.includes("SLOP_BASE_CHANGED")) {
         return { pushed: false, changed: true, message: "The project changed while I was editing. Retry to work from its latest version." }
       }
@@ -671,6 +709,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       }
     }
     if (recovering) return { pushed: false, message: "Could not confirm the recovery commit. Check the thread branch before retrying." }
+    if (rechecking) return { pushed: false, message: "Could not confirm the verification request. Check the current branch before retrying." }
     if (rebasing) return { pushed: false, message: "Could not confirm the rebase. Check the latest thread branch and main before retrying." }
     return {
       pushed: false,
@@ -689,12 +728,19 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if ("files" in input && input.expectedSha !== undefined && (input.createOnly || input.expectedSha !== input.baseSha || !Schema.is(SourceRevisionSchema.fields.sha)(input.expectedSha))) {
       return { pushed: false, changed: true, message: "The edit does not start from the checked preview." }
     }
+    if ("files" in input && input.reviewSource && (!input.createOnly || input.baseSha !== input.reviewSource.sha ||
+        !ids.parse("ThreadId", input.reviewSource.threadId) || !Schema.is(ReviewSource)(input.reviewSource))) {
+      return { pushed: false, changed: true, message: "The edit does not start from the reviewed version." }
+    }
     if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
+    if ("operation" in input && input.operation === "recheck" && (!input.operationId || !Schema.is(SourceRevisionSchema.fields.sha)(input.sha))) {
+      return { pushed: false, changed: true, message: "Review the current version before retrying checks." }
+    }
     const publication = input.owner && {
       org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
       ref: "operation" in input && input.operation === "merge" ? "refs/heads/main" : `refs/heads/${input.branch}`,
       request: JSON.stringify("files" in input
-        ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, expectedSha: input.expectedSha, createOnly: input.createOnly, context: input.context }, input.files.map(({ path, content }) => [path, content])]
+        ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, expectedSha: input.expectedSha, createOnly: input.createOnly, context: input.context, reviewSource: input.reviewSource }, input.files.map(({ path, content }) => [path, content])]
         : "recovery" in input
           ? [input.thread, "recover", input.recovery.action, input.recovery.branch, input.recovery.head, input.recovery.selected, input.recovery.tree]
           : [input.thread, input.operation, input.sha]),
@@ -761,6 +807,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     readWorkspace: (input) => Effect.provide(readWorkspace(input), FetchHttpClient.layer),
     executeWorkspace: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
     recoverBranch: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
+    recheckBranch: (input) => Effect.provide(publish({ ...input, operation: "recheck" }), FetchHttpClient.layer),
     rebaseBranch: (input) => Effect.provide(publish({ ...input, operation: "rebase" }), FetchHttpClient.layer),
     mergeBranch: (input) => Effect.provide(effect {
       const result = try publish({ ...input, operation: "merge" })

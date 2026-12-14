@@ -32,20 +32,29 @@ export function VendorPicker({ vendor, onPick, disabled }: { readonly vendor: Ve
 }
 
 export function Command({ text }: { readonly text: string }) {
-  const [copied, setCopied] = useState<string | undefined>(undefined)
-  const done = copied === text
+  const [copy, setCopy] = useState<{ readonly text: string; readonly done: boolean }>()
+  const done = copy?.text === text && copy.done
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopy({ text, done: true })
+    } catch {
+      setCopy({ text, done: false })
+    }
+  }
   return (
-    <div className="flex min-w-0 items-center gap-2 rounded-md bg-card py-1.5 pr-2 pl-3 font-mono text-sm">
-      <code className="min-w-0 flex-1 text-xs wrap-anywhere sm:text-sm">{text}</code>
+    <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-card py-1.5 pr-2 pl-3 text-sm">
+      <code className="min-w-0 flex-1 text-xs wrap-anywhere select-all sm:text-sm">{text}</code>
       <Button
         variant="ghost"
         size="icon"
-        className="size-7"
+        className="size-9"
         aria-label={done ? "Copied" : `Copy ${text}`}
-        onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(text), () => setCopied(undefined))}
+        onClick={() => void copyText()}
       >
         <Icon name={done ? "check" : "copy"} className="size-3.5" />
       </Button>
+      {copy?.text === text && !copy.done ? <span role="status" className="w-full text-xs text-muted-foreground">Select the command to copy it manually.</span> : null}
     </div>
   )
 }
@@ -56,13 +65,16 @@ export function OnYourComputer({ vendor, back, org }: { readonly vendor: Vendor;
     return <Button asChild><a href={`${productionAgentOrigin}/connect?agent=${vendor}`}>Open connection steps on slop.tech</a></Button>
   }
   const target = origin.includes("[") ? `'${origin}'` : origin
+  const native = vendor === "claude" || vendor === "codex"
   const resume = back === "/connect" && vendor === "claude" ? back : href(back, {}, { agent: vendor, org })
   return (
     <div className="flex flex-col gap-3 rounded-lg bg-muted p-4">
-      <span>Add Slop as an HTTP MCP server in {vendors[vendor].harness}</span>
+      <span>{native ? `Open ${vendors[vendor].harness} with your ${vendor === "claude" ? "Claude" : "ChatGPT"} account` : `Configure ${vendors[vendor].harness}`}</span>
+      <p className="text-sm text-muted-foreground">Run this in your project folder with the Slop CLI. Your agent handles sign-in and usage limits. Approve Slop access in your browser.</p>
+      <Command text={`slop connect ${vendor} --url ${target}${native ? " --open" : ""}`} />
+      <span>Or add this HTTP MCP server in your agent</span>
       <Command text={`${origin}/mcp`} />
-      <p className="text-sm text-muted-foreground">Sign in through the agent and approve access in your browser. Review your authorizations in Your account.</p>
-      <span>If you already have the Slop CLI, sign in from your terminal</span>
+      <span>For the Slop CLI itself, sign in separately</span>
       <Command text={`slop login --url ${target}`} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">Confirm the code from your terminal.</span>
@@ -70,9 +82,6 @@ export function OnYourComputer({ vendor, back, org }: { readonly vendor: Vendor;
           <Link to={`/signin?device=1&back=${encodeURIComponent(resume)}`}>Enter the code</Link>
         </Button>
       </div>
-      <span>Then configure {vendors[vendor].harness} in your project folder</span>
-      <Command text={`slop connect ${vendor} --url ${target}`} />
-      <p className="text-sm text-muted-foreground">This writes local settings. Open your agent to authorize its own access.</p>
     </div>
   )
 }

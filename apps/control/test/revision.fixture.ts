@@ -255,6 +255,7 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    sandboxState?: "provisioning" | "idle" | "running";
     typeError?: string;
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
     moveDraft?: boolean;
@@ -512,13 +513,13 @@ export function stubBoatRevision(
       observations.disposed += 1;
       return Response.json({ ok: true }, { status: 202 });
     }
-    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "ready" } });
+    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "idle" } });
     const create = Schema.decodeUnknownSync(BoatCreate)(await request.json());
     assert.strictEqual(create.noEnv, true);
     observations.created += 1;
     const sandboxId = `bx_fixture_${observations.created}`;
     sandboxes.set(sandboxId, { settings: create, remainingSeconds: create.ttlSeconds });
-    return Response.json({ sandbox: { id: sandboxId, ...create, state: "ready" } });
+    return Response.json({ sandbox: { id: sandboxId, ...create, state: observations.sandboxState ?? "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };
 }

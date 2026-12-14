@@ -1,13 +1,13 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/prices.md, "A machine's hourly quote rounds up once and splitting a reading never changes the bill"; spec/billing/prices.md, "Device sessions pay by the second without rounding each reading"
 import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition } from "@vc/kit"
-import { decodeState, type Event } from "../gen/billing.effect.vibe"
+import { billableSeconds, decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, migrateMachineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
 
 export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
     ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
-  return decodeState({ domainHold: 0, heldIncluded: 0, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
+  return decodeState({ domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
 }
 
 export const MachineReading = Schema.Struct({
@@ -93,7 +93,7 @@ export effect function deviceCharge(reading: Schema.Schema.Type<typeof DeviceRea
   }
 }
 
-export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown) {
+export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown, prior: Wallet) {
   const origin = Schema.decodeUnknownOption(MachineSource)(detail)
   if (Option.isNone(origin)) throw { kind: "Rejected" as const, event: event.type }
   const source = parseCellName(origin.value.source)
@@ -102,7 +102,7 @@ export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, even
     throw { kind: "Rejected" as const, event: event.type }
   }
   const browser = event.type === "chargeDevice" ? event.browser : undefined
-  const carry = browser === undefined ? machineCarry(event.carry, event.seconds) : deviceCarry(browser, event.carry, event.seconds)
+  const carry = browser === undefined ? machineCarry(event.carry, billableSeconds(prior, event.seconds)) : deviceCarry(browser, event.carry, event.seconds)
   if (carry === event.carry && browser !== undefined) return
   const store = try CellStore
   store.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
