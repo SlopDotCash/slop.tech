@@ -144,6 +144,10 @@ aliases, verify the paths and bytes of the complete runner against its
 reviewed digest before copying it into the isolated tools directory.
 Keep a separate digest for each reviewed variant, including revisions
 with the remote lock fix and the packaging and shard selection fixes.
+For an older workspace with a vendored runner and no dependency pin
+or version file, require the reviewed source digest for that layout.
+Use its own generator for the application's machines. Substituting a
+newer generator can change the types exported by existing models.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
 When the project includes contract tests, run them against disposable
