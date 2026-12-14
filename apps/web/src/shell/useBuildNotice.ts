@@ -27,13 +27,19 @@ export function useStudioProgress(where: Where) {
     ? followBranch && active ? checksOf(where.org, project, thread, active, true) : revisionChecks(where.org, project, source)
     : undefined
   const previewRun = project && thread && active && hosting?.previews.some((entry) =>
-    entry.threadId === active.id && (entry.lastGood || entry.state === "Failed" || entry.state === "Lapsed"))
+    entry.threadId === active.id && (entry.lastGood || entry.state === "Failed" || entry.state === "Lapsed" || entry.state === "NeedsLink"))
     ? checksOf(where.org, project, thread, active, false) : undefined
   const checks = currentChecks(active, valueOf(useFrame(where.runtime, run, "missing")), source, followBranch)
   const previewChecks = currentChecks(active, valueOf(useFrame(where.runtime, previewRun, "missing")), undefined)
   const result = checks?.result
   const build = active?.buildState
   const changed = followBranch && !!run && checks?.sha !== build?.sha
+  const preparingRetry = active?.state === "working" && (active.agents ?? 0) > 0 && build?.phase === "provisioning" &&
+    build.branch === `thread/${active.id}` && !!build.sha && (build.threadSha ?? build.sha) === build.sha && !build.runKey
+  const verifying = followBranch && !changed && (result === "Running" ||
+    (result === "Passed" && (build?.phase === "checking" || build?.phase === "previewing")))
+  const checking = active?.mode === "build" && active.workerGoal === undefined && !active.paused && !active.stopped &&
+    !active.setAside && !active.starterLeft && (preparingRetry || verifying)
   const reviewError = Boolean(details?.importError || active?.error || build?.mergeError || build?.developError ||
     build?.phase === "failed" || active?.conflict || active?.checksFailed || active?.need === "Retry")
   const reviewed = !reviewError && active?.state === "review" && active.checksPassed && !build?.developing && !active.merging && !active.paused
@@ -51,13 +57,13 @@ export function useStudioProgress(where: Where) {
   const design = designPreviews(hosting).some((preview) => reviewing || !selected || selected === preview.threadId)
   const preview = active && resolvePreview(active, previewChecks, hosting)
   const recoverable = preview && (("previous" in preview && preview.previous) ||
-    (reviewed && previewChecks?.result === "Passed" && (preview.state === "Failed" || preview.state === "Lapsed")))
+    (reviewed && previewChecks?.result === "Passed" && (preview.state === "Failed" || preview.state === "Lapsed" || preview.state === "NeedsLink")))
   const release = hosting?.checkedMain || (hosting?.production ?? 0) > 0 || (checked && source?.ref === "refs/heads/main")
   const blocked = {
     chat: undefined,
     prd: hasChat ? undefined : "Send a message in Chat to start a plan.",
     design: design || recoverable || reviewLink || review?.share.on ? undefined : "Design opens when your preview is ready.",
-    build: design || recoverable || active?.merged || details?.importRepo || error || release || changed ? undefined : "Build opens when your design is ready.",
+    build: design || recoverable || checking || active?.merged || details?.importRepo || error || release || changed ? undefined : "Build opens when your design is ready.",
     ship: release ? undefined : "Publish opens after your build passes checks.",
   }
   return { notice: blocked.build ? undefined : notice, blocked }

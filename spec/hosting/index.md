@@ -303,6 +303,8 @@ even in an open browser. Keep the grant out of app code and telemetry.
 
 Refresh in Design asks for the current preview again. If the entry link
 has expired, Studio opens the newly authorized link for that revision.
+If Studio cannot get a link for a live preview, hide the old link and
+let the builder refresh access without running the build again.
 Renewing access keeps the viewport and any mark on the same preview.
 If the project or preview is no longer available, discard the old link.
 

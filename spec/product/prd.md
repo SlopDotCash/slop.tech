@@ -220,9 +220,11 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Chat reports the outcome. Design shows the preview. Build holds check
   results and release review. The project menu opens Workspace, Project
   Settings and Version History. Workspace returns to the current organization.
-  Before the first chat, Plan is dimmed. Design and Build wait for a design,
-  and Publish waits for a checked build. A dimmed tab still opens its section
-  at half opacity with a hint. Its actions are unavailable until it is ready.
+  Before the first chat, Plan is dimmed. Design waits for a preview.
+  Build also opens while checks run or a retry is being prepared, even
+  before the first preview. Publish waits for a checked build.
+  A dimmed tab still opens its section at half opacity with a hint.
+  Its actions are unavailable until it is ready.
   When the current preview is rebuilding or fails, a valid previous
   preview keeps Design usable. If a checked preview fails or expires,
   Design still lets the builder remove a mark and keep the draft. Build

@@ -713,6 +713,20 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try sharedMail.registerPreview(preview), "")
     try same(try revoked.registerPreview(preview), "")
     try same(try extended.registerPreview({ ...preview, etag: undefined }), "")
+    effect function workerRead(script: string, status: number, code: number) {
+      const path = `/cloudflare/client/v4/accounts/${dispatch.accountId}/workers/dispatch/namespaces/${dispatch.dispatchNamespace}/scripts/${script}`
+      const armed = try promise(() => sendHttp("POST", `${new URL(dispatch.apiUrl).origin}/__control/fault`, {
+        body: { namespace: dispatch.namespace, method: "GET", path, status, body: { success: false, errors: [{ code }] } },
+      }))
+      try same(armed.status, 200)
+    }
+    for (const status of [401, 403, 404, 409]) {
+      try workerRead(preview.scriptName, status, 10000)
+      try same(try extended.registerPreview(preview), "")
+    }
+    try workerRead(preview.scriptName, 404, 10007)
+    const pendingPreview = try Effect.result(extended.registerPreview(preview))
+    try same(Result.isFailure(pendingPreview) ? pendingPreview.failure : "registered", { retryable: true })
     const registration = try extended.registerPreview(preview)
     const original = grants.map(grant => ({ ...grant, bindings: grant.bindings.filter(binding => binding.type === "secret_text") }))
     const originalPublication = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(original) })
@@ -769,6 +783,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
     const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
     try same(Result.isFailure(blockedMigration) ? blockedMigration.failure : "published", { retryable: false })
+    try workerRead(main.artifact.scriptName, 404, 10007)
+    const pendingRelease = try Effect.result(publication.activate(main, 1, false))
+    try same(Result.isFailure(pendingRelease) ? pendingRelease.failure : "published", { retryable: true })
     const live = try publication.activate(main, 1, false)
     const sessionProof = (base: string) => promise(async () => (await serve(base + "api/session-proof")).text())
     const signing = try sessionProof(live + "/")
@@ -847,6 +864,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const receipt = try evidence(live + "/", member.token)
     try same(try promise(() => receipt.text()), "Private receipt")
     try same(try posts(), ["First post"])
+    try workerRead(main.artifact.scriptName, 404, 10007)
+    const missingRollback = try Effect.result(publication.activate(main, 3, true))
+    try same(Result.isFailure(missingRollback) ? missingRollback.failure : "published", { retryable: false })
     try same(try publication.activate(main, 3, true), live)
     try same(try posts(), ["First post"])
     const previous = first.bundle.server

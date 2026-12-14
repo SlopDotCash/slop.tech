@@ -357,7 +357,7 @@ export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint)
 
 export type ResolvedPreview =
   | { readonly state: "Live"; readonly sha: string; readonly url: string; readonly displayUrl: string }
-  | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
+  | { readonly state: "Lapsed" | "NeedsLink" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
   | {
       readonly state: "Building" | "Failed" | "Stopped"
       readonly url?: never
@@ -394,7 +394,7 @@ export const resolvePreview = (
   if (active.state === "working" || checks?.result === "Running") return { state: "Building", previous }
   if (active.state !== "review" || !active.checksPassed || active.error || checks?.result !== "Passed" ||
     !checks.sha || !current || checks.sha !== current.sha) return { state: "None" }
-  if (current.state === "Lapsed") return { state: "Lapsed" }
+  if (current.state === "Lapsed" || current.state === "NeedsLink") return { state: current.state }
   if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
   return url ? { state: "Live", sha: checks.sha, url, displayUrl: new URL(url).host } : { state: "Failed" }
@@ -467,7 +467,8 @@ export function deriveBuildSteps(active: Thread, checks: ResolvedChecks, preview
       : checks.result === "Running" || (ready && !active.stopped && checks.result === "Idle") ? "running" : "pending",
   }, {
     id: "preview", label: "Prepare preview",
-    status: preview.state === "Live" ? "done" : preview.state === "Failed" && checks.result === "Passed" ? "failed"
+    status: preview.state === "Live" || preview.state === "NeedsLink" ? "done"
+      : preview.state === "Failed" && checks.result === "Passed" ? "failed"
       : checks.result === "Passed" && preview.state !== "Lapsed" && !active.merged ? "running" : "pending",
   })
   if (buildState?.developing || buildState?.developError) steps.push({
