@@ -618,7 +618,28 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
     return endpoint
   }
 
-  return { editorFor, startEditor, authorization, deleteSandbox }
+  effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
+    const data = JSON.stringify({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
+      previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
+    if (new TextEncoder().encode(data).length <= 192 * 1024) return data
+    const parts: string[] = []
+    for (let start = 0; start < data.length; start += 48 * 1024) {
+      if (!(try authorized)) return undefined
+      const piece = [data.slice(start, start + 48 * 1024)]
+      const digest = fingerprint(piece)
+      const reply = editorRequest(postJson(endpoint, boatHeaders, {
+        command: `umask 077; cat > .slop-part-${digest}`,
+        timeoutSeconds: 10,
+        stdin: JSON.stringify(piece),
+      })) catch () => undefined
+      const sent = finishedCommand(reply)
+      if (!sent?.success || sent.exitCode !== 0) return undefined
+      parts.push(digest)
+    }
+    return JSON.stringify({ parts })
+  }
+
+  return { editorFor, startEditor, authorization, deleteSandbox, transfer }
 }
 
 const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
@@ -662,7 +683,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
   const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
 
-  const { editorFor, startEditor, authorization, deleteSandbox } = boatEditors(sandboxes, boatHeaders, activeBuilds)
+  const { editorFor, startEditor, authorization, deleteSandbox, transfer } = boatEditors(sandboxes, boatHeaders, activeBuilds)
 
   effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
@@ -712,27 +733,6 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       },
       (editor) => Effect.ignore(activeBuilds ? activeBuilds.remove(editor.sandbox.id) : editorRequest(deleteSandbox(editor.sandbox.id))),
     )
-  }
-
-  effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
-    const data = JSON.stringify({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
-      previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
-    if (new TextEncoder().encode(data).length <= 192 * 1024) return data
-    const parts: string[] = []
-    for (let start = 0; start < data.length; start += 48 * 1024) {
-      if (!(try authorized)) return undefined
-      const piece = [data.slice(start, start + 48 * 1024)]
-      const digest = fingerprint(piece)
-      const reply = editorRequest(postJson(endpoint, boatHeaders, {
-        command: `umask 077; cat > .slop-part-${digest}`,
-        timeoutSeconds: 10,
-        stdin: JSON.stringify(piece),
-      })) catch () => undefined
-      const sent = finishedCommand(reply)
-      if (!sent?.success || sent.exitCode !== 0) return undefined
-      parts.push(digest)
-    }
-    return JSON.stringify({ parts })
   }
 
   effect function execute(editor: Editor, input: Publication, repo: { readonly name: string; readonly remote: string }): WorkspaceExecResult!!HttpClient.HttpClient {
