@@ -480,6 +480,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
+  If a batch includes an absolute path, discard every file in the
+  batch and request a corrected write within the same recovery limit.
   Give the model the complete draft for a final review before the first
   server build. The same approval covers this review and its corrections.
   If the model stalls again before changing any files, stop the attempt.

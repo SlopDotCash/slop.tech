@@ -92,13 +92,14 @@ const Inspect = Schema.Struct({
   paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))).check(Schema.isMaxLength(12)),
   match: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(100))),
 })
+const SourceFile = Schema.Struct({ path: Schema.String.check(Schema.isPattern(sourcePath)), content: Schema.NonEmptyString })
 const Edit = Schema.Struct({
-  path: Schema.String.check(Schema.isPattern(sourcePath)),
+  path: SourceFile.fields.path,
   before: Schema.NonEmptyString,
   after: Schema.String,
 })
 const Write = Schema.Struct({
-  files: Schema.Array(AppFile),
+  files: Schema.Array(SourceFile),
   edits: Schema.optional(Schema.Array(Edit).check(Schema.isMaxLength(50))),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
@@ -106,7 +107,7 @@ const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
 const DataFlow = Schema.Literals(["static", "thisBrowser", "serverRead", "sharedChanges"])
 const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), apiChecks: Schema.optional(ApiChecks), requirements: Requirements, server: Schema.optional(Schema.Boolean) })
-const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(AppFile) })
+const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(SourceFile) })
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
 const strict = { onExcessProperty: "error" } as const
 const Question = Schema.Struct({ question: Schema.NonEmptyString })

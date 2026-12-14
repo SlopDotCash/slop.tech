@@ -1352,6 +1352,23 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same([stoppedDraft.buildState.phase, stoppedDraft.buildState.previewUrl, try head(repo, "thread/" + stalled.thread)], ["failed", undefined, undefined])
     try check(stoppedDraft.buildState.error?.includes("same edit") === true, "reading staged files cannot reset the recovery limit")
 
+    const invalid = { org, project, thread: ids.make("ThreadId") }
+    try scriptReplies(endpoints.llm, localPlan(note),
+      { kind: "tool_use", name: "write", input: { files } },
+      { kind: "tool_use", name: "build", input: { summary: "Submit changes.", files: [
+        { path: "src/stale.ts", content: "export const stale = true" },
+        { path: "/src/App.tsx", content: "export default function Wrong() { return null }" },
+      ] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "write", input: { files } })
+    try done(try transport.tool("chat_startThread", { ...invalid, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a screen edit")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", { ...invalid, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the edit")
+    try cells.deliverAll()
+    const rejectedBatch = try done<ThreadSnapshot>(try transport.tool("chat_readThread", invalid, ids.make("IdemKey")), "read invalid batch")
+    try same([rejectedBatch.buildState.phase, rejectedBatch.buildState.previewUrl, try head(repo, "thread/" + invalid.thread)], ["failed", undefined, undefined])
+    try check(rejectedBatch.buildState.error?.includes("same edit") === true, "an invalid submission and a repeated write share one recovery")
+
     const repeat = { org, project, thread: ids.make("ThreadId") }
     const goal = "Save daily goals and weekly totals."
     const clipped = { ...appReply("Partial totals"), stopReason: "max_tokens" }

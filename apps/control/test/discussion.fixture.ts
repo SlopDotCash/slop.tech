@@ -283,6 +283,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
     } }] },
     { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
+    { kind: "tool_use", name: "write", input: { files: [
+      { path: "src/discarded.ts", content: "throw new Error('Unexpected module')" },
+      { path: "/server/check.mjs", content: journey },
+    ] } },
     { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },

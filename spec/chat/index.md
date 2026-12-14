@@ -459,8 +459,12 @@ already staged. Ask for one smaller module under the same turn, subject
 to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
-the same conditions. Cutoffs, repeated writes and conflicts with the
-supplied runtime share one recovery.
+the same conditions. A settled write or build call with invalid input
+also discards its entire batch. Ask for a corrected call using relative
+source paths. Never infer a destination or save the other files from
+that call. Cutoffs, invalid calls, repeated writes and conflicts with the
+supplied runtime share one recovery. A provider refusal or a question
+is never a request to retry a write.
 A second interruption before a successful change stops the attempt.
 Reading files or changing the description of the next step cannot reset
 this limit. Planning, an unapproved build and an unresolved charge never
