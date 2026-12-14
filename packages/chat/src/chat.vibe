@@ -1071,7 +1071,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (local !== "ready" && local !== "mirrored") return try blocked(local)
     const preferDevelop = !accepted.mirrored && local === "ready"
     const draft = jobInput.draft
-    const seed = jobInput.prepared || (draft && !draft.query)
+    const seed = jobInput.prepared || (draft && (!draft.query || draft.base === null))
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
           ...jobInput, operationId: draft?.operation ?? operationId, canPublish, preferDevelop, query: draft?.query,
@@ -1115,8 +1115,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
-      const implementing = job.planBase !== undefined || Boolean(job.repairs || draft?.files.length)
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, implementing))
+      const staged = Boolean(draft?.files.length)
+      const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, { mode: jobInput.mode, phase, committed: base !== null }))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
@@ -1124,9 +1125,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       }
       const reply = completed.success
       const hasApp = Boolean(base || previousFiles["src/App.tsx"] || draft?.files.some(file => file.path === "src/App.tsx"))
-      const plan: ParsedCodePlan | undefined = reply.call ? parseToolCall(reply.call, hasApp, Boolean(draft?.files.length))
+      const plan: ParsedCodePlan | undefined = reply.call ? parseToolCall(reply.call, hasApp, staged)
         : jobInput.mode === "Plan" ? { kind: "plan", text: reply.text }
-        : parseGeneratedApp(reply.text, hasApp)
+        : parseGeneratedApp(reply.text, hasApp, staged)
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
