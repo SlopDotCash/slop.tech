@@ -114,7 +114,8 @@ effect function verifyBoatWebhook(headers: Headers, body: Uint8Array): ReadonlyA
   if (!signed) throw { kind: "Unsigned" as const }
   const notice = boatNotice(body)
   if (!notice) return []
-  let { labels, state } = notice
+  let labels = notice.labels
+  let state = notice.state
   if (!labels) {
     if (!notice.nested || !ids.parse("ContainerId", notice.name) || notice.type === "sandbox.deleted") return []
     if (!inputs.secrets.BOAT_API_KEY) throw { kind: "ProviderUnavailable" as const }
@@ -136,7 +137,7 @@ effect function verifyBoatWebhook(headers: Headers, body: Uint8Array): ReadonlyA
   return [{ cell: { kind: "container", org, project, container }, type: `boat.${notice.type}`, body: { container, sandboxId: notice.id } }]
 }
 
-function boatListener(type: string, event: Event, allowed: (state: Container) => boolean) {
+function boatListener(type: string, event: Event) {
   return {
     type,
     decode: BoatOutsidePayload,
@@ -146,7 +147,11 @@ function boatListener(type: string, event: Event, allowed: (state: Container) =>
       const store = try CellStore
       const revision = store.rows("SELECT 1 FROM row WHERE area = 'containers' AND id = ? AND kind IN ('pendingRevision', 'leasedRevision', 'revisionChecks') LIMIT 1", key)
       if (revision.length || (try readContainerDetail(key))?.sandboxId !== sandboxId) return []
-      if (!allowed(try containerLens.load(key))) return []
+      const state = try containerLens.load(key)
+      if (event.type === "restore" && !gen.canRestore(state)) return []
+      if (event.type === "sleepIdle" && !gen.canSleepIdle(state)) return []
+      if (event.type === "sweep" && !gen.canSweep(state)) return []
+      if (event.type === "requestOutbound" && (!state.onTrial || !gen.canRequestOutbound(state, event.dest))) return []
       return [{ key, event, detail: undefined }]
     },
   }
@@ -646,11 +651,10 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
     ),
   ],
   listens: [
-    boatListener("boat.sandbox.ready", { type: "restore" }, gen.canRestore),
-    boatListener("boat.sandbox.archived", { type: "sleepIdle" }, gen.canSleepIdle),
-    boatListener("boat.sandbox.deleted", { type: "sweep" }, gen.canSweep),
-    boatListener("boat.sandbox.egress_blocked", { type: "requestOutbound", dest: "OtherHost" },
-      (state) => state.onTrial && gen.canRequestOutbound(state, "OtherHost")),
+    boatListener("boat.sandbox.ready", { type: "restore" }),
+    boatListener("boat.sandbox.archived", { type: "sleepIdle" }),
+    boatListener("boat.sandbox.deleted", { type: "sweep" }),
+    boatListener("boat.sandbox.egress_blocked", { type: "requestOutbound", dest: "OtherHost" }),
     {
       type: "cron.orphan_sweep",
       decode: OrphanSweepPayload,
