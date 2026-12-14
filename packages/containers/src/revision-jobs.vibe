@@ -116,7 +116,7 @@ export function revisionCommand(request: BoatRequest) {
     return {
       kind: "finished", duration: Math.max(1, Math.ceil(elapsed / 1000)),
       outcome: {
-        commandId: label, success: status.success, exitCode: status.exitCode,
+        commandId: label, success: status.success && status.exitCode === 0, exitCode: status.exitCode,
         stdout: status.stdout, stderr: status.stderr, timedOut: status.timedOut === true, egressBlocked: status.egressBlocked === true,
       },
     }
@@ -142,7 +142,7 @@ interface RevisionFailure {
 
 export interface LeasedRevisionWork {
   readonly provision: (source: typeof QueuedSource.Type, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!RevisionFailure
-  readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner, progress?: RevisionProgress) =>
+  readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner, progress?: RevisionProgress, lastAttempt?: boolean) =>
     (RevisionChecks | { readonly source: SourceRevision; readonly outcome: RevisionProgress })!RevisionFailure
   readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
 }
@@ -288,7 +288,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
           return { events, result: unreportedChecks(revision.source, "verification") }
         }
         try (try Permits).take("cloudflare")
-        const checks = work.build(revision.source, revision.sandbox.sandboxId, revision.owner, revision.progress) catch effect (failure) => {
+        const checks = work.build(revision.source, revision.sandbox.sandboxId, revision.owner, revision.progress, lastAttempt) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
           return unreportedChecks(revision.source, failure.setupFailure ?? "verification")
         }

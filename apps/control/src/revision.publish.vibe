@@ -1,10 +1,9 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
 import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
-import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
+import { fetchWithoutRedirect, AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
-import { fetchWithoutRedirect } from "./fetch.platform.ts"
 import { applicationResourceName, tenantInvoker } from "./revision.platform.ts"
 
 // spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"

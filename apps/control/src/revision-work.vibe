@@ -139,7 +139,7 @@ export function makeLeasedRevisionWork(
         return checked.success
       }
     },
-    build: (revision, sandboxId, owner, progress) => effect {
+    build: (revision, sandboxId, owner, progress, lastAttempt = false) => effect {
       const requester = authorize(revision, owner, sandboxId)
       try requester
       provide provider {
@@ -168,10 +168,10 @@ export function makeLeasedRevisionWork(
         if (revision.retry) try checkRetryHead(revision, org, project)
         const uploaded = try Effect.result(uploadRevision(dispatch, bundle.success))
         if (Result.isFailure(uploaded)) {
-          if (!uploaded.failure.issue) throw { retryable: uploaded.failure.retryable, setupFailure: "upload" as const }
+          if (!uploaded.failure.issue && uploaded.failure.retryable && !lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
           try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: {
-            kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue,
+            kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue ?? "previewUpload" as const,
             ...(uploaded.failure.missing ? { missing: uploaded.failure.missing } : {}),
           } }
         }
@@ -179,11 +179,15 @@ export function makeLeasedRevisionWork(
         try requester
         if (revision.retry) try checkRetryHead(revision, org, project)
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
-          const saved = try Effect.tryPromise({
-            try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(revision.sha, bundle.success.assets)),
-            catch: () => ({ retryable: true, setupFailure: "upload" as const }),
-          })
-          if (!saved) throw { retryable: true, setupFailure: "upload" as const }
+          const saved = Effect.tryPromise(() => storage.put(packageKey(revision, artifact.scriptName),
+            encodeManifest(revision.sha, bundle.success.assets))) catch () => undefined
+          if (!saved) {
+            if (!lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
+            try syncMirror(revision, { state: "failure" }, requester)
+            return { source: revision, outcome: {
+              kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: "previewUpload" as const,
+            } }
+          }
         }
         try syncMirror(revision, { state: "success" }, requester)
         return {

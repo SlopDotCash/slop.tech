@@ -80,19 +80,19 @@ const previewStatus = {
   None: "Waiting for a published preview.",
 } as const
 
-export function DesignPreview({ preview, previewVersion, point, onPoint }: {
+export function DesignPreview({ preview, previewVersion, point, onPoint, onRefresh }: {
   readonly preview: ResolvedPreview
   readonly previewVersion: string
+  readonly onRefresh: () => void
   readonly point?: PreviewPoint
   readonly onPoint?: (point: PreviewPoint) => void
 }) {
   const [chosenViewport, setChosenViewport] = useState<(typeof viewports)[number]>()
   const viewport = chosenViewport ?? viewports.find((size) => size.label === point?.viewport) ?? viewports[0]
   const marked = point?.viewport === viewport.label ? point : undefined
-  const [reloadTick, setReloadTick] = useState(0)
   const [marking, setMarking] = useState<string>()
   const markButtonRef = useRef<HTMLButtonElement>(null)
-  const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion ?? ""}#${reloadTick}` : undefined
+  const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion}` : undefined
   const picking = frameKey !== undefined && marking === frameKey
   const cancel = () => {
     setMarking(undefined)
@@ -148,7 +148,10 @@ export function DesignPreview({ preview, previewVersion, point, onPoint }: {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => setReloadTick((prev) => prev + 1)}
+                onClick={() => {
+                  setMarking(undefined)
+                  onRefresh()
+                }}
               >
                 Refresh
               </Button>

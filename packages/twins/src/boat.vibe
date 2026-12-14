@@ -1440,7 +1440,7 @@ effect function boatRunning(controls: Controls) {
       if (!Number.isSafeInteger(tail) || tail < 1) return try fail(400, "invalid_query", "Invalid log limit")
       return try reply({
         ok: true, type: "command.status", processId, pid: processId, command: job.command, known: true,
-        success: !done || done.exitCode === 0, running: !done, status: done ? "exited" : "running",
+        success: true, running: !done, status: done ? "exited" : "running",
         exitCode: done?.exitCode ?? null, startedAt: job.startedAt, finishedAt: done?.finishedAt ?? null,
         stdout: done?.stdout.slice(-tail) ?? "", stderr: done?.stderr.slice(-tail) ?? "",
       })

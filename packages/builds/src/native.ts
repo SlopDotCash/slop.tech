@@ -1,5 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Schema } from "effect";
+import { fetchWithoutRedirect } from "@vc/kit";
 import { type GitHubNativePreview, NativeReceiptStatus, NativeTrack, NativeJob, NativeArtifact, RunnerError } from "@repo/native";
 export { NativeTrack, NativeJob, NativeArtifact, RunnerError };
 
@@ -106,9 +107,8 @@ export function nativeClient(config: { readonly runners: string; readonly device
       headers.set("content-type", "application/octet-stream");
       headers.set("x-slop-preview", encodeURIComponent(JSON.stringify(upload.metadata)));
     } else if (body !== undefined) headers.set("content-type", "application/json");
-    const response = await fetch(url, {
+    const response = await fetchWithoutRedirect(url, {
       method: key === undefined ? "GET" : "POST",
-      redirect: "error",
       headers,
       body: upload?.body ?? (body === undefined ? undefined : JSON.stringify(body)),
       ...(upload ? { duplex: "half" } : {}),

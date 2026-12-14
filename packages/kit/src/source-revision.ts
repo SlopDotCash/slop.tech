@@ -213,7 +213,7 @@ export const ServerProbe = Schema.Union([Schema.Struct({
 })])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
-  "invalidReport", "invalidArtifact", "incompatibleTypes", "unproved", "staleSpec",
+  "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved", "staleSpec",
 ])])
 export type RevisionIssue = typeof revisionIssue.Type
 

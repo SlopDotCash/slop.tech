@@ -111,6 +111,16 @@ function parseSseChunk(buffer: string): { readonly events: ReadonlyArray<SseEven
   return { events, rest }
 }
 
+// spec/checks/index.md, "Story: Check every change"
+function buildInProgress(area: string, { state, rows }: Frame) {
+  if (!isRecord(state) || state.paused === true || state.stopped === true) return false
+  if (area === "checks") return state.result === "Running" && state.trigger !== "NotArrived"
+  if (area === "chat") return state.stage === "Working" || state.merging === true ||
+    (state.stage === "Review" && !state.checksPassed && !state.checksFailed && !state.cantMerge && !state.starterLeft && !state.setAside && !state.merged)
+  return area === "hosting" && rows?.some((row) => isRecord(row) && row.kind === "hosting_detail" &&
+    Array.isArray(row.previews) && row.previews.some((preview) => isRecord(preview) && preview.state === "Building")) === true
+}
+
 function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets: ReadonlyArray<T>) {
   const baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "")
   const fetcher = options.fetch ?? defaultFetch
@@ -126,6 +136,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
     let controller: AbortController | undefined
     const fiber = try Effect.forkDetach(effect {
       let attempt = 0
+      let building = false
       while (!closed) {
         controller = new AbortController()
         const signal = controller.signal
@@ -182,10 +193,16 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
         let received = false
 
         while (!closed) {
-          const chunk = Effect.tryPromise({
+          const read = Effect.tryPromise({
             try: () => reader.read(),
             catch: () => "dropped" as const,
-          }) catch () => "dropped" as const
+          })
+          const incoming = building ? Effect.timeoutOrElse(read, { duration: "30 seconds", orElse: () => Effect.succeed("refresh" as const) }) : read
+          const chunk = incoming catch () => "dropped" as const
+          if (chunk === "refresh") {
+            controller.abort()
+            break
+          }
           if (chunk === "dropped" || chunk.done) break
           buffer += decoder.decode(chunk.value, { stream: true })
           const parsed = parseSseChunk(buffer)
@@ -211,6 +228,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
               continue
             }
             received = true
+            building = single !== undefined && buildInProgress(target.area, frame)
             try Queue.offer(queue, { kind: "frame", target, frame })
             options.onFrame?.(sub, frame)
             notifyInvalidation(`watch:${sub}`)
@@ -218,11 +236,12 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
           if (forbidden) break
         }
 
-        if (received && !closed && !forbidden) {
+        if (received && !closed && !forbidden && !signal.aborted) {
           for (const target of targets) try Queue.offer(queue, { kind: "disconnected", target })
         }
         Effect.tryPromise({ try: () => reader.cancel(), catch: () => undefined }) catch () => undefined
         if (closed || forbidden) break
+        if (signal.aborted) continue
         attempt += 1
         setConnectionState("reconnecting")
         if (attempt > maxAttempts) break

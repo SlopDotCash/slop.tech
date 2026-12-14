@@ -1,6 +1,7 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Context, Effect, Layer, Schema } from "effect";
 import type { BuildOwner, Endpoints, SourceRevision } from "@vc/kit";
+import { fetchWithoutRedirect } from "@vc/kit";
 import type { Platform } from "../gen/builds.ts";
 import { builtOn, triedOn } from "../gen/builds.ts";
 import { signAscEs256Jwt } from "./crypto.ts";
@@ -77,8 +78,8 @@ function signingSecrets(key: OrgSigningKey): Readonly<Record<string, string>> {
 function desktopFeed(endpoints: Endpoints, storage: NativeStorage | undefined) {
   const origin = storage?.origin ?? endpoints.r2 + "/vc-releases";
   const put = async (path: string, data: Uint8Array<ArrayBuffer> | string, mime: string) => {
-    const uploaded = await fetch(origin + "/" + path, {
-      method: "PUT", redirect: "error", headers: { "content-type": mime }, body: data,
+    const uploaded = await fetchWithoutRedirect(origin + "/" + path, {
+      method: "PUT", headers: { "content-type": mime }, body: data,
     });
     if (!uploaded.ok) throw new RunnerError(uploaded.status, "Artifact storage rejected this download");
   };
@@ -202,8 +203,8 @@ export function makeBuildsProviders(endpoints: Endpoints, token = "", services?:
         const jwt = await signAscEs256Jwt({
           kid: input.key.kid ?? "", iss: input.key.iss ?? "", privateKeyPem: input.key.secret, nowSec: input.nowSec,
         });
-        const response = await fetch(endpoints.appstore + "/notary/v2/submissions", {
-          method: "POST", redirect: "error",
+        const response = await fetchWithoutRedirect(endpoints.appstore + "/notary/v2/submissions", {
+          method: "POST",
           headers: { "content-type": "application/json", authorization: "Bearer " + jwt },
           body: JSON.stringify({ submissionName: input.submissionName, sha256: input.sha256 }),
         });

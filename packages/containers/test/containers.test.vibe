@@ -103,6 +103,15 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
         if (done.kind !== "finished") return try Effect.die("The provider did not confirm the exit")
         const result = done.outcome
         try Effect.try(() => assert.deepStrictEqual([result.stdout, result.exitCode], ["x", 0]))
+        const failing = { ...step, seconds: [1, 1], command: "printf failed; exit 1" }
+        let failed = try boat.revisionCommand(failing)
+        for (let attempt = 0; attempt < 50 && failed.kind === "running"; attempt += 1) {
+          try sleep("20 millis")
+          failed = try boat.revisionCommand({ ...failing, processId: failed.processId })
+        }
+        if (failed.kind !== "finished") return try Effect.die("The provider did not confirm the failed command")
+        const rejected = failed.outcome
+        try Effect.try(() => assert.deepStrictEqual([rejected.success, rejected.exitCode, rejected.stdout], [false, 1, "failed"]))
         const stale = try Effect.result(boat.revisionCommand({ ...current, sha: "b".repeat(40) }))
         try Effect.try(() => assert.isTrue(Result.isFailure(stale)))
       }

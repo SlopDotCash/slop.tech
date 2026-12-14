@@ -46,7 +46,7 @@ import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest, tenantInvoker } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
-import { checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -86,9 +86,10 @@ module node {
   }
 
   /** @throws {never} */
-  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string): (address: string, init?: RequestInit) => Promise<Response> {
+  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string, clock?: () => number): (address: string, init?: RequestInit) => Promise<Response> {
     return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
       ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
+      CLOCK_NOW: clock,
       ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
       DISPATCHER: publishedDispatcher(prefix, namespace),
     })
@@ -698,6 +699,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
         scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
     }
     const preview = try uploadPreview(first, 1)
+    try promise(() => checkPreviewStorageInWorker(registry.raw, dispatch, branch))
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
       ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
@@ -729,6 +731,17 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const grant = access.headers.get("set-cookie")?.split(";")[0]
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
+    const later = Date.now() + 3_600_001
+    const afterExpiry = publishedRoute(db, "production", ingress, prefix, namespace, () => later)
+    const readPosts = (cookie: string) => afterExpiry(root + "/api/posts?limit=1", { headers: { cookie } })
+    try same((try promise(() => afterExpiry(entry))).status, 404)
+    try same((try promise(() => readPosts(grant))).status, 404)
+    const renewed = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, later))
+    const exchange = try promise(() => afterExpiry(renewed))
+    const fresh = exchange.headers.get("set-cookie")?.split(";")[0]
+    if (!fresh) return try Effect.die("Missing renewed preview grant")
+    try same([exchange.status, exchange.headers.get("location"), (try promise(() => readPosts(fresh))).status], [303, root + "/", 200])
+    try same((try promise(() => readPosts(grant))).status, 404)
     try same((try promise(() => serve(root + "/api/join", { method: "POST", headers: { origin: "null", cookie: grant } }))).status, 403)
     const blocked = try promise(() => serve(url.replace(first.sha, "0".repeat(40)) + "api/join", { method: "POST" }))
     try same(blocked.status, 404)
@@ -2226,7 +2239,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2237,10 +2250,27 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
+              if (fault === "contradiction") {
+                try same([outcome.seconds.length, "issue" in outcome ? outcome.issue : undefined], [2, "invalidReport"])
+                continue
+              }
+              if (fault === "explore") {
+                try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 16, undefined])
+                continue
+              }
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
               if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
             }
             observations.failure = undefined
+            const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)
+            unavailable = true
+            const transient = try Effect.result(work.build(source, outageSandbox.sandboxId))
+            try check(Result.isFailure(transient) && transient.failure.retryable, "a temporary route outage can retry")
+            const exhausted = try work.build(source, outageSandbox.sandboxId, undefined, undefined, true)
+            unavailable = false
+            try work.remove(outageSandbox.sandboxId)
+            if (exhausted.outcome.kind !== "failed") return try Effect.die("Expected preview upload failure")
+            try same([exhausted.outcome.seconds.length, "issue" in exhausted.outcome ? exhausted.outcome.issue : undefined], [9, "previewUpload"])
             try same((try serve(fixed.previewUrl)).headers.get("x-slop-revision"), replacement)
           }
           const legacy = openDatabase(dbPathFor(dir, projectRef))

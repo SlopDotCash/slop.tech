@@ -27,9 +27,11 @@ export service HandoffProvider {
 }
 
 module webhttp {
+  import { fetchWithoutRedirect } from "@vc/kit"
+
   export async function postJson(url: string, key: string | undefined, body: unknown, idem: string) {
-    const response = await fetch(url, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(35_000),
+    const response = await fetchWithoutRedirect(url, {
+      method: "POST", signal: AbortSignal.timeout(35_000),
       headers: { "content-type": "application/json", "idempotency-key": idem, ...(key ? { authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify(body),
     })

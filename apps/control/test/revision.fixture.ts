@@ -8,6 +8,7 @@ import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
+import type { DispatchConfig } from "@vc/hosting";
 import { ApiChecks, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,6 +17,61 @@ import { Schema } from "effect";
 import { chromium } from "playwright";
 import { build } from "esbuild";
 import { discussionProject } from "./discussion.fixture.ts";
+
+// spec/hosting/index.md, "Story: Preview every change"
+export async function checkPreviewStorageInWorker(registry: DatabaseSync, dispatch: DispatchConfig, branch: string) {
+  const { Miniflare, Response: WorkerResponse, convertV4MiniflareOptions, fetch: toTwin } = await import("miniflare");
+  const resource = Schema.Struct({ name: Schema.NonEmptyString, resource_id: Schema.NonEmptyString });
+  const [database, bucket] = Schema.decodeUnknownSync(Schema.Tuple([resource, resource]))(
+    registry.prepare("SELECT name, resource_id FROM dispatch_storage WHERE scope = ? ORDER BY binding").all(branch),
+  );
+  const { apiUrl, r2ApiUrl, namespace, accountId, token, storageToken } = dispatch;
+  const { outputFiles } = await build({
+    bundle: true, format: "esm", write: false,
+    alias: { "@vc/kit": join(import.meta.dirname, "../../../packages/kit/src/fetch.ts") },
+    stdin: { resolveDir: import.meta.dirname, contents: `
+      import { provisionAppBucket, provisionAppDatabase } from "../../../packages/hosting/src/cloudflare.ts";
+      export default { async fetch(request) {
+        const { config, database, bucket } = await request.json();
+        const signal = new AbortController().signal;
+        try {
+          const db = await provisionAppDatabase(config, database.name, signal, database.resource_id);
+          const files = await provisionAppBucket(config, bucket.name, signal, bucket.resource_id);
+          return Response.json([db, files]);
+        } catch (error) {
+          if (error instanceof TypeError) return new Response(error.message, { status: 502 });
+          throw error;
+        }
+      } };
+    ` },
+  });
+  const requests: string[] = [];
+  let redirect = false;
+  const worker = new Miniflare(convertV4MiniflareOptions({
+    cf: false, host: "127.0.0.1", logRequests: false, modules: true, compatibilityDate: "2026-01-01",
+    script: outputFiles[0].text,
+    outboundService: (request) => {
+      requests.push(request.method);
+      if (redirect) return WorkerResponse.redirect("https://other.invalid/", 307);
+      return toTwin(request, { redirect: "manual" });
+    },
+  }));
+  const read = () => worker.dispatchFetch("https://control.invalid/", {
+    method: "POST", body: JSON.stringify({ config: { apiUrl, r2ApiUrl, namespace, accountId, token, storageToken }, database, bucket }),
+  });
+  try {
+    const current = await read();
+    assert.equal(current.status, 200);
+    assert.deepStrictEqual(await current.json(), [database.resource_id, bucket.resource_id]);
+    redirect = true;
+    const blocked = await read();
+    assert.equal(blocked.status, 502);
+    assert.match(await blocked.text(), /redirect/i);
+    assert.deepStrictEqual(requests, ["GET", "GET", "GET"]);
+  } finally {
+    await worker.dispose();
+  }
+}
 
 export async function packageCommit(remote: string, branch: string, sha: string, token: string, pack: (output: string, tools: string) => string) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-branch-"));
@@ -496,7 +552,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "explore" | "contradiction" | "source";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -764,6 +820,12 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
+        if (observations.failure === "contradiction") return respond({ success: true, exitCode: 1, stdout: JSON.stringify({ ok: true, results }) });
+        if (observations.failure === "explore") {
+          return respond({ success: true, exitCode: 1, stdout: JSON.stringify({
+            ok: false, results: [...results.slice(0, 6), { phase: "explore", ok: false, seconds: 16 }],
+          }) });
+        }
         if (observations.failure === "invalidReport") {
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }

@@ -1,8 +1,7 @@
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, pushId } from "@vc/kit";
+import { fetchWithoutRedirect, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, artifactsRepoName, pushId } from "@vc/kit";
 import type { ClockShape, OrgId, ProjectId } from "@vc/kit";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { fetchWithoutRedirect } from "./fetch.platform.ts";
 import type { D1DatabaseLike } from "./db.vibe";
 
 export interface PermitWindow {

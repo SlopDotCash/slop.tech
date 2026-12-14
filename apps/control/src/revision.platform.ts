@@ -1,9 +1,8 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
-import { fetchWithoutRedirect } from "./fetch.platform.ts";
 import { digest } from "./edge.web.ts";
 
 export const assetLimits = {
