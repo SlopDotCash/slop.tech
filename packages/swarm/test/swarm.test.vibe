@@ -49,7 +49,8 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     let eligible = person
     const swarm = swarmWithAdmission((_cell, requester) => requester === eligible
       ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
-    const cells = try inCells([swarm], { schedule: "manual", secrets: { LLM_API_KEY: "sk-ant-twin", ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    const model = { LLM_API_KEY: "sk-ant-twin" }
+    const cells = try inCells([swarm], { schedule: "manual", secrets: { ...model, ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
     const project = ids.make("ProjectId")
     const goal = ""
     const key = goal as InstanceKey
@@ -99,14 +100,32 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const snap0 = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "readGoal initial")
     try same(snap0.state.phase, "Draft")
-    provide makeSwarmProviders(cells.secrets, { ...endpoints, harness: "" }) {
-      const providers = try SwarmProviders
-      const plan = providers.decompose({ org, project, operation: ids.make("IdemKey"), usage: cells.usage }, goal, 3) catch () => undefined
-      try same([plan, cells.usageReadings()], [undefined, []])
+    const request = { instruction: "Show available days on a booking calendar.", tasks: 3 }
+    const generation = () => ({ org, project, operation: ids.make("IdemKey"), usage: cells.usage })
+    for (const [address, secrets] of [
+      ["", cells.secrets],
+      [endpoints.harness, model],
+      [endpoints.harness, { ...model, HARNESS_TOKEN: "   " }],
+      [endpoints.harness, { ...model, HARNESS_TOKEN: "deployment-token" }],
+      [endpoints.harness + "?invalid", cells.secrets],
+    ] as const) {
+      provide makeSwarmProviders(secrets, { ...endpoints, harness: address }) {
+        const providers = try SwarmProviders
+        const plan = providers.decompose(generation(), request) catch (error) => error
+        const launch = providers.dispatchWorker("codex", "unconfigured-t1", "thread/test", ids.make("IdemKey"), request.instruction) catch (error) => error
+        try same([plan, launch, cells.usageReadings()], [{ retryable: false }, { retryable: false }, []])
+      }
     }
+    try same(try workers("unconfigured"), [])
 
     const original = try cells.at(projectCell)
-    try original.command({ kind: "outside", type: "swarm.plan", body: { person, tier: "High", tasks: 3, startable: 2, limit: 2 }, id: "out-plan-1" })
+    const planInput = { person, tier: "High", tasks: 3, startable: 2, limit: 2 }
+    try original.command({ kind: "outside", type: "swarm.plan", body: planInput, id: "no-instruction" })
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, instruction: "   " }, id: "empty-instruction" })
+    try cells.settle()
+    const draft = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "missing goal instruction")
+    try same([draft, cells.usageReadings()], [snap0, []])
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, ...request }, id: "out-plan-1" })
     try original.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-1" })
     try original.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-2" })
     try cells.settle()
@@ -126,9 +145,14 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same(snap1.state.blocked, 1)
     try check(!snap1.canDispatch, "parallel limit blocks extra dispatch")
 
-    const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
-    const recorded = (llmLog.json as { readonly messages?: ReadonlyArray<unknown> }).messages ?? []
+    const prompts = () => effect {
+      const response = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+      const log = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(response.json)
+      return log.messages.map((message) => message.prompt)
+    }
+    const recorded = try prompts()
     try same(recorded.length, 1)
+    try check(recorded[0]?.includes(request.instruction) === true, "The planner received the builder's goal")
     try same(cells.usageReadings().flatMap((reading) => reading.kind === "surplus" ? [reading.model] : []).sort(), ["gpt-6.3-astra"])
 
     const revision = (ref: string, sha: string) => ({ org, project, ref, sha, id: pushId({ org, project }, ref, sha) })
@@ -202,7 +226,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
         body: { reply: { kind: "text", text: "Incomplete first task", stopReason: "max_tokens" } },
       }))
       try same(scripted.status, 200)
-      const truncated = providers.decompose({ org, project, operation: ids.make("IdemKey"), usage: cells.usage }, goal, 3) catch () => undefined
+      const truncated = providers.decompose(generation(), request) catch () => undefined
       try same(truncated, undefined)
       try same(cells.usageReadings().filter((r) => r.kind === "surplus").length, 2)
       const worker = try providers.dispatchWorker("codex", "task-1", "swarm/goal-main/1", ids.make("IdemKey"), "Summarize the first task")
@@ -225,7 +249,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     }
     const text = "Define a calendar and verify its available days"
     try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text } } }))
-    try rt.command({ kind: "outside", type: "swarm.plan", key: blockedKey, body: { person, tasks: 1, startable: 1, limit: 1 }, id: "refused-plan" })
+    try rt.command({ kind: "outside", type: "swarm.plan", key: blockedKey, body: { person, instruction: "Verify available dates.", tasks: 1, startable: 1, limit: 1 }, id: "refused-plan" })
     try cells.settle()
     try reject(harness, 403)
     try rt.command({ kind: "outside", type: "swarm.dispatch", key: blockedKey, body: { person }, id: "refused-start" })
@@ -271,7 +295,8 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const failed = { ...base, goal: "planning-failed" }
     const failedKey = failed.goal as InstanceKey
     try reject("/llm/anthropic/v1/messages", 400)
-    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, tier: "High", tasks: 1, startable: 1, limit: 1 }, id: "fail-planning" })
+    const instruction = "Exclude unavailable days from the calendar."
+    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, instruction, tier: "High", tasks: 1, startable: 1, limit: 1 }, id: "fail-planning" })
     try cells.settle()
     try rt.command({ kind: "outside", type: "swarm.dispatch", key: failedKey, body: { person }, id: "fail-dispatch" })
     try cells.settle()
@@ -285,13 +310,14 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try cells.advance(2_000)
     try transport.tool("swarm_retryTask", failed, replay)
     try same(cells.usageReadings().slice(billed.length).flatMap((line) => line.kind === "surplus" ? [line.model] : []), ["gpt-6.3-astra"])
+    try check((try prompts()).at(-1)?.includes(instruction) === true, "Retry preserved the builder's original goal")
     const replanned = try starts(failed.goal, "High")
     try same([...replanned.keys()], ["planning-failed-t1"])
     try cells.deliverAll()
 
     const mixed = { ...base, goal: "mixed" }
     const mixedKey = mixed.goal as InstanceKey
-    try rt.command({ kind: "outside", type: "swarm.plan", key: mixedKey, body: { person, tasks: 2, startable: 2, limit: 2 }, id: "mixed-plan" })
+    try rt.command({ kind: "outside", type: "swarm.plan", key: mixedKey, body: { person, instruction: "Build a calendar and a date picker.", tasks: 2, startable: 2, limit: 2 }, id: "mixed-plan" })
     try cells.settle()
     const paid = cells.usageReadings()
     try reject(harness, 403)
@@ -362,7 +388,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const release = { ...base, goal: "released" }
     const releaseKey = release.goal as InstanceKey
-    try rt.command({ kind: "outside", type: "swarm.plan", key: releaseKey, body: { person, tasks: 3, startable: 2, limit: 2 }, id: "release-plan" })
+    try rt.command({ kind: "outside", type: "swarm.plan", key: releaseKey, body: { person, ...request, startable: 2, limit: 2 }, id: "release-plan" })
     try cells.settle()
     try rt.command({ kind: "outside", type: "swarm.dispatch", key: releaseKey, body: { person }, id: "release-dispatch" })
     try cells.settle()

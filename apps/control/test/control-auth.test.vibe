@@ -4,7 +4,7 @@ import { vi } from "vitest"
 import { approvals } from "@vc/approvals"
 import { billing, BuilderPlanSchema, InvitePage, ticksPerHundredth, UsageReceiptSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
-import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
+import { BoatProvider, containers, makeBoatProviderLayer } from "@vc/containers"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
@@ -634,7 +634,7 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const partial = try Effect.result(generateSurplus({ ...generation, operation: ids.make("IdemKey") }, request))
       assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable)
       assert.deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
-      provide makeSwarmProviders(cells.secrets, endpoints) {
+      provide makeSwarmProviders({ ...cells.secrets, HARNESS_TOKEN: "twin-harness-token" }, endpoints) {
         const path = "/harness/codex/v1/handoff"
         const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
         assert.isTrue(try stalledRead(path, 10_000, launch, 201))
@@ -652,7 +652,7 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
   }
 })
 
-for (const workspacePlan of [false, true]) it.live(`Work as a team with ${workspacePlan ? "a workspace subscription" : "an existing legacy subscription"}: resume interrupted setup, recover the roster and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
+for (const workspacePlan of [false, true]) it.live(`Work as a team with ${workspacePlan ? "a workspace subscription" : "an existing legacy subscription"}: resume interrupted setup, recover the roster and close only after the plan ends (spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -778,6 +778,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const recoveredFounder = try promise(() => mem.db.prepare("SELECT role FROM member WHERE organizationId = ?").bind(firstOrg).all<{ readonly role: string }>())
     const recovered = try control()
     const integrated = try control(undefined, builds)
+    const metered = activeBuilds(mem.db, provider, undefined, cells.usage)
+    const pool = try inCells([containers], { secrets: buildKeys, boatMeter: metered.boatMeter, webhooks: false })
     try cells.settle()
     const now = try clock.now
     const staffPerson = ids.make("PersonId")
@@ -882,6 +884,56 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         Effect.runPromise(boat.createSandbox({
           name, idempotencyKey, labels: { slop: idempotencyKey }, ttlSeconds: job.ttlSeconds, noEnv: true,
         }))
+      if (workspacePlan) {
+        const scope = { kind: "project" as const, org: organizationId, project: ids.make("ProjectId") }
+        const key = scope.project as unknown as InstanceKey
+        const signal = async (thread?: string) => {
+          const running = await Effect.runPromise(pool.at(scope))
+          const ack = await Effect.runPromise(running.command({ kind: "signal", signal: {
+            id: ids.make("IdemKey"), from: scope, to: scope, key,
+            body: thread ? { kind: "wire", wire: "chatStartThreadPool", msg: { thread } }
+              : { kind: "wire", wire: "projectsStopPool", msg: { stopped: true } },
+            cause: { cell: scope, area: thread ? "chat" : "projects", key, seq: 1 },
+          } }))
+          assert.strictEqual(ack.kind, "ack")
+          await Effect.runPromise(pool.settle())
+        }
+        const machines = async () => (await Effect.runPromise(boat.listSandboxes())).filter((box) => box.labels?.project === scope.project)
+        await signal(ids.make("ThreadId"))
+        const first = await machines()
+        assert.lengthOf(first, 1)
+        await Effect.runPromise(pool.crash(scope))
+        const thread = ids.make("ThreadId")
+        await signal(thread)
+        assert.lengthOf(await machines(), 2)
+        const editor = { ...job, project: scope.project, thread, kind: "editor" as const, operation: "next-thread" }
+        const otherThread = await Effect.runPromise(metered.reserve({ ...editor, thread: ids.make("ThreadId"), operation: "different-thread" }))
+        assert.isUndefined(otherThread.sandboxId)
+        await Effect.runPromise(metered.declineEditor(otherThread))
+        const warm = await Effect.runPromise(metered.reserve(editor))
+        assert.strictEqual(warm.sandboxId, first[0].id)
+        assert.strictEqual(warm.idempotencyKey, first[0].labels?.slop)
+        const restored = activeBuilds(mem.db, provider, undefined, cells.usage)
+        assert.deepStrictEqual(await Effect.runPromise(restored.reserve(editor)), warm)
+        const separate = await Effect.runPromise(restored.reserve({ ...editor, operation: "another-editor" }))
+        assert.isUndefined(separate.sandboxId)
+        await Effect.runPromise(restored.declineEditor(separate))
+        const next = (await machines()).find((box) => box.id !== first[0].id)
+        if (!next) throw new Error("A claimed spare must be replaced")
+        const later = ids.make("ThreadId")
+        await signal(later)
+        await Effect.runPromise(boat.stopSandbox(next.id))
+        const cold = await Effect.runPromise(restored.reserve({ ...editor, thread: later, operation: "archived-spare" }))
+        assert.isUndefined(cold.sandboxId)
+        await Effect.runPromise(restored.declineEditor(cold))
+        await signal()
+        assert.deepStrictEqual((await machines()).map((box) => box.id), [first[0].id])
+        await Effect.runPromise(pool.advance(2000))
+        await Effect.runPromise(restored.remove(first[0].id))
+        await Effect.runPromise(restored.remove(first[0].id))
+        assert.isEmpty(await machines())
+        assert.lengthOf(cells.usageReadings().filter((reading) => reading.receipt === "boat:" + first[0].id), 1)
+      }
       const reserved = await Effect.runPromise(builds.reserve(job))
       const live = await createBox(reserved)
       await Effect.runPromise(builds.attach(reserved, live))
@@ -1968,6 +2020,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     try team.tool("identity_restore", closeInput, ids.make("IdemKey"))
     try tryPromise(pending.verifyAfterRestore)
     try tryPromise(pending.verifyPaidPlan)
+    try pool.close()
     try cells.close()
     try Effect.try(() => mem.close())
     try Effect.try(() => {
@@ -4257,6 +4310,21 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
     const projectsAfterMerge = try listProjects()
 
+    const readyNotices = () => cells.webhookDeliveries().filter((entry) =>
+      entry.vendor === "boat" && entry.status === 200 && entry.body.includes('"type":"sandbox.ready"'))
+    assert.isTrue(readyNotices().some((entry) => entry.accepted === 0 && entry.body.includes('"name":"slop-')))
+    provide provider {
+      const boat = try BoatProvider
+      const container = ids.make("ContainerId")
+      const sandbox = try boat.createSandbox({
+        name: container, labels: { org: createdOrg, project: projectId, container }, noEnv: true,
+      })
+      try ensuring(effect {
+        const arrived = () => readyNotices().find((entry) => entry.body.includes(sandbox.id))
+        for (let attempt = 0; attempt < 100 && !arrived(); attempt += 1) try sleep("20 millis")
+        assert.strictEqual(arrived()?.accepted, 1)
+      }, Effect.ignore(boat.deleteSandbox(sandbox.id)))
+    }
     try cells.close()
     const delivered = cells.webhookDeliveries()
     for (const provider of ["artifacts", "boat"]) {

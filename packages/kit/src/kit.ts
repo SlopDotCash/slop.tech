@@ -48,6 +48,7 @@ export interface BuildIdentity {
 export interface BuildRequest extends BuildIdentity {
   readonly resumePublication?: true
   readonly project?: string
+  readonly thread?: string
   readonly kind: "editor" | "revision"
   readonly operation: string
   readonly ttlSeconds: number
@@ -72,6 +73,7 @@ export interface BoatMeter {
   readonly open: (box: { readonly org: string; readonly project: string; readonly sandbox: string; readonly ttlSeconds: number; readonly owner?: string; readonly person?: string }) => BuildEffect<void>
   readonly wake: (sandbox: string, ttlSeconds: number) => BuildEffect<void>
   readonly find: (owner: string) => BuildEffect<{ readonly org: string; readonly project: string; readonly sandbox: string } | undefined>
+  readonly handoff: (org: string, project: string, marker: string, thread?: string) => BuildEffect<void>
   readonly close: (sandbox: string) => BuildEffect<void>
 }
 export interface ActiveBuilds {
