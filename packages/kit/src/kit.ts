@@ -533,6 +533,7 @@ export interface CellRuntime {
   readonly command: (c: Command) => Effect.Effect<CellReply>
   readonly watch: (area: string, key: InstanceKey, viewer: Acting) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
   readonly pump: Effect.Effect<void>
+  readonly pumpBatch: (jobsDone: (signals: ReadonlyArray<string>) => Effect.Effect<void>) => Effect.Effect<void>
 }
 export type Frame = { readonly seq: number; readonly state: unknown; readonly rows?: ReadonlyArray<unknown> }
 

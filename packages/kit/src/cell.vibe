@@ -1229,18 +1229,25 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     })
   }
 
-  const pump = effect {
+  effect function pumpBatch(jobsDone?: (signals: ReadonlyArray<string>) => void!never) {
     const now = try clock.now
     const due = (try inStore(rows<OutboxRow>(`select id, kind, target, body, due, attempts from outbox where due <= ? and ${sendable} order by due`, now, ...orgQueue(ref))))
       .filter((row) => !sending.has(row.id))
     const claimed = new Set<string>()
     try ensuring(effect {
+      const signals: string[] = []
+      let jobs = 0
       for (const row of due) {
         if (sending.has(row.id)) continue
         sending.add(row.id)
         claimed.add(row.id)
+        if (jobsDone) {
+          if (row.kind === "signal") signals.push(row.id)
+          else jobs++
+        }
       }
       if (sending.size > 0) try rearm
+      if (jobsDone && signals.length && jobs === 0) try jobsDone(signals)
       for concurrent (const row of due) {
         if (!claimed.has(row.id)) continue
         try ensuring(deliverRow(row), effect {
@@ -1248,6 +1255,10 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
           sending.delete(row.id)
           try rearm
         })
+        if (jobsDone && signals.length && row.kind !== "signal") {
+          jobs--
+          if (jobs === 0) try jobsDone(signals)
+        }
       }
     }, effect {
       if (claimed.size === 0) return
@@ -1308,6 +1319,6 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   if (Exit.isFailure(opened)) return try orDie(Effect.failCause(opened.cause))
   const askingKey = opened.value
 
-  const runtime: CellRuntime = { command, watch, pump }
+  const runtime: CellRuntime = { command, watch, pump: pumpBatch(), pumpBatch }
   return runtime
 }
