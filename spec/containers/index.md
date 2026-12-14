@@ -32,6 +32,12 @@ existing container meter throughout.
 > seconds, with my project's dependencies and caches already restored, so
 > that I never wait for an install.
 
+A sandbox can accept commands when Boat reports ready, idle or running.
+Checks, source operations and editor jobs recognize those states both at
+creation and when polling the reserved machine. A provisioning machine
+must wait. A stopped machine cannot serve a command. This provider status
+does not replace membership, lease or billing checks.
+
 ### A container is cold, provisioning, ready, busy, hibernated or destroyed
 
 It also knows whether its cache was restored, how long it has sat ready with

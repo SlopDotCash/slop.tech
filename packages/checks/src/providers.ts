@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
+import { boatCanExecute, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
 import { Schema } from "effect";
 import type { Stage } from "../gen/checks.ts";
 
@@ -206,7 +206,7 @@ export async function createBoatSandbox(
   if (!response.ok || payload.sandbox?.id === undefined) {
     throw new Error(`boat create sandbox failed (${response.status}): ${payload.error?.message ?? "unknown error"}`);
   }
-  return { id: payload.sandbox.id, ready: payload.sandbox.state === "ready" };
+  return { id: payload.sandbox.id, ready: boatCanExecute(payload.sandbox.state) };
 }
 
 export async function isBoatSandboxReady(config: ChecksProviderConfig, sandboxId: string): Promise<boolean> {
@@ -219,7 +219,7 @@ export async function isBoatSandboxReady(config: ChecksProviderConfig, sandboxId
     return false;
   }
   const info = (await infoRes.json()) as { readonly sandbox?: { readonly state?: string } };
-  return info.sandbox?.state === "ready";
+  return boatCanExecute(info.sandbox?.state);
 }
 
 export async function stopBoatSandbox(config: ChecksProviderConfig, sandboxId: string): Promise<void> {

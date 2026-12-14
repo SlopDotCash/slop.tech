@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { boatCanExecute, ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
@@ -84,12 +84,12 @@ export function makeLeasedRevisionWork(
         if (managed && reservation) try managed.builds.attach(reservation, sandbox)
         const requester = authorize(revision, owner, sandbox.id)
         const setup = effect {
-          let ready = sandbox.state === "ready"
+          let ready = boatCanExecute(sandbox.state)
           for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
             try sleep("1 second")
             try requester
             const current = try boat.getSandbox(sandbox.id)
-            ready = current?.state === "ready"
+            ready = boatCanExecute(current?.state)
           }
           if (!ready) throw { retryable: true }
           try bootstrapRevisionSandbox(sandbox.id)

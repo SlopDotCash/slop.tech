@@ -68,6 +68,7 @@ interface EditorReceipt {
   readonly sandboxId: string
 }
 type BuildEffect<A> = Effect.Effect<A, { readonly retryable: boolean }>
+export const boatCanExecute = Schema.is(Schema.Literals(["ready", "idle", "running"]))
 export interface BoatMeter {
   readonly open: (box: { readonly org: string; readonly project: string; readonly sandbox: string; readonly ttlSeconds: number; readonly owner?: string; readonly person?: string }) => BuildEffect<void>
   readonly wake: (sandbox: string, ttlSeconds: number) => BuildEffect<void>

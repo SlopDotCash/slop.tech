@@ -512,13 +512,14 @@ export function stubBoatRevision(
       observations.disposed += 1;
       return Response.json({ ok: true }, { status: 202 });
     }
-    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "ready" } });
+    if (box && request.method === "GET") return Response.json({ sandbox: { id, ...box.settings, state: "idle" } });
     const create = Schema.decodeUnknownSync(BoatCreate)(await request.json());
     assert.strictEqual(create.noEnv, true);
     observations.created += 1;
     const sandboxId = `bx_fixture_${observations.created}`;
     sandboxes.set(sandboxId, { settings: create, remainingSeconds: create.ttlSeconds });
-    return Response.json({ sandbox: { id: sandboxId, ...create, state: "ready" } });
+    const state = observations.created === 1 ? "provisioning" : "running";
+    return Response.json({ sandbox: { id: sandboxId, ...create, state } });
   });
   return { observations, restore: () => fetch.mockRestore() };
 }

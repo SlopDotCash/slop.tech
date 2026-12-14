@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
+import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, boatCanExecute, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
@@ -487,7 +487,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   effect function waitForEditor(editor: Editor) {
     let current = editor.sandbox
     for (let attempt = 0; ; attempt += 1) {
-      if (["ready", "idle", "running"].includes(current.state)) return true
+      if (boatCanExecute(current.state)) return true
       if (!["provisioning", "provisioned", "cloning"].includes(current.state)) return false
       try sleep(attempt === 0 ? "100 millis" : "1 second")
       const refreshed = try readSandbox(current.id)
