@@ -1415,7 +1415,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     await owner.shows("Open billing")
     clickLink("Open billing")
     await owner.lands(`/${org}/billing?plan=Pro&points=100&cadence=month`)
-    await owner.shows("Top up")
+    await owner.shows("Add domain funds")
     assert.isEmpty(planControls())
     const update = (row: object) => act(() => owner.srv.publish(channel, current, [row]))
     update(plan)
@@ -1505,7 +1505,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     await owner.close()
   }
   const billing = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Billing" })
-  await billing.shows("Top up")
+  await billing.shows("Add domain funds")
   act(() => billing.srv.publish(channel, declined, [invoice]))
   await billing.shows("Pay renewal on Stripe")
   assert.lengthOf(planControls(), 1)
@@ -1609,7 +1609,8 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   const org = ids.make("OrgId")
   const channel = `org:${org}/billing/`
   const requested = "plan=Business&points=400&cadence=year"
-  const page = await mountLoopback(`/start?${requested}`, { checkoutOrg: org, needsPasskey: true, signedIn: false, anotherWorkspace: true })
+  const page = await mountLoopback(`/start?${requested}`, { checkoutOrg: org, needsPasskey: true, signedIn: false, anotherWorkspace: true,
+    billingOrgs: [{ id: ids.make("OrgId"), slug: "dock", name: "Dock Works" }] })
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   const now = Date.now()
   const end = now + 365 * 86400000
@@ -1643,10 +1644,11 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   try {
     await page.throughProvider("GitHub")
     await page.shows("Choose a workspace for Business")
+    assert.deepStrictEqual([...document.querySelectorAll("a[href*=billing]")].map((link) => link.textContent), ["Dock Works", "Tidewater Studio"])
     assert.deepStrictEqual(page.srv.signInReturns, [`/start?${requested}`])
     clickLink("Tidewater Studio")
     await page.lands(`/${org}/billing?${requested}`)
-    await page.shows("Top up")
+    await page.shows("Add domain funds")
     publish(plan)
     await page.shows("All builders in this workspace are included at no added cost")
     assert.notInclude(page.text(), "per builder each month")
@@ -1739,7 +1741,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Approve with passkey")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_topUp"), [topup, { ...topup, ask: page.srv.checkoutAsk() }]))
     await clickButton("Cancel")
-    await clickButton("Top up")
+    await clickButton("Add domain funds")
     setInput(document.querySelector<HTMLInputElement>("input#topup-amount") ?? assert.fail("Missing prepaid wallet input"), "12.34")
     await clickButton("Continue to Stripe")
     await page.shows("Approve with passkey")
@@ -1803,7 +1805,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     publish({ ...upgraded, nextOffer: monthly })
     await page.shows("Scheduled: Pro · 100 points/month at $25.00/month")
     await clickButton("Turn off renewal")
-    await page.shows("Unexpired paid points are then suspended")
+    await page.shows("Unexpired subscription and pack points are then suspended")
     await clickButton("Continue to confirmation")
     await clickButton("Turn off renewal with passkey")
     await waitForUi(() => assert.lengthOf(calls("billing_stopRenewal"), 2))
@@ -3051,7 +3053,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await pub.close()
 
   const offer = "plan=Business&points=200&cadence=year"
-  const returning = await mountLoopback(`/start?${offer}`, { signedIn: false, checkoutOrg: firstOrg })
+  const returning = await mountLoopback(`/start?${offer}`, { signedIn: false, checkoutOrg: firstOrg, anotherWorkspace: true })
   await returning.shows("Free includes 10 prompts and 2 hours of machine builds.")
   clickLink("Sign in")
   await returning.lands(`/start?${offer}&mode=in`)
@@ -3066,11 +3068,29 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.isEmpty(returning.srv.toolCalls)
   await returning.close()
 
+  const reader = await mountLoopback("/pricing", { checkoutOrg: firstOrg, role: "Admin", anotherWorkspace: true })
+  await reader.shows("Open billing")
+  setSelect(document.querySelector<HTMLSelectElement>('[aria-label="Workspace plans"] select') ?? assert.fail("Missing points tier"), "200")
+  await clickButton("Annual · 2 months free")
+  const business = document.querySelector<HTMLAnchorElement>('[aria-label="Business plan"] a') ?? assert.fail("Missing Business billing link")
+  act(() => business.click())
+  await reader.lands(`/start?${offer}`)
+  await reader.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("Missing organization name"), "My next studio")
+  await clickButton("Continue")
+  await waitForUi(() => {
+    assert.match(window.location.pathname, /^\/org_[^/]+\/billing$/)
+    assert.notStrictEqual(window.location.pathname, `/${firstOrg}/billing`)
+    assert.strictEqual(window.location.search, `?${offer}`)
+  })
+  assert.isEmpty(reader.srv.toolCalls)
+  await reader.close()
+
   const page = await mountLoopback("/tidewater/billing")
   await page.shows("Machines")
   await page.shows("30.00 points")
   await page.shows("6.00 points")
-  await page.shows("Top up")
+  await page.shows("Add domain funds")
 
   const priced = { ...initialWallet, made: true, spent: 4205, cashSpent: 4205, markupSpent: 700, machinePaid: 5, machineProviderMilli: 3600 }
   const amounts = () => [...document.querySelectorAll('table[aria-label="Itemized usage table"] tbody tr')].map((row) =>
@@ -3157,14 +3177,14 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.lengthOf(checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeCap"), 1)
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
     await checkout.shows("140.00 points of 666.67 points")
-    await clickButton("Top up")
+    await clickButton("Add domain funds")
     const topUpInput = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
     setInput(topUpInput, "8.20")
     assert.isTrue(topUpInput.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
     setInput(topUpInput, "25")
-    await checkout.shows("125.00 points added after Stripe confirms payment")
+    await checkout.shows("Stripe will collect $25.00 for domain registration")
     setInput(topUpInput, "12.34")
-    await checkout.shows("61.70 points added after Stripe confirms payment")
+    await checkout.shows("Stripe will collect $12.34 for domain registration")
     await clickButton("Continue to Stripe")
     assert.isTrue(topUpInput.readOnly)
     const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
@@ -3197,8 +3217,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
     assert.strictEqual(wallet(), "140.00 points")
-    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 6051 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
-    await waitForUi(() => assert.strictEqual(wallet(), "201.70 points"))
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200, domainCash: 1851, included: 0, trialCredit: 0 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
+    await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$54.34"))
+    assert.strictEqual(wallet(), "140.00 points")
+    assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "140.00 points")
     await clickButton("Cancel")
     await clickButton("Request refund")
     await checkout.shows("$54.34")
@@ -3220,12 +3242,19 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("Stripe refunded $54.34")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { made: true, dormantClosed: true, spent: 4200, cap: 20000, balance: 0 }))
     await checkout.shows("This wallet is inactive.")
-    assert.notInclude(checkout.text(), "Top up")
+    assert.notInclude(checkout.text(), "Add domain funds")
     assert.notInclude(checkout.text(), "Cap 666.67 points")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { made: false, spent: 0, cap: 5000, balance: 0 }))
     await checkout.shows("Wallet information is unavailable.")
     assert.isUndefined(wallet())
     assert.notInclude(checkout.text(), "$50.00")
+
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, domainCash: 1851 }, [{ kind: "walletRefunds", refundableCents: 1234 }]))
+    await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$12.34"))
+    assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "0.00 points")
+    await clickButton("Request refund")
+    await checkout.shows("Stripe will return $12.34")
+    await clickButton("Cancel")
 
     const project = checkout.srv.domainProject
     const path = `/tidewater/${project}/ship/web`
@@ -3279,7 +3308,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await checkout.shows("verify the original Stripe payments")
     assert.isNull(document.querySelector("#registration-terms"))
     update({ ...funded, balance: 100 }, registrar, { ...quoted, backedCredits: 100 })
-    await checkout.shows("Add paid funds")
+    await checkout.shows("Add domain funds in Billing")
     const paymentLink = document.querySelector<HTMLAnchorElement>('a[target="_blank"][href$="/billing"]')
     assert.strictEqual(paymentLink?.pathname, `/${org}/billing`)
     act(() => checkout.srv.publish(`org:${org}/billing/`, funded, [
@@ -3324,8 +3353,16 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     update(held, registrar, { ...reserved, status: "checking" })
     await checkout.shows("Awaiting registrar confirmation")
     act(() => navigate("/tidewater/billing"))
-    await checkout.shows("38.10 points reserved for a domain order")
+    await checkout.shows("38.10 points of the spending cap")
     assert.notInclude(checkout.text(), "Request refund")
+    const capCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeCap")
+    const previous = capCalls().length
+    await clickButton("Cap 666.67 points")
+    setInput(document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("Missing cap"), "38")
+    await clickButton("Save cap")
+    await checkout.shows("The cap must cover current usage and the pending domain order.")
+    assert.strictEqual(capCalls().length, previous)
+    await clickButton("Cancel")
     update(held, { ...reserved, status: "review" })
     act(() => navigate(path))
     await checkout.shows("Support review needed")
@@ -3376,17 +3413,17 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     update(funded, pilot, { ...liveQuote, sandbox: true }, { ...liveQuote, registrationCents: 2501 })
     await checkout.shows("exceeds the $25.00 first-year limit")
     assert.isNull(document.querySelector("#registration-terms"))
-    const bonus = { ...funded, balance: 3750 }
+    const bonus = { ...funded, balance: 0, domainCash: 3750 }
     const refreshQuote = (state: typeof funded, refundableCents: number, holdCredits: number) =>
       act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
         { kind: "walletRefunds", organizationActive: true, refundableCents }, pilot,
-        { ...liveQuote, backedCredits: state.balance, holdCredits },
+        { ...liveQuote, backedCredits: state.balance + state.domainCash, holdCredits },
       ]))
     refreshQuote({ ...bonus, projectCap: 3749 }, 2500, 3750)
     await checkout.shows("spending caps")
     assert.isNull(document.querySelector("#registration-terms"))
-    refreshQuote({ ...bonus, balance: 3000 }, 2000, 3750)
-    await checkout.shows("Add paid funds")
+    refreshQuote({ ...bonus, domainCash: 3000 }, 2000, 3750)
+    await checkout.shows("Add domain funds in Billing")
     assert.isNull(document.querySelector("#registration-terms"))
     refreshQuote(funded, 3500, 2500)
     await waitForUi(terms)
@@ -3418,10 +3455,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.deepStrictEqual(reservations().slice(3), [liveReserve, { ...liveReserve, ask: checkout.srv.checkoutAsk() }])
     assert.notInclude(checkout.text(), "Domain registered")
     const pending = { ...liveQuote, approvedAt: Date.now(), status: "checking" }
-    update({ ...bonus, balance: 0, domainHold: liveOrder.holdCredits }, pilot, pending)
+    update({ ...bonus, domainCash: 0, domainCashHeld: liveOrder.holdCredits, domainHold: liveOrder.holdCredits }, pilot, pending)
     await checkout.shows("Awaiting registrar confirmation")
     assert.isNull(document.querySelector("#domain-search"))
-    const paid = { ...bonus, balance: 0, spent: liveOrder.holdCredits, projectSpent: liveOrder.holdCredits }
+    const paid = { ...bonus, domainCash: 0, spent: liveOrder.holdCredits, projectSpent: liveOrder.holdCredits }
     const confirmed = { ...pending, status: "registered", expiresOn: "2031-05-01" }
     update(paid, pilot, confirmed)
     await checkout.shows("Domain registered. Set up DNS separately.")
@@ -3452,7 +3489,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.isNull(document.querySelector('[aria-label="Production"]'))
   act(() => navigate("/tidewater"))
   await payer.shows("Owners, Admins and Developers start them.")
-  await clickButton("Top up")
+  await clickButton("Add domain funds")
   await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
@@ -3465,7 +3502,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.isNull(document.querySelector('[aria-label="Production"]'))
   act(() => navigate("/tidewater/billing"))
   await payer.lands("/tidewater/billing")
-  await clickButton("Top up")
+  await clickButton("Add domain funds")
   await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
   const openCheckout = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
@@ -3492,7 +3529,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
 
 it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unchanged (spec/keys/index.md, "Story: Redeem a key"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
   const page = await mountLoopback("/tidewater/billing", { role: "Billing" })
-  await page.shows("Top up")
+  await page.shows("Add domain funds")
   const paidThrough = Date.now() + 30 * 86400000
   act(() => page.srv.publish("org:tidewater/billing/", {
     ...initialWallet, made: true, paidFor: 1, paidThroughMs: paidThrough, planCharged: 2500, included: 500, balance: 4250,

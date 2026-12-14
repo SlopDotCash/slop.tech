@@ -15,7 +15,7 @@ import "../../apps/web/src/main.css"
 
 export { modelName, spine }
 export {
-  autoTopUpAmount, autoTopUpBelow, creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
+  creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
   minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
 } from "@vc/billing"
 export { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"

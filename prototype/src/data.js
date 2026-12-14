@@ -413,7 +413,7 @@ const VC_SEED = {
   },
 
   billing: {
-    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: Studio.autoTopUpBelow, amountCents: Studio.autoTopUpAmount },
+    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null,
     planCents: Studio.planPrice, planIncludedCents: Studio.includedPerBuilder, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
     term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 11250 }] },
     lines: [
@@ -988,7 +988,7 @@ const VC_DERIVE = (o) => {
     projects: [tide], deleted: [], here: tide.id, records: {}, inbox: [], notices: [], ...VC.personal(s),
     team: [{ ...VC_MARA, role: "Owner", seat: "mara-trial", lastMin: 0 }],
     audit: [{ icon: "receipt", what: "Started the trial", by: s.me.name, channel: "web", minutesAgo: 9 * 1440 }],
-    billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, autoTopUp: { ...s.billing.autoTopUp, on: false }, stop: null,
+    billing: { ...s.billing, spentCents: 0, capCents: 5000, card: null, trial: { daysLeft: 21, creditCents: 500 }, stop: null,
       planCents: 0, planIncludedCents: 0, term: null, key: null, keyOff: { provider: 0, markup: 0 },
       lines: s.billing.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, qty: l.own ? "" : `0 ${l.unit}` })),
       earlier: [["Containers", tide.id, "tc-1", 1, 696 / 3600], ["Checks", tide.id, "r-1", 1, 96 / 3600]], daily: s.billing.daily.map(() => 0), invoices: [], ledger: [], fixed: [] },

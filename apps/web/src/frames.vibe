@@ -84,6 +84,7 @@ export schema MeterFrame {
   readonly spentCents: number
   readonly capCents: number
   readonly balanceCents?: number
+  readonly domainCash?: number
   readonly domainHoldCents?: number
   readonly trialCreditCents?: number
   readonly freePromptsUsed?: number
@@ -110,6 +111,8 @@ export schema MeterFrame {
   readonly trialDaysLeft?: number
   readonly stop?: Stop
 }
+
+export const committedCents = (meter: MeterFrame) => meter.spentCents + (meter.domainHoldCents ?? 0)
 
 // spec/hosting/index.md, "Story: Ship to production safely"
 export const WaitingRelease = Schema.Struct({
@@ -509,6 +512,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         spentCents: raw.spent,
         capCents: raw.cap,
         ...(typeof raw.balance === "number" ? { balanceCents: raw.balance } : {}),
+        ...(typeof raw.domainCash === "number" ? { domainCash: raw.domainCash } : {}),
         ...(typeof raw.domainHold === "number" && raw.domainHold > 0 ? { domainHoldCents: raw.domainHold } : {}),
         ...(typeof raw.trialCredit === "number" ? { trialCreditCents: raw.trialCredit } : {}),
         ...(trialDaysLeft && raw.paidThroughMs === 0 && typeof raw.freePromptsUsed === "number" && typeof raw.freeSecondsUsed === "number"
@@ -765,12 +769,16 @@ type WorkspaceChoice =
   | { readonly kind: "unavailable" }
   | { readonly kind: "billing" | "open"; readonly org: OrgId }
 
-export function workspaceChoices(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build"): Stream.Stream<WorkspaceChoice, never, Transport> {
-  if (!orgs.length) return Stream.make({ kind: "closed" as const, members: [] })
+export function workspaceMemberships(person: PersonId, orgs: ReadonlyArray<OrgId>) {
   const deadline = rotatesMemberships(orgs)
     ? Stream.make(false)
     : Stream.concat(Stream.make(false), Stream.fromEffect(Effect.as(Effect.sleep(membershipWait), true)))
-  return Stream.zipLatestWith(recoveryFrames(person, orgs), deadline, (frames, expired) => {
+  return Stream.zipLatestWith(recoveryFrames(person, orgs), deadline, (frames, expired) => ({ frames, expired }))
+}
+
+export function workspaceChoices(person: PersonId, orgs: ReadonlyArray<OrgId>, purpose: "open" | "build"): Stream.Stream<WorkspaceChoice, never, Transport> {
+  if (!orgs.length) return Stream.make({ kind: "closed" as const, members: [] })
+  return Stream.map(workspaceMemberships(person, orgs), ({ frames, expired }) => {
     let unavailable = false
     let billing: OrgId | undefined
     for (const [index, state] of frames.entries()) {

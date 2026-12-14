@@ -876,8 +876,9 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   of an internal service credit. Round at settlement, keeping fractional usage
   across calls. Stripe collects dollars. Keep purchased balances, trial grants
   and legacy plans at their original rates. Spend trial first, then the points
-  expiring soonest, then the prepaid wallet. A refund only returns unused
-  cash principal. Promotional and subscription grants have no cash value.
+  expiring soonest, then any remaining legacy wallet points. Domain
+  deposits are separate. A refund only returns unused cash principal.
+  Promotional, subscription and point-pack grants have no cash value.
 - **Surplus** offers Normal (GPT-6.2 Sol) and High (GPT-6.3 Astra). Read
   offers per model from [the market](https://api.surplusintelligence.ai/api/markets).
   Use a trusted-only Surplus buyer key. Quote healthy, available, trusted
@@ -888,8 +889,8 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   consumes 0.01 credit. Carry smaller fractions across calls for the same
   project. Show the model, token counts and charge, including paid partial
   attempts. Personal keys and subscriptions remain provider billed.
-- **Infrastructure** costs 1.8 credits per provider dollar. With the purchase
-  bonus this recovers $1.20 per $1 of cost before hourly rounding. Round the
+- **Infrastructure** costs 1.8 credits per provider dollar. For legacy deposits with a
+  50% purchase bonus this recovers $1.20 per $1 of cost before hourly rounding. Round the
   hourly Boat and browser quotes up once, then bill by awake time. Account
   for standalone, pooled, source, chat, agent and internal CI sandboxes.
   Provider-confirmed seconds include failed jobs. Replays and older readings
@@ -904,8 +905,9 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   using the last day of shorter months. Monthly grants last two billing
   cycles. Annual grants expire one month after the paid year. A paid workspace
   can add packs of 50 points for $15 on Pro or $30 on Business, valid for
-  twelve months. Ending the subscription freezes unexpired points. Paying
-  again restores only the unexpired remainder, never the original grant.
+  twelve months. Ending the subscription freezes unexpired subscription
+  and pack points. Paying again restores the unexpired remainder. Legacy
+  wallet points keep their original use and do not expire.
   An immediate upgrade costs the full difference for the current monthly
   allowance. Annual billing includes the current and all later monthly
   allowances in the term, each worth one twelfth of the annual price.
@@ -934,15 +936,19 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   resolved and its subscription has ended. Closing invalidates quotes.
   A replacement quote requires fresh approval. An earlier passkey request
   cannot authorize the replacement.
-- **Wallet** holds prepaid credits that pay for usage past what the plan includes;
-  the plan fee is charged to the card, which an Owner or a Billing member
+- **Wallet** separates points for service usage from refundable dollars
+  available for registration. A new deposit starts at $10 and can only fund
+  domains. It never adds points, starts a subscription or restores paused
+  services. Show the refundable amount from the original Stripe payments,
+  including unused legacy principal. A pending order reserves its full
+  price against the spending caps and blocks refunds until resolved.
+  The plan fee is charged to the card, which an Owner or a Billing member
   changes through Stripe after passkey approval. Only an Owner or a Billing
   member tops up, replaces the card, asks for a refund, sets
   caps and reviews any recorded deal key. The top-up amount stays fixed from the
   first request through passkey confirmation. If approval expires, the
-  payer can edit the amount and start a fresh approval. Legacy wallet
-  deposits start at $10. A prepaid cash balance buys
-  only Slop services, cannot be transferred and does not expire. Its unused
+  payer can edit the amount and start a fresh approval. A prepaid cash
+  balance cannot be transferred and does not expire. Its unused
   principal is refunded when an Owner or a Billing member asks, or
   with the final invoice when an organization is purged.
   Trial and key credit has no cash value and ends on a stated date.
@@ -968,15 +974,15 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **Caps**: per organization and per project, monthly, each starting at 50 credits.
   Alerts at 50%, 80% and 100%. At the cap, or when the wallet is empty, new paid
   builds and previews pause, and each waiting thread shows one
-  action, top up or raise the cap. A ready thread can still be merged by
+  action, add points or raise the cap. A ready thread can still be merged by
   hand, since merging spends nothing; Merge when checks pass and Merge all
   ready wait until builds resume. How long a stage already running may finish is
   [Later](#later). Production stays up until the wallet is empty
   and for 72 hours after, with a warning each day. While
   production is stopping or stopped, every screen of the organization says
-  so, with a top-up.
+  so, with a link to Billing.
 - **Stopped production** keeps its data, domains and secrets for 30 days and
-  charges no monthly fees; a top-up brings it back. After that it is treated as
+  charges no monthly fees. Restoring usable points brings it back. After that it is treated as
   a deleted project.
 - Machine seconds accrue by project and rate across sandboxes. Other costs
   accrue in thousandths of a cent per reading. A GB-month row accrues
@@ -1152,8 +1158,11 @@ parties through an outbound proxy that adds credentials outside the box.
 Show the trial (16.67 points for 30 days without a card), Pro ($25) and
 Business ($50), each starting at 100 monthly points shared by the whole
 workspace. Carry the selected tier and cadence into Billing for the
-selected workspace. Owners and Billing members approve quotes. A top-up
-does not start a subscription. Show variable model estimates separately
+selected workspace. Offer only active, unsuspended workspaces where the
+person is an Owner or Billing member. Open a single eligible workspace,
+let the person choose among several, or offer to create one when none
+qualify. Checking a price never starts a subscription. Only an Owner or
+Billing member may approve a quote. Show variable model estimates separately
 from the infrastructure calculator. All charges follow [billing](../billing/prices.md).
 
 | What | Unit | Provider USD | Internal credits (divide by 0.30 for points) | Average app |

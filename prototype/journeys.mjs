@@ -558,10 +558,11 @@ const JOURNEYS = [
   }],
   ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach, open, offlinePicker }) => {
     at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base points", "Markup", "Points used", "Machines", "125.00 points", "GitHub Actions costs 0 points to Slop");
-    if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
-    await press("Other amount");
-    await fill("#usage-top-up", "15");
-    await see("75.00 points added after payment", "Prepaid wallet points do not expire");
+    if (await has("#usage-auto") || await has('[data-act="workspace-top-up"]')) throw new Error("a legacy account can buy new usage through a retired payment path");
+    await press("Add domain funds");
+    await fill("#usage-top-up", "8.20");
+    await press("Simulate payment of $8.20");
+    await see("Enter $10.00");
     await press("Cancel", dialog());
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
     at("the spending cap also locks the Projects model picker");
@@ -579,7 +580,18 @@ const JOURNEYS = [
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
     at("production stops"); await demo("skip-stop"); await see("Production stopped · data, domains and secrets kept 30 days");
-    at("add $25 to the prepaid wallet with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
+    at("add refundable domain funds without restoring usage");
+    await open("usage");
+    await press("Add domain funds");
+    await fill("#usage-top-up", "12.35");
+    await press("Simulate payment of $12.35");
+    await passkey();
+    await toast("Added $12.35 for domains");
+    if (!await page.evaluate(() => VC.wallet(VC.state).funds === 0 && VC.state.billing.stop?.stopped && VC.state.billing.ledger[0].cashCents === 1235)) throw new Error("a domain deposit added usable points or restarted production");
+    await press("Request refund"); await see("$12.35 returns"); await passkey(); await toast("Refunded $12.35");
+    if (!await page.evaluate(() => VC.wallet(VC.state).funds === 0 && VC.state.billing.stop?.stopped && !VC.state.billing.ledger.reduce((sum, row) => sum + (row.domain ? row.cashCents : 0), 0))) throw new Error("refunding a domain deposit changed usable points or left refundable cash");
+    at("honor a $25 wallet payment approved before domain-only deposits");
+    await demo("legacy-receipt"); await toast("Production is back");
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500 && !VC.state.billing.ledger[0].expiresAt)) throw new Error("the legacy wallet lost its nonexpiring 50% bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 30 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
@@ -1327,6 +1339,11 @@ const JOURNEYS = [
     at("top up once and retain the cash amount separately");
     await press("Buy 50 points"); await see("$15.00", "Expires"); await passkey();
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("Pro top-up price or point units are wrong");
+    at("a separate domain payment leaves a paid workspace's points intact");
+    const afterPack = await snapshot();
+    await press("Add domain funds"); await press("Simulate payment of $10.00"); await passkey();
+    deepStrictEqual(await snapshot(), afterPack);
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].domain && VC.state.billing.ledger[0].cashCents === 1000)) throw new Error("workspace domain payment was not kept separately");
     at("the previous monthly issue rolls over, then expires");
     await demo("workspace-cycle");
     let rolled = await snapshot();
@@ -1339,10 +1356,10 @@ const JOURNEYS = [
     if (!(await snapshot()).active) throw new Error("cancellation ended paid access early");
     await demo("workspace-cycle");
     const ended = await snapshot();
-    if (ended.active || ended.frozen <= 0 || ended.funds !== 0 || await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("ended plan did not suspend paid points");
+    if (ended.active || ended.frozen <= 0 || ended.funds !== before.funds || await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("ending the plan froze prior credit or left subscription access active");
     at("resubscribe before expiry to reactivate remaining points");
     await press("Review workspace price"); await passkey(); await press("Simulate payment of $25.00");
-    if ((await snapshot()).funds !== ended.frozen + 3000) throw new Error("resubscription lost or duplicated suspended points");
+    if ((await snapshot()).funds !== ended.funds + ended.frozen + 3000) throw new Error("resubscription lost or duplicated suspended points");
     at("upgrade pricing is approved before payment");
     await choose("plan", "Business");
     await press("Review workspace price"); await passkey();
@@ -1371,7 +1388,7 @@ const JOURNEYS = [
     await demo("workspace-cycle");
     if ((await snapshot()).active || (await snapshot()).frozen < 36000) throw new Error("annual points expired before the extra month");
     await demo("workspace-cycle");
-    if (!await page.evaluate(() => VC.state.billing.workspace.buckets.filter((b) => b.kind === "plan").every((b) => b.expiresAt <= VC.state.billing.workspace.clock) && VC.wallet(VC.state).frozen === VC.state.billing.workspace.buckets.filter((b) => b.kind === "prior").reduce((n, b) => n + b.left, 0))) throw new Error("expired plan or top-up points remained available");
+    if (!await page.evaluate(() => VC.state.billing.workspace.buckets.filter((b) => b.kind === "plan").every((b) => b.expiresAt <= VC.state.billing.workspace.clock) && VC.wallet(VC.state).frozen === 0 && VC.wallet(VC.state).funds === VC.state.billing.workspace.buckets.filter((b) => b.kind === "prior").reduce((n, b) => n + b.left, 0))) throw new Error("expired plan or top-up points remained available");
     at("create a workspace to review the offer when no current membership can manage billing");
     await demo("view-as");
     await open("pricing");

@@ -42,7 +42,7 @@
 }
 `);
 
-  Object.assign(VC_SEED.ui, { capDraft: VC_SEED.billing.capCents / Studio.pointUnits, capNote: null, topUp: { amount: "15", note: null }, keyNote: null, usageMonth: null });
+  Object.assign(VC_SEED.ui, { capDraft: VC_SEED.billing.capCents / Studio.pointUnits, capNote: null, topUp: { amount: String(Studio.minimumTopUp / 100), note: null }, keyNote: null, usageMonth: null });
 
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   const PROJECT_CAP = 5000;
@@ -60,7 +60,10 @@
   ];
   const record = (s, what, by = s.me.name, channel = by === "slop.tech" ? "system" : "web") => s.audit.unshift({ icon: "receipt", what, by, channel, ...VC.activityStamp() });
   VC.recordMoney = record;
-  const cents = (text) => Math.round(parseFloat(String(text).replace(/[$,\s]/g, "")) * 100) || 0;
+  const cents = (text) => {
+    const amount = /^(\d+)(?:[.,](\d{0,2}))?$/.exec(String(text).trim());
+    return amount ? Number(amount[1]) * 100 + Number((amount[2] ?? "").padEnd(2, "0")) : 0;
+  };
   const total = (list) => list.reduce((n, x) => n + x, 0);
   const tone = (ratio) => (ratio >= 1 ? "fail" : ratio >= 0.8 ? "warn" : "");
   const capOf = (p) => p.capCents ?? PROJECT_CAP;
@@ -125,7 +128,7 @@
     const b = s.billing;
     if (b.planDeclined) return { spent: b.spentCents, cap: b.capCents, label: "Pay plan on Stripe", act: "builder-invoice", data: {} };
     if (b.trial && !b.card && b.spentCents >= b.trial.creditCents) return { spent: b.spentCents, cap: b.capCents, label: "Add a card", act: "builder-quote", data: {} };
-    if (VC.wallet(s).funds <= 0) return { spent: b.spentCents, cap: b.capCents, label: `Add ${ui.dollars(b.autoTopUp.amountCents)}`, act: "banner-top-up", data: {} };
+    if (VC.wallet(s).funds <= 0) return { spent: b.spentCents, cap: b.capCents, label: "Open billing", act: "banner-top-up", data: {} };
     if (b.spentCents >= b.capCents) return { spent: b.spentCents, cap: b.capCents, label: `Raise to ${ui.credits(raiseTo(b.spentCents, b.capCents))}`, act: "raise-cap", data: { cents: raiseTo(b.spentCents, b.capCents) } };
     if (p.spentCents < capOf(p)) return null;
     return { spent: p.spentCents, cap: capOf(p), label: `Raise to ${ui.credits(raiseTo(p.spentCents, capOf(p)))}`, act: "raise-cap", data: { id: p.id, cents: raiseTo(p.spentCents, capOf(p)) } };
@@ -318,24 +321,42 @@
   const walletCard = (s) => {
     if (s.billing.workspace) return VC.workspaceBalance(s);
     const bl = s.billing;
-    const auto = bl.autoTopUp;
     const w = VC.wallet(s);
     return `<section class="card stack" aria-label="Wallet">
-      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Paid wallet balance</span><span class="big${w.funds <= 0 ? " tone-fail" : ""}" data-tick="balance">${ui.credits(w.balance)}</span></div>
-        ${VC.may("topUp") ? `<span class="row tight wrap">${bl.card ? ui.btn("Other amount", "open-top-up", { kind: "ghost" }) : ""}${ui.topUp(s, "", urgent(s) ? "primary" : "")}</span>` : ""}</div>
+      <div class="stack tight"><span class="small quiet">Legacy wallet points</span><span class="big${w.funds <= 0 ? " tone-fail" : ""}" data-tick="balance">${ui.credits(w.balance)}</span></div>
       ${w.trialLeft ? `<div class="row small"><span class="grow">Trial points · ${ui.plural(bl.trialDaysLeft, "day")} left</span><span class="num" data-tick="trial-left">${ui.credits(w.trialLeft)}</span></div>` : ""}
       <div class="row small"><span class="grow">Included points remaining</span><span class="num" data-tick="included-left">${ui.credits(w.included - w.used)}</span></div>
       <div class="row small"><span class="grow">Total points remaining</span><span class="num" data-tick="remaining">${ui.credits(w.funds)}</span></div>
-      <p class="small quiet">Generation, internal compute and hosting use the trial first, then included points, then top-up points. Paid work pauses at zero or the cap. Top up or raise a reached cap to resume. GitHub Actions costs 0 points to Slop.</p>
-      ${VC.may("topUp") ? `<label class="row"><input type="checkbox" class="switch" id="usage-auto" data-model="billing.autoTopUp.on"${auto.on ? " checked" : ""}><span class="grow">Auto top-up · ${ui.dollars(auto.amountCents)} buys ${ui.credits(ui.purchasedCredits(auto.amountCents))} when under ${ui.credits(auto.belowCents)}</span></label>`
-        : `<div class="stack tight small"><span>Auto top-up ${auto.on ? "on" : "off"} · ${ui.dollars(auto.amountCents)} buys ${ui.credits(ui.purchasedCredits(auto.amountCents))} when under ${ui.credits(auto.belowCents)}</span><span class="quiet">An Owner or Billing member tops up</span></div>`}
+      <p class="small quiet">Generation, internal compute and hosting use trial points first, then included points, then legacy wallet points. Paid work pauses at zero points or the cap. GitHub Actions costs 0 points to Slop.</p>
       ${bl.card && VC.may("topUp") ? `<div class="row small"><span class="grow clip">${esc(bl.card)}${bl.declined ? ` <span class="tone-fail">· declined</span>` : ""}</span>${ui.btn(bl.declined ? "Use another card" : "Replace", "open-replace-card", { kind: "ghost", size: "sm" })}</div>` : ""}
       <div class="stack tight">${w.rows.slice(0, 3).map((r, i) => `<button type="button" class="plain row small" data-act="usage-wallet-row" data-i="${i}">
         <span class="grow clip">${esc(ledgerName(r))}</span><span class="num quiet">${r.live ? "now" : ui.ago(r.minutesAgo)}</span><span class="num nowrap${r.cents < 0 ? "" : " tone-ok"}">${r.cents < 0 ? "" : "+"}${ui.credits(r.cents)}</span></button>`).join("")}</div>
-      ${bl.card && w.balance > 0 && VC.may("topUp") ? `<div>${ui.btn("Refund the balance", "open-dialog", { kind: "ghost", size: "sm", data: { name: "refund" } })}</div>` : ""}
     </section>`;
   };
 
+  const refundable = (s) => {
+    const wallet = VC.wallet(s);
+    const legacy = Math.max(0, wallet.legacy ?? wallet.balance);
+    let remaining = legacy;
+    let amount = 0;
+    for (const payment of s.billing.ledger) {
+      if (payment.domain) amount += payment.cashCents;
+      if (remaining && payment.cents > 0 && !payment.expiresAt) {
+        const unspent = Math.min(remaining, payment.cents);
+        amount += Math.floor(unspent * payment.cashCents / payment.cents);
+        remaining -= unspent;
+      }
+    }
+    return { legacy, amount };
+  };
+  const domainCard = (s) => {
+    const { amount } = refundable(s);
+    return `<section class="card stack" aria-label="Domain funds">
+      <div class="row between wrap"><strong>Refundable cash</strong><span class="big" data-tick="refundable">${usd(amount)}</span></div>
+      <p class="small quiet">New deposits only pay for domain registration. Unused cash from earlier purchases is included here.</p>
+      ${canPay(s) ? `<div class="row wrap">${ui.btn("Add domain funds", "open-top-up")}${amount ? ui.btn("Request refund", "open-dialog", { kind: "ghost", data: { name: "refund" } }) : ""}</div>` : ""}
+    </section>`;
+  };
   const startCard = (s) => `<section class="card row between wrap" aria-label="Plan"><span class="row">${ui.dot("wait", "paused")}<strong>Add a card to start building</strong></span>
       ${VC.may("topUp") ? ui.btn("Add a card", "builder-quote", { kind: "primary" }) : `<span class="small quiet">An Owner or Billing member adds it</span>`}</section>`;
   const trialCard = (s) => {
@@ -357,6 +378,7 @@
     const bl = s.billing;
     return {
       "usage-cap": capBar(bl.spentCents, bl.capCents),
+      refundable: usd(refundable(s).amount),
       "usage-days": days(s),
       "usage-receipt": receipt(s, s.ui.usageMonth || bl.month),
       "usage-projects": projects(s),
@@ -373,6 +395,7 @@
           ${canPay(s) ? ui.btn("Pay plan on Stripe", "builder-invoice", { kind: "primary" }) : `<span class="small quiet">An Owner or Billing member can pay the invoice</span>`}</section>` : ""}
         ${!bl.term || bl.workspace ? VC.workspaceCard(s) : builderCard(s) + VC.workspaceCard(s)}
         <div class="usage-top">${bl.trial && !bl.card ? `${spendCard(s)}${trialCard(s)}` : !bl.card ? startCard(s) : `${spendCard(s)}${walletCard(s)}`}</div>
+        ${domainCard(s)}
         <div class="usage-two">
           ${receiptCard(s)}
           ${s.projects.length ? `<section class="card flush list usage-projects" aria-label="Projects" data-tick="usage-projects">${projects(s)}</section>` : ""}
@@ -627,41 +650,43 @@
     VC.toast(`Card 1881 replaces ${was}${moved ? `. Builds ${moved}` : ""}`);
   });
 
-  VC.on("open-top-up", () => { const s = VC.state; if (s.billing.workspace) return VC.act("workspace-top-up"); s.ui.topUp = { amount: "15", note: null }; s.ui.dialog = "top-up"; });
+  VC.on("open-top-up", () => {
+    if (!canPay(VC.state)) return;
+    VC.state.ui.topUp = { amount: String(Studio.minimumTopUp / 100), note: null };
+    VC.state.ui.dialog = "top-up";
+  });
   VC.on("top-up", (el) => {
     const s = VC.state;
-    if (!VC.may("topUp")) return;
-    if (s.billing.workspace) return VC.act("workspace-top-up");
+    if (!canPay(s)) return;
     const amount = cents(s.ui.topUp.amount);
-    s.ui.topUp.note = amount < Studio.minimumTopUp ? `Add at least ${usd(Studio.minimumTopUp)}` : null;
-    if (s.ui.topUp.note) { s.ui.dialog = "top-up"; return; }
-    const figure = usd(amount, amount % 100 ? 2 : 0);
-    if (VC.ask("spend", "top-up", el.dataset, { title: `Add ${figure} from ${cardName(s)}`, detail: `${ui.credits(ui.purchasedCredits(amount))} to the prepaid wallet`, cents: amount, verb: `Add ${figure}` })) return;
-    if (s.billing.declineNext) {
-      s.billing.declineNext = false;
-      s.billing.declined = true;
-      Object.assign(s.ui, { dialog: "top-up", topUp: { amount: s.ui.topUp.amount, note: `Your ${cardName(s)} was declined. Nothing was charged`, declined: true } });
+    if (amount < Studio.minimumTopUp || amount > 99999999) {
+      s.ui.topUp.note = `Enter ${usd(Studio.minimumTopUp)} to $999,999.99`;
       return;
     }
-    s.billing.ledger.unshift({ minutesAgo: 0, cents: ui.purchasedCredits(amount), cashCents: amount, what: s.billing.card });
-    record(s, `Added ${figure} to the wallet from ${cardName(s)}`);
-    s.billing.declined = false;
+    const title = `Add ${usd(amount)} for domains`;
+    if (VC.ask("spend", "top-up", { ...el.dataset, amount }, { title, detail: "Simulated payment. No points will be added.", verb: "Approve with passkey" }, () => true)) return;
+    if (amount !== Number(el.dataset.amount)) return;
+    if (s.billing.declineNext) {
+      s.billing.declineNext = false;
+      Object.assign(s.ui.topUp, { note: "Payment declined. Nothing was charged.", declined: true });
+      s.ui.dialog = "top-up";
+      return;
+    }
+    s.billing.ledger.unshift({ minutesAgo: 0, cents: 0, cashCents: amount, domain: true, what: title });
+    record(s, title);
     s.ui.dialog = null;
-    const back = walletCheck(s);
-    const moved = reckon(s);
-    const said = [moved === "resumed" ? "Builds resumed" : "", back].filter(Boolean).map((x, i) => (i ? x[0].toLowerCase() + x.slice(1) : x)).join(", ");
-    VC.toast(`Added ${figure}${said ? `. ${said}` : ""}`);
+    VC.toast(`Added ${usd(amount)} for domains`);
   });
   VC.dialog("top-up", {
-    title: "Top up",
+    title: "Add domain funds",
     render: (s) => {
       const t = s.ui.topUp;
       return `<form class="stack loose" data-submit="top-up">
-        <div class="stack tight">${ui.amount({ model: "ui.topUp.amount", presets: [15, 30, 60, 150], id: "usage-top-up", label: "Amount in dollars", live: true, invalid: !!t.note })}
+        <div class="stack tight">${ui.amount({ model: "ui.topUp.amount", presets: [10, 15, 25, 50], id: "usage-top-up", label: "Amount in dollars", live: true, invalid: !!t.note })}
           ${t.note ? `<span class="small tone-fail" role="alert">${esc(t.note)}</span>` : ""}</div>
-        <p role="status">${ui.credits(ui.purchasedCredits(cents(t.amount)))} added after payment, including a 50% bonus. Prepaid wallet points do not expire. A top-up does not raise your cap or start a subscription.</p>
+        <p role="status">For domain registration only. Unused dollars are refundable and never expire. You approve each purchase separately.</p>
         ${t.declined ? `<div>${ui.btn("Use another card", "open-replace-card", { kind: "ghost", size: "sm", data: { then: "top-up" } })}</div>` : ""}
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Add ${esc(usd(cents(t.amount), cents(t.amount) % 100 ? 2 : 0))} from ${esc(cardName(s))}</button></div>
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Simulate payment of ${esc(usd(cents(t.amount)))}</button></div>
       </form>`;
     },
   });
@@ -706,24 +731,11 @@
     },
   });
 
-  /* An empty wallet: builds pause and production runs on for 72 hours, warning once a day, then stops and keeps its data, domains and secrets for 30 days.
-     Auto top-up refills it first when it is on; any top-up brings production back. Returns what came back, if anything. */
   const STOP_SECS = 72 * 3600;
   const productions = (s) => s.projects.map((p) => [p, VC.records(p.id).envs.find((e) => e.id === "production")]).filter(([, e]) => e);
   const warning = (b) => `Production stops in ${Math.ceil(b.stop.leftSecs / 3600)}h`;
   const walletCheck = (s) => {
     const b = s.billing;
-    const auto = b.autoTopUp;
-    if (!b.workspace && auto.on && b.card && VC.wallet(s).funds < auto.belowCents) {
-      if (b.declineNext) {
-        Object.assign(b, { declineNext: false, declined: true });
-        auto.on = false;
-        VC.toast(`Auto top-up declined on ${cardName(s)}, and turned off`);
-      } else {
-        b.ledger.unshift({ minutesAgo: 0, cents: ui.purchasedCredits(auto.amountCents), cashCents: auto.amountCents, what: "Automatic" });
-        record(s, `Auto top-up added ${usd(auto.amountCents)} from ${cardName(s)}`, "slop.tech");
-      }
-    }
     const empty = VC.wallet(s).funds <= 0;
     const item = s.inbox.find((i) => i.id === "wallet" && !i.done);
     if (empty && !b.stop && !productions(s).length) return "";
@@ -758,6 +770,15 @@
     VC.render();
     return was ? "Production is back" : "Production keeps running";
   };
+  VC.on("usage-legacy-receipt", () => {
+    const s = VC.state;
+    const b = s.billing;
+    if (b.workspace || !b.stop?.stopped || b.ledger.some((r) => r.legacyReceipt)) return;
+    b.ledger.unshift({ cents: ui.purchasedCredits(2500), cashCents: 2500, what: b.card, minutesAgo: 0, legacyReceipt: true });
+    const back = walletCheck(s);
+    reckon(s);
+    VC.toast(back);
+  });
   VC.on("usage-run-out", () => {
     const s = VC.state;
     const w = VC.wallet(s);
@@ -779,30 +800,27 @@
   });
 
   VC.dialog("refund", {
-    title: "Refund the balance",
+    title: "Refund wallet balance",
     render: (s) => {
-      const balance = Math.max(0, VC.wallet(s).balance);
-      const back = Math.floor(balance / 1.5);
-      const live = productions(s).length && VC.wallet(s).funds - balance <= 0;
-      return `<div class="stack loose"><p>${ui.credits(balance)} are removed, including unused bonus points. ${usd(back)} goes back to ${esc(cardName(s))}, and auto top-up turns off.${live ? " With the wallet empty, builds pause and production stops 72 hours later." : ""}</p>
-        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${VC.needs("spend", back) ? ui.passkey("wallet-refund", {}, `Refund ${usd(back)}`, "", { label: `Refund ${usd(back)}` }) : ui.btn(`Refund ${usd(back)}`, "wallet-refund", { kind: "primary" })}</div></div>`;
+      const { legacy, amount } = refundable(s);
+      return `<div class="stack loose"><p>${usd(amount)} returns to the original payment methods.${legacy ? ` This removes ${ui.credits(legacy)} from the legacy wallet.` : ""}</p>
+        <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.passkey("wallet-refund", { amount }, `Refund ${usd(amount)}`, "", { label: `Refund ${usd(amount)}` })}</div></div>`;
     },
   });
   VC.on("wallet-refund", (el) => {
     const s = VC.state;
     const b = s.billing;
-    const balance = Math.max(0, VC.wallet(s).balance);
-    const back = Math.floor(balance / 1.5);
-    if (!back || !b.card || !VC.may("topUp")) return;
-    const card = cardName(s);
-    if (VC.ask("spend", "wallet-refund", { confirmed: el.dataset.confirmed }, { title: `Refund ${usd(back)} to ${card}`, detail: "Only cash is refundable. Unused bonus points are removed.", cents: back, verb: `Refund ${usd(back)}` })) return;
-    b.ledger.unshift({ minutesAgo: 0, cents: -balance, cashCents: -back, what: `Refund to ${card}`, refund: true });
-    record(s, `Refunded ${usd(back)} from the wallet to ${card}`);
-    b.autoTopUp.on = false;
+    const { legacy, amount } = refundable(s);
+    if (!amount || !canPay(s) || !el.dataset.confirmed || amount !== Number(el.dataset.amount)) return;
+    for (const bucket of b.workspace?.buckets ?? []) if (bucket.refundable) bucket.left = 0;
+    const domains = total(b.ledger.filter((r) => r.domain).map((r) => r.cashCents));
+    if (domains) b.ledger.unshift({ cents: 0, cashCents: -domains, domain: true, refund: true, minutesAgo: 0 });
+    if (legacy) b.ledger.unshift({ cents: -legacy, cashCents: domains - amount, what: "Refund", refund: true, minutesAgo: 0 });
+    record(s, `Refunded ${usd(amount)} from the wallet`);
     s.ui.dialog = null;
     walletCheck(s);
-    const moved = reckon(s);
-    VC.toast(`Refunded ${usd(back)} to ${card}${moved ? `. Builds ${moved}` : ""}`);
+    reckon(s);
+    VC.toast(`Refunded ${usd(amount)}`);
   });
 
   /* A wallet row opens what it paid for: a top-up its card payment; a month its bill. */

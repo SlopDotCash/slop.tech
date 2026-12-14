@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, paidBalance, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { type ReactNode, useState } from "react"
@@ -120,7 +120,7 @@ function Quote({ where, offer, blocked, onCancel, onRecheck }: {
     <p>Available at the time of this quote. The registrar checks again before registration.</p>
     <dl className="grid grid-cols-[1fr_auto] gap-2 tabular-nums">
       <dt>{offer.sandbox ? "Simulated first year" : "First year at cost from your paid wallet"}</dt><dd>{usd(offer.registrationCents)}</dd>
-      {offer.holdCredits !== undefined ? <><dt>Wallet hold</dt><dd>{points(offer.holdCredits)}</dd></> : null}
+      {offer.holdCredits !== undefined ? <><dt>Reserved against spending caps</dt><dd>{points(offer.holdCredits)}</dd></> : null}
       <dt>Current renewal quote per year</dt><dd>{usd(offer.renewalCents)}</dd>
     </dl>
     {!offer.sandbox ? <p className="font-medium">Successful registrations are nonrefundable.</p> : null}
@@ -171,17 +171,17 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const hostname = draft.trim().toLowerCase()
   const pilotUsed = mode === "live" && orders.some((order) => !order.sandbox && order.status === "registered")
   const alreadyRegistered = mode === "sandbox" && orders.some((order) => order.sandbox && order.hostname === hostname && order.status === "registered")
-  const holdPending = orders.some((order) => order.status === "reserved" || order.status === "checking" || order.status === "review")
+  const holdPending = orders.find((order) => order.status === "reserved" || order.status === "checking" || order.status === "review")
   const awaitingPrice = searchOrder && (!current || current.status === "requested")
   const offer = !alreadyRegistered && current?.status === "quoted" ? Option.getOrUndefined(price({ ...current, acceptedTerms: true })) : undefined
   const blocked = !offer ? undefined
     : !offer.sandbox && offer.registrationCents > liveRegistrationLimitCents ? unavailableReason.exceeds_limit
     : !meter.refunds || !Number.isSafeInteger(meter.refunds.refundableCents) || meter.refunds.refundableCents < 0 ||
-        current?.backedCredits !== wallet.balance || !offer.holdCredits
+        current?.backedCredits !== paidBalance(wallet) || !offer.holdCredits
       ? "The wallet balance needs review. Contact support to verify the original Stripe payments before adding funds."
     : offer.holdCredits > budgetFor(wallet, true) ? "The price must fit the available organization and project spending caps."
     : offer.registrationCents > meter.refunds.refundableCents || !canReserveDomain(wallet, offer.holdCredits, role) ? <>
-        Add paid funds to your prepaid wallet. Domain registration uses refundable cash. Trial, subscription and extra point bundles cannot cover it. Top up at least {usd(Math.max(minimumTopUp, offer.registrationCents - meter.refunds.refundableCents))}.{" "}
+        Add domain funds in Billing. Registration uses refundable cash. Add at least {usd(Math.max(minimumTopUp, offer.registrationCents - meter.refunds.refundableCents))}.{" "}
         <Link className="underline" target="_blank" rel="noopener noreferrer" to={to.orgPlace(project.org, "billing")}>Open billing in a new tab</Link>
       </>
     : undefined
@@ -209,7 +209,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
     {mode !== "disabled" ? <p className="text-sm text-muted-foreground">{mode === "sandbox"
       ? "Cloudflare simulates registration with a fictitious contact. Try a .com or .net name. The sandbox supports fewer extensions than live checkout."
       : `This pilot charges your paid wallet for one domain per organization, up to ${usd(liveRegistrationLimitCents)} for the first year. Eliza Labs Inc holds the registration and licenses the domain to you.`}</p> : null}
-    {wallet.domainHold > 0 ? <p role="status">{points(wallet.domainHold)} reserved in the organization wallet.</p>
+    {wallet.domainHold > 0 ? <p role="status">{holdPending?.registrationCents ? usd(holdPending.registrationCents) + " reserved" : "Funds reserved"} in the organization wallet.</p>
       : holdPending ? <p role="status">Waiting for this order to settle before starting another.</p>
       : mode === "disabled" ? <p>New registrations are unavailable.</p>
       : pilotUsed ? <p role="status">This organization has used its one live registration.</p>

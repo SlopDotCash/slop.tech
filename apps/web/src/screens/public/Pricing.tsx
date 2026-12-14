@@ -4,7 +4,7 @@ import { freeBuildSeconds, freePromptLimit, hourSeconds, markupPercent, milliPer
 import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { points, usd } from "../../money.ts"
-import { billingHref, startHref } from "../../routes.ts"
+import { startHref } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 import { builder, defaultMachine, groups, type Price, prices, trial } from "./catalog.ts"
 import { type Dial, dials, presets, quote, type Usage } from "./estimate.ts"
@@ -25,11 +25,8 @@ function Disclosure({ summary, children }: { readonly summary: string; readonly 
 }
 
 function BillingLink({ viewer, offer }: { readonly viewer: Viewer | undefined; readonly offer: WorkspaceOffer }) {
-  if (!viewer?.orgs.length) return <Button asChild className="mt-auto self-start"><Link to={startHref({ place: "start", offer })}>{viewer ? "Continue setup" : "Get started"}</Link></Button>
-  if (viewer.orgs.length === 1) return <Button asChild className="mt-auto self-start"><Link to={billingHref(viewer.orgs[0].id, offer)}>Open billing</Link></Button>
-  return <Disclosure summary="Choose a workspace for billing">
-    {viewer.orgs.map((org) => <Link key={org.id} to={billingHref(org.id, offer)} className="wrap-anywhere">{org.name}</Link>)}
-  </Disclosure>
+  const label = !viewer ? "Get started" : viewer.orgs.length ? "Open billing" : "Continue setup"
+  return <Button asChild className="mt-auto self-start"><Link to={startHref({ place: "start", offer })}>{label}</Link></Button>
 }
 
 function Plans({ viewer, offer, change }: {
@@ -82,7 +79,7 @@ function Plans({ viewer, offer, change }: {
       </div>
       <Disclosure summary="How points and subscriptions work">
         <p>Points cover generation, compute and hosting. Every {pointUnits / 10} existing credits convert to 10 points. Your paid balance keeps its value. Subscription payments and cash purchases are shown in dollars.</p>
-        <p>When a paid plan ends, unexpired paid points are suspended. Subscribe to a paid plan before they expire to use them again. Top-ups do not start a subscription.</p>
+        <p>When a paid plan ends, unexpired subscription and pack points are suspended. Subscribe to a paid plan before they expire to use them again. Legacy balances keep their original terms. New cash deposits only pay for domain registration.</p>
         <p>An Owner or Billing member approves the quote in Billing. Existing per-builder subscriptions continue at {usd(builder.cents, 0)} per builder per month with {points(builder.includedCents)} per builder.</p>
         <p>GitHub Actions costs 0 points to Slop. GitHub may bill you separately. Slop charges nothing extra for your own agent subscription or API key.</p>
       </Disclosure>

@@ -865,10 +865,7 @@ const VC = (() => {
     signOut();
   });
   on("deal-open", (el) => { state.ui.dealOpen = el.dataset.id; state.ui.focus = el.dataset.id; });
-  on("banner-top-up", () => {
-    state.ui.topUp = { amount: String(state.billing.autoTopUp.amountCents / 100), note: null };
-    act("top-up", {});
-  });
+  on("banner-top-up", () => go("usage"));
   on("copy", (el) => {
     toast("Copied");
     try { navigator.clipboard.writeText(el.dataset.text).catch(() => {}); } catch (e) { /* no clipboard in this frame */ }
@@ -949,7 +946,7 @@ const VC = (() => {
   const settled = (s, here) => s.inbox.filter((i) => i.done && i.approve && (i.expired || (i.settledBy && i.settledBy !== s.me.name)) && settles(i)).sort((a, b) => (here ? (b.project === here) - (a.project === here) : 0));
   const settledRow = (s, i, here) => `<div class="wait-row"><span class="tiny quiet">${where(s, i, here)}${ui.ago(i.minutesAgo)}</span><strong class="quiet">${esc(i.title)}</strong>
       <span class="small quiet">${i.expired ? "Expired" : `Settled by ${esc(i.settledBy)} · ${esc(i.verdict || "Approved")}`}</span></div>`;
-  ui.topUp = (s, size = "", kind = "") => s.billing.workspace ? VC.workspaceTopUp(s, size, kind) : (may("topUp") && s.billing.card ? ui.btn(`Add ${ui.dollars(s.billing.autoTopUp.amountCents)}`, "banner-top-up", { kind, size }) : may("topUp") ? ui.btn("Add a card", null, { kind, size, go: "usage" }) : "");
+  ui.topUp = (s, size = "", kind = "") => s.billing.workspace?.active ? VC.workspaceTopUp(s, size, kind) : may("topUp") ? ui.btn("Open billing", null, { kind, size, go: "usage" }) : "";
   ui.deployTitle = (v, merged, name) => `${merged ? "Deploy" : "Merge and deploy"} ${name ? `${name} ` : ""}${v} to production`;
   ui.waitList = (s, items, here) => `<div class="card flush waits">${items.map((i) => ui.waitRow(s, i, here)).join("")}${settled(s, here).map((i) => settledRow(s, i, here)).join("")}</div>`;
 
@@ -1271,7 +1268,7 @@ const VC = (() => {
     const { included } = subscription(b);
     const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
     const past = b.spentCents - credit - used;
-    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger.filter((r) => !r.expiresAt || r.expiresAt > Date.now())];
+    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger.filter((r) => r.cents && (!r.expiresAt || r.expiresAt > Date.now()))];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
     return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };
