@@ -474,10 +474,13 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Start a workspace with a verified owner, a paid builder seat through
   the test checkout and a new project. Confirm access through the same
   membership and usage rules as a hosted build. Approve a plan with
-  nine API outcomes and start with a partial response. When the model
-  repeats its screen, guide it to the backend. Cut off a later response
-  after staging the server. Recover with a smaller batch, without
-  committing the partial answer or asking for approval again. Chat shows
+  ten API outcomes and start with a partial response. The plan covers
+  both the followed feed and the board that displays saved posts and
+  approvals. Verify that the browser reads the board after a change.
+  When the model repeats its screen, guide it to the backend. Cut off a response
+  between writing the schema and its migration. Keep named modules
+  outstanding through a read or an interruption. Recover with a smaller
+  batch without committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
   If a batch includes an absolute path, discard every file in the

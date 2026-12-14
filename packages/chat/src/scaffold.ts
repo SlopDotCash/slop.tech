@@ -254,7 +254,7 @@ export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorCo
       "Finish with the plan tool and the entire updated PRD as Markdown, without a preface.",
       'Example for a shared app: {"dataFlow":"sharedChanges","apiChecks":[{"story":"Save a note","method":"POST","path":"/api/notes","status":201},{"story":"Save a note","method":"POST","path":"/api/notes","status":400},{"story":"Read notes","method":"GET","path":"/api/notes","status":200}],"requirements":"## Notes\\n### Save a note\\nReject an empty note.\\n### Read notes\\nOther people see new notes on reload."}. Use the requested product. For static or device-only plans set apiChecks to null. Keep JSON out of requirements.',
       brief,
-      "For every server plan include a successful GET. For a writable app include successful writes and refused requests (unauthorized, invalid or conflicting changes). Each expected outcome must have its own entry. Include the sign-in flow when access depends on the person.",
+      "For every server plan include a successful GET. For a writable app include the write, the GET the page uses to show the saved change and refused requests (unauthorized, invalid or conflicting changes). Each expected outcome must have its own entry. Include the sign-in flow when access depends on the person.",
       "Choose sensible defaults for unspecified details. Use the question tool only if a decision blocks progress.",
       "Keep it brief and specific. Before submitting, consider the original request again. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
     ].join(" ")

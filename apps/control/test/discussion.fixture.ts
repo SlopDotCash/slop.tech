@@ -2,12 +2,13 @@
 import type { ApiChecks } from "@vc/kit";
 
 export const discussionProject = {
-  requirements: "Members publish a post, follow each other and reply. Contributors upload private evidence. Only the owner can approve a submitted bounty.",
+  requirements: "Members publish a post, follow each other and reply. The board shows posts and work after a reload. Contributors upload private evidence. Only the owner can approve a submitted bounty.",
   apiChecks: [
     { story: "Publish a post", method: "POST", path: "/api/posts", status: 200 },
     { story: "Reject anonymous posts", method: "POST", path: "/api/posts", status: 401 },
     { story: "Follow another member", method: "POST", path: "/api/follow", status: 200 },
     { story: "Read the feed", method: "GET", path: "/api/feed", status: 200 },
+    { story: "Read posts and work on the board", method: "GET", path: "/api/board", status: 200 },
     { story: "Attach evidence", method: "PUT", path: "/api/evidence", status: 204 },
     { story: "Keep evidence private", method: "GET", path: "/api/evidence", status: 404 },
     { story: "Submit work", method: "POST", path: "/api/submit", status: 200 },

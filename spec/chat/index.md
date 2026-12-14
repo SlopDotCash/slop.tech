@@ -392,7 +392,9 @@ Before proposing a plan, determine what a person on a second device
 should see. Distinguish fixed content, changes confined to this browser,
 reads from a service and changes visible to other sessions. Even a
 public app without accounts needs a server to share changes.
-Every proposed server plan needs an expected successful read. For shared
+Every proposed server plan needs an expected successful read. Include
+the read the page makes to display saved changes, even when a separate
+feed or detail view also reads them. For shared
 changes or an API that accepts changes, include both a successful change
 and a refused request so the builder can see which invalid action the
 server prevents. A read alone cannot cover a shared change.
