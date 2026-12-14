@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
+import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
 import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -110,6 +110,7 @@ const purging = Schema.is(Schema.Struct({ type: Schema.Literal("purge") }))
 const scriptPage = 8
 
 export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig): Job<unknown, unknown> {
+  const ownershipRecheckMs = 24 * 60 * 60_000
   return {
     name: "purge_tenant_scripts",
     when: (_accepted, event) => purging(event),
@@ -128,8 +129,9 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
           await ensureScripts(db)
           await ensureJobHistory(db)
           await ensureRecovery(db)
-          const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ? AND unverified = 0
-            ORDER BY checked_at, script LIMIT ?`).bind(org, project, scriptPage).all()
+          const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ?
+            AND (unverified = 0 OR checked_at <= ?)
+            ORDER BY checked_at, script LIMIT ?`).bind(org, project, now - ownershipRecheckMs, scriptPage).all()
           if (!page.success) throw new Error("Could not read Worker reservations")
           const scripts = Schema.decodeUnknownSync(Schema.Array(Script))(page.results)
           let pending = false
@@ -152,6 +154,8 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
             if (!written.success) throw new Error("Could not retire Worker reservation")
           }
           if (pending || scripts.length === scriptPage) return pending ? 60_000 : 1
+          const held = await db.prepare("SELECT 1 FROM dispatch_script WHERE org_id = ? AND project_id = ? LIMIT 1").bind(org, project).first()
+          if (held) return "unverified"
           await ensureStorage(db)
           const remaining = await db.prepare("SELECT * FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY pending_until LIMIT ?")
             .bind(org, project, scriptPage).all()
@@ -171,6 +175,10 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
         },
         catch: () => ({ retryable: true }),
       })
+      if (next === "unverified") {
+        try Effect.logWarning(`Retaining storage for ${org}/${project} until Worker ownership is verified. Retrying in 24 hours.`)
+        return { events: [], result: ownershipRecheckMs }
+      }
       return { events: [], result: next }
     },
     complete: (_key, input, next) => effect {
@@ -471,7 +479,7 @@ export function tenantPublication(
             deployedAt: Date.now(),
           })
         },
-        catch: () => ({ retryable: true }),
+        catch: (error) => ({ retryable: error instanceof RevisionUploadFailed ? error.retryable : !(error instanceof AppStorageUnavailable) }),
       })
       if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
       if (route.kind === "custom") {

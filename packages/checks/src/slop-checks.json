@@ -403,7 +403,7 @@
   "                '  const cron = request.headers.get(\"x-slop-cron\");',",
   "                '  const tasks = [];',",
   "                '  await app.scheduled({cron, scheduledTime: Date.now(), noRetry() {}}, env, { waitUntil(task) { tasks.push(task); } });',",
-  "                '  await Promise.all(tasks); return new Response(null, {status:204});',",
+  "                '  while (tasks.length) await Promise.all(tasks.splice(0)); return new Response(null, {status:204});',",
   "                '}',",
   "                'return app.fetch(request, env, ctx);',",
   "                '} };',",

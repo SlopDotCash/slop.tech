@@ -202,8 +202,8 @@ export default Alchemy.Stack(
     delete controlConfig.ANTHROPIC_API_KEY;
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
       if (!surplusKey || !vaultKey) throw new Error(`Set SURPLUS_API_KEY and LLM_VAULT_SECRET in the ${stageTarget.kind} GitHub environment.`);
-      if (!revisionBoatKey || !artifactsToken || !wfpToken) {
-        throw new Error(`Set BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN and SLOP_WFP_RUNTIME_TOKEN in the ${stageTarget.kind} GitHub environment for customer builds.`);
+      if (!revisionBoatKey || !artifactsToken || !wfpToken || !storageToken) {
+        throw new Error(`Set BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN, SLOP_WFP_RUNTIME_TOKEN and SLOP_APP_STORAGE_TOKEN in the ${stageTarget.kind} GitHub environment for customer builds.`);
       }
     }
     if (surplusKey) {

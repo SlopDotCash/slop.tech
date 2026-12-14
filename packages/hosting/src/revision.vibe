@@ -145,7 +145,7 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
       const scheduledTime = Number(request.headers.get("x-slop-time"));
       const tasks = [];
       await app.scheduled({ cron, scheduledTime, noRetry() {} }, env, { waitUntil(task) { tasks.push(task); } });
-      await Promise.all(tasks);
+      while (tasks.length) await Promise.all(tasks.splice(0));
       return new Response(null, { status: 204 });
     }` : ""}
     const path = new URL(request.url).pathname;

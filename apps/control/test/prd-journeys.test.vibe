@@ -7,7 +7,7 @@ import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders,
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
+import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
@@ -736,6 +736,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
+    const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
+    const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
+    try same(Result.isFailure(blockedMigration) ? blockedMigration.failure : "published", { retryable: false })
     const live = try publication.activate(main, 1, false)
     const minute = Math.ceil(Date.now() / 120_000) * 120_000
     const tick = (at: number) => runApplicationSchedules(db, dispatcher, at, "production")
@@ -2376,6 +2379,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try same(try workerNames, [...retained, pending].sort())
               try cells.advance(20 * minuteMs)
               try same(try workerNames, retained)
+              try same(inventory(), resources)
+              try check(try Effect.tryPromise(() => deleteDispatchWorker(dispatch, replaced.scriptName)), "the replacement is removed by its owner")
+              try cells.crash(projectRef)
+              try cells.advance(dayMs)
+              try same(try workerNames, [other.scriptName, legacyWorker.scriptName].sort())
               try same(inventory(), [])
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "purged storage cannot be recreated")
               try same(inventory(), [])

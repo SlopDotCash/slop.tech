@@ -206,8 +206,12 @@
   const backendChecks = (expected, unassigned = false) => {
     if (!expected) return "";
     const detail = unassigned || VC.route().seg;
+    const outcomes = Map.groupBy(expected, ({ story, request }) => JSON.stringify([story, request]));
     return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
-      ${expected.map(({ story, result, request }) => `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${detail ? `<code>${esc(request)}</code>` : ""}</li>`).join("")}
+      ${Array.from(outcomes.values(), (rows) => {
+        const [{ story, result, request }] = rows;
+        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}</li>`;
+      }).join("")}
     </ul></div>`;
   };
   const story = (s, { spec, story: st, at }, checks) => {
