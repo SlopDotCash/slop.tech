@@ -526,7 +526,12 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try boat.resumeSandbox(box.id)
         offline = true
         assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
-        try cells.advance(100)
+        let state = (try boat.getSandbox(box.id))?.state
+        for (let attempt = 0; state === "archiving" && attempt < 100; attempt += 1) {
+          try sleep("10 millis")
+          state = (try boat.getSandbox(box.id))?.state
+        }
+        assert.strictEqual(state, "archived")
         try cells.advance(60_000)
         const stopped = try boat.getUsage(box.id)
         assert.deepStrictEqual([stopped.running, stopped.seconds], [false, 1800])
