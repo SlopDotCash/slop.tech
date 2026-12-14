@@ -234,7 +234,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
     try Effect.tryPromise(() => transfer(directory, remote, write, "push", seed))
     const paths = [...new Set(edits.map(edit => edit.path))]
     try script([
-      { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks } },
       { kind: "tool_use", name: "inspect", input: { paths } },
       { kind: "tool_use", name: "write", input: { edits, files: [
         { path: "server/resources.json", content: JSON.stringify(resources, null, 2) + "\n" },

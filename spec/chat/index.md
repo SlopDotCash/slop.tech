@@ -383,11 +383,19 @@ Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
 through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
-Every proposed server plan needs an expected successful read. For an API
-that accepts changes, include both a successful change and a refused
-request so the builder can see which invalid action the server prevents.
-If a proposed server plan is missing these outcomes, ask the model to
-complete it once before showing it for approval. Never approve a plan
+Before proposing a plan, determine what a person on a second device
+should see. Distinguish fixed content, changes confined to this browser,
+reads from a service and changes visible to other sessions. Even a
+public app without accounts needs a server to share changes.
+Every proposed server plan needs an expected successful read. For shared
+changes or an API that accepts changes, include both a successful change
+and a refused request so the builder can see which invalid action the
+server prevents. A read alone cannot cover a shared change.
+If the model leaves the data flow or required outcomes out, ask it to
+complete the plan once before showing it for approval. Keep the original
+request and any required writes through inspections and the correction.
+If the second proposal is incomplete, stop without offering it for
+approval. Never approve a plan
 or send a user reply on the person's behalf. Once approved, implement
 the plan in batches without asking the model to copy the entire plan
 into the last batch. Reuse the approved text and checks exactly.
@@ -467,6 +475,15 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
 
 pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
   readOk and (not(hasMutation) or (changed and refused))
+
+pure def planReady(classified: bool, server: bool, shared: bool, readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
+  classified and ((server or shared or hasMutation) implies serverPlanReady(readOk, shared or hasMutation, changed, refused))
+
+pure def lawSharedChangesNeedReadsAndWrites(server: bool, hasMutation: bool, readOk: bool, changed: bool, refused: bool): bool =
+  planReady(true, server, true, readOk, hasMutation, changed, refused) implies (readOk and changed and refused)
+
+pure def lawClassifyBeforeApproval(server: bool, shared: bool, hasMutation: bool): bool =
+  not(planReady(false, server, shared, true, hasMutation, true, true))
 
 pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
   serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)

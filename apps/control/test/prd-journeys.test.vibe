@@ -2589,7 +2589,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const last = "List the editions on each book page."
       try setCap(1)
       try promise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
-        body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
+        body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: text }, usage: { inputTokens: 0, outputTokens: 4000 } })) },
       }))
       const result = try start("How should the catalogue be organized?")
       try same(result, { phase: "waiting", last: answer })
@@ -2776,7 +2776,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const before = try statement()
       try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1500), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
-      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: answer } }] } }))
       try cells.advance(2_000)
       try same(try status(kept), { phase: "waiting", last: answer })
       try same((try status(discarded)).phase, "done")

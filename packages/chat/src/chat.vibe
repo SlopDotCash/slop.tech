@@ -12,7 +12,7 @@ import * as Chat from "../gen/chat.effect.vibe"
 import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
-import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
+import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
   AppFile,
   applyEdits,
@@ -575,6 +575,7 @@ interface ProjectDraft {
   readonly operation: IdemKey
   readonly step: number
   readonly awaitingWrite?: true
+  readonly planReview?: "classify" | "write"
   readonly files: PreparedChanges["files"]
   readonly next?: string
   readonly query?: Extract<ParsedCodePlan, { readonly kind: "inspect" }>["query"]
@@ -833,6 +834,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   const input: CoordinateJobInput = {
     ...job, draft: {
       step, base, files, paths, omitted, operation: ids.make("IdemKey"),
+      planReview: draft?.planReview,
       awaitingWrite: plan.kind === "split" || (draft?.awaitingWrite && files === staged) ? true : undefined,
       next: !edits ? retry : plan.kind === "write" ? plan.batch.next : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
@@ -908,6 +910,14 @@ effect function readPromptFiles(cell: ThreadCell, files: readonly PromptAttachme
   return attachments
 }
 
+function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: string | null): ParsedCodePlan | undefined {
+  const staged = job.draft?.files
+  const hasApp = Boolean(base || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
+  if (reply.call) return parseToolCall(reply.call, hasApp, Boolean(staged?.length))
+  if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
+  return parseGeneratedApp(reply.text, hasApp, Boolean(staged?.length))
+}
+
 function handlePlan(job: CoordinateJobInput, plan: ParsedCodePlan | undefined, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   if (plan?.kind === "inspect" || plan?.kind === "write") return continueDraft(job, plan, base, paths, omitted)
@@ -915,21 +925,27 @@ function handlePlan(job: CoordinateJobInput, plan: ParsedCodePlan | undefined, b
   if (plan?.kind === "plan") {
     const apiChecks = plan.apiChecks ?? job.apiChecks
     const outcomes = apiChecks ?? []
-    if ((job.server || plan.server || apiChecks) && !Chat.serverPlanReady(
+    const shared = job.draft?.planReview === "write" || plan.dataFlow === "sharedChanges"
+    const server = Boolean(shared || job.server || plan.server || apiChecks || plan.dataFlow === "serverRead")
+    const hasMutation = outcomes.some(item => item.method !== "GET")
+    if (!Chat.planReady(plan.dataFlow !== undefined, server, shared,
       outcomes.some(item => item.method === "GET" && item.status < 300),
-      outcomes.some(item => item.method !== "GET"),
+      hasMutation,
       outcomes.some(item => item.method !== "GET" && item.status < 300),
       outcomes.some(item => item.status >= 400),
     )) {
-      const next = "Complete the PRD. Return apiChecks separately from requirements in the plan tool. Include a successful GET, and for writes include both a successful change and a refused request with their expected statuses."
-      if (job.draft?.next === next) return stopped("The plan is missing testable backend outcomes. No files were changed.")
+      if (job.draft?.planReview) return stopped("The plan is missing how data is saved or which server requests should succeed and fail. No files were changed.")
+      const planReview = shared || hasMutation ? "write" as const : "classify" as const
+      const next = (planReview === "write" ? "This app must save changes for other sessions. Return sharedChanges." :
+        "Reread the original request. If someone posts in one browser and another browser must see it, choose sharedChanges, even without accounts.") +
+        " Complete the PRD with the plan tool. Set dataFlow. For a server include apiChecks with a successful GET. For writes include a successful change and a refused request."
       const step = (job.draft?.step ?? 0) + 1
       if (!Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) return stopped("The plan could not be completed.")
-      const input = { ...job, server: true, requirements: plan.text, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted,
+      const input: CoordinateJobInput = { ...job, server, requirements: plan.text, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted, planReview,
         operation: ids.make("IdemKey"), query: undefined, next } }
       return { events: [], result: { kind: "prepared" as const, input } }
     }
-    const result: CoordinateJobResult = { ...plan, base, apiChecks, server: apiChecks ? true : job.server || plan.server }
+    const result: CoordinateJobResult = { kind: "plan", text: plan.text, base, apiChecks, server }
     return { events: [{ type: "proposePlan" as const }], result }
   }
   if (plan?.kind !== "changes") return askForDirection(plan ?? {
@@ -1114,13 +1130,13 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const server = moved || (changed && !draft) ? existing?.server : jobInput.server ?? existing?.server
       const apiChecks = moved || (changed && !draft) ? existing?.apiChecks : jobInput.apiChecks ?? existing?.apiChecks
-      const job = { ...jobInput, server, apiChecks, requirements, previousFiles, listing, commitMessage }
+      const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, apiChecks, requirements, previousFiles, listing, commitMessage }
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const staged = Boolean(draft?.files.length)
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, { mode: jobInput.mode, phase, committed: base !== null }))
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, { mode: job.mode, phase, committed: base !== null }))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
@@ -1132,11 +1148,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
-      const reply = completed.success
-      const hasApp = Boolean(base || previousFiles["src/App.tsx"] || draft?.files.some(file => file.path === "src/App.tsx"))
-      const plan: ParsedCodePlan | undefined = reply.call ? parseToolCall(reply.call, hasApp, staged)
-        : jobInput.mode === "Plan" ? { kind: "plan", text: reply.text }
-        : parseGeneratedApp(reply.text, hasApp, staged)
+      const plan = readCoordinatorReply(job, completed.success, base)
       const afterGeneration = try (plan?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
@@ -1148,11 +1160,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     for (const file of generated.files) nextFiles[file.path] = file.content
     const { diffFiles, diff, diffSummary } = computeUnifiedDiff(previousFiles, nextFiles)
     if (diffFiles.length === 0) {
-      const result: CoordinateJobResult = {
-        kind: "error",
-        message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
-      }
-      return askForDirection(result)
+      return stopped("The model returned no changes or an incomplete app. Retry with a description of the expected page.")
     }
     const beforePush = try admission
     if (beforePush !== "ready") return try blocked(beforePush)

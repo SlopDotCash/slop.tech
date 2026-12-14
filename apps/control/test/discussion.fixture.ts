@@ -266,8 +266,8 @@ export default function App() {
 export function discussionCreation(server = discussionProject.server, ...modules: { path: string; content: string }[]) {
   const { requirements, schema, client, resources, migration, check: journey } = discussionProject;
   return [
-    { kind: "tool_use", name: "plan", input: { server: true, requirements: "Server" } },
-    { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks: discussionProject.apiChecks } },
+    { kind: "tool_use", name: "plan", input: { server: false, requirements } },
+    { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: discussionProject.apiChecks } },
     { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [
       { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" },
     ] } },

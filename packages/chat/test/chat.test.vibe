@@ -63,6 +63,10 @@ const buildSecrets = {
 }
 const repoHeaders = { authorization: `Bearer ${buildSecrets.ARTIFACTS_TOKEN}` }
 
+function localPlan(requirements: string) {
+  return { kind: "tool_use", name: "plan", input: { dataFlow: "thisBrowser", requirements, apiChecks: null } }
+}
+
 function appReply(title: string, changes?: {
   readonly requirements: string
   readonly listing: ThreadBuildState["listing"]
@@ -232,7 +236,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const followUp = { org, project, thread: ids.make("ThreadId") }
     const ref: CellRef = { kind: "thread", ...followUp }
     const key = followUp.thread as unknown as InstanceKey
-    try scriptReplies(endpoints.llm, { kind: "text", text: "Draft plan" }, { kind: "text", text: "Revised plan" })
+    try scriptReplies(endpoints.llm, localPlan("Draft plan"), localPlan("Revised plan"))
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...followUp, mode: "Plan", prompt: "Plan the weekly menu" }, ids.make("IdemKey")), "start a plan")
     const imported = try done<ThreadSnapshot>(try transport.tool("chat_readThread", followUp, ids.make("IdemKey")), "plan from the default branch")
     const baseSha = try head(repo, `thread/${thread}`)
@@ -255,7 +259,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same(afterAnswers, recorded + 2)
     if (!person) throw new UnexpectedReply({ label: "builder identity" })
     tenure = "rejoined"
-    try scriptReplies(endpoints.llm, { kind: "text", text: "Plan for the new membership" }, { kind: "text", text: "Fresh plan" })
+    try scriptReplies(endpoints.llm, localPlan("Plan for the new membership"), localPlan("Fresh plan"))
     try same(try answer(4, person, "first"), "failed")
     try same(try answer(5, person), "failed")
     try same(try answer(6, person, tenure), "waiting")
@@ -1218,7 +1222,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
-      { kind: "tool_use", name: "plan", input: { requirements: "Track a daily goal and mark each completion." } },
+      localPlan("Track a daily goal and mark each completion."),
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
@@ -1319,10 +1323,23 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
     try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
 
+    const wall = { org, project, thread: ids.make("ThreadId") }
+    const requirements = "Everyone sees suggestions made in another browser."
+    const read = { method: "GET", path: "/api/ideas", status: 200, story: "Read ideas" }
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: [read] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements, apiChecks: [read] } },
+    )
+    try done(try transport.tool("chat_startThread", { ...wall, prompt: requirements }, ids.make("IdemKey")), "plan shared changes")
+    try cells.deliverAll()
+    const missing = try done<ThreadSnapshot>(try transport.tool("chat_readThread", wall, ids.make("IdemKey")), "review missing writes")
+    try same([missing.buildState.phase, missing.buildState.planBase, try head(repo, "thread/" + wall.thread)], ["failed", undefined, undefined])
+
     const repeat = { org, project, thread: ids.make("ThreadId") }
     const goal = "Save daily goals and weekly totals."
     const clipped = { ...appReply("Partial totals"), stopReason: "max_tokens" }
-    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "plan", input: { requirements: goal } },
+    try scriptReplies(endpoints.llm, { kind: "text", text: goal }, localPlan(goal),
       clipped, { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } }, clipped, appReply("Unexpected totals"))
     try done(try transport.tool("chat_startThread", { ...repeat, prompt: goal }, ids.make("IdemKey")), "plan a second goal")
     try cells.deliverAll()
@@ -1634,7 +1651,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       listing: { title: "Weekly habits", description: "Track daily progress." },
       component: { path: "src/components/Calendar.tsx", content: "export function Calendar() { return <span>Weekdays</span> }" },
     }
-    const proposal = { kind: "text", text: "Remind me every evening." }
+    const proposal = localPlan("Remind me every evening.")
     try scriptReplies(endpoints.llm, proposal, appReply("Habit tracker"), proposal, appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker", changes), appReply("Updated habits"))
     const beforeMain = try draft(null)
     const initial = { org, project, thread: ids.make("ThreadId") }
@@ -1743,7 +1760,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try same(try head(repo, "develop"), undefined)
     const outdated = try pass(toRebase, updated, 31)
     try same([outdated.checks.passed, try head(repo, "develop")], [false, undefined])
-    try scriptReplies(endpoints.llm, proposal, { kind: "tool_use", name: "plan", input: { requirements } })
+    try scriptReplies(endpoints.llm, proposal, localPlan(requirements))
     const pending = try draft(reverted.buildState.sha ?? "")
     const unchecked = transport.tool("chat_mergeThread", { ...toRebase, expectedSha: resumed.buildState.sha }, ids.make("IdemKey")) catch (error) => error
     try check(unchecked.kind === "NotAnInput", "release waits for passing checks")
@@ -1754,7 +1771,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       integrated.buildState.developError, try head(repo, "develop"), try head(repo, "main")],
     ["Review", false, true, undefined, undefined, resumed.buildState.sha, reverted.buildState.sha])
     try done(try transport.tool("chat_answer", {
-      ...pending, approvePlan: true, expectedPlan: proposal.text,
+      ...pending, approvePlan: true, expectedPlan: proposal.input.requirements,
     }, ids.make("IdemKey")), "approve a plan drafted before develop advanced")
     const stalePlan = try submit("chat_readThread", pending)
     try same([stalePlan.state.mode, stalePlan.state.stage, stalePlan.buildState.phase, try head(repo, `thread/${pending.thread}`)],
