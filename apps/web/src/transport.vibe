@@ -296,7 +296,7 @@ export function makeHttpTransport(options: HttpTransportOptions = {}) {
   }))
 }
 
-export effect function readSource(org: OrgId, project: ProjectId, request: SourceRequest) {
+export effect function readSource(person: PersonId, org: OrgId, project: ProjectId, request: SourceRequest) {
   const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
   const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
   const issue = "Could not read the project history. Retry when Git is available."
@@ -304,27 +304,29 @@ export effect function readSource(org: OrgId, project: ProjectId, request: Sourc
     try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/git/history", {
       method: "POST",
       credentials: "include",
-      headers: { "content-type": "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      headers: { "content-type": "application/json", "x-slop-person": person, ...(csrf ? { "x-csrf-token": csrf } : {}) },
       body: JSON.stringify({ org, project, ...request }),
     }),
     catch: () => issue,
   })
+  if (response.status === 401) try Effect.ignore(refreshViewer())
   const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
   if (!response.ok) throw isRecord(payload) && typeof payload.error === "string" ? payload.error : issue
   return Schema.decodeUnknownEffect(SourceResult)(payload) catch effect () => { throw issue }
 }
 
-export effect function connectGitHub(org: OrgId, project: ProjectId, repo: string) {
+export effect function connectGitHub(person: PersonId, org: OrgId, project: ProjectId, repo: string) {
   const { baseUrl, fetch: fetcher = defaultFetch } = try HttpApi
   const csrf = Effect.try(() => readCsrfCookie()) catch () => undefined
   const issue = "Could not start GitHub setup. Retry from Code settings."
   const response = try Effect.tryPromise({
     try: () => fetcher((baseUrl ?? "").replace(/\/+$/, "") + "/api/v1/github/connect", {
       method: "POST", credentials: "include",
-      headers: { "content-type": "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) },
+      headers: { "content-type": "application/json", "x-slop-person": person, ...(csrf ? { "x-csrf-token": csrf } : {}) },
       body: JSON.stringify({ org, project, repo }),
     }), catch: () => issue,
   })
+  if (response.status === 401) try Effect.ignore(refreshViewer())
   const payload = try Effect.tryPromise({ try: (): Promise<unknown> => response.json(), catch: () => issue })
   if (!response.ok) throw isRecord(payload) && typeof payload.error === "string" ? payload.error : issue
   const destination = Schema.decodeUnknownEffect(Schema.Struct({ href: Schema.String }))(payload) catch effect () => { throw issue }
@@ -352,20 +354,19 @@ export effect function stopReviewEmails(token: string) {
 
 export const httpTransport = makeHttpTransport()
 
-export effect function callTool(fullName: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {
+effect function invokeTool(fullName: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {
   const transport = try Transport
   const command = transport.tool(fullName, input, idem ?? ids.make("IdemKey"))
   return try (approval === undefined ? command : Effect.provideService(command, Approval, approval))
 }
 
-type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat_steer" | "chat_addToGoal"
-  | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
-  | "swarm_retryTask" | "swarm_steerTask" | "swarm_rebase" | "swarm_dropTask" | "swarm_stopGoal"
-  | "handoff_readHandoff" | "handoff_confirmCode" | "handoff_forgetComputer"
+export function callTool(name: string, input: { readonly link: string; readonly org?: never; readonly project?: never; readonly [key: string]: unknown }) {
+  return invokeTool(name, input)
+}
 
-export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey) {
+export effect function launchTool(person: PersonId, name: string, input: unknown, idem?: IdemKey, approval?: ToolApproval) {
   provide ExpectedPerson = person {
-    const reply = try callTool(name, input, idem)
+    const reply = try invokeTool(name, input, idem, approval)
     if (reply.kind === "refused" && reply.why.kind === "NotPermitted" && reply.why.needs === "a session") {
       refreshViewer() catch () => undefined
       throw reply.why

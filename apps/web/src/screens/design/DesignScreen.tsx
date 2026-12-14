@@ -22,7 +22,7 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioFocus, studioSelection, studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
 import { threadOf } from "./frames.ts"
@@ -108,7 +108,7 @@ function SharedReview({ where, project, frame, current, busy, changeExpiry }: {
   const result = useLive(where.runtime, check
     ? `publication/${where.viewer.id}/${where.org}/${project}/${link}/${threadId}/${sha}/${frame.version}/${expiresAt}/${current}/${retry}`
     : "publication/inactive", () => check
-    ? Stream.fromEffect(callTool("review_readReview", { org: where.org, project, link }))
+    ? Stream.fromEffect(launchTool(where.viewer.id, "review_readReview", { org: where.org, project, link }))
     : Stream.empty)
   const receipt = result.kind === "value" && result.value.kind === "done" ? result.value.value : undefined
   const ready = check && published(receipt) && receipt.link === link && receipt.threadId === threadId &&
@@ -212,7 +212,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
 
   const run = async (tool: string, input: Record<string, unknown>, message: string) => {
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, project: projectId, ...input }))
     setBusy(false)
     if (outcome.kind === "failed" || outcome.value.kind !== "done" ||
       (tool === "review_share" && !opened(outcome.value.value)) ||

@@ -750,6 +750,18 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.notStrictEqual(next.idem, previous.idem)
     const nextId = ids.parse("ProjectId", next.input.project) ?? assert.fail("No created project")
     await second.lands(`/${orgId}/${nextId}/chat`)
+    await second.shows("Send")
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+    try {
+      act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+      second.server.switchPerson("returning")
+      visibility.mockReturnValue("visible")
+      act(() => { document.dispatchEvent(new Event("visibilitychange")) })
+      await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "returning"))
+      assert.lengthOf(second.server.toolCalls.filter(({ tool }) => tool === "chat_startThread"), 1)
+    } finally {
+      visibility.mockRestore()
+    }
     await second.close()
 
     const created = Promise.withResolvers<Response>()
@@ -778,6 +790,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     saveHomeDraft({ prompt: "Build a booking form", attachments: [] })
     const connecting = mountApp(`/start?org=${orgId}&agent=codex`, { pendingLaunch: { tool: "chat_startThread", reply: pendingStart.promise } })
     await connecting.shows("Connect your agent")
+    await connecting.shows("Start in browser")
     clickButton("Start in browser")
     const started = await waitForUi(() => connecting.server.toolCalls.find(({ tool }) => tool === "chat_startThread") ?? assert.fail("No first message"))
     for (const label of ["Claude", "Codex"]) {
@@ -1067,7 +1080,9 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     clickButton("Google")
     await waitForUi(() => assert.lengthOf(page.server.social, 1))
-    await signIn()
+    act(() => navigate("/signin?mode=in"))
+    await page.lands("/signin?mode=in")
+    await page.shows("Sign in with passkey")
     await act(async () => {
       stale.resolve(jsonResponse({ url: "https://provider.example/stale" }))
       await stale.promise

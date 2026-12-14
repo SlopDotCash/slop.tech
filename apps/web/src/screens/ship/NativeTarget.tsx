@@ -11,7 +11,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioSelection, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { chatOf } from "../chat/chatFrames.ts"
 import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
 import { deviceTargets, type NativeId, secureUrl, SESSION_IDLE_LIMIT, type ShipAct, type TargetId } from "./frames.ts"
@@ -109,7 +109,7 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
       }
     }
     const body = { ...project, key: id, ...file, ...(track ? { track } : { listed: true }) }
-    const response = await attempt(where.runtime, callTool(track ? "builds_submitForReview" : "builds_publishDownload", body,
+    const response = await attempt(where.runtime, launchTool(where.viewer.id, track ? "builds_submitForReview" : "builds_publishDownload", body,
       idem, prior ? { kind: "approved", ask: prior.ask } : { kind: "inline" }))
     setActive(undefined)
     if (response.kind === "ok" && response.value.kind === "done") {
@@ -271,7 +271,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   readonly act: ShipAct
 }) {
   const [revisionCheck, retry] = useReducer((previous: number) => previous + 1, 0)
-  const live = useLive(where.runtime, `device/${where.viewer.id}/${project.org}/${project.project}/${key}/${revisionCheck}`, () => watchDevice(project, key))
+  const live = useLive(where.runtime, `device/${where.viewer.id}/${project.org}/${project.project}/${key}/${revisionCheck}`, () => watchDevice(where.viewer.id, project, key))
   const { selected, revision, invalid } = studioSelection(where)
   const { device, target, action } = deviceTargets[key]
   const browser = device === "browser"

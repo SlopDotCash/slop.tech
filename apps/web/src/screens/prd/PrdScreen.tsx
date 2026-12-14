@@ -26,7 +26,7 @@ import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool, launchTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 
 const RuleState = Schema.Literals(["proved", "tested", "failing", "unchecked"])
 const Drift = Schema.Literals(["ok", "prd", "spec", "both"])
@@ -234,7 +234,7 @@ function SectionCard(props: SectionProps) {
       if (from === window.location.href) navigate(to.chat(where.org, projectId, studioThread(where)))
       return
     }
-    const outcome = await attempt(where.runtime, callTool(syncStory ? "prd_catchUpPrd" : "prd_editPrd", {
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, syncStory ? "prd_catchUpPrd" : "prd_editPrd", {
       org: where.org, project: projectId, section: section.id, expectedVersion: base.version,
       ...(syncStory ? { id: Number(syncStory.story.replace(/^s/, "")), expectedSpecVersion: syncStory.specVersion } : {}),
       ...(confirmWording ? { confirmWording: true } : { body: draft }),
@@ -254,8 +254,8 @@ function SectionCard(props: SectionProps) {
     setBusy(true)
     const target = { org: where.org, project: projectId, section: section.id }
     const outcome = await attempt(where.runtime, story
-      ? callTool("prd_sendToAgent", { ...target, id: Number(story.story.replace(/^s/, "")), expectedVersion: section.version })
-      : callTool("prd_writeStory", { ...target, id: 1 }))
+      ? launchTool(where.viewer.id, "prd_sendToAgent", { ...target, id: Number(story.story.replace(/^s/, "")), expectedVersion: section.version })
+      : launchTool(where.viewer.id, "prd_writeStory", { ...target, id: 1 }))
     setBusy(false)
     if (outcome.kind === "failed" || outcome.value.kind !== "done") {
       toast({ title: replyFailureMessage(outcome, "Could not start a thread") ?? "Thread not confirmed", variant: "danger" })

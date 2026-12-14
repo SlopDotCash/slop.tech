@@ -10,7 +10,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp, type Viewer } from "../../session.vibe"
 import { type AppRuntime, useFrame } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
 
 const changes = {
@@ -61,7 +61,8 @@ function AskBody({ runtime, viewer, target, view, name }: Scope & { readonly tar
     if (!button.isConnected) return
     const action = { ...target, change, cents }
     const idem = verification?.idem ?? ids.make("IdemKey")
-    const result = await attempt(runtime, callTool(
+    const result = await attempt(runtime, launchTool(
+      viewer.id,
       risky ? "approvals_presentPasskey" : approve ? "approvals_approve" : "approvals_refuse",
       risky ? { ...action, approve: true } : action, idem,
       verification ? { kind: "approved", ask: verification.ask } : { kind: "inline" },
@@ -127,7 +128,7 @@ function Unavailable() {
 }
 
 function RequestPage({ target, name, ...scope }: Scope & { readonly target: Target; readonly name: string }) {
-  const loaded = useLive(scope.runtime, `approve/${scope.viewer.id}/${target.org}/${target.key}`, () => Stream.fromEffect(callTool("approvals_readPending", target)))
+  const loaded = useLive(scope.runtime, `approve/${scope.viewer.id}/${target.org}/${target.key}`, () => Stream.fromEffect(launchTool(scope.viewer.id, "approvals_readPending", target)))
   const live = useFrame(scope.runtime, {
     schema: Decision, cell: { kind: "org", org: target.org }, area: "approvals", key: target.key as unknown as InstanceKey,
   }, "missing")

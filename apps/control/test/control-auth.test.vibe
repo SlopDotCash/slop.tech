@@ -1119,6 +1119,14 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.isUndefined(after.before)
       assert.strictEqual(new Set([...page.items, ...after.items].map((item) => item.position)).size, 51)
       assert.lengthOf((await readLogs({ ...slice, org: firstOrg })).items, 0)
+      const inferred = "Private acquisition proposal for"
+      await lists.project({
+        kind: "projects", op: "upsert", orgId: otherStudio, projectId: apps[0].id, name: inferred, slug: "studio-app-0",
+        status: "Active", seq: 2, updatedAt: now + 1, data: { prompt: "Private  acquisition\nproposal for my team" },
+      })
+      assert.notInclude(JSON.stringify(await historyPage("anonymous-project", { offset: 0 })), inferred)
+      assert.lengthOf((await readLogs(slice)).items, 50)
+      assert.strictEqual((await lists.query({ kind: "projects", orgId: otherStudio, limit: 1, offset: 0, now }))[0]?.name, inferred)
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(operator).run()
       assert.strictEqual((await logs({ before: page.before })).status, 403)
       assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: false })
@@ -3528,10 +3536,11 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const chat = chatWithAdmission(admit, undefined, builds)
     const checkNamespace = `handoff-checks-${ids.make("RunId")}`
     try scriptBoatCommands(checkNamespace, 30)
-    const modules = areas.map((area) => area.name === "chat" ? chat : area)
     const command: Cells.Shape["command"] = (ref, event) => effect {
       return try (try cells.at(ref)).command(event)
     }
+    const courier: CourierShape = { deliver: (signal) => command(signal.to, { kind: "signal", signal }) }
+    const modules = areas.flatMap((area) => area.name === "chat" ? productionAreas([chat], mem.db, courier, lists) : [area])
     const meter = usageSink(command, mem.db)
     const simultaneous = usageSink((ref, event) => effect {
       const reply = try command(ref, event)
@@ -3542,7 +3551,9 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       return reply
     }, mem.db)
     const cells = try inCells(modules, {
-      bindHosts: projectLists(lists),
+      bindHosts: (ref, db, hosts) => ref.kind === "thread"
+        ? threadPolicyHosts(hosts, lists, db, (...args) => read(...args), courier)
+        : ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts,
       afterPump: (ref, db, now) => projectAfterPump(lists, db, ref, now),
       policy: policiesFor("20"),
       usage: simultaneous,
@@ -3757,6 +3768,8 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const watchedBuilt = try watched()
     const checks = try promise(() => lists.staffLogs({ org: createdOrg, project: projectId, category: "build" }, cells.clockNow()))
     assert.isAtLeast(checks.items.length, 1)
+    const awaitingReview = try promise(() => lists.query({ kind: "threads", orgId: createdOrg, projectId, limit: 1, offset: 0, now: cells.clockNow() }))
+    assert.strictEqual(awaitingReview[0]?.stage, "Review")
     assert.notInclude(JSON.stringify(checks), privateDetail)
     const builtRefs = try refs
     assert.include(builtRefs, `refs/heads/thread/${threadId} `)

@@ -28,7 +28,7 @@ export const routes = {
   "/examples/:project?": { place: "example", shell: "bare", who: "anyone", title: "Explore", watches: [] },
   "/pricing": { place: "pricing", shell: "public", who: "anyone", title: "Pricing", watches: [] },
   "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent", watches: [] },
-  "/start": { place: "start", shell: "public", who: "anyone", title: "Connect your agent", watches: [] },
+  "/start": { place: "start", shell: "public", who: "anyone", title: "Start a project", watches: [] },
   "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in", watches: [] },
   "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent", watches: [] },
   "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review", watches: ["project › review"] },

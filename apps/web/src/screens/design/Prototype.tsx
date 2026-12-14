@@ -1,6 +1,5 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Badge, Button, Card, Input } from "@repo/ui"
-import { useState } from "react"
 import { PreviewFrame } from "../PreviewFrame.tsx"
 import { PreviewPicker } from "../PreviewPicker.tsx"
 import { type CommentRow, commentVariant, type VersionRow } from "./frames.ts"
@@ -49,15 +48,18 @@ export function PrototypeViewer({ version, comments, selected, onSelect, onPin, 
 interface ThreadProps extends CommentSelection {
   readonly version?: number
   readonly busy: boolean
-  readonly onReply?: (n: number, text: string) => Promise<boolean>
+  readonly replies?: {
+    readonly drafts: Readonly<Record<number, string>>
+    readonly edit: (n: number, text: string) => void
+    readonly post: (n: number, text: string) => void
+  }
   readonly onSend?: (n: number) => void
   readonly onResolve?: (n: number) => void
 }
 
-export function CommentThreads({ version, comments, selected, onSelect, busy, onReply, onSend, onResolve }: ThreadProps) {
-  const [drafts, setDrafts] = useState<Readonly<Record<number, string>>>({})
+export function CommentThreads({ version, comments, selected, onSelect, busy, replies, onSend, onResolve }: ThreadProps) {
   const comment = comments.find((c) => c.n === selected)
-  const reply = comment ? drafts[comment.n] ?? "" : ""
+  const reply = comment ? replies?.drafts[comment.n] ?? "" : ""
   if (!comments.length) return <p className="text-sm text-muted-foreground">No comments on this version.</p>
   return (
     <>
@@ -90,21 +92,17 @@ export function CommentThreads({ version, comments, selected, onSelect, busy, on
               <span className="font-medium text-foreground">{r.by}</span> {r.text}
             </p>
           ))}
-          {comment.state !== "resolved" && onReply ? (
+          {comment.state !== "resolved" && replies ? (
             <form
               className="flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault()
                 if (busy || !reply.trim()) return
-                const { n } = comment
-                void onReply(n, reply.trim()).then((sent) => {
-                  if (sent) setDrafts((old) => old[n] === reply ? { ...old, [n]: "" } : old)
-                })
+                replies.post(comment.n, reply)
               }}
             >
               <Input className="min-w-0 flex-1" aria-label={`Reply to comment ${comment.n}`} placeholder="Reply" maxLength={4000} value={reply} onChange={(e) => {
-                const text = e.target.value
-                setDrafts((old) => ({ ...old, [comment.n]: text }))
+                replies.edit(comment.n, e.target.value)
               }} />
               <Button type="submit" size="sm" variant="outline" disabled={busy || !reply.trim()}>Reply</Button>
             </form>

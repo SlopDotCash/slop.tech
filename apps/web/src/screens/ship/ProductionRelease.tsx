@@ -75,7 +75,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
 
   const command = async (action: ReleaseAction, exact: ReleaseCandidate, idem: IdemKey, ask?: AskId) => {
     const from = window.location.href
-    const outcome = await attempt(where.runtime, releaseCommand(project, exact, action, idem, ask))
+    const outcome = await attempt(where.runtime, releaseCommand(where.viewer.id, project, exact, action, idem, ask))
     if (outcome.kind === "ok" && outcome.value.kind === "done") {
       setPending(undefined)
       if (window.location.href !== from) return

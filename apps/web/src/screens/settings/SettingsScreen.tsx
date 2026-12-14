@@ -43,7 +43,7 @@ import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { connectGitHub, callTool } from "../../transport.vibe"
+import { connectGitHub, launchTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { releaseAsk } from "../ship/release.vibe"
 import { SourceHistoryPanel } from "./SourceHistoryPanel.tsx"
@@ -157,7 +157,7 @@ function SecretEditor({ where, project, names }: { readonly where: Where; readon
       const { name, env, kind, idem } = action
       const { tool, environment, place } = environments[env]
       const input = { org: where.org, project, name }
-      const outcome = await attempt(where.runtime, callTool(kind === "set" ? tool : "hosting_removeSecret",
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, kind === "set" ? tool : "hosting_removeSecret",
         kind === "set" ? { ...input, value: "" } : { ...input, place }, idem,
         action.stage === "passkey" ? { kind: "approved", ask: action.ask } : { kind: "inline" }))
       if (!element.isConnected) return
@@ -430,7 +430,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
   const connect = async () => {
     setBusy(true)
-    const result = await attempt(where.runtime, connectGitHub(where.org, projectId, githubRepo.trim()))
+    const result = await attempt(where.runtime, connectGitHub(where.viewer.id, where.org, projectId, githubRepo.trim()))
     setBusy(false)
     if (result.kind === "failed") toast({ title: "GitHub setup could not start", description: result.error, variant: "danger" })
   }
@@ -438,7 +438,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
   const rename = async () => {
     if (!canRename) return
     setBusy(true)
-    const result = await attempt(where.runtime, callTool("projects_rename", { org: where.org, project: projectId, newName }, ids.make("IdemKey")))
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, "projects_rename", { org: where.org, project: projectId, newName }, ids.make("IdemKey")))
     setBusy(false)
     if (result.kind !== "ok" || result.value.kind !== "done" || !renamed(result.value.value) || result.value.value.name !== newName) {
       toast({ title: "Could not confirm the new project name", variant: "danger" })
@@ -450,7 +450,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
 
   const runTool = async (tool: string, input: Record<string, unknown>, message: string, after?: () => void): Promise<boolean> => {
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, project: projectId, ...input }))
     setBusy(false)
     if (outcome.kind === "failed" || outcome.value.kind !== "done") {
       const reply = outcome.kind === "ok" ? outcome.value : undefined

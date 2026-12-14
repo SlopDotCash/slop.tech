@@ -1126,10 +1126,12 @@ effect function shareCheckedPreview(
   const cookie = receipt.split(";")[0] ?? ""
   const feedback = Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({
     project: Schema.String, versions: Schema.Array(Schema.Struct({ n: Schema.Int, url: Schema.String })),
+    reviewerKey: Schema.optional(Schema.String),
     comments: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String, x: Schema.Number, y: Schema.Number, replies: Schema.Array(Schema.Unknown) })),
     me: Schema.optional(Schema.Struct({ name: Schema.String, subscribed: Schema.Boolean, verdict: Schema.optional(Schema.String) })),
   }) }))
   const { value } = try Schema.decodeUnknownEffect(feedback)(opened.text)
+  try same(value.reviewerKey, undefined)
   const current = value.versions[0]
   if (!current) return try Effect.die("Client should see the checked build")
   const serve = (address: string) => Effect.tryPromise(() => request(address))
@@ -1212,20 +1214,34 @@ effect function shareCheckedPreview(
     try same(try Effect.try(() => JSON.parse(refused.text) as unknown), { kind: "done", seq: 0, value: { passwordRequired: true } })
     try same(refused.headers["set-cookie"], undefined)
   }
-  try same((try submit("comment", { ...post, ...protectedLink }, { cookie })).status, 403)
+  const missing = try submit("comment", { ...post, ...protectedLink }, { cookie })
+  try same(missing.status, 403)
+  try same(try Effect.try(() => JSON.parse(missing.text) as unknown), { kind: "refused", why: { kind: "Rejected", event: "review" } })
   const unlocked = try submit("openLink", { ...protectedLink, password }, { cookie })
-  const unlockedReview = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
-    value: Schema.Struct({ grant: Schema.NonEmptyString }),
-  })))(unlocked.text)
+  const readProtected = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+    value: Schema.Struct({ grant: Schema.NonEmptyString, reviewerKey: Schema.String.check(Schema.isPattern(/^visitor:[a-f0-9]{64}$/)) }),
+  })))
+  const unlockedReview = try readProtected(unlocked.text)
   const protectedUrl = (try Schema.decodeUnknownEffect(feedback)(unlocked.text)).value.versions[0]?.url
   if (!protectedUrl) return try Effect.die("The password must open the checked review")
   try check(!unlocked.text.includes(password) && !protectedUrl.includes(locked), "Only the file grant reaches the preview")
   const proof = { ...protectedLink, grant: unlockedReview.value.grant }
   try same((try serve(protectedUrl)).status, 200)
-  try same((try submit("reply", { ...proof, comment: 1, text: "Right" }, { cookie: second })).status, 403)
+  for (const visitor of [second, ""]) {
+    const expired = try submit("reply", { ...proof, comment: 1, text: "Right" }, { cookie: visitor })
+    try same(expired.status, 403)
+    try same(try Effect.try(() => JSON.parse(expired.text) as unknown), { kind: "refused", why: { kind: "Rejected", event: "reviewGrantExpired" } })
+    try same(expired.headers["set-cookie"], undefined)
+  }
+  const otherUnlock = try submit("openLink", { ...protectedLink, password }, { cookie: second })
+  try check((try readProtected(otherUnlock.text)).value.reviewerKey !== unlockedReview.value.reviewerKey, "Separate drafts across visitors")
+  const repeatedUnlock = try submit("openLink", { ...protectedLink, password }, { cookie })
+  try same((try readProtected(repeatedUnlock.text)).value.reviewerKey, unlockedReview.value.reviewerKey)
   try same((try submit("clearExpiry", { org, project, ...protectedLink }, builder)).status, 200)
   try same((try submit("stopEmail", protectedLink, { cookie })).status, 403)
-  try same((try submit("stopEmail", proof, { cookie })).status, 200)
+  const protectedStop = try submit("stopEmail", proof, { cookie })
+  try same(protectedStop.status, 200)
+  try same((try readProtected(protectedStop.text)).value.reviewerKey, unlockedReview.value.reviewerKey)
   try same((try submit("addEmail", { ...proof, email: "new@client.example" }, { cookie })).status, 200)
   try same((try submit("stopSharing", { org, project, ...protectedLink }, builder)).status, 200)
   try same([(try submit("openLink", proof, { cookie })).status, (try serve(protectedUrl)).status], [404, 404])
@@ -4421,7 +4437,7 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
   },
 )
 
-it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there")`, () => effect {
+it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there"; spec/identity/index.md, "Story: Sign in and stay signed in")`, () => effect {
   const org = ids.make("OrgId")
   const project = ids.make("ProjectId")
   const owner = ids.make("PersonId")
@@ -4481,7 +4497,11 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same(oldToken.status, 200)
     const old = try decode(Schema.Struct({ token: Schema.String, remote: Schema.String }), oldToken)
     try check(old.remote.startsWith("https://slop.tech/git/") && old.token.startsWith("slopgit."), "Write credentials stay at Slop")
-    const start = try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" })
+    const mirror = { org, project, repo: "tidewater/exit-app" }
+    const changedAccount = { ...headers, "x-slop-person": ids.make("PersonId") }
+    try same((try request("/api/v1/github/connect", mirror, changedAccount)).status, 401)
+    try same((try request("/api/v1/git/history", { org, project, kind: "history" }, changedAccount)).status, 401)
+    const start = try request("/api/v1/github/connect", mirror, { ...headers, "x-slop-person": owner })
     try same(start.status, 200)
     const link = try decode(Schema.Struct({ href: Schema.String }), start)
     try check(link.href.startsWith(endpoints.github + "/apps/"), "Only the trusted configured emulator origin is used")

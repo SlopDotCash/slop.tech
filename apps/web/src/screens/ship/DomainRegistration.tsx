@@ -13,7 +13,7 @@ import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { releaseAsk, type ReleaseProject } from "./release.vibe"
 
 type Order = typeof DomainOrderSchema.Type
@@ -93,7 +93,7 @@ function Quote({ where, offer, blocked, onCancel, onRecheck }: {
         if (!button.isConnected || Date.now() >= offer.expiresAt) return
       }
       const approval = step.kind === "passkey" ? { kind: "approved" as const, ask: step.ask } : { kind: "inline" as const }
-      const result = await attempt(where.runtime, callTool("billing_reserveDomain", offer, idem, approval))
+      const result = await attempt(where.runtime, launchTool(where.viewer.id, "billing_reserveDomain", offer, idem, approval))
       const reply = result.kind === "ok" ? result.value : undefined
       if (reply?.kind === "refused") {
         if (reply.why.kind === "NeedsBrowser") {
@@ -192,7 +192,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
     setRequested(undefined)
     setBusy(true)
     setError(undefined)
-    const result = await attempt(where.runtime, callTool("billing_quoteDomain", query.value))
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, "billing_quoteDomain", query.value))
     const record = result.kind === "ok" && result.value.kind === "done" ? Option.getOrUndefined(receipt(result.value.value)) : undefined
     const id = record && ids.parse("IdemKey", record.orderId)
     if (id) setRequested({ id, hostname: query.value.hostname, mode })

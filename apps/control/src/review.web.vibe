@@ -92,9 +92,11 @@ export function reviewWebInput(tool: string, raw: unknown) {
   return { kind: "visitor", valid: true, body: { ...body, name, text } } as const
 }
 
-const respond = (status: number, value?: unknown, cookie?: string) => HttpServerResponse.jsonUnsafe(
-  status === 200 ? { kind: "done", value, seq: 0 } : { kind: "refused", why: { kind: "Rejected", event: status >= 500 ? "reviewUnavailable" : "review" } },
-  { status, headers: {
+const respond = (status: number | "reviewGrantExpired", value?: unknown, cookie?: string) => HttpServerResponse.jsonUnsafe(
+  status === 200 ? { kind: "done", value, seq: 0 } : {
+    kind: "refused", why: { kind: "Rejected", event: status === "reviewGrantExpired" ? status : status >= 500 ? "reviewUnavailable" : "review" },
+  },
+  { status: status === "reviewGrantExpired" ? 403 : status, headers: {
     "cache-control": "private, no-store",
     ...(cookie ? { "set-cookie": `${visitorCookie}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=31536000` } : {}),
   } },
@@ -246,7 +248,7 @@ effect function forVisitor(
   const { link, name, text, email, verdict, version, x, y, comment } = body
   const held = cookieValue(cookies, visitorCookie)
   const browser = held && token.test(held) ? held : undefined
-  if (!browser && tool !== "review_openLink") return respond(403)
+  if (!browser && !body.grant && tool !== "review_openLink") return respond(403)
   const now = Date.now()
   const found = try Effect.result(Effect.tryPromise(() => reviewVisitor(routes, host, link, browser, now)))
   if (Result.isFailure(found)) return respond(503)
@@ -254,8 +256,9 @@ effect function forVisitor(
   const { org, project, publication, viewer, identity, who, cookie } = found.success
   const grant = publication.passwordProtected ? try promise(() => grantReview(routes, body, identity, now)) : undefined
   if (publication.passwordProtected && !grant) {
-    return tool === "review_openLink" ? respond(200, { passwordRequired: true }) : respond(403)
+    return tool === "review_openLink" ? respond(200, { passwordRequired: true }) : respond(body.grant ? "reviewGrantExpired" : 403)
   }
+  if (!browser && tool !== "review_openLink") return respond(403)
   const cell = { kind: "project" as const, org, project }
   const cells = try Cells
   const current = try currentProject(cells, cell)
@@ -286,9 +289,10 @@ effect function forVisitor(
   const minutesAgo = Math.max(0, Math.floor((now - (route.deployedAt ?? now)) / 60_000))
   const subscribers = Option.getOrUndefined(Schema.decodeUnknownOption(SubscriptionState)(frame?.state))?.subscribers
   if (feedback.me && !subscribers) return respond(503)
+  const reviewerKey = grant ? try promise(() => digest("visitor", `review/${link}/${identity}`)) : undefined
   return respond(200, {
     project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
-    grant, comments: board.comments.map(({ n, v, x, y, pinned, by, text, state, replies }) => ({ n, v, x, y, pinned, by, text, state, replies })),
+    grant, reviewerKey, comments: board.comments.map(({ n, v, x, y, pinned, by, text, state, replies }) => ({ n, v, x, y, pinned, by, text, state, replies })),
     me: feedback.me && { ...feedback.me, subscribed: subscribers?.includes(who) }, since, posted: feedback.posted,
   }, cookie)
 }

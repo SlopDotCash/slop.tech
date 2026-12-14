@@ -1,8 +1,8 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type IdemKey, type OrgId, type ProjectId, SourceRevisionSchema } from "@vc/kit"
+import { type AskId, ids, type IdemKey, type OrgId, type PersonId, type ProjectId, SourceRevisionSchema } from "@vc/kit"
 import { type HostingCellFrame, WaitingRelease, watched } from "../../frames.vibe"
 import { observePageResume } from "../../shell/browser.ts"
-import { callTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
+import { launchTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 
 const Revision = Schema.Struct({
@@ -85,7 +85,7 @@ function availableRelease(hosting: typeof ReadHosting.Type | undefined): Hosting
   return release
 }
 
-export function watchHosting(project: ReleaseProject) {
+export function watchHosting(person: PersonId, project: ReleaseProject) {
   return Stream.unwrap(effect {
     const frames = watched(try Effect.try(() => hostingOf(project.org, project.project)))
     const changes = try Queue.sliding<void>(1)
@@ -104,7 +104,7 @@ export function watchHosting(project: ReleaseProject) {
     return Stream.unfold("idle" as Refresh, (refresh) => effect {
       if (refresh === "idle") try Queue.take(changes)
       else try Effect.raceFirst(Queue.take(changes), Effect.sleep(refresh === "publishing" ? "1 second" : "3 seconds"))
-      const reply = callTool("hosting_readHosting", project) catch () => undefined
+      const reply = launchTool(person, "hosting_readHosting", project) catch () => undefined
       if (reply === undefined) return [undefined, "retry"] as const
       if (reply.kind !== "done") return [undefined, "idle"] as const
       const hosting = Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value))
@@ -115,8 +115,8 @@ export function watchHosting(project: ReleaseProject) {
   })
 }
 
-export effect function releaseCommand(project: ReleaseProject, candidate: ReleaseCandidate, action: ReleaseAction, idem: IdemKey, ask?: AskId) {
-  const reply = try callTool("hosting_readHosting", project)
+export effect function releaseCommand(person: PersonId, project: ReleaseProject, candidate: ReleaseCandidate, action: ReleaseAction, idem: IdemKey, ask?: AskId) {
+  const reply = try launchTool(person, "hosting_readHosting", project)
   if (reply.kind !== "done") return reply
   const release = availableRelease(Option.getOrUndefined(Schema.decodeUnknownOption(ReadHosting)(reply.value)))
   const approval = release?.approval
@@ -127,7 +127,7 @@ export effect function releaseCommand(project: ReleaseProject, candidate: Releas
   }
   const { branch, revisionId, sha } = candidate
   const input = { ...project, branch, revisionId, sha, ...(action.kind === "requestApproval" ? {} : { requestSeq: action.requestSeq }) }
-  return try callTool(`hosting_${action.kind}`, input, idem,
+  return try launchTool(person, `hosting_${action.kind}`, input, idem,
     ask === undefined ? { kind: "inline" } : { kind: "approved", ask })
 }
 

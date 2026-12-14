@@ -40,7 +40,7 @@ import { browserRedirect } from "../../shell/browser.ts"
 import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import type { Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 
 interface PaymentRequest<Action> {
   readonly action: Action
@@ -109,7 +109,7 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
       return
     }
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool("billing_changeCap", { org: where.org, cap }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_changeCap", { org: where.org, cap }))
     setBusy(false)
     const saved = outcome.kind === "ok" && outcome.value.kind === "done" ? capOf(outcome.value.value) : undefined
     if (saved?._tag !== "Some" || saved.value.cap !== cap) {
@@ -348,7 +348,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
   const reset = () => setPayment({ kind: "draft" })
   const send = async (request: PaymentRequest<Action>, ask?: AskId) => {
     const { tool, ...fields } = request.action
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, ...fields }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, ...fields }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
     if (reply?.kind === "refused" && reply.why.kind === "NotAnInput") {
       reset()
@@ -601,7 +601,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
   const getQuote = async () => {
     if (!canPay || waiting || invalidCode) return
     setRequest("requesting")
-    const outcome = await attempt(where.runtime, callTool("billing_quotePlan", { org: where.org, revision, ...(firstTerm && code ? { code } : {}) }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_quotePlan", { org: where.org, revision, ...(firstTerm && code ? { code } : {}) }))
     const reply = outcome.kind === "ok" && outcome.value.kind === "done" ? outcome.value : undefined
     const receipt = reply && quoteReceipt(reply.value)
     if (reply && receipt?._tag === "Some") {
