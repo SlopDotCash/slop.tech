@@ -3,8 +3,7 @@ import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, L
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, RepairFocus, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
-import type { Mode } from "../gen/chat.ts"
-import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, sourcePath, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
+import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, sourcePath, type CoordinatorContext, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -91,7 +90,7 @@ export type WorkspaceMergeResult =
   | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
-  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, implementing: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string }
+  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, context: CoordinatorContext): LlmReply!{ readonly retryable: boolean; readonly message?: string }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
@@ -886,8 +885,8 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   return Layer.succeed(ChatProviders, {
-    coordinate: (generation, prompt, attachments, mode, implementing) => generateSurplus(generation, {
-      base: llmBase, apiKey: llmKey, maxTokens: 8192, system: chatSystemPrompt(mode), tools: coordinatorTools(mode, implementing),
+    coordinate: (generation, prompt, attachments, context) => generateSurplus(generation, {
+      base: llmBase, apiKey: llmKey, maxTokens: 8192, system: chatSystemPrompt(context), tools: coordinatorTools(context),
       content: attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments),
     }),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {

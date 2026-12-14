@@ -158,7 +158,7 @@ export function generateSurplus(
     }
     const body = JSON.stringify({
       model, max_tokens: maxTokens, system,
-      ...(tools?.length ? { tools, tool_choice: { type: "auto", disable_parallel_tool_use: true } } : {}),
+      ...(tools?.length ? { tools, tool_choice: { type: "any", disable_parallel_tool_use: true } } : {}),
       messages: [{ role: "user", content }],
     })
     const post = HttpClientRequest.bodyText(HttpClientRequest.post(`${base}/anthropic/v1/messages`), body, "application/json")

@@ -1359,8 +1359,8 @@ it.live(`Edit an imported application across packages without replacing the fron
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
-      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
-      { kind: "tool_use", name: "build", input: { server: true, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: null } },
+      { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
       ] } },

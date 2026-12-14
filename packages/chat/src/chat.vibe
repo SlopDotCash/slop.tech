@@ -1116,7 +1116,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const implementing = job.planBase !== undefined || Boolean(job.repairs || draft?.files.length)
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, implementing))
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, { mode: jobInput.mode, implementing, canInspect: base !== null }))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure

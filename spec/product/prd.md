@@ -477,6 +477,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   commit against the same plan, including the browser and private Worker.
   Report both commits and identify the scripted model replies. This run
   uses disposable services and never publishes.
+- Chat requests one action at a time. A new empty project has no files
+  to inspect. The coordinator can propose a plan, start work or ask
+  a blocking question. It accepts omitted and null optional arguments
+  consistently with the JSON contract it sends, rejects unexpected
+  fields and never treats an invalid call as permission to change files.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an
