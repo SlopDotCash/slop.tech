@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
-import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
+import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, fingerprint, ids, pushId } from "@vc/kit"
 import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -1321,7 +1321,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
   }
 })
 
-it.live(`Edit an imported application across packages without replacing the frontend (${storyChat})`, () => effect {
+it.live(`Edit an imported application across packages without replacing the frontend (${storyChat}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport } = try editorSession()
     const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() => sendHttp("GET", repo, { headers: repoHeaders }))).json)
@@ -1390,6 +1390,8 @@ it.live(`Edit an imported application across packages without replacing the fron
       content: `export const topic = ${offset + index}\nexport const words = "${"discussion ".repeat(92)}${offset + index}🟠"`,
     }))
     const batches = Array.from({ length: 10 }, (_, index) => batch(20 * index))
+    const broken = batches[9][19]
+    broken.content = "export const topic: string = 199"
     try scriptReplies(endpoints.llm,
       ...batches.map((files, index) => ({ kind: "tool_use", name: "write", input: { files, next: `Continue at group ${index + 2}` } })),
       { kind: "tool_use", name: "inspect", input: { paths: [path] } },
@@ -1405,6 +1407,26 @@ it.live(`Edit an imported application across packages without replacing the fron
     for (const file of [batches[0][0], batches[4][12], batches[9][19]]) try same((try read(file.path)).text, file.content)
     try same((try read(path)).text, "export const maximumReplies = 30")
     try same(try head(repo, "main"), base)
+    const target: CellRef = { kind: "thread", ...address }
+    const from: CellRef = { kind: "project", org, project }
+    const runKey = large.buildState.runKey as InstanceKey
+    const failure = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([broken.path]), code: "TS2322", line: 1, column: 14 },
+    }, 30)
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "write", input: {
+        files: [], edits: [{ path: broken.path, before: "topic: string", after: "topic: number" }], next: "Submit the fix.",
+      } },
+      { kind: "tool_use", name: "build", input: { summary: "The topic ID is a number.", files: [] } },
+    )
+    const runtime = try cells.at(target)
+    try runtime.command({ kind: "signal", signal: { ...failure, cause: { cell: from, area: "checks", key: runKey, seq: 30 } } })
+    try cells.deliverAll()
+    const fixed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the corrected filter")
+    try same([fixed.buildState.repairs, fixed.buildState.phase, fixed.buildState.diffFiles?.map(file => file.path)], [1, "checking", [broken.path]])
+    try same((try read(broken.path)).text, "export const topic: number = 199")
+    try same((try tip(repo, branch))?.parents, [large.buildState.sha])
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       requirements: "Add an author to each reply.", summary: "Update the schema.",

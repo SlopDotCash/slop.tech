@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { AppResources, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { fetchWithoutRedirect } from "./fetch.platform.ts";
@@ -38,6 +38,7 @@ const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
   issue: Schema.optional(RevisionServerIssue),
   probe: Schema.optional(ServerProbe),
+  compiler: Schema.optional(CompilerFinding),
 }));
 
 export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected: {
@@ -46,17 +47,18 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   const end = bytes.indexOf(10);
   if (end < 1 || end > 4096) throw new InvalidManifest("Invalid check receipt size");
   const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
-  const { seconds, failedSeconds, issue, probe } = receipt;
+  const { seconds, failedSeconds, issue, probe, compiler } = receipt;
   if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
     throw new InvalidManifest("Unexpected check revision");
   }
   if (failedSeconds !== undefined) {
-    if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney")) {
+    if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
+        (compiler && (seconds.length !== 5 || issue))) {
       throw new InvalidManifest("Invalid failure report");
     }
-    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}) };
+    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}) };
   }
-  if (issue || probe || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
+  if (issue || probe || compiler || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
   const manifest = bytes.subarray(end + 1);
   const bundle = await readManifest(new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) {
     controller.enqueue(manifest);

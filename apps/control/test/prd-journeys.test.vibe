@@ -982,7 +982,8 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           }
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
           const fails = scenario === "first" || branch === "thread/two"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2), ...(fails ? { failedSeconds: 3 } : {}) }
+          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2),
+            ...(fails ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
           const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
@@ -1004,6 +1005,10 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(refused.kind, "NotAnInput")
           }
           const result = try firstFrame(reopened.watch("checks", key, owner))
+          if (fails) {
+            const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
+            try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
+          }
           const detail = try Schema.decodeUnknownEffect(Schema.Struct({
             github: Schema.Struct({ runId: Schema.Int, mainSha: Schema.String, evidence: Schema.optional(Schema.Struct({
               artifactId: Schema.Int, digest: Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
@@ -2084,7 +2089,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             const ref = `refs/heads/thread/${broken}`
             const rejected = "d".repeat(40)
             observations.sha = rejected
-            observations.typeError = "TS2307: Cannot find module private-module. Token=private-token"
+            observations.typeError = {
+              summary: "TS2307: Cannot find module private-module. Token=private-token",
+              compiler: { file: "a".repeat(64), line: 17, column: 5, code: "TS2307" },
+            }
             try projectCell.command({
               kind: "outside", type: "repo.pushed", id: "broken-preview",
               body: { id: "broken-preview", org, project, thread: broken, ref, sha: rejected, via: "edge" },
@@ -2098,6 +2106,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             }))(diagnostics[0]?.rows?.[0])
             const failure = diagnostic.stages.find((entry) => entry.status === "fail")
             try same([failure?.name, failure?.log?.includes("dependency"), diagnostic.checkLog.includes("private-")], ["Types", true, false])
+            try same([diagnostic.checkLog.includes("TS2307"), diagnostic.checkLog.includes("a".repeat(64))], [true, false])
             try check(diagnostic.checkLog.length < 320 && (try serve(preview.previewUrl)).status === 200, "show a short explanation and keep the working preview available")
             const cancelled = "e".repeat(40)
             const brokenUpdate = "f".repeat(40)
