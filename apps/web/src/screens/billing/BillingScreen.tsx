@@ -632,7 +632,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     : phase === "updating" ? "Updating the renewal with Stripe…"
     : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included credit last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
     : phase === "review" ? "This subscription needs a support review. Check with support before paying again."
-    : plan.belowMinimum ? "Your renewal is below the $0.50 minimum. Contact support before your paid term ends."
+    : plan.belowMinimum ? "Your renewal is below $0.50. Stripe may carry the balance to your next invoice. Contact support before your term ends."
     : phase === "failed" && firstTerm && code ? "Check the code and builder count. The discounted total must be $0 or at least $0.50."
     : phase === "failed" ? "The plan change failed. Check your billing details and try again."
     : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh to check the subscription."

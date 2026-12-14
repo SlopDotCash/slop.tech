@@ -847,10 +847,11 @@ After three unsuccessful repairs in a row the coordinator asks for
 direction before using more credit. A new user instruction starts a new
 attempt. A superseded result cannot start work on a newer revision.
 
-Each failed check sends the thread back to work, as a fresh start that may
-again be put back once, as soon as its project has a free place under its
-parallel limit; until then it stays ready for review, marked Checks failed,
-as a task of a goal does
+Recording a failed check sends the thread back to work as soon as its
+project has a free place under its parallel limit. This fresh start can be
+put back once. The coordinator can wait for direction without generating code.
+Until a place is free the thread stays ready for review, marked Checks
+failed, as a task of a goal does
 ([Goals and swarm](../swarm/index.md#failing-checks-send-a-task-ready-for-review-back-to-running-when-a-place-is-free-and-are-not-a-failure)).
 A swarm retry holds a place while its replacement worker starts. Count
 the agent only after the worker accepts the task.

@@ -1233,8 +1233,10 @@ Check pending records automatically and periodically recheck active names.
 Only display Live when ownership, the certificate, the route and production
 are all active. Never serve another project's release on a name.
 
-For a new domain Eliza Labs Inc is the registrant and Slop pays Cloudflare. Show the exact
-name, term, initial price, renewal price and expiry of the offer before
+In the one-year pilot, Eliza Labs Inc registers the domain with Cloudflare
+and licenses it to the buyer under the
+[registration terms](../billing/index.md#a-domain-order-reserves-the-entire-price-from-paid-balance-and-settles-or-releases-once).
+Show the exact name, term, initial price, renewal price and expiry of the offer before
 requesting approval. Show the registration separately from monthly hosting.
 An authorized wallet holder confirms the purchase and the registration
 terms. Reserve the full amount from paid funds before submitting the order.

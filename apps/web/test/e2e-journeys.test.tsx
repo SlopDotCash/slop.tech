@@ -206,7 +206,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let customDomainsAvailable = false
   let hostname = ""
   let domainStatus: "pending" | "active" | "removing" = "pending"
-  let productionStopped = false
+  let productionStatus: "live" | "stopped" | undefined = "live"
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
@@ -910,13 +910,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
-            release: { candidate: releaseCandidate, approval, production: { ...liveRelease, status: productionStopped ? "stopped" : "live" } },
+            release: { candidate: releaseCandidate, approval, production: productionStatus && { ...liveRelease, status: productionStatus } },
             app: {
               hostname: domainStatus === "removing" ? "" : hostname,
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
-              paused: false, stopped: productionStopped,
+              paused: false, stopped: productionStatus === "stopped",
             },
-            customDomainsAvailable: customDomainsAvailable && !productionStopped,
+            customDomainsAvailable: customDomainsAvailable && productionStatus === "live",
             quotes: { domain: { resource: "DomainFee", quotedMonthlyCents: 137 } },
             customDomain: hostname ? {
               hostname, status: domainStatus,
@@ -1220,8 +1220,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     reissueOnApproval: () => { replaceOnAssertion = "request" },
     enableDomains: () => { customDomainsAvailable = true },
     verifyDomain: () => { domainStatus = "active" },
-    stopProduction: () => { productionStopped = true },
-    finishRemovalAndResume: () => { hostname = ""; productionStopped = false },
+    loseProductionRecord: () => { productionStatus = undefined },
+    stopProduction: () => { productionStatus = "stopped" },
+    finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
@@ -3591,6 +3592,10 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Live"))
   assert.notInclude(address(), "proof-token")
+  page.srv.loseProductionRecord()
+  await clickButton("Refresh")
+  await waitForUi(() => assert.include(address(), "Connection unconfirmed"))
+  assert.notInclude(address(), "Live")
   page.srv.stopProduction()
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Production stopped"))

@@ -1385,7 +1385,7 @@ pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
 
 When [Identity](../identity/index.md) sends dormancy notice and later closes a
 dormant organization after the notice period, Billing refunds any remaining
-paid balance to the card on file and turns automatic top-up off, leaving trial
+paid balance against the original payments and turns automatic top-up off, leaving trial
 credit and included usage untouched, never before notice was sent.
 
 ```quint

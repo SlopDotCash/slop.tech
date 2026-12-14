@@ -154,8 +154,8 @@ A protected link requires its password before opening. A name is asked before a 
 verdict, and is all that is asked; an email is optional. From then on the
 prototype knows that reviewer by their number, and only a reviewer it knows
 comments, replies or gives a verdict. A reviewer is known by the browser that
-gave the name; the same name typed in another browser is a new reviewer, and
-Change name starts a new reviewer, so a reviewer gives a name once. A named
+gave the name. The same name typed in another browser is a new reviewer.
+Each browser gives a name once for the project. A named
 reviewer without an email may add one at any time while the link opens;
 adding it is not a visit. Only a reviewer who gave a name has given an email.
 The server identifies each browser through a host-only, HTTP-only cookie.
@@ -229,10 +229,10 @@ pure def sometimesLinkExpired(r: Review): bool =
 > version is approved, so that the builder knows exactly what to change and
 > when I am happy.
 
-On screen the verdicts read Approve and Ask for changes, a reviewer changes
+On screen the verdicts read Looks good and Needs changes. A reviewer changes
 theirs with Change my verdict, and the builder closes a comment without a
-change with No change needed. The builder's Preview shows the client page
-read-only.
+change with No change needed. Design shows the shared prototype with
+builder controls. Reply as a reviewer opens the client link.
 
 Clients can leave a general comment or pin it to a spot. Show a pin only
 on the version where it was placed. Earlier feedback stays in the discussion

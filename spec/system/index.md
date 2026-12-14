@@ -442,9 +442,8 @@ pure def alwaysABoxOwesAtMostAQuantum(s: System): bool = and {
 
 ### What the platform absorbs during one stop is at most one quantum of work a box
 
-Billing refuses a building charge while paused, even for work done before
-the pause, so a reading that arrives after a stop is absorbed however late
-it is. Each box's absorbed work is still at most one quantum: everything it
+Billing absorbs a reading received while paused, even for work done before
+the pause. Each box's absorbed work is still at most one quantum. Everything it
 did before the ask its last lease answered was taken before the stop, and
 that lease lets it work one quantum at most.
 

@@ -95,10 +95,11 @@ function ReleaseHistory({ web, release, act, canApprove }: {
   )
 }
 
-function Domains({ where, project, info, canApprove, loading, needsRelease }: {
+function Domains({ where, project, info, production, canApprove, loading, needsRelease }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly info?: DomainInfo
+  readonly production?: HostingRelease["production"]
   readonly needsRelease: boolean
   readonly canApprove: boolean
   readonly loading: boolean
@@ -119,9 +120,9 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
     : info?.customDomain?.status === "removing" ? info.customDomain.hostname : undefined
   const provider = info?.customDomain?.hostname === current ? info?.customDomain : undefined
   const connected = app?.domain === "Serving" && provider?.status === "active"
-  const live = connected && !app.stopped
+  const live = connected && !app.stopped && production?.status === "live"
   const quote = info?.quotes.domain
-  const canAdd = !needsRelease && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
+  const canAdd = production?.status === "live" && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
   const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
   const hostname = address.trim().toLowerCase()
   const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
@@ -157,7 +158,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="break-all font-mono text-sm">{current}</span>
             <Badge variant={live ? "success" : provider?.status === "failed" ? "danger" : "warning"} dot>
-              {live ? "Live" : connected ? "Production stopped" : provider?.status === "removing" ? "Removing" : provider?.status === "failed" ? "Verification failed"
+              {live ? "Live" : connected && (app.stopped || production?.status === "stopped") ? "Production stopped" : provider?.status === "removing" ? "Removing" : provider?.status === "failed" ? "Verification failed"
                 : provider?.status === "pending" ? "Waiting for DNS and certificate" : "Connection unconfirmed"}
             </Badge>
           </div>
@@ -321,7 +322,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       />
       <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
-      <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"}
+      <Domains key={`domain/${scope}/${where.viewer.id}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
         needsRelease={hosting?.publication === "platformAndCustom" && !hosting.release?.production} />
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
       {web ? <>
