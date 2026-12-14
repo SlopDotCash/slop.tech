@@ -437,10 +437,12 @@ problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
 
 Types includes server modules even if no browser code imports them.
-An older generated project can have a compiler configuration that covers
-only the client and tests. For that exact configuration, check the server
-separately with the project's compiler and options. Leave the checkout
-and custom configurations untouched.
+Check TypeScript and parse JavaScript, including the Worker entry point
+and its journey. A missing brace should lead the agent to the broken
+module before packaging. Earlier generated projects can omit the server
+or exclude JavaScript. For those exact configurations, include the
+missing modules in a separate check with the project's compiler and
+options. Leave the checkout and custom configurations untouched.
 
 When Types fails on a source file, the two runners can report the
 compiler's diagnostic number, line and column with a digest of a tracked
