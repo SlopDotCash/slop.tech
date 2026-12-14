@@ -1536,8 +1536,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           const orgCell = await Effect.runPromise(cells.at({ kind: "org", org: organizationId }))
           const passkey = await enrollPasskey(recovered, cookie, founder.userId)
           assert.strictEqual(passkey.registered, 200)
-          const askFor = async (name: string, input: object) => {
-            const key = ids.make("IdemKey")
+          const askFor = async (name: string, input: object, key = ids.make("IdemKey")) => {
             const challenge = await asMember(name, input, cookie, key)
             const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.Literal("NeedsBrowser"), url: Schema.String }) }))(challenge.body)
             const ask = ids.parse("AskId", why.url.split("?")[0]?.split("/").at(-1))
@@ -1636,6 +1635,30 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           await retryCheckoutInvoice()
           const paidSeats = workspacePlan ? { paidFor: 1, included: 3000 } : { paidFor: 2, included: 7500 }
           assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
+          if (workspacePlan) {
+            const billingUrl = `${secrets.VC_ORIGIN}/${organizationId}/billing`
+            assert.strictEqual(payment.headers.location, billingUrl)
+            const portalKey = ids.make("IdemKey")
+            const manage = await askFor("billing_managePlan", {}, portalKey)
+            const opened = await manage()
+            assert.strictEqual(opened.status, 200)
+            const session = Schema.decodeUnknownSync(Schema.Struct({
+              kind: Schema.Literal("done"), value: Schema.Struct({ url: Schema.NonEmptyString }),
+            }))
+            const { url } = session(opened.body).value
+            if (!url.startsWith(`${endpoints.stripe}/__twin/portal/`)) throw new Error("Expected a Stripe twin portal")
+            const replay = await asMember("billing_managePlan", {}, cookie, portalKey)
+            assert.deepStrictEqual([replay.status, replay.body], [200, opened.body])
+            const saved = await sendHttp("POST", url, {
+              headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+            })
+            assert.deepStrictEqual([saved.status, saved.headers.location], [303, billingUrl])
+            const fresh = await askFor("billing_managePlan", {})
+            const next = await fresh()
+            assert.strictEqual(next.status, 200)
+            assert.notStrictEqual(session(next.body).value.url, url)
+            assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
+          }
           assert.deepInclude(await supportSummary(organizationId, "paid-plan"), {
             plan: workspacePlan ? "Pro" : "Builder", builders: 2, billCents: workspacePlan ? 2500 : 5000, planChargedCents: workspacePlan ? 2500 : 5000, cashSpentCents: 0,
           })

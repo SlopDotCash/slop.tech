@@ -60,11 +60,29 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
   const shell = end > 0 ? home.slice(0, end) : "";
   const valid = /<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell);
   const probes = receipt.probes.map((probe) => {
+    const path = new URL(probe.url).pathname;
+    if (!probe.ok) {
+      const reason = probe.status === 0 ? "No response"
+        : probe.status !== 200 ? "Unexpected status"
+        : probe.error?.includes('"x-commit-sha"') ? "Release revision mismatch"
+        : path === "/api/v1/health" ? "Invalid health response" : "Expected HTML";
+      return { ...probe, error: `${reason} at ${path}` };
+    }
+    if (path === "/api/v1/health") return probe;
     const page = pages.get(probe.url);
-    if (!probe.ok || page === undefined || (valid && page.startsWith(shell) && page.includes("</body>"))) return probe;
-    return { ...probe, ok: false, error: `Invalid Studio shell at ${new URL(probe.url).pathname}` };
+    if (valid && page?.startsWith(shell) && page.includes("</body>")) return probe;
+    const reason = !valid && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
+    return { ...probe, ok: false, error: `${reason} at ${path}` };
   });
   return { ...receipt, probes, ok: probes.every((probe) => probe.ok) };
+}
+
+function verificationFailure(receipt: DeploymentReceipt, phase: "Verification" | "Post-deploy verification") {
+  const failures = receipt.probes.filter((probe) => !probe.ok).map((probe) => {
+    const status = probe.status ? `HTTP ${String(probe.status)}` : "no HTTP response";
+    return `${probe.error} (${status}, ${String(probe.attempts)} attempt${probe.attempts === 1 ? "" : "s"})`;
+  });
+  return [`${phase} failed for ${new URL(receipt.baseUrl).origin}.`, ...failures].join("\n");
 }
 
 async function runAlchemy(
@@ -130,7 +148,7 @@ export async function runDeploy(
     };
     return receipt.ok
       ? { ok: true, data, lines: [`verified ${flags.url} (${String(receipt.probes.length)} probe(s) ok)`] }
-      : { ok: false, message: `Verification failed for ${flags.url}.`, exitCode: 1, data };
+      : { ok: false, message: verificationFailure(receipt, "Verification"), exitCode: 1, data };
   }
 
   if (!fs.existsSync(configPath)) {
@@ -191,13 +209,13 @@ export async function runDeploy(
     stage: target.stage,
     stageKind: target.kind,
     config: path.relative(ctx.rootDir, configPath),
-    exitCode,
+    exitCode: receipt && !receipt.ok ? 1 : exitCode,
     ...(detectedUrl ? { url: detectedUrl } : {}),
     ...(receipt ? { receipt } : {}),
   };
 
   if (receipt && !receipt.ok) {
-    return { ok: false, message: `Post-deploy verification failed for ${detectedUrl}.`, exitCode: 1, data };
+    return { ok: false, message: verificationFailure(receipt, "Post-deploy verification"), exitCode: 1, data };
   }
 
   return {

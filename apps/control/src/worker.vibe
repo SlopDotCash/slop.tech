@@ -140,9 +140,9 @@ effect function planCheckoutAvailable() {
 }
 
 const checkoutApprovalMs = 15 * 60_000
-const ManagementApproval = Schema.Struct({ kind: Schema.Literal("managePlan"), org: Schema.String, approvedAt: Schema.Int })
+const ManagementApproval = Schema.Struct({ kind: Schema.Literal("managePlan"), org: Schema.String, attempt: Schema.String, approvedAt: Schema.Int })
 
-effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown, attempt: IdemKey) {
+effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown) {
   const approved = Schema.decodeUnknownOption(ManagementApproval)(value)
   const config = try Effect.serviceOption(ProviderInputs)
   if (cell.kind !== "org" || Option.isNone(approved) || approved.value.org !== cell.org ||
@@ -150,7 +150,8 @@ effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown, att
     return { status: 403, reply: refused({ kind: "NotPermitted", needs: "ManageCards" }) }
   }
   const age = (try (try Clock).now) - approved.value.approvedAt
-  if (age < 0 || age >= checkoutApprovalMs) return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Payment method approval expired" }) }
+  const attempt = ids.parse("IdemKey", approved.value.attempt)
+  if (!attempt || age < 0 || age >= checkoutApprovalMs) return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Payment method approval expired" }) }
   if (Option.isNone(config) || stripePlanMode(config.value.secrets, config.value.endpoints) === undefined) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Billing portal unavailable" }) }
   }
@@ -643,7 +644,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
     }
   }
-  if (name === "billing_managePlan" && reply.kind === "done") return try paymentPortal(at.cell, who.value, reply.value, idem)
+  if (name === "billing_managePlan" && reply.kind === "done") return try paymentPortal(at.cell, who.value, reply.value)
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))
