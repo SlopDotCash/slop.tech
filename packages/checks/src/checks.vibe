@@ -311,7 +311,7 @@ effect function resolveLatestRunKey(key: InstanceKey): InstanceKey!never!CellSto
     "select body from row where area = 'checks' and kind = 'latestRun' and id = ?",
     key,
   )
-  return row?.body ?? (key.endsWith(":latest") ? key.slice(0, -7) as InstanceKey : key)
+  return row?.body ?? (/^refs\/heads\/[^:\s]+:[a-f0-9]{40}:latest$/.test(key) ? key.slice(0, -7) as InstanceKey : key)
 }
 
 effect function readStoredDetail(key: InstanceKey) {

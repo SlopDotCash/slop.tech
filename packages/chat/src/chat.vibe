@@ -789,10 +789,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     const names = new Set(input.draft?.files.map(file => file.path))
     if (!names.has("server/index.mjs") && !names.has("server/index.ts")) {
       lines.push("Use write for the database schema and server first. Implement the approved routes, including session creation, authorization and refusal cases. Export a Worker object with a fetch method. Leave the HTTP checks and React interface for subsequent batches.")
-    } else if (!names.has("server/check.mjs")) {
-      lines.push("Use write for server/check.mjs. Export default async function check(request). Exercise each required API outcome against the staged server with fresh users. Assert stored data as well as HTTP statuses. Leave the interface for the next batch.")
     } else if (!names.has("src/App.tsx")) {
-      lines.push("Implement the React interface in src/App.tsx and its components. Connect the actual routes and response fields from the staged server. Use explicit TypeScript types. Finish with build when all files are ready.")
+      lines.push("Use write for src/App.tsx and its React components. Connect the actual routes and response fields from the staged server. Use explicit TypeScript types. Leave the browser journey for the next batch.")
+    } else if (!names.has("server/check.mjs")) {
+      lines.push("Implement server/check.mjs. Export default async function check(request, site). Verify each required API outcome and stored data with fresh users. Use site.page to exercise the actual controls in the staged React interface, then reload and verify the visible result. Finish with build when all files are ready.")
     }
   }
   return lines.join("\n\n")
@@ -935,7 +935,7 @@ function handlePlan(job: CoordinateJobInput, plan: ParsedCodePlan | undefined, b
     path.startsWith("server/") || path.startsWith("migrations/") || (path.startsWith("src/") && /\bfetch\s*\(\s*["'`](?:\.)?\/api(?:[/?]|["'`])/.test(content)))
   if (base === null && !Chat.draftComplete(server, names.has("src/App.tsx"),
       names.has("server/index.mjs") || names.has("server/index.ts"), names.has("server/check.mjs"), Boolean(apiChecks))) {
-    const next = "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API. Finish with build including apiChecks for all backend stories."
+    const next = "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API and the browser. Finish with build including apiChecks for all backend stories."
     return continueDraft({ ...job, server, apiChecks, requirements: job.requirements ?? plan.requirements },
       { kind: "write", batch: { files: plan.files, next } }, base, paths, omitted)
   }
