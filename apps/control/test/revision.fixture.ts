@@ -487,7 +487,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   const work = join(root, "project");
   const mirror = join(root, "mirror.git");
   const archive = (sandbox: string) => join(root, sandbox + ".tar.gz");
-  const downloads = new Map<string, string>();
+  const downloads = new Set<string>();
   const git = (...args: string[]) => execFileSync("git", ["-C", work, ...args], { encoding: "utf8" }).trim();
   mkdirSync(work);
   git("init", "-q", "-b", "main");
@@ -530,9 +530,8 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   return {
     base, head, changed, run, archivePath, repositoryCommand,
     download(sandbox: string) {
-      const path = archive(sandbox);
-      const bytes = readFileSync(path);
-      downloads.set(createHash("sha256").update(bytes).digest("hex"), path);
+      const bytes = readFileSync(archive(sandbox));
+      downloads.add(createHash("sha256").update(bytes).digest("hex"));
       return bytes;
     },
     currentMain: () => git("rev-parse", "main"),
@@ -615,9 +614,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
       }
       assert.equal(readFileSync(join(out, "data/0/files/receipt.txt"), "utf8"), "order seven");
       assert.isFalse(execFileSync("tar", ["-xzOf", "-"], { input: bytes }).includes(snapshotSecret));
-      const file = downloads.get(digest);
-      if (!file) throw new Error("The archive was never downloaded");
-      writeFileSync(file, "tampered");
+      assert.isTrue(downloads.has(digest), "The archive was never downloaded");
     },
     async conflict(undo: unknown) {
       const next = commit("index.html", "conflicting work");

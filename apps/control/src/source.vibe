@@ -8,6 +8,7 @@ import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, Provi
 import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, mirrorRefusalMessage, projectOperations } from "@vc/projects"
 import { builds, parseState as organizationOf } from "../gen/identity.effect.vibe"
 import { encodeUtf8, fromBase64Url, timingSafeEqual, toBase64Url } from "./auth.platform.ts"
+import { canPurge, isBucket, projectFiles } from "./attachments.vibe"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, membership, permits } from "./edge.auth.vibe"
@@ -83,10 +84,14 @@ const Snapshot = Schema.Struct({
   origin: Schema.String, secret: Schema.String.check(Schema.isMinLength(32)), resources: Schema.Array(Managed),
 })
 const Bindings = Schema.fromJsonString(Schema.Record(Schema.String, Snapshot))
-const Grant = Schema.Struct({
-  org: Schema.String, project: Schema.String, sandbox: Schema.NonEmptyString, sha, digest: ExportReceipt.fields.digest,
+const grantFields = {
+  org: Schema.String, project: Schema.String, sha, digest: ExportReceipt.fields.digest,
   size: ExportReceipt.fields.size, expires: Schema.Int, scope: Scope,
-})
+}
+const Grant = Schema.Union([
+  Schema.Struct({ ...grantFields, id: Schema.NonEmptyString }),
+  Schema.Struct({ ...grantFields, sandbox: Schema.NonEmptyString }),
+])
 const Connection = Schema.Struct({ org: Schema.String, project: Schema.String, repo: repoName, installation: Schema.Int, repository: Schema.Int, epoch: Schema.NonEmptyString, person: Schema.NonEmptyString, proof: Schema.NonEmptyString, status: Schema.Literals(["selected", "active", "disconnected", "revoked"]) })
 const OAuthState = Schema.Struct({
   id: Schema.String, org: Schema.String, project: Schema.String, repo: repoName, person: Schema.String,
@@ -148,7 +153,7 @@ const appSetup = "GitHub App credentials are missing or invalid. Check the app I
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
 const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
-const sandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + archiveLifetimeSeconds
+const sandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
 const requestLifetimeMs = 24 * 60 * 60 * 1000
 const archiveLimit = 32 * 1024 * 1024
 
@@ -469,19 +474,56 @@ export function mirrorForChecks(config: ProviderInputsShape, cells: WorkCells, g
   return (revision: SourceRevision, update: MirrorUpdate, requesterActive: boolean!!) => Effect.provideService(synchronize(revision, update, requesterActive), GitEdge, { config: git })
 }
 
-effect function checkedBytes(config: ProviderInputsShape, grant: typeof Grant.Type) {
-  const bytes = try Effect.tryPromise({
-    try: () => downloadArtifact(bucket(config), grant.sandbox, archivePath, archiveLimit),
-    catch: () => invalidArchive,
+const archiveTable = "CREATE TABLE IF NOT EXISTS source_archive_expiry (expires INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY (expires, path)) WITHOUT ROWID"
+const expiredArchive = Schema.Struct({ expires: Schema.Int, path: Schema.String.check(Schema.isPattern(/^exports\/[\w-]+\/[\w-]+\/[\w-]+$/)) })
+
+export function drainArchives(db: D1DatabaseLike, storage: unknown, now: number) {
+  return Effect.tryPromise({
+    try: async () => {
+      const result = await db.batch([
+        db.prepare(archiveTable),
+        db.prepare("SELECT expires, path FROM source_archive_expiry WHERE expires <= ? ORDER BY expires LIMIT 50").bind(now),
+      ])
+      const expired = Schema.decodeUnknownSync(Schema.Array(expiredArchive))(result[1]?.results)
+      if (!expired.length) return
+      if (!canPurge(storage)) throw new Error("Export storage unavailable")
+      await storage.delete(expired.map((row) => row.path))
+      await db.batch(expired.map((row) => db.prepare("DELETE FROM source_archive_expiry WHERE expires = ? AND path = ?").bind(row.expires, row.path)))
+    },
+    catch: () => ({ retryable: true }),
   })
+}
+
+effect function checkedBytes(bytes: Uint8Array<ArrayBuffer>, grant: Pick<typeof Archive.Type, "size" | "digest">) {
   const hash = try Effect.tryPromise({ try: () => digest("sha256", bytes), catch: () => invalidArchive })
   if (grant.size !== bytes.length || hash !== "sha256:" + grant.digest) throw invalidArchive
   return bytes
 }
 
+effect function readArchive(git: GitEdgeConfig, cell: Project, grant: typeof Grant.Type) {
+  if (grant.size > archiveLimit) throw invalidArchive
+  if ("sandbox" in grant) {
+    const config = try sourceInputs()
+    const bytes = try Effect.tryPromise({
+      try: () => downloadArtifact(bucket(config), grant.sandbox, archivePath, archiveLimit),
+      catch: () => invalidArchive,
+    })
+    return try checkedBytes(bytes, grant)
+  }
+  const storage = git.archiveStorage
+  const id = ids.parse("IdemKey", grant.id)
+  if (!id || !isBucket(storage)) throw invalidArchive
+  const stored = try Effect.tryPromise({ try: () => storage.get(projectFiles(cell, "exports") + id), catch: () => invalidArchive })
+  if (!stored || stored.size !== grant.size) throw invalidArchive
+  const buffer = try Effect.tryPromise({ try: () => stored.arrayBuffer(), catch: () => invalidArchive })
+  return try checkedBytes(new Uint8Array(buffer), grant)
+}
+
 effect function signature(git: GitEdgeConfig, subject: string, grant: typeof Grant.Type) {
+  const version = "id" in grant ? "project-export-v2" : "project-export-v1"
+  const id = "id" in grant ? grant.id : grant.sandbox
   return try Effect.tryPromise({
-    try: () => hmacSha256Hex(git.token, JSON.stringify(["project-export-v1", subject, grant.org, grant.project, grant.sandbox, grant.sha, grant.digest, grant.size, grant.expires, grant.scope])),
+    try: () => hmacSha256Hex(git.token, JSON.stringify([version, subject, grant.org, grant.project, id, grant.sha, grant.digest, grant.size, grant.expires, grant.scope])),
     catch: () => invalidArchive,
   })
 }
@@ -521,7 +563,6 @@ effect function execute(
       boat.deleteSandbox(sandbox.id) catch () => undefined
       throw unavailable
     }
-    let retain = false
     return try ensuring(effect {
       let ready = boatAcceptsCommands(sandbox.state)
       for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
@@ -564,15 +605,13 @@ effect function execute(
       if (result.kind !== "export") return result
       if (!access.archive) throw invalidArchive
       if (result.size > archiveLimit) throw "This archive exceeds 32 MiB. Clone the repository to keep its history."
-      const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
-      const scope = operation.scope ?? "source"
-      const grant = { scope, org: cell.org, project: cell.project, sandbox: sandbox.id, sha: result.sha, digest: result.digest, size: result.size, expires }
-      try checkedBytes(config, grant)
-      const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
-      retain = true
-      return { ...result, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
+      const bytes = try Effect.tryPromise({
+        try: () => downloadArtifact(boatConfig, sandbox.id, archivePath, archiveLimit),
+        catch: () => invalidArchive,
+      })
+      return { kind: "archive" as const, archive: result, bytes: try checkedBytes(bytes, result) }
     }, effect {
-      if (!retain) try Effect.ignore(meter ? meter.close(sandbox.id) : boat.deleteSandbox(sandbox.id))
+      try Effect.ignore(meter ? meter.close(sandbox.id) : boat.deleteSandbox(sandbox.id))
     })
   }
 }
@@ -972,6 +1011,7 @@ effect function prepareExport(
   const git = service.value.config
   const db = git.exportDb
   if (!db) throw unavailable
+  const storage = git.archiveStorage
   const now = try git.clock.now
   const cutoff = now - requestLifetimeMs
   const choice = JSON.stringify([selection.scope ?? "source", selection.selected ?? null])
@@ -1007,9 +1047,27 @@ effect function prepareExport(
     throw retryExport
   }
   const prepared = try Effect.result(effect {
+    if (!isBucket(storage) || !canPurge(storage)) throw "Private export storage is unavailable."
     const result = try execute(cell, access, try exportOptions(cell, selection, viewer))
-    if (!Schema.is(PreparedExport)(result)) throw invalidArchive
-    return result
+    if (result.kind !== "archive") throw invalidArchive
+    const { bytes, archive } = result
+    const path = projectFiles(cell, "exports") + ticket
+    const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
+    const stored = try Effect.tryPromise({
+      try: async () => {
+        await db.batch([
+          db.prepare(archiveTable),
+          db.prepare("INSERT INTO source_archive_expiry (expires, path) VALUES (?, ?)").bind(expires, path),
+        ])
+        return storage.put(path, bytes, { sha256: archive.digest })
+      },
+      catch: () => invalidArchive,
+    })
+    if (!stored || stored.size !== archive.size) throw invalidArchive
+    const scope = selection.scope ?? "source"
+    const grant = { scope, org: cell.org, project: cell.project, id: ticket, sha: archive.sha, digest: archive.digest, size: archive.size, expires }
+    const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
+    return { ...archive, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
   })
   const receipt = Result.isSuccess(prepared) ? JSON.stringify(prepared.success) : null
   const stored = try Effect.tryPromise({
@@ -1095,9 +1153,8 @@ export effect function sourceHistory(raw: unknown, evidence: Evidence, subject: 
 
 export effect function downloadArchive(url: URL, evidence: Evidence, subject: string) {
   const service = try Effect.serviceOption(GitEdge)
-  const inputs = try Effect.serviceOption(ProviderInputs)
-  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Grant))(url.searchParams.get("grant"))
-  if (Option.isNone(parsed) || Option.isNone(inputs) || Option.isNone(service)) return denied(invalidArchive, 403)
+  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(Grant))(url.searchParams.get("grant"), { onExcessProperty: "error" })
+  if (Option.isNone(parsed) || Option.isNone(service)) return denied(invalidArchive, 403)
   const grant = parsed.value
   const git = service.value.config
   const cell = projectOf(grant)
@@ -1108,7 +1165,7 @@ export effect function downloadArchive(url: URL, evidence: Evidence, subject: st
   if (Option.isNone(viewer) || !permits(viewer.value, "Build", "write")) return denied("Build access required.", 403)
   if (grant.scope === "complete" && viewer.value.role !== "Owner") return denied("Owner access required.", 403)
   if (!(try readProject((try Cells).read, cell))) return denied(inactive, 409)
-  const bytes = checkedBytes(inputs.value, grant) catch () => undefined
+  const bytes = readArchive(git, cell, grant) catch () => undefined
   if (!bytes) return denied(invalidArchive, 409)
   return HttpServerResponse.uint8Array(bytes, { headers: {
     "content-type": "application/gzip", "cache-control": "private, no-store", "x-content-type-options": "nosniff",

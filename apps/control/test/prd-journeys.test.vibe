@@ -37,7 +37,7 @@ import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission, usageSink, workspaceAccess } from "../src/policies.vibe"
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
-import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
+import { drainArchives, githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
 import { customerDomains, runApplicationSchedules, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "../src/revision.policy.vibe"
@@ -123,7 +123,7 @@ module node {
     const headers = namespace ? { "x-vibestack-namespace": namespace } : undefined
     return {
       list: async ({ prefix }: { readonly prefix: string }) => {
-        const response = await fetch(url + "?" + new URLSearchParams({ prefix, "max-keys": "2" }))
+        const response = await fetch(url + "?" + new URLSearchParams({ prefix, "max-keys": "2" }), { headers })
         const contents = await response.text()
         if (!response.ok) throw new Error("Could not list test files")
         const objects = Array.from(contents.matchAll(/<Key>([^<]+)<\/Key>/g), ([, key]) => ({ key }))
@@ -131,7 +131,7 @@ module node {
       },
       delete: async (keys: ReadonlyArray<string>) => {
         for (const key of keys) {
-          const reply = await fetch(`${url}/${key}`, { method: "DELETE" })
+          const reply = await fetch(`${url}/${key}`, { method: "DELETE", headers })
           await reply.arrayBuffer()
           if (!reply.ok) throw new Error("Could not delete test file")
         }
@@ -403,6 +403,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
 
   const clock = { now: sync(() => stack.clockNow() as Instant) }
   const exportStore = source ? memoryD1() : undefined
+  const storage = attachmentBucket(`${endpoints.r2}/${cacheBucket}`, namespace)
   const merges: Parameters<NonNullable<Local["mergeQueue"]>["send"]>[0][] = []
   const local: Local = {
     lists,
@@ -419,7 +420,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
       secrets: { ...secrets, SNAPSHOT_BINDINGS: try Effect.try(() => snapshotBindings(source.org, source.project)), BOAT_API_KEY: "boat_fixture", GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY: source.key, GITHUB_APP_CLIENT_ID: "app-client", GITHUB_APP_CLIENT_SECRET: "app-secret", VC_ORIGIN: "https://slop.tech" },
       endpoints: { ...endpoints, github: "https://api.github.com", boat: "https://boat.example/api/v1" },
     } : { secrets, endpoints },
-    ...(exportStore ? { git: { apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture", permits: memoryPermitStore(), clock, exportDb: exportStore.db } } : {}),
+    ...(exportStore ? { git: { apiUrl: "https://api.cloudflare.com", accountId, namespace, token: "artifacts_fixture", permits: memoryPermitStore(), clock, exportDb: exportStore.db, archiveStorage: storage } } : {}),
   }
   const handler = try serveLocal(areas, local)
   const processMerge = (index: number) => dispatchLocalQueue(local, [{
@@ -571,7 +572,7 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
   }
 
   const close = () => Effect.ensuring(stack.close(), Effect.sync(() => exportStore?.close()))
-  return { stack: { ...stack, close }, local, authorizeGitHub, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchCell, watchRows, watchEvents, mcpCall }
+  return { stack: { ...stack, close }, local, storage, authorizeGitHub, processMerge, merges, endpoints, dir, namespace, reviewMap, staffLog, strippedHeaders, flags, readMachineState, stepMachine, seatMember, apiTool, apiPasskeyTool, nativePackage, watchCell, watchRows, watchEvents, mcpCall }
 }
 
 const revisionTwinLayer = startTwins(["boat"])
@@ -2929,22 +2930,22 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1500), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
       try same(try calls(), restoredCalls)
-      const prefixes = [projectFiles(setup, "chat"), `native/v1/${org}/${project}/`, `downloads/${org}/${project}/`]
+      const prefixes = [projectFiles(setup, "chat"), `native/v1/${org}/${project}/`, `downloads/${org}/${project}/`, `exports/${org}/${project}/`]
       const protectedKeys = [`signing/v1/${org}/Windows`, `downloads/${org}/${ids.make("ProjectId")}/windows/latest.json`]
-      for (const key of [prefixes[1] + "bundle", prefixes[2] + "windows/latest.json", ...protectedKeys]) {
+      for (const key of [prefixes[1] + "bundle", prefixes[2] + "windows/latest.json", prefixes[3] + ids.make("IdemKey"), ...protectedKeys]) {
         try promise(() => bucket.put(key, "private"))
       }
       const counts = () => promise(() => Promise.all(prefixes.map(async (prefix) => (await bucket.list({ prefix })).objects.length)))
       try deleteProject(cells, setup, person)
-      try same(try counts(), [2, 1, 1])
+      try same(try counts(), [2, 1, 1, 1])
       try promise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__control/fault`, {
         body: { namespace: "*", path: "/r2/**", method: "DELETE", status: 503, remaining: 1 },
       }))
       try cells.advance(30 * dayMs)
-      try same(try counts(), [2, 1, 1])
+      try same(try counts(), [2, 1, 1, 1])
       try cells.crash(setup)
       for (let page = 0; page < 5; page++) try cells.advance(minuteMs)
-      try same(try counts(), [0, 0, 0])
+      try same(try counts(), [0, 0, 0, 0])
       for (const key of protectedKeys) try same((try promise(() => bucket.get(key)))?.size, 7)
     }, cells.close())
   }
@@ -4329,7 +4330,7 @@ effect function exerciseNativeGitHub(env: Effect.Success<ReturnType<typeof openF
   const { git, providerInputs: inputs, at, membershipCeiling } = env.local
   if (!git?.exportDb || !inputs) return try Effect.die("GitHub native release database missing")
   const db = git.exportDb
-  const bucket = attachmentBucket(env.endpoints.r2 + "/vibecloud-cache", env.namespace)
+  const bucket = env.storage
   const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
     return try firstFrame((try at(ref)).watch(area, key, viewer))
   }
@@ -4469,6 +4470,7 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(source, 200, "builder source export")
         const sourceReceipt = try Schema.decodeUnknownEffect(ExportReceipt)(source.json.value)
         try same(sourceReceipt.sha, workspace.changed)
+        try same(observations.disposed, observations.created)
         const sourceRetry = try env.apiTool("projects_exportProject", "session:" + developer, sourceInput, selectionKey)
         try expectStatus(sourceRetry, 200, "builder source export retry")
         try same(sourceRetry.json.value, source.json.value)
@@ -4496,7 +4498,13 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try same(replay.json.value, exported.json.value)
         try expectStatus(try prepare({ ...selection, scope: "source" }), 409, "changed scope on export retry")
         try expectStatus(try prepare({ ...selection, selected: workspace.changed }), 409, "changed revision on export retry")
-        try same(observations.created, beforeExport + 1)
+        try same([observations.created, observations.disposed], [beforeExport + 1, beforeExport + 1])
+        const db = env.local.git?.exportDb
+        if (!db) return try Effect.die("Export database missing")
+        const grant = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ id: Schema.NonEmptyString })))(new URL(receipt.href, "https://slop.tech").searchParams.get("grant"))
+        const prefix = projectFiles({ org, project }, "exports")
+        const key = prefix + grant.id
+        try drainArchives(db, env.storage, env.stack.clockNow())
         try expectStatus(try env.stack.fetchControl(receipt.href, { headers: { authorization: "Bearer session:" + member } }), 403, "a shared download link is not a credential")
         const cli = "agent:vibecloud-cli:mcp:" + owner
         const cliHeaders = { authorization: "Bearer " + cli }
@@ -4516,7 +4524,12 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try same(repeated.bytes, download.bytes)
         try expectStatus(try env.stack.fetchControl(receipt.href + "0", { headers }), 403, "tampered grant")
         try Effect.try(() => workspace.verifyDownload(download.bytes, receipt.digest))
+        const corrupt = new Uint8Array(download.bytes)
+        corrupt[0] = 0
+        try same(try Effect.tryPromise(() => env.storage.put(key, corrupt)), { size: receipt.size })
         try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 409, "tampered bytes")
+        try same(try Effect.tryPromise(() => env.storage.put(key, download.bytes)), { size: receipt.size })
+        try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 200, "restored archive")
         const head = try Effect.tryPromise(() => workspace.conflict(reviewed))
         try expectStatus(try history({ ...undo, head, kind: "compare" }), 409, "conflicting undo")
         try expectStatus(try history({ ...undo, kind: "compare" }), 409, "stale source")
@@ -4532,6 +4545,16 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try expectStatus(restored, 200, "j13 projects_restore")
         try env.stack.advanceClock(11 * 60 * 1000)
         try expectStatus(try env.stack.fetchControl(receipt.href, { headers }), 410, "expired grant")
+        const now = env.stack.clockNow()
+        const outage = try Effect.tryPromise(() => sendHttp("POST", env.stack.urls.twins + "/__control/fault", {
+          body: { namespace: env.namespace, path: "/r2/**", method: "DELETE", status: 503, remaining: 1 },
+        }))
+        try same(outage.status, 200)
+        const failed = try Effect.result(drainArchives(db, env.storage, now))
+        try check(Result.isFailure(failed) && failed.failure.retryable, "archive cleanup retries failed deletions")
+        try same((try Effect.tryPromise(() => env.storage.get(key)))?.size, receipt.size)
+        try drainArchives(db, env.storage, now)
+        try same((try Effect.tryPromise(() => env.storage.list({ prefix }))).objects, [])
         const afterExpiry = observations.created
         const expired = try prepare()
         try expectStatus(expired, 409, "expired export requires a new request")

@@ -1439,8 +1439,11 @@ SHA-256 checksums. The Owner can choose **Export complete project** for
 deployment files, an environment variable template with names only and
 any managed production data. If the live revision, a required snapshot or
 a service definition cannot be verified, only the source archive remains
-available. Static sites report unprovisioned storage. Each expiring link
-requires the original member's authorized session.
+available. Static sites report unprovisioned storage. The export machine
+stops once it hands off the verified bytes. Keep one private copy per
+request for ten minutes. Repeat downloads require the original member's
+authorized session and incur no additional machine time. The minute
+sweep deletes expired copies and retries failed deletions.
 Secrets already committed by a project author remain part of Git history.
 
 For hosted Studio, the deployment workflow reads `SLOP_CONTROL_CONFIG`

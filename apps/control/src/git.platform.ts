@@ -54,6 +54,7 @@ export interface GitEdgeConfig {
   readonly shareWindows?: ReadonlyArray<PermitWindow>;
   readonly permits: PermitBucketStore;
   readonly exportDb?: D1DatabaseLike;
+  readonly archiveStorage?: unknown;
   readonly clock: ClockShape;
   readonly waitUntil?: (work: Promise<unknown>) => void;
 }
