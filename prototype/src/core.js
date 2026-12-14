@@ -951,6 +951,16 @@ const VC = (() => {
       <span class="small quiet">${i.expired ? "Expired" : `Settled by ${esc(i.settledBy)} · ${esc(i.verdict || "Approved")}`}</span></div>`;
   ui.topUp = (s, size = "", kind = "") => s.billing.workspace ? VC.workspaceTopUp(s, size, kind) : (may("topUp") && s.billing.card ? ui.btn(`Add ${ui.dollars(s.billing.autoTopUp.amountCents)}`, "banner-top-up", { kind, size }) : may("topUp") ? ui.btn("Add a card", null, { kind, size, go: "usage" }) : "");
   ui.deployTitle = (v, merged, name) => `${merged ? "Deploy" : "Merge and deploy"} ${name ? `${name} ` : ""}${v} to production`;
+  ui.releaseStorage = (s) => {
+    const database = s.resources.find((r) => r.kind === "Database");
+    if (!database) return;
+    const engine = database.what === "Postgres" ? "postgres" : "database";
+    return s.resources.some((r) => r.kind === "Files") ? engine + "AndFiles" : engine;
+  };
+  ui.deployDetail = (s, title) => {
+    const storage = ui.releaseStorage(s);
+    return `${title}, checks passed.${storage ? ` The app and API ship together with ${Studio.storageNames[storage]}. Preview data stays separate from production.` : ""}`;
+  };
   ui.waitList = (s, items, here) => `<div class="card flush waits">${items.map((i) => ui.waitRow(s, i, here)).join("")}${settled(s, here).map((i) => settledRow(s, i, here)).join("")}</div>`;
 
   /* Connecting an agent: a vendor, then where it runs (only the ways that vendor permits, pay as you go never on a trial), then that way's panel.

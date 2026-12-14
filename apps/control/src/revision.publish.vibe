@@ -1,11 +1,11 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
+import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
 import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
-import { applicationResourceName } from "./revision.platform.ts"
+import { applicationResourceName, tenantInvoker } from "./revision.platform.ts"
 
 // spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
 async function ensureScripts(db: D1DatabaseLike) {
@@ -110,6 +110,7 @@ const purging = Schema.is(Schema.Struct({ type: Schema.Literal("purge") }))
 const scriptPage = 8
 
 export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig): Job<unknown, unknown> {
+  const ownershipRecheckMs = 24 * 60 * 60_000
   return {
     name: "purge_tenant_scripts",
     when: (_accepted, event) => purging(event),
@@ -128,8 +129,9 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
           await ensureScripts(db)
           await ensureJobHistory(db)
           await ensureRecovery(db)
-          const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ? AND unverified = 0
-            ORDER BY checked_at, script LIMIT ?`).bind(org, project, scriptPage).all()
+          const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ?
+            AND (unverified = 0 OR checked_at <= ?)
+            ORDER BY checked_at, script LIMIT ?`).bind(org, project, now - ownershipRecheckMs, scriptPage).all()
           if (!page.success) throw new Error("Could not read Worker reservations")
           const scripts = Schema.decodeUnknownSync(Schema.Array(Script))(page.results)
           let pending = false
@@ -152,6 +154,8 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
             if (!written.success) throw new Error("Could not retire Worker reservation")
           }
           if (pending || scripts.length === scriptPage) return pending ? 60_000 : 1
+          const held = await db.prepare("SELECT 1 FROM dispatch_script WHERE org_id = ? AND project_id = ? LIMIT 1").bind(org, project).first()
+          if (held) return "unverified"
           await ensureStorage(db)
           const remaining = await db.prepare("SELECT * FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY pending_until LIMIT ?")
             .bind(org, project, scriptPage).all()
@@ -171,6 +175,10 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
         },
         catch: () => ({ retryable: true }),
       })
+      if (next === "unverified") {
+        try Effect.logWarning(`Retaining storage for ${org}/${project} until Worker ownership is verified. Retrying in 24 hours.`)
+        return { events: [], result: ownershipRecheckMs }
+      }
       return { events: [], result: next }
     },
     complete: (_key, input, next) => effect {
@@ -280,6 +288,20 @@ export const SmokeTarget = Schema.Struct({
 
 export type SmokeTargetConfig = typeof SmokeTarget.Type
 
+type PublicationStage = "production" | { readonly stage: "staging"; readonly smoke?: SmokeTargetConfig }
+
+export function publicationStage(namespace: string | undefined, smoke?: SmokeTargetConfig): PublicationStage | undefined {
+  if (namespace === "vibecloud-tenants-production") return "production"
+  if (namespace === "vibecloud-tenants-staging") return { stage: "staging", smoke }
+}
+
+function managedAppUrl(target: PublicationStage, org: string, project: string, script: string) {
+  if (target !== "production" && script.endsWith("-live")) return stagingAppOrigin(org, project)
+  const orgSlug = org.toLowerCase().replace("_", "-")
+  const projectSlug = project.toLowerCase().replace("_", "-")
+  return target === "production" ? `https://${orgSlug}--${projectSlug}.slop.tech` : `https://tenant-stage.slop.tech${stagingAppPath(orgSlug, projectSlug)}`
+}
+
 function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boolean {
   return source.org === target.org && source.project === target.project &&
     source.sha === target.sha && source.ref === "refs/heads/main"
@@ -310,9 +332,9 @@ async function prepareProduction(db: D1DatabaseLike, dispatch: DispatchConfig, c
   await prepareDatabase(dispatch, artifact.scriptName)
 }
 
-const Due = Schema.Array(Schema.Struct({
+const Due = Schema.Struct({
   route_key: Schema.NonEmptyString, cron: AppSchedule, script: Schema.NonEmptyString,
-}))
+})
 
 const scheduledReleases = `FROM dispatch_routes r
   JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
@@ -322,17 +344,9 @@ const scheduledReleases = `FROM dispatch_routes r
     AND q.active = 1 AND q.seq > 0 AND json_extract(r.payload,'$.status') = 'active'
     AND json_extract(r.payload,'$.env') = 'production'`
 
-function applicationOrigin(org: string, project: string, stage: "staging" | "production", custom?: string) {
-  if (custom) return `https://${custom}`
-  if (stage === "staging") return stagingAppOrigin(org, project)
-  return `https://${org.toLowerCase().replace("_", "-")}--${project.toLowerCase().replace("_", "-")}.slop.tech`
-}
-
-export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNullable<DispatchConfig["invoke"]>, now: number, stage: "staging" | "production") {
-  const minute = Math.floor(now / 60_000)
-  const at = minute * 60_000
+async function dueApplications(db: D1DatabaseLike, minute: number) {
   const exists = await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_routes'").bind().first()
-  if (!exists) return
+  if (!exists) return []
   await ensureJobHistory(db)
   const due = await db.prepare(`WITH jobs AS (
     SELECT r.route_key, json_extract(r.payload, '$.scriptName') AS script, c.value AS cron,
@@ -343,33 +357,62 @@ export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNul
     WHERE (t.minute IS NULL OR t.minute < ?) AND (j.h = '*' OR j.h = ?)
       AND (j.m = '*' OR j.m = ? OR (j.m LIKE '*/%' AND ? % CAST(substr(j.m, 3) AS INTEGER) = 0))
     ORDER BY t.minute, j.route_key, j.cron`)
-    .bind(at, minute, String(Math.floor(minute / 60) % 24), String(minute % 60), minute % 60).all()
+    .bind(minute * 60_000, minute, String(Math.floor(minute / 60) % 24), String(minute % 60), minute % 60).all()
   if (!due.success) throw new Error("Could not load application schedules")
-  const jobs = Schema.decodeUnknownSync(Due)(due.results)
-  for (let i = 0; i < jobs.length; i += 4) {
-    await Promise.all(jobs.slice(i, i + 4).map(async ({ route_key, script, cron }) => {
-      const route = await lookupTenant(db, { route: route_key }, at)
-      if (route?.status !== "active" || route.env !== "production" || route.scriptName !== script || !script.endsWith("-live") ||
-          !route.schedules?.includes(cron) || !verifiedArtifact(route.revisionSha, script, "production")) return
-      const claim = await db.prepare(`INSERT INTO dispatch_tick (route_key, cron, minute, script)
-        SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${scheduledReleases}
-          AND r.route_key = ? AND json_extract(r.payload,'$.scriptName') = ? AND c.value = ?)
-        ON CONFLICT(route_key, cron) DO UPDATE SET minute = excluded.minute, script = excluded.script, status = NULL
-        WHERE dispatch_tick.minute < excluded.minute RETURNING minute`)
-        .bind(route_key, cron, minute, script, at, route_key, script, cron).first()
-      if (!claim) return
-      const origin = applicationOrigin(route.orgId, route.projectId, stage, route.customHostname)
-      const status = await invoke(script, { "x-slop-cron": cron, "x-slop-time": String(at) }, origin).catch(() => 502)
-      const saved = await db.prepare("UPDATE dispatch_tick SET status = ? WHERE route_key = ? AND cron = ? AND minute = ? AND script = ?")
-        .bind(status, route_key, cron, minute, script).run()
-      if (!saved.success) throw new Error("Could not record application job")
-    }))
+  return due.results
+}
+
+async function claimSchedule(db: D1DatabaseLike, { route_key, script, cron }: typeof Due.Type, minute: number, target: PublicationStage) {
+  const at = minute * 60_000
+  const route = await lookupTenant(db, { route: route_key }, at)
+  if (route?.status !== "active" || route.env !== "production" || route.scriptName !== script || !script.endsWith("-live") ||
+      !route.schedules?.includes(cron) || !verifiedArtifact(route.revisionSha, script, "production")) return
+  const org = ids.parse("OrgId", route.orgId)
+  const project = ids.parse("ProjectId", route.projectId)
+  if (!org || !project) return
+  const orgSlug = org.toLowerCase().replace("_", "-")
+  const projectSlug = project.toLowerCase().replace("_", "-")
+  let url = managedAppUrl(target, org, project, script)
+  if (route.customHostname) {
+    const smoke = target === "production" ? undefined : target.smoke
+    if (!smoke || smoke.hostname !== route.customHostname || smoke.org !== org || smoke.project !== project ||
+        smoke.sha !== route.revisionSha || route_key !== customDomainKey(smoke.hostname)) return
+    url = `https://${smoke.hostname}`
+  } else if (route_key !== productionRouteKey(orgSlug, projectSlug)) return
+  const claim = await db.prepare(`INSERT INTO dispatch_tick (route_key, cron, minute, script)
+    SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${scheduledReleases}
+      AND r.route_key = ? AND json_extract(r.payload,'$.scriptName') = ? AND c.value = ?)
+    ON CONFLICT(route_key, cron) DO UPDATE SET minute = excluded.minute, script = excluded.script, status = NULL
+    WHERE dispatch_tick.minute < excluded.minute RETURNING minute`)
+    .bind(route_key, cron, minute, script, at, route_key, script, cron).first()
+  if (claim) return url
+}
+
+export effect function runApplicationSchedules(db: D1DatabaseLike, dispatcher: unknown, now: number, target: PublicationStage) {
+  const invoke = try Effect.try(() => tenantInvoker(dispatcher))
+  if (!invoke) return
+  const minute = Math.floor(now / 60_000)
+  const jobs = try Effect.tryPromise(() => dueApplications(db, minute))
+  const deliver = (row: unknown) => effect {
+    const job = try Schema.decodeUnknownEffect(Due)(row)
+    const url = try Effect.tryPromise(() => claimSchedule(db, job, minute, target))
+    if (!url) return
+    const { route_key, script, cron } = job
+    const headers = { "x-slop-cron": cron, "x-slop-time": String(minute * 60_000) }
+    const status = try Effect.tryPromise(signal => invoke(script, headers, { url, signal })).pipe(
+      Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => Effect.succeed(504) }),
+      Effect.catch(() => Effect.succeed(502)))
+    const saved = try Effect.tryPromise(() => db.prepare("UPDATE dispatch_tick SET status = ? WHERE route_key = ? AND cron = ? AND minute = ? AND script = ?")
+      .bind(status, route_key, cron, minute, script).run())
+    if (!saved.success) throw "Could not record application job"
   }
+  try Effect.forEach(jobs, row => deliver(row).pipe(
+    Effect.catch(() => Effect.logWarning("Could not process a scheduled application job."))), { concurrency: 4, discard: true })
 }
 
 export function tenantPublication(
   database: D1DatabaseLike,
-  target: "production" | { readonly stage: "staging"; readonly smoke?: SmokeTargetConfig } | undefined,
+  target: PublicationStage | undefined,
   dispatch?: DispatchConfig,
 ): PublicationWork {
   const ingress = target === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
@@ -441,12 +484,15 @@ export function tenantPublication(
             deployedAt: Date.now(),
           })
         },
-        catch: () => ({ retryable: true }),
+        catch: (error) => ({ retryable: error instanceof RevisionUploadFailed ? error.retryable : !(error instanceof AppStorageUnavailable) }),
       })
       if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
-      if (active.revisionSha !== source.sha || active.customHostname !== (route.kind === "custom" ? route.hostname : undefined)) throw { retryable: false }
-      if (target !== "production" && !active.customHostname && !active.scriptName.endsWith("-live")) return `https://${ingress}${stagingAppPath(orgSlug, projectSlug)}`
-      return applicationOrigin(org, project, target === "production" ? target : target.stage, active.customHostname)
+      if (route.kind === "custom") {
+        if (active.customHostname !== route.hostname) throw { retryable: false }
+        return `https://${route.hostname}`
+      }
+      if (active.revisionSha !== source.sha) throw { retryable: false }
+      return managedAppUrl(target, org, project, active.scriptName)
     },
   }
 }

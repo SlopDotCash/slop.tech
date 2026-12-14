@@ -527,7 +527,7 @@
   const deployWhat = (s, t) => {
     const e = merged(t) ? mainOf(s) : previewOf(s, t);
     const v = e && e.state === "ok" && !s.deploys.some((d) => d.v === e.version) ? e.version : `v${Math.max(0, ...s.deploys.map((d) => parseInt(String(d.v).slice(1), 10) || 0)) + 1}`;
-    return { v, title: ui.deployTitle(v, merged(t), VC.project().name), detail: `${t.title}, checks passed`, verb: merged(t) ? "Deploy" : "Merge and deploy" };
+    return { v, title: ui.deployTitle(v, merged(t), VC.project().name), detail: ui.deployDetail(s, t.title), verb: merged(t) ? "Deploy" : "Merge and deploy" };
   };
   const deployAsk = (s, t) => s.inbox.find((i) => !i.done && i.kind === "deploy" && i.project === VC.project().id && (i.thread === t.id || i.v === deployWhat(s, t).v));
   const shipping = (s, t) => merged(t) && !t.deployed && !s.deploys.some((d) => d.what === t.title);

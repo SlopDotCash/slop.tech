@@ -29,9 +29,9 @@ export const discussionProject = {
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
   ] satisfies typeof ApiChecks.Type,
-  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], origins: ["SITE"],
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], origins: ["PUBLIC_SITE_URL"],
     generatedKeys: ["SESSION_KEY"], settings: ["RUN_MODE"], sessionCookie: "__Host-discussion" }),
-  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, site TEXT NOT NULL);",
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, origin TEXT NOT NULL);",
   client: `import { useState } from "react"
     export default function App() {
       const [posts, update] = useState<string[]>([])
@@ -54,12 +54,12 @@ export const discussionProject = {
   ]`,
   server: `import { schema } from "./schema.mjs"
     export default {
-      async scheduled({ scheduledTime, cron }, { DB, SITE }, ctx) {
-        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,SITE).run())
+      async scheduled({ scheduledTime, cron }, { DB, PUBLIC_SITE_URL }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,PUBLIC_SITE_URL).run())
       },
-      async fetch(request,{DB, EVIDENCE, APP_KEY, SESSION_KEY, RUN_MODE, SITE}) {
+      async fetch(request,{DB, EVIDENCE, APP_KEY, SESSION_KEY, RUN_MODE, PUBLIC_SITE_URL}) {
       const url = new URL(request.url)
-      if (!APP_KEY || SESSION_KEY?.length !== 64 || !RUN_MODE || !SITE) return new Response(null,{status:503})
+      if (!APP_KEY || SESSION_KEY?.length !== 64 || !RUN_MODE || !PUBLIC_SITE_URL) return new Response(null,{status:503})
       const cookie = request.headers.get("cookie")
       if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
@@ -398,10 +398,10 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     const transient = spawnSync("sh", ["-ec", pack("memory.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
     assert.notEqual(transient.status, 0);
     assert.match(transient.stderr, /SLOP_SERVER:serverPersistence/);
-    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["PUBLIC_SITE_URL"] }));
     writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
       export default { async fetch(request, env) {
-        if (!/^app-[a-f0-9]{32}--preview\\.slop\\.tech$/.test(new URL(env.SITE).host) || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        if (!/^app-[a-f0-9]{32}--preview\\.slop\\.tech$/.test(new URL(env.PUBLIC_SITE_URL).host) || new URL(request.url).origin !== env.PUBLIC_SITE_URL) return new Response(null, {status:403});
         if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
         const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
         await client.connect();

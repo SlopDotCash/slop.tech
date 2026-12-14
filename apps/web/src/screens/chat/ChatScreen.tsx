@@ -881,7 +881,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const reviewingPlan = !branchChanged && planReady(active)
   const problem = branchChanged ? undefined : projectLive?.importError ?? failure
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
-  const backend = !branchChanged && !source && active.buildState?.apiChecks?.length
+  const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
   const status = problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
@@ -918,7 +918,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
         </div>
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
-        {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={go("prd")}>
+        {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id)}>
           {backend} backend {backend === 1 ? "check" : "checks"} in Plan
         </Link> : null}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
