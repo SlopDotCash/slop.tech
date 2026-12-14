@@ -275,8 +275,13 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
-Give a large revision up to three hours to run, including generation,
+Give a large revision up to four hours to run, including generation,
 verification and packaging. Stop the machine as soon as work finishes.
+Use the same limit for the leased machine, the GitHub job and the
+isolated reproduction. Keep the existing allowance for queueing and
+collecting GitHub results. If verification runs out of time, say so in
+Build and Chat. A timeout cannot authorize a source repair or publication.
+A GitHub timeout still needs the matching run and current revision.
 Keep the actual stage durations even when one stage exceeds ten minutes.
 The ten-minute grace period for a billing pause applies separately.
 Polling an in-progress command does not complete a stage or start a new

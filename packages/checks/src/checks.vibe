@@ -159,7 +159,7 @@ export interface ExternalChecks {
   readonly current: (source: typeof QueuedRevision.Type) => boolean!!CellStore
   readonly run: (
     input: Omit<typeof ActionsJob.Type, "binding"> & { readonly binding: ActionsBinding },
-  ) => (typeof Pending.Type | typeof VerifiedChecks.Type | "updateWorkflow")!{ readonly retryable: boolean }
+  ) => (typeof Pending.Type | typeof VerifiedChecks.Type | "updateWorkflow" | "deadline")!{ readonly retryable: boolean }
 }
 
 effect function actionsBinding(project: string) {
@@ -386,6 +386,7 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   checkout: "The build machine could not read this revision. Check repository access and retry verification.",
   network: "A network request was blocked during setup. Check the build service’s network policy.",
   verification: "The connection to the verifier was interrupted. Retry verification.",
+  deadline: "Verification ran out of time. Check for stalled tests or unavailable services, then retry checks on this version.",
   upload: "The build could not save the preview. Retry verification when the build service is available.",
   report: "The verifier did not confirm this revision. Retry verification.",
   workflow: "Ask a project admin to download slop-checks.yml from Settings → Code → Configure GitHub Actions. Review any custom changes, commit the current file in .github/workflows on main and retry.",
@@ -412,7 +413,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
   const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
   const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
-  if (!started && (!external || setupFailure === "workflow")) {
+  if (!started && (!external || setupFailure === "workflow" || setupFailure === "deadline")) {
     return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
   }
   if (outcome?.kind === "failed" && "missing" in outcome && outcome.missing) {
@@ -841,7 +842,8 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
     perform: (_key, _accepted, _idem, context) => effect {
       const job = try (Schema.decodeUnknownEffect(ActionsJob)(context.input) |> Effect.mapError(%, () => ({ retryable: false })))
       const active = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ result: Schema.Literal("Running") }))(try context.currentState))
-      if (!active || !actions || !job.binding || context.now - job.started >= (revisionWindowSeconds + 15 * 60) * 1000) return { events: [], result: null }
+      if (!active || !actions || !job.binding) return { events: [], result: null }
+      if (context.now - job.started >= (revisionWindowSeconds + 15 * 60) * 1000) return { events: [], result: "deadline" }
       const attempt = try Effect.result(actions.run({ ...job, binding: job.binding }))
       if (Result.isFailure(attempt)) {
         if (attempt.failure.retryable && !context.lastAttempt) throw attempt.failure
@@ -866,6 +868,7 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
       if (result === "updateWorkflow" && !job.pending) {
         return finish({ kind: "failed", seconds: [], failedSeconds: 0, setupFailure: "workflow" })
       }
+      if (result === "deadline") return finish({ kind: "failed", seconds: [], failedSeconds: 0, setupFailure: "deadline" })
       const pending = Option.getOrUndefined(Schema.decodeUnknownOption(Pending)(result))
       const receipt = pending ?? job.pending
       if (!receipt || (job.pending && (receipt.runId !== job.pending.runId || receipt.mainSha !== job.pending.mainSha))) return refused()

@@ -13,7 +13,7 @@ import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { applicationSession, grantStorage, publicationFixture, publishedRoute } from "./application.vibe"
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -871,6 +871,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
     provide startTwins(["github", "clock", "cloudflare", "r2"]) {
       const { endpoints } = try Twins
       const installation = try Effect.tryPromise(() => checksInstallation(endpoints, checksWorkflow))
+      try same(Number(/^    timeout-minutes: (\d+)$/m.exec(checksWorkflow)?.[1]) * 60, revisionWindowSeconds)
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const person = ids.make("PersonId")
@@ -905,7 +906,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
           "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
         const requests = new Set<string>()
-        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/invalid", "thread/three"]) {
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/invalid", "thread/timeout", "thread/three"]) {
           const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
@@ -963,7 +964,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             run_id: run.id, run_attempt: 1, name: "slop-checks-" + request, files: { "result.bin": { base64: archive } },
           }))
           try Effect.tryPromise(() => installation.control("workflow-run", {
-            id: run.id, run_attempt: 1, status: "completed", conclusion: fails ? "failure" : "success",
+            id: run.id, run_attempt: 1, status: "completed", conclusion: branch === "thread/timeout" ? "timed_out" : fails ? "failure" : "success",
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
@@ -977,6 +978,14 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(refused.kind, "NotAnInput")
           }
           const result = try firstFrame(reopened.watch("checks", key, owner))
+          if (branch === "thread/timeout") {
+            const timed = try Schema.decodeUnknownEffect(Schema.Struct({
+              checkLog: Schema.NonEmptyString,
+              stages: Schema.Array(Schema.Struct({ setupFailure: Schema.optional(Schema.String) })),
+            }))(result?.rows?.[0])
+            try same(timed.stages[0]?.setupFailure, "deadline")
+            try check(timed.checkLog.includes("ran out of time"), "a timeout explains why a matching artifact cannot be accepted")
+          }
           if (compiler) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
             try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])

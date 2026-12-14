@@ -147,8 +147,9 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
     if (run.id !== pending.runId || run.workflow_id !== binding.workflowId || run.repository.id !== binding.repositoryId ||
         run.head_repository.id !== binding.repositoryId || run.head_sha !== pending.mainSha || run.display_title !== "Slop checks " + request) throw invalid
     if (run.status !== "completed") return pending
-    if (run.conclusion !== "success" && run.conclusion !== "failure") throw invalid
     if ((try api.json(ref, Ref)).object.sha !== source.sha) throw invalid
+    if (run.conclusion === "timed_out") return "deadline" as const
+    if (run.conclusion !== "success" && run.conclusion !== "failure") throw invalid
     const artifacts = try api.json(path + "/artifacts", Artifacts)
     const matches = artifacts.artifacts.filter((file) => file.name === "slop-checks-" + request)
     const file = matches[0]

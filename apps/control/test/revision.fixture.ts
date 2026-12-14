@@ -870,6 +870,7 @@ export async function checksInstallation(endpoints: { readonly github: string; r
     await git("branch", "thread/three");
     await git("branch", "thread/review");
     await git("branch", "thread/invalid");
+    await git("branch", "thread/timeout");
     const basic = Buffer.from("x-access-token:" + token).toString("base64");
     await git("-c", "http.extraHeader=Authorization: Basic " + basic, "push", "--all", repository.clone_url);
     const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Int }))(

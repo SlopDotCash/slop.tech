@@ -762,6 +762,7 @@ const setupLabels: Readonly<Record<RevisionSetupFailure, string>> = {
   checkout: "Could not check out the revision",
   network: "Network request blocked during setup",
   verification: "Verifier disconnected",
+  deadline: "Verification timed out",
   upload: "Preview upload failed",
   workflow: "GitHub checks workflow needs an update",
   report: "Verification report missing",
