@@ -41,13 +41,13 @@ export function isBucket(value: unknown): value is Bucket {
 }
 
 // spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
-export function projectFiles(source: Pick<SourceRevision, "org" | "project">, kind: "chat" | "native" | "downloads") {
+export function projectFiles(source: Pick<SourceRevision, "org" | "project">, kind: "chat" | "native" | "downloads" | "exports") {
   if (kind === "chat") return `chat/v1/${sha256(source.org)}/${sha256(source.project)}/`
-  const folder = kind === "native" ? "native/v1" : "downloads"
+  const folder = kind === "native" ? "native/v1" : kind
   return `${folder}/${encodeURIComponent(source.org)}/${encodeURIComponent(source.project)}/`
 }
 
-function canPurge(storage: unknown): storage is Pick<R2Bucket, "list" | "delete"> {
+export function canPurge(storage: unknown): storage is Pick<R2Bucket, "list" | "delete"> {
   return typeof storage === "object" && storage !== null && "list" in storage && typeof storage.list === "function"
     && "delete" in storage && typeof storage.delete === "function"
 }
@@ -64,7 +64,7 @@ export function purgeProjectFiles(storage: unknown): Job<unknown, unknown> {
       const pending = try Effect.tryPromise({
         try: async () => {
           if (!canPurge(storage)) throw new Error("Project storage unavailable")
-          for (const kind of ["chat", "native", "downloads"] as const) {
+          for (const kind of ["chat", "native", "downloads", "exports"] as const) {
             const prefix = projectFiles(cell, kind)
             const page = await storage.list({ prefix, limit: 1000 })
             const keys = page.objects.map((item) => item.key)
