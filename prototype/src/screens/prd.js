@@ -198,10 +198,12 @@
   const story = (s, { spec, story: st, at }) => {
     const key = keyOf(spec, st);
     const active = s.ui.prdStory === st.title;
+    const expected = s.threads.find((thread) => thread.checkStory === st.title)?.apiChecks;
     const selected = s.ui.prdDiagram === key;
     return `<li class="prd-story"${active ? ' aria-current="true"' : ""}>
       <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
       <div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}
+        ${expected ? `<div class="small"><b>Expected backend checks</b><ul class="quiet">${expected.map(([result, request]) => `<li class="row wrap">${esc(result)}${VC.route().seg ? `<code>${esc(request)}</code>` : ""}</li>`).join("")}</ul></div>` : ""}
         <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build", kind: "ghost", size: "sm" })}</div>
         ${selected ? diagram(spec) : ""}
       </div>

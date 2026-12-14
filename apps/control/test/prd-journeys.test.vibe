@@ -622,7 +622,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       try same(start.kind, "done")
       try cells.deliverAll()
       if (!edit) {
-        const approved = try tools.tool("chat_answer", { org, project, thread, approvePlan: true, expectedPlan: requirements, answer: "Build it" }, ids.make("IdemKey"))
+        const approval = { org, project, thread, approvePlan: true, expectedPlan: requirements, answer: "Build it" }
+        const stale = tools.tool("chat_answer", { ...approval, expectedChecks: discussionProject.apiChecks.slice(1) }, ids.make("IdemKey")) catch (error) => error
+        try same(stale.kind, "NotAnInput")
+        const approved = try tools.tool("chat_answer", { ...approval, expectedChecks: discussionProject.apiChecks }, ids.make("IdemKey"))
         try same(approved.kind, "done")
         try cells.deliverAll()
       }
@@ -1061,12 +1064,15 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
     const work = makeLeasedRevisionWork(config, git, dispatch, { builds, admit })
     let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
     const group = productionAreas([leasedChecks, leasedContainers(work), projects, billing, identity], db, { deliver: (signal) => deliver(signal) })
-    const cells = try inCells(group, { namespace, policy: policiesFor("20"), webhooks: false, secrets })
     const boxes: CellRef[] = []
-    deliver = (signal) => effect {
-      if (signal.to.kind === "container") boxes.push(signal.to)
-      return try (try cells.at(signal.to)).command({ kind: "signal", signal })
-    }
+    const cells = try inCells(group, {
+      namespace, policy: policiesFor("20"), webhooks: false, secrets,
+      bindHosts: (ref, _db, hosts) => {
+        if (ref.kind === "container") boxes.push(ref)
+        return hosts
+      },
+    })
+    deliver = (signal) => effect { return try (try cells.at(signal.to)).command({ kind: "signal", signal }) }
     read = (ref, area, key, viewer) => effect {
       return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
     }

@@ -253,6 +253,12 @@ headings does not change the link. If the story has gone, show the current
 plan and say that the selection changed. Never substitute another story
 based on its position.
 
+Show expected backend checks under the proposed story they belong to.
+Describe the intended result and show the request and expected status
+when opening its section. If a story heading is absent or ambiguous,
+keep those checks visible with their original name in the full PRD.
+These are expectations until a build of this revision verifies them.
+
 A proposed story is a requirement. Only a linked specification with a result
 can show a rule as proved or tested. A build checks a revision as a whole.
 If the person follows a link for an older revision, show that the build

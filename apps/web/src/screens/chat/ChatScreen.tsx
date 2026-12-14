@@ -758,7 +758,7 @@ function createChatActions(args: {
     }
     setBusy(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements, expectedChecks: active.buildState?.apiChecks })
     setBusy(false)
     if (failure) {
       toast({ title: failure, variant: "danger" })

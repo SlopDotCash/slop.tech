@@ -453,6 +453,7 @@ schema StartThreadInput {
 
 schema SteerInput {
   expectedPlan?: string
+  expectedChecks?: ApiChecks
   expectedSha?: Revision
   org: string
   project: string
@@ -470,6 +471,7 @@ schema AnswerInput {
   resumeBuild?: string
   replaceBuild?: string
   expectedPlan?: string
+  expectedChecks?: ApiChecks
   approvePlan?: boolean
   org: string
   project: string
@@ -1716,9 +1718,10 @@ effect function requireAvailableRevision(key: InstanceKey, expectedSha?: string)
 
 effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | AnswerInput, current: Thread, actor: Actor) {
   const approving = "approvePlan" in input && input.approvePlan === true
-  if (!approving && input.expectedPlan === undefined) return
+  if (!approving && input.expectedPlan === undefined && input.expectedChecks === undefined) return
   const build = try readBuildState(key)
-  const reviewed = Boolean(input.expectedPlan?.trim()) && input.expectedPlan === build.requirements
+  const reviewed = Boolean(input.expectedPlan?.trim()) && input.expectedPlan === build.requirements &&
+    Schema.toEquivalence(Schema.UndefinedOr(ApiChecks))(input.expectedChecks, build.apiChecks)
   const incoming = (input.attachments?.length ?? 0) > 0
   const last = approving ? (try readTurns(key)).at(-1) : undefined
   const ready = build.phase === "waiting" && !build.error && last?.role === "assistant" &&
@@ -2025,7 +2028,7 @@ const chatTools = bindTools(
           if (actor !== "Person" || current.stage !== "Waiting" || current.need !== "Question" || current.draftAttachments ||
               input.resumeBuild !== undefined || input.replaceBuild !== undefined || input.answer !== undefined ||
               input.message !== undefined || input.tier !== undefined || input.attachments?.length ||
-              input.expectedPlan !== undefined || input.approvePlan !== undefined || (try managedByGoal(key)) ||
+              input.expectedPlan !== undefined || input.expectedChecks !== undefined || input.approvePlan !== undefined || (try managedByGoal(key)) ||
               build.phase !== "failed" || build.repairable || build.sha !== input.retryChecks ||
               (build.threadSha ?? build.sha) !== input.retryChecks || build.branch !== `thread/${key}` ||
               build.runKey !== checksRunKey(`refs/heads/${build.branch}`, input.retryChecks) ||
@@ -2038,7 +2041,7 @@ const chatTools = bindTools(
         }
         if (input.resumeBuild !== undefined) {
           if (input.replaceBuild !== undefined || input.answer !== undefined || input.message !== undefined || input.tier !== undefined ||
-              input.expectedPlan !== undefined || input.approvePlan !== undefined || input.attachments?.length ||
+              input.expectedPlan !== undefined || input.expectedChecks !== undefined || input.approvePlan !== undefined || input.attachments?.length ||
               current.draftAttachments || current.mode !== "Build" || current.stage !== "Waiting" || current.need !== "Question" ||
               actor !== "Person" || !input.resumeBuild) {
             throw { kind: "NotAnInput" as const, issues: "Resume only the saved build. Send a new instruction to include changes or files." }

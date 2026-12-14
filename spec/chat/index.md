@@ -768,9 +768,10 @@ pure val eval_witness_canAnswer =
 
 ### Approving a plan builds the reviewed wording in one answer
 
-A person editing a proposed plan sends the wording they opened. If another
-answer changed it, keep their draft and show the latest plan for review.
-Approving the plan checks that same wording and starts Build in one command.
+A person editing a proposed plan sends the wording they opened and the
+identity of its expected API outcomes. If another answer changed either,
+keep their draft and show the latest plan for review. Approving the plan
+checks both against the current proposal and starts Build in one command.
 If the source has changed since drafting, the thread returns to planning.
 Retry drafts an updated proposal for approval against the latest revision.
 Only the person can approve, while the current plan is waiting for review

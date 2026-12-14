@@ -178,7 +178,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
   For a backend plan, Build links the number of expected API outcomes to
-  Plan. A missing outcome identifies the affected story in Chat. The agent
+  Plan. Each proposed story shows the responses it expects, including
+  denied actions. Approval covers those outcomes and the proposed wording.
+  A missing outcome identifies the affected story in Chat. The agent
   repairs the implementation against the approved criteria. The app's
   generated request lifecycle and its tested product stories are separate.
 - The homepage opens immediately with a single brief, file attachments,

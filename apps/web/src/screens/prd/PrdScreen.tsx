@@ -12,13 +12,13 @@ import {
   useToast,
 } from "@repo/ui"
 import { ModelPicker } from "../../ModelPicker.tsx"
-import { ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { ApiChecks, ids, type SurplusTier, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Watch } from "../../frames.vibe"
 import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
-import { outline } from "../../headings.ts"
+import { clean, outline } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
 import { chatOf, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
@@ -144,7 +144,33 @@ function StoryItem({ story, open, href, children }: { readonly story: StoryRow; 
 const planLink = (where: Where, section?: string, story?: string) =>
   to.spine(where.org, where.route.params.project ?? "", "prd", studioThread(where), { section, story })
 
-function ProposedSection({ where, section, openStory, current, conversation }: SectionProps) {
+type ProposalStory = ReturnType<typeof outline>[number]["proposals"][number]
+const sameChecks = Schema.toEquivalence(Schema.UndefinedOr(ApiChecks))
+const refused: Readonly<Partial<Record<number, string>>> = {
+  400: "Invalid request rejected", 401: "Sign-in required", 403: "Access denied", 404: "Not found",
+  409: "Conflict rejected", 422: "Invalid data rejected", 429: "Rate limit enforced",
+}
+const allowed = { GET: "Read succeeds", POST: "Request accepted", PUT: "Save succeeds", PATCH: "Update succeeds", DELETE: "Delete succeeds" }
+
+function BackendChecks({ checks, detail, unlinked }: { readonly checks?: typeof ApiChecks.Type; readonly detail: boolean; readonly unlinked?: boolean }) {
+  if (!checks?.length) return null
+  return (
+    <div className="grid min-w-0 gap-1 text-sm">
+      <h4 className="font-medium">Expected backend checks</h4>
+      <ul className="grid gap-1 text-muted-foreground">
+        {checks.map(({ story, method, path, status }, index) => (
+          <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
+            {unlinked ? <span className="text-foreground">{story}</span> : null}
+            <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
+            {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function ProposedSection({ where, section, openStory, current, conversation, checks }: SectionProps) {
   const plan = section.proposal
   if (!plan) return null
   const project = where.route.params.project ?? ""
@@ -164,6 +190,7 @@ function ProposedSection({ where, section, openStory, current, conversation }: S
               <Link to={planLink(where, section.id, story.id)} className="text-foreground no-underline hover:underline">{story.title}</Link>
             </h3>
             <DocumentText body={story.body} />
+            <BackendChecks checks={checks.get(story)} detail={current} />
             {current ? (
               <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
                 {!conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
@@ -179,6 +206,7 @@ function ProposedSection({ where, section, openStory, current, conversation }: S
 }
 
 interface SectionProps {
+  readonly checks: ReadonlyMap<ProposalStory | undefined, typeof ApiChecks.Type>
   readonly where: Where
   readonly section: SectionRow
   readonly current: boolean
@@ -196,9 +224,10 @@ function SectionCard(props: SectionProps) {
   const [draft, setDraft] = useState(section.body)
   const [base, setBase] = useState(section)
   const [syncStory, setSyncStory] = useState<StoryRow>()
-  const [openedPlan, setOpenedPlan] = useState<string>()
+  const [openedPlan, setOpenedPlan] = useState<Thread["buildState"]>()
   const body = section.body
-  const changed = editing && (!canBuild || base.version !== section.version || base.body !== body || openedPlan !== conversation?.buildState?.requirements ||
+  const changed = editing && (!canBuild || base.version !== section.version || base.body !== body ||
+    openedPlan?.requirements !== conversation?.buildState?.requirements || !sameChecks(openedPlan?.apiChecks, conversation?.buildState?.apiChecks) ||
     (syncStory && syncStory.specVersion !== section.stories.find((s) => s.story === syncStory.story)?.specVersion))
   const confirmWording = syncStory && draft.trim() === body.trim()
   const [busy, setBusy] = useState(false)
@@ -210,7 +239,7 @@ function SectionCard(props: SectionProps) {
     setSyncStory(story)
     setBase(section)
     setDraft(body)
-    setOpenedPlan(conversation?.buildState?.requirements)
+    setOpenedPlan(conversation?.buildState)
     setEditing(true)
   }
 
@@ -222,7 +251,8 @@ function SectionCard(props: SectionProps) {
       const message = `Revise the “${section.title}” section of the PRD to read as follows. Keep the other sections and update affected stories and the design.\n\n${draft.trim()}`
       const answering = conversation.state === "waiting"
       const result = await attempt(where.runtime, launchTool(where.viewer.id, answering ? "chat_answer" : "chat_steer", {
-        org: where.org, project: projectId, thread: conversation.id, tier: props.tier, expectedPlan: openedPlan, attachments: [],
+        org: where.org, project: projectId, thread: conversation.id, tier: props.tier,
+        expectedPlan: openedPlan?.requirements, expectedChecks: openedPlan?.apiChecks, attachments: [],
         ...(answering ? { answer: message } : { note: message, mode: conversation.mode ?? "build" }),
       }, ids.make("IdemKey")))
       setBusy(false)
@@ -353,6 +383,11 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const linked = valueOf(live)?.sections ?? []
   const document = active?.buildState?.requirements ?? (active && messagesFromThread(active).find((msg) => msg.from === "user")?.text)
   const proposals = document && (active?.buildState?.requirements || !linked.length) ? outline(document) : []
+  const stories = Map.groupBy(proposals.flatMap((part) => part.proposals), (story) => story.title.trim())
+  const checks = Map.groupBy(active?.buildState?.apiChecks ?? [], (check) => {
+    const named = stories.get(clean(check.story).trim())
+    return named?.length === 1 ? named[0] : undefined
+  })
   const sections: SectionRow[] = [
     ...proposals.map((proposal) => ({ id: proposal.id, title: proposal.title, body: proposal.body.trim(), stories: [], proposal })),
     ...linked,
@@ -382,7 +417,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
     }
     setStarting(true)
     const from = window.location.href
-    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
+    const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements, expectedChecks: active.buildState?.apiChecks })
     setStarting(false)
     if (failure) toast({ title: failure, variant: "danger" })
     else if (from === window.location.href) navigate(chatUrl)
@@ -435,6 +470,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
           return (
             <SectionCard
               key={section.id}
+              checks={checks}
               where={where}
               section={section}
               current={section === focused}
@@ -447,6 +483,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
             />
           )
         })}
+        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked /> : null}
       </article>
     </div>
   )

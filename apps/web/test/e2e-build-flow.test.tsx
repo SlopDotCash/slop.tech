@@ -1032,8 +1032,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.isTrue(editor.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   act(() => { editor.form?.requestSubmit() })
   const revised = "## Roles\nOwners invite members.\n" + requirements
+  const apiChecks = [
+    { story: "Share a task", method: "GET", path: "/api/tasks/:id", status: 200 },
+    { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
+    { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 403 },
+  ]
   const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
-    buildState: { phase: "waiting", requirements: revised, currentStep: "Waiting for plan confirmation", steps: [] } }]))
+    buildState: { phase: "waiting", requirements: revised, apiChecks, currentStep: "Waiting for plan confirmation", steps: [] } }]))
   publishRevised()
   await page.shows("This section changed")
   assert.strictEqual(editor.value, "An owner can edit a shared task.")
@@ -1060,6 +1065,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await clickButton("Approve plan & build")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
+  assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedChecks, apiChecks)
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
   const writing = [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
