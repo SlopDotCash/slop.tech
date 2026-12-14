@@ -5,7 +5,7 @@ import { ids, nativeChannels as channels, type AskId, type IdemKey } from "@vc/k
 import { useReducer, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
-import { credits } from "../../money.ts"
+import { points } from "../../money.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
@@ -196,7 +196,7 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
     <div className="flex flex-col gap-5">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-xl font-semibold tracking-tight">{name}</h2>
-        <span className="text-sm text-muted-foreground">{info.engine === "InternalNative" ? "Slop runner · Uses credits" : "GitHub Actions · 0 Slop credits"}</span>
+        <span className="text-sm text-muted-foreground">{info.engine === "InternalNative" ? "Slop runner · Uses points" : "GitHub Actions · 0 Slop points"}</span>
       </div>
       {info.engine === "UnconfiguredGitHub" ? <Alert variant="warn">Choose a protected signing environment and publisher key in project settings to enable native builds.</Alert>
       : !state.added ? (
@@ -289,7 +289,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const stale = invalid || (selected && (!merged || merged !== intended)) || (intended !== undefined && native?.revision !== intended)
   const matchesPackage = !native?.previewFile || native.previewFile.revision === (intended ?? native.revision)
   const canPreview = browser || (!resolving && !stale && matchesPackage)
-  const rate = `${credits(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
+  const rate = `${points(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
   const stream = secureUrl(metadata.streamUrl)
   const web = secureUrl(live.value.browserUrl)

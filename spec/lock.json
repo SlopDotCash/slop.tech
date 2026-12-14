@@ -656,8 +656,12 @@
       "## Arithmetic of a bill": [
         "e3b0c44298fc"
       ],
+      "Arithmetic of a bill / Every workspace point covers thirty hundredths of a service credit": [
+        "0615984d03c4",
+        "9c3306f345c8"
+      ],
       "Arithmetic of a bill / Each builder adds one monthly seat and one share of infrastructure credit": [
-        "947d3df17422",
+        "b4dde9e93eb5",
         "204b265e1664"
       ],
       "Arithmetic of a bill / Usage charges infrastructure at 1.8 times cost and metered inference at 2.5 times cost": [
@@ -699,62 +703,62 @@
         "eee3b2d56e15"
       ],
       "## Story: Know what everything costs": [
-        "e432347ff625"
+        "600325871e45"
       ],
       "Story: Know what everything costs / A wallet holds prepaid money, trial credit, the month's spend and its cap": [
-        "e00d48f011d9",
-        "6667d5987016",
+        "cbe61be3acd3",
+        "abc64b0dd906",
         "f6a40a4cd519"
       ],
       "Story: Know what everything costs / A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance": [
         "644a75bb4d26",
         "eaefb2d86021",
-        "ea20d7252bed"
+        "de62435d99a3"
       ],
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
         "769373a5ff55",
         "2c1008f38842",
-        "0a278cf18940"
+        "99f152c9e91b"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
         "75cd87554796",
         "d788e7f5e1f4",
-        "b5a5d1a51c03"
+        "5d0185c1564f"
       ],
       "Story: Know what everything costs / A device reading debits only its quoted price and records its provider cost": [
         "25f6355f03a2",
         "84c1a524a776",
-        "2909fd3ef796"
+        "689b8df5a1be"
       ],
       "Story: Know what everything costs / Inference on the user's own subscription or key is charged nothing": [
         "372331a43167",
         "77796a38e941",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Know what everything costs / The balance, the trial credit and the month's spend are never negative": [
         "e3b0c44298fc",
         "793f29e6b22c",
-        "198e1745ed7c"
+        "7a8c489f7fa0"
       ],
       "Story: Know what everything costs / The month's spend grows by exactly what charges took from the wallet": [
         "bc7755b3a73d",
         "61570ca752bd",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Know what everything costs / Each charge adds its line to the month's spend, and the month's markup is never more than 150% of the provider's price": [
         "e3a70ee12cd4",
         "e3cf5b65df61",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Know what everything costs / A fixed fee is charged only after its price was shown and accepted": [
         "232685b529d2",
         "b0ceb93a1c8f",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Know what everything costs / Each paid builder includes generation and shared infrastructure credit": [
-        "417a0d878977",
-        "41a480b9892d",
-        "8200a2552b44"
+        "ee4d367ea48b",
+        "94d07ed80665",
+        "8107f6ff5912"
       ],
       "## Story: Never be surprised by a bill": [
         "18ac23e0c7c2"
@@ -762,160 +766,160 @@
       "Story: Never be surprised by a bill / Only an Owner or a Billing member tops up, refunds or changes a cap": [
         "ed40e104e7d7",
         "4a5a63f4fa13",
-        "0ed5d27ccf68"
+        "dde62ba6ffac"
       ],
       "Story: Never be surprised by a bill / A top-up is at least $10": [
         "97d3e79d7b71",
         "e7bb2ce0e385",
-        "a941e2338601"
+        "edc9e98d9f87"
       ],
       "Story: Never be surprised by a bill / Automatic top-up charges $25 and grants 37.5 credits below five credits, only if turned on": [
         "b8ce93c9b054",
         "75c6461bc381",
-        "aa0c8496aac8"
+        "b83a579417d6"
       ],
       "Story: Never be surprised by a bill / Only a member who may manage cards adds or replaces the card, and the next charge uses it": [
         "3436f4975ddb",
         "dc8bdcc91a0b",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / A declined card adds nothing to the wallet, and a declined automatic top-up also turns automatic top-up off and alerts the Owners and Billing members": [
         "7141a0ad5d2b",
         "d1adf13e4ece",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / A declined plan charge pauses builds and previews until the plan is paid, and alerts the Owners and Billing members": [
-        "fac27262af2f",
-        "e5968fee2f68",
-        "8200a2552b44"
+        "e365e49afc67",
+        "7fe8a2b160cb",
+        "88f5659228c7"
       ],
       "Story: Never be surprised by a bill / A refund pays back only the paid balance, never trial credit or included usage": [
         "3b2c0e990081",
         "6435738af7c2",
-        "ce828e83c3b3"
+        "90f88b2b3fd3"
       ],
       "Story: Never be surprised by a bill / A verified Stripe reversal changes only the unused credits of that Checkout payment": [
         "dbc9d4dba631",
         "eaf37d208998",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / A domain order reserves the entire price from paid balance and settles or releases once": [
         "3b8b484caa48",
         "cca8106ffa18",
-        "623d48277cae"
+        "b1879c59e7f4"
       ],
       "Story: Never be surprised by a bill / Paid balance moves through charges, refunds, top-ups and domain reservations": [
         "e3b0c44298fc",
         "619553a7f84e",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once": [
         "f88d3447f485",
         "ea116426c5b0",
-        "72115829a82a"
+        "bd11377f8d3d"
       ],
       "Story: Never be surprised by a bill / Builds and previews are paused exactly when the month's spend has reached the cap, the wallet is empty or the plan charge was declined": [
         "0d58692146f0",
         "f9c30b96c616",
-        "d12f23560b92"
+        "d3ac0bcdfbd1"
       ],
       "Story: Never be surprised by a bill / A project's builds and previews are paused exactly when its own spend has reached its own cap, or everyone's are": [
         "73fedbf8990e",
         "889ab482c224",
-        "284903a55f1f"
+        "e35d9b8a7d15"
       ],
       "Story: Never be surprised by a bill / Production stays up until the wallet is empty and for 72 hours after, then stops": [
         "76898b51571b",
         "5d198d1ce222",
-        "0bffd597fab2"
+        "501c29215e20"
       ],
       "Story: Never be surprised by a bill / Stopped production is kept for 30 days, a top-up in that time brings it back, and after that the project is deleted": [
         "aa6824a9f103",
         "999588d5993e",
-        "2c74f165b4ff"
+        "e2ed338539bb"
       ],
       "Story: Never be surprised by a bill / A warning is due when the wallet empties and each day after: three before production stops": [
         "2530f1f748df",
         "0c0347c13cf4",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / A new calendar month resets organization and project spend and makes a paid fee due again": [
         "596e0876f63f",
         "e2d42a42ee69",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Never be surprised by a bill / A cap change, a payment, a released hold, organization creation or a new month can resume builds": [
-        "4a0b7cafcbbd",
-        "821e364771f2",
-        "72115829a82a"
+        "79085c00200e",
+        "e0d296cf8ee2",
+        "bd11377f8d3d"
       ],
       "Story: Never be surprised by a bill / A project's builds resume only as everyone's do, or when its own cap changes": [
         "e3b0c44298fc",
         "42fc3890f4e8",
-        "6011b975abd6"
+        "5720c4550d4c"
       ],
       "Story: Never be surprised by a bill / A payment, a released hold or restoring a deleted project can restart production": [
-        "adf3a9dc3332",
-        "82f91ca5aaef",
-        "72115829a82a"
+        "dc5a3b07204d",
+        "f1313e451c57",
+        "bd11377f8d3d"
       ],
       "Story: Never be surprised by a bill / Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows": [
         "5f1b7be7ae14",
         "5248d07111b1",
-        "fd2ba51bd96a"
+        "59c1e0b6fb90"
       ],
       "## Story: Try before paying": [
         "bc8583994f94"
       ],
       "Story: Try before paying / A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made": [
-        "536b3bb2456a",
-        "b00cd5bd2170",
-        "8200a2552b44"
+        "854ef002896d",
+        "0433f5200052",
+        "8107f6ff5912"
       ],
       "Story: Try before paying / Free includes ten prompts and two hours of machine builds once": [
         "1467d6b8fa3a",
         "a0510934fa3e",
-        "37d977ed8bcb"
+        "eda6dc2558c5"
       ],
       "Story: Try before paying / The trial stops when its credit reaches zero or on day 30, whichever comes first": [
         "fd0b2cefd285",
         "fa980ec20382",
-        "8200a2552b44"
+        "8107f6ff5912"
       ],
       "Story: Try before paying / The trial is granted once, never holds more than $5 or lasts more than 30 days, and otherwise only runs down": [
         "58de21832ce3",
         "4bfb38784a7e",
-        "0a278cf18940"
+        "99f152c9e91b"
       ],
       "Story: Try before paying / A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs": [
         "9368ac4c5b5c",
         "6b68746f7a3e",
-        "37d977ed8bcb"
+        "eda6dc2558c5"
       ],
       "Story: Try before paying / A builder can use the product on trial credit alone": [
         "e3b0c44298fc",
         "bddcf46352f1",
-        "198e1745ed7c"
+        "7a8c489f7fa0"
       ],
       "## Story: Watch each organization's margin": [
         "da15bd1c3b5d"
       ],
       "Story: Watch each organization's margin / Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first": [
-        "cdac04d05b3a",
+        "ed254f68a4e8",
         "e7d1e2b0ee19",
-        "8b539e8a5a7e"
+        "067aa8c9b8cf"
       ],
       "Story: Watch each organization's margin / Closing a dormant account happens only after prior notice and refunds the full paid balance": [
         "c2cd42756224",
         "c6805ec9278d",
-        "e76a039267ae"
+        "12c01f30d88b"
       ],
       "## Story: Wire and tool bindings for billing": [
         "a77b2190e783"
       ],
       "Story: Wire and tool bindings for billing / Billing declares its cross-area wires and external tools": [
         "7ddb67c44c70",
-        "c4c3349c66de",
+        "a67083e42646",
         "678a048cc563"
       ]
     },
@@ -1124,7 +1128,7 @@
       ],
       "Story: Wire and tool bindings for app builds and stores / Builds declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "00e0cde65a01",
+        "d88a878a1e6c",
         "678a048cc563"
       ]
     },
@@ -1587,7 +1591,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "6cba85bdf539",
+        "3b9061857c00",
         "678a048cc563"
       ]
     },
@@ -1596,7 +1600,7 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "3fbfb1463277"
+        "c0ddc4dcc23e"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
@@ -1775,7 +1779,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "64858a42b679",
-        "4e3ddd6119c3",
+        "166955e550ef",
         "678a048cc563"
       ]
     },
@@ -1784,7 +1788,7 @@
         "cabe6650728f"
       ],
       "## Story: Start working in seconds": [
-        "36a9bffc79f3"
+        "8586e2ea1323"
       ],
       "Story: Start working in seconds / A container is cold, provisioning, ready, busy, hibernated or destroyed": [
         "66bf717ed9b6",
@@ -2024,7 +2028,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "02324b1de92f",
+        "672153e18db7",
         "678a048cc563"
       ]
     },
@@ -2123,7 +2127,7 @@
       ],
       "Story: Wire and tool bindings for the container pool / Container pool declares its cross-area wires and read tool": [
         "e3b0c44298fc",
-        "d8742bb1918d",
+        "c946212a9f6a",
         "678a048cc563"
       ]
     },
@@ -2381,7 +2385,7 @@
       ],
       "Story: Wire and tool bindings for handoff / Handoff declares its cross-area wires and external tools": [
         "4f958d7dd07d",
-        "bac7207c42f0",
+        "e175cc3f55e8",
         "678a048cc563"
       ]
     },
@@ -2759,7 +2763,7 @@
       ],
       "Story: Wire and tool bindings for hosting / Hosting declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "4047e0f9e766",
+        "5258dd259051",
         "678a048cc563"
       ]
     },
@@ -3197,7 +3201,7 @@
       ],
       "Story: Wire and tool bindings for projects / Projects declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "1b3187b20071",
+        "2cd38f9a4a1d",
         "678a048cc563"
       ]
     },
@@ -3544,7 +3548,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "955f511773bc",
+        "a555644fc387",
         "678a048cc563"
       ]
     },
@@ -3556,64 +3560,64 @@
         "4376a414124a"
       ],
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
-        "ec1433d5110d",
+        "b81cd326ef3f",
         "22cc2623c836",
-        "f0d6d2ad9ae5"
+        "c745efe75559"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "558b0fb3af61"
+        "5b8db60b1352"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "3e0069ada066"
+        "d0b32a629122"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "75300d1a5661"
+        "2732b1f2e6fe"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "330666b8d84e"
+        "e0192c1df69c"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "330666b8d84e"
+        "e0192c1df69c"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3621,47 +3625,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "a8af5dcfb9fc",
         "d7bb0700dc94",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "f23361cf0c98"
+        "68fb656ac7c4"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "61ba83b25096"
+        "8bcb2899d85e"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "61ba83b25096"
+        "8bcb2899d85e"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "61ba83b25096"
+        "8bcb2899d85e"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
-        "5c289d181639",
+        "7b358824633c",
         "cf70062ec7b4",
-        "7828f153b0b8"
+        "a019585057aa"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "85863f3818e7"
+        "d63a2b6bf8fc"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "7828f153b0b8"
+        "a019585057aa"
       ]
     }
   },

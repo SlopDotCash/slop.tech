@@ -9,6 +9,7 @@ import { trackVisit, useHere } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
+import { points } from "../../money.ts"
 import { startHref } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, refreshViewer, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
@@ -162,7 +163,7 @@ export function TrialFacts() {
   return (
     <div className="grid gap-1 text-sm">
       <p className="font-medium">{freeAllowance}</p>
-      <p className="text-muted-foreground">Your first workspace gets {trial.cents / 100} trial credits for extra usage. Free ends after {trial.days} days or when those credits run out. No card required.</p>
+      <p className="text-muted-foreground">Your first workspace gets {points(trial.cents)} for extra usage. Free ends after {trial.days} days or when those points run out. No card required.</p>
     </div>
   )
 }

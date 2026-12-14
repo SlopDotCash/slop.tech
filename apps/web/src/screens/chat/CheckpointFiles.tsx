@@ -22,7 +22,7 @@ export function CheckpointFiles({ branch, revision, edits, saving, apply }: {
           </div>
         ))}
       </div>
-      <p>Applying replaces these files on the thread and runs checks. This can use infrastructure credits.</p>
+      <p>Applying replaces these files on the thread and runs checks. This can use infrastructure points.</p>
       <Button type="button" disabled={saving} onClick={apply}>Apply and check</Button>
     </div>
   )

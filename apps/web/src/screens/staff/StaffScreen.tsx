@@ -27,7 +27,7 @@ import { Schema, Stream } from "effect"
 import { useState } from "react"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { credits, usd } from "../../money.ts"
+import { points, usd } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { openSupportView, staffInvites, staffLogs, staffOrganizations, staffSuspension } from "../../session.vibe"
 import type { Self } from "../../shell/Account.tsx"
@@ -81,6 +81,7 @@ function Summary({ summary, older, page, customer, toggle }: {
           <dt className="text-muted-foreground">Workspace plan</dt><dd>{summary.plan ?? "Unavailable"}</dd>
           <dt className="text-muted-foreground">Builders</dt><dd>{summary.builders}</dd>
           <dt className="text-muted-foreground">Plan charges</dt><dd>{amount(summary.planChargedCents)}</dd>
+          {summary.pointPackCents ? <><dt className="text-muted-foreground">Point packs</dt><dd>{amount(summary.pointPackCents)}</dd></> : null}
           <dt className="text-muted-foreground">Usage paid from wallet</dt><dd>{amount(summary.cashSpentCents)}</dd>
           <dt className="text-muted-foreground">Paid this month</dt><dd>{amount(summary.billCents)}</dd>
         </dl>
@@ -97,7 +98,7 @@ function Summary({ summary, older, page, customer, toggle }: {
                   <span className="font-medium wrap-anywhere">{name}</span>
                   {leases !== undefined ? <span className="text-muted-foreground">{leases} active {leases === 1 ? "lease" : "leases"}</span> : null}
                   {usage ? <span className="text-muted-foreground tabular-nums">
-                    {usage.prompts} prompts · {usage.calls} model calls · {usage.tokens.toLocaleString()} tokens · {Math.floor(usage.seconds / 60)}m {usage.seconds % 60}s compute · {credits(usage.charged)}
+                    {usage.prompts} prompts · {usage.calls} model calls · {usage.tokens.toLocaleString()} tokens · {Math.floor(usage.seconds / 60)}m {usage.seconds % 60}s compute · {points(usage.charged)}
                   </span> : <span className="text-muted-foreground">No usage recorded</span>}
                 </li>
               ))}
@@ -346,7 +347,8 @@ function Discounts({ self }: { readonly self: Self }) {
   if (result.kind === "failed" && result.error?.reason === "denied") return <NotFound viewer={self.viewer} />
   return (
     <section className="flex flex-col gap-5">
-      <h2 className="text-xl font-semibold">Builder discounts</h2>
+      <h2 className="text-xl font-semibold">Subscription discounts</h2>
+      <p className="text-sm text-muted-foreground">Invite codes apply at first checkout. A discount with a month limit applies only to monthly plans.</p>
       <form className="grid items-end gap-3 text-sm md:grid-cols-[2fr_1fr_1fr_auto]" onSubmit={(event) => {
         event.preventDefault()
         void change({ kind: "issue", code, percent: Number(percent), months: Number(months) })

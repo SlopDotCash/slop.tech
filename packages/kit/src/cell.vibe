@@ -5,7 +5,7 @@ import type {
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
-import { atomically, cellSchema, decodeWith, fromJson, hmac, randomKey, stepUpUrl, toJson } from "./store.ts"
+import { atomically, cellSchema, decodeWith, fromJson, hmac, orgCellSchema, randomKey, stepUpUrl, toJson } from "./store.ts"
 import { cellName, ids, parseCellName, sameCell } from "./ids.ts"
 import { ActivityChannel, activityChannel, mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
@@ -648,7 +648,7 @@ effect function onOutside(r: Run, c: Extract<Command, { kind: "outside" }>) {
       const by = try listener.sender(delivered(c.type.startsWith("repo.") ? "repo" : "platform", cause))
       const area = listenerArea(listener)
       const hosts = area === undefined ? r.cell.def.hosts : hostsOfArea(r.cell, area)
-      const plan = listener.event(decoded.value, key)
+      const plan = listener.event(decoded.value, key, r.now as Instant)
       const events = Effect.isEffect(plan) ? try inArea(area ?? kitArea, plan) : plan
       if (c.receipt !== undefined && events.length !== 1) return try fail({ kind: "NotAnInput", issues: "A receipt must identify one transition" })
       effect function applyOutside(each: { readonly key?: InstanceKey; readonly event: unknown; readonly detail: unknown }) {
@@ -684,6 +684,7 @@ effect function keysOf(area: string) {
 
 effect function measure(clock: NonNullable<AnyHost["clock"]>, area: string, key: InstanceKey, state: unknown, last: number, to: number, event?: { readonly type: string }, crossed?: Set<string>) {
   const id = toJson([area, key])
+  const store = try CellStore
   const prior = (try kept<Record<string, number>>("timers", id)) ?? {}
   function read(at: number) {
     const cursors: Record<string, number> = {}
@@ -705,7 +706,7 @@ effect function measure(clock: NonNullable<AnyHost["clock"]>, area: string, key:
         }
       }
       return count
-    }, event)
+    }, event, store)
     if (plan.next !== undefined) next = Math.min(next, plan.next)
     return { events: plan.events, cursors, until, ending, next: Number.isFinite(next) ? next : undefined }
   }
@@ -970,9 +971,9 @@ effect function frameOf(cell: Cell, area: string, requested: InstanceKey, person
   return frame
 }
 
-effect function migrate(name: string) {
-  const present = new Set((try rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")).map((t) => t.name))
-  for (const statement of cellSchema) {
+effect function migrate({ name, ref }: Cell) {
+  const present = new Set((try rows<{ readonly name: string }>("select name from sqlite_master where type in ('table','index') and sql is not null")).map((t) => t.name))
+  for (const statement of ref.kind === "org" ? orgCellSchema : cellSchema) {
     if (!present.has(statement.split(" ")[2] ?? "")) try run(statement)
   }
   const [saved, extra] = try rows<{ readonly name: string }>("select name from cell limit 2")
@@ -1308,7 +1309,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const recovering = ref.kind === "project" ? def.hosts.find((host) => host.recoverPurge !== undefined) : undefined
   const openedAt = recovering ? try clock.now : 0
   const opened = atomically(store, inStore(effect {
-    try migrate(cell.name)
+    try migrate(cell)
     cell.erased = (ref.kind === "thread" || ref.kind === "project") && (try kept<boolean>("erased", ref.kind)) === true
     if (!cell.erased && cell.ref.kind === "project" && recovering?.recoverPurge) {
       const key = cell.ref.project as unknown as InstanceKey

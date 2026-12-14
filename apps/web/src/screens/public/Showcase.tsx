@@ -1,11 +1,12 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"
+import { offerPrice } from "@vc/billing"
 import { type ComponentProps, type ComponentType, useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
-import { credits, dollars } from "../../money.ts"
+import { points, dollars } from "../../money.ts"
 import { spine } from "../../routes.ts"
-import { builder, trial } from "./catalog.ts"
+import { trial } from "./catalog.ts"
 
 const heading = "text-[clamp(2rem,4.5vw,3.75rem)] leading-none font-extrabold tracking-tighter uppercase"
 const projects = [
@@ -76,8 +77,8 @@ function Walkthrough() {
 }
 
 const offers = [
-  ["Trial", credits(trial.cents, 0), "Generate apps for up to " + trial.days + " days while credit lasts. No card required."],
-  ["Builder", dollars(builder.cents) + " per builder / month", credits(builder.includedCents) + " each month for generation, compute and hosting."],
+  ["Free trial", points(trial.cents), "Generate apps for up to " + trial.days + " days while points last. No card required."],
+  ...(["Pro", "Business"] as const).map((plan) => [plan, "From " + dollars(offerPrice({ plan, cadence: "month", points: 100 })) + " / workspace / month", "100 points each month for generation, compute and hosting. All builders included."]),
 ]
 
 export function Showcase() {
@@ -87,9 +88,9 @@ export function Showcase() {
       <section id="plans" className="space-y-7 border-t border-border pt-10">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className={heading}>Pricing</h2>
-          <Link to="/pricing" className="flex min-h-11 items-center gap-2 font-semibold hover:text-primary">Usage rates <Icon name="arrow" /></Link>
+          <Link to="/pricing" className="flex min-h-11 items-center gap-2 font-semibold hover:text-primary">Plans and usage rates <Icon name="arrow" /></Link>
         </div>
-        <dl className="grid gap-x-14 gap-y-6 sm:grid-cols-2">
+        <dl className="grid gap-x-14 gap-y-6 md:grid-cols-3">
           {offers.map(([name, price, usage]) => (
             <div key={name} className="space-y-2 border-t border-border pt-5">
               <dt className="font-semibold text-primary">{name}</dt>
@@ -98,6 +99,7 @@ export function Showcase() {
             </div>
           ))}
         </dl>
+        <p className="text-sm text-muted-foreground">Monthly points roll over for one extra cycle. Annual plans cost ten monthly payments, paid upfront, with twelve monthly point issues. <Link to="/pricing" className="underline underline-offset-4">Compare tiers, top-ups and expiry</Link>.</p>
       </section>
       <Gallery />
     </>

@@ -280,7 +280,7 @@ export interface Listener<Ev, By, Detail, Outside> {
   readonly recoveredBy?: string
   readonly decode: Schema.Schema<Outside>
   readonly snapshotRevision?: (o: Outside) => number
-  /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
+  /** @throws {never} */ readonly event: (o: Outside, key: InstanceKey, now: Instant) => ListenerEvents<Ev, Detail> | Effect.Effect<ListenerEvents<Ev, Detail>, never, CellStore>
   /** @throws {never} */ readonly onRejected?: (o: Outside) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
 }
@@ -297,9 +297,9 @@ export interface ToolInstance {
   readonly stepUp: "NoStepUp" | "Passkey"
 }
 
-export interface ToolHandler<Input, Out> {
+export interface ToolHandler<Input, Out, Services = CellStore> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
-  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>, now: Instant) => Effect.Effect<Out, ToolError>
+  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>, now: Instant) => Effect.Effect<Out, ToolError, Services>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 
@@ -316,7 +316,7 @@ export const bindTools: <
 >(
   instances: Instances,
   inputs: Inputs,
-  handlers: { readonly [K in keyof Instances]: ToolHandler<Schema.Schema.Type<Inputs[K]>, unknown> },
+  handlers: { readonly [K in keyof Instances]: ToolHandler<Schema.Schema.Type<Inputs[K]>, unknown, Instances[K]["does"]["tag"] extends "Reads" ? CellStore : never> },
 ) => ReadonlyArray<BoundTool> = binding
 
 export type ToolError =
@@ -340,7 +340,7 @@ export interface Host<S, Ev extends { readonly type: string }, By, Proof, Detail
   readonly decodeEvent: (raw: unknown) => Effect.Effect<Ev, unknown>
   readonly self: Effect.Effect<By>
   /** @throws {never} */ readonly reads: (key: InstanceKey, viewer: Acting) => string
-  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant, ticks: TimerTicks, event?: Ev) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
+  /** @throws {never} */ readonly clock?: (state: S, last: Instant, now: Instant, ticks: TimerTicks, event: Ev | undefined, store: Pick<SqlDriver, "rows">) => { readonly events: ReadonlyArray<Ev>; readonly next?: Instant }
   readonly jobs: ReadonlyArray<Job<Ev, Proof, R>>
   readonly lease?: {
     readonly gated: ReadonlyArray<Ev["type"]>

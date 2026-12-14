@@ -4,7 +4,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
-import { cashBasisWallet, readWalletBonus } from "@vc/billing"
+import { cashBasisWallet, readPackCorrection, readWalletBonus, staffMargin } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
@@ -13,7 +13,7 @@ import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, orgOf, permits } from "./edge.auth.vibe"
-import { marginOf, orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
+import { orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
 import { activityMonths, parseState as parseOrganization } from "../gen/identity.effect.vibe"
 
 export const listKinds = [
@@ -161,6 +161,15 @@ export type ListProjectionUpdate =
       readonly summary: string
       readonly occurredAt: number
       readonly data?: Record<string, unknown>
+    }
+  | {
+      readonly kind: "margins"
+      readonly op: "correctPacks"
+      readonly orgId: OrgId
+      readonly period: string
+      readonly cents: number
+      readonly seq: number
+      readonly updatedAt: number
     }
   | {
       readonly kind: "margins"
@@ -317,6 +326,7 @@ const schemaStatements: ReadonlyArray<string> = [
      END`),
   "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
   "CREATE TABLE IF NOT EXISTS lists_margins (org_id TEXT NOT NULL, period TEXT NOT NULL, revenue_cents INTEGER NOT NULL, cost_cents INTEGER NOT NULL, margin_cents INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL, PRIMARY KEY (org_id, period))",
+  "CREATE TABLE IF NOT EXISTS lists_pack_corrections (org_id TEXT NOT NULL, period TEXT NOT NULL, cents INTEGER NOT NULL, seq INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (org_id, period))",
   "CREATE TABLE IF NOT EXISTS lists_orphans (orphan_id TEXT PRIMARY KEY, resource_kind TEXT NOT NULL, resource_ref TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, detected_at INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS lists_cells (cell_name TEXT PRIMARY KEY, cell_kind TEXT NOT NULL, org_id TEXT, status TEXT NOT NULL, machines INTEGER NOT NULL DEFAULT 0, outbox_pending INTEGER NOT NULL DEFAULT 0, seq INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, data_json TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lists_recent_cells ON lists_cells (updated_at DESC, cell_name)",
@@ -510,6 +520,14 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
     return
   }
   if (update.kind === "margins") {
+    if (update.op === "correctPacks") {
+      await db.prepare(
+        `INSERT INTO lists_pack_corrections (org_id, period, cents, seq, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (org_id, period) DO UPDATE SET cents = excluded.cents, seq = excluded.seq, updated_at = excluded.updated_at
+         WHERE excluded.seq > lists_pack_corrections.seq`,
+      ).bind(update.orgId, update.period, update.cents, update.seq, update.updatedAt).run()
+      return
+    }
     await db.prepare(
       "INSERT INTO lists_margins (org_id, period, revenue_cents, cost_cents, margin_cents, seq, updated_at, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, period) DO UPDATE SET revenue_cents = excluded.revenue_cents, cost_cents = excluded.cost_cents, margin_cents = excluded.margin_cents, seq = excluded.seq, updated_at = excluded.updated_at, data_json = excluded.data_json WHERE excluded.seq >= lists_margins.seq",
     ).bind(update.orgId, update.period, update.revenueCents, update.costCents, update.marginCents, update.seq, update.updatedAt, jsonOf(update.data)).run()
@@ -556,6 +574,13 @@ async function applyProjection(db: D1DatabaseLike, update: ListProjectionUpdate)
 }
 
 const currentMonth = (now: number) => new Date(now).toISOString().slice(0, 7)
+const margins = `(SELECT m.org_id, m.period, m.revenue_cents + coalesce(p.cents, 0) AS revenue_cents, m.cost_cents,
+    m.margin_cents + coalesce(p.cents, 0) AS margin_cents, max(m.seq, coalesce(p.seq, 0)) AS seq,
+    max(m.updated_at, coalesce(p.updated_at, 0)) AS updated_at, m.data_json
+  FROM lists_margins m LEFT JOIN lists_pack_corrections p USING (org_id, period)
+  UNION ALL
+  SELECT p.org_id, p.period, p.cents, 0, p.cents, p.seq, p.updated_at, NULL FROM lists_pack_corrections p
+  WHERE NOT EXISTS (SELECT 1 FROM lists_margins m WHERE m.org_id = p.org_id AND m.period = p.period))`
 
 const ManagedOrganization = Schema.Struct({
   id: Schema.NonEmptyString, name: Schema.NonEmptyString, slug: Schema.NonEmptyString, builders: Schema.Int,
@@ -567,12 +592,13 @@ async function organizationDirectory(db: D1DatabaseLike, org: OrgId | undefined,
     SELECT o.id, o.name, o.slug,
       (SELECT count(*) FROM member AS m
         WHERE m.organizationId = o.id AND m.role IN ('owner','admin','developer')) AS builders,
-      m.revenue_cents AS revenueCents, m.cost_cents AS costCents, m.margin_cents AS marginCents
+      m.revenue_cents + coalesce(p.cents, 0) AS revenueCents, m.cost_cents AS costCents, m.margin_cents + coalesce(p.cents, 0) AS marginCents
     FROM control_organization_bootstrap AS boot
     JOIN organization AS o ON o.id = boot.org_id
     LEFT JOIN lists_margins AS m ON m.org_id = o.id AND m.period = ?
+    LEFT JOIN lists_pack_corrections AS p ON p.org_id = m.org_id AND p.period = m.period
     WHERE boot.ready = 1 AND (? IS NULL OR o.id = ?)
-    ORDER BY m.margin_cents IS NULL, m.margin_cents, o.name COLLATE NOCASE, o.id
+    ORDER BY m.margin_cents IS NULL, marginCents, o.name COLLATE NOCASE, o.id
     LIMIT ? OFFSET ?
   `).bind(currentMonth(now), org ?? null, org ?? null, limit, offset).all()
   return Schema.decodeUnknownSync(Schema.Array(ManagedOrganization))(rows.results).map((row) => {
@@ -605,8 +631,8 @@ async function queryListRows(
   }
   if (kind === "margins") {
     const stmt = orgId !== undefined
-      ? db.prepare("SELECT * FROM lists_margins WHERE org_id = ? ORDER BY period DESC LIMIT ? OFFSET ?").bind(orgId, limit, offset)
-      : db.prepare("SELECT * FROM lists_margins ORDER BY margin_cents ASC, period DESC, org_id ASC LIMIT ? OFFSET ?").bind(limit, offset)
+      ? db.prepare(`SELECT * FROM ${margins} WHERE org_id = ? ORDER BY period DESC LIMIT ? OFFSET ?`).bind(orgId, limit, offset)
+      : db.prepare(`SELECT * FROM ${margins} ORDER BY margin_cents ASC, period DESC, org_id ASC LIMIT ? OFFSET ?`).bind(limit, offset)
     return (await stmt.all()).results.map(decodeRow)
   }
   if (kind === "cells") {
@@ -1119,21 +1145,26 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
     },
     complete,
   }
-  const isMarginProjection = Schema.is(Schema.Struct({ now: Schema.Int, cashSpent: Schema.Int, spent: Schema.optionalKey(Schema.Int) }))
+  const isMarginProjection = Schema.is(Schema.Struct({
+    now: Schema.Int, cashSpent: Schema.Int, spent: Schema.optionalKey(Schema.Int), pointPackCents: Schema.optionalKey(Schema.Int),
+    correction: Schema.optional(Schema.Struct({ period: Schema.NonEmptyString, cents: Schema.Int })),
+  }))
+  const packPosted = Schema.is(Schema.Struct({ kind: Schema.Literal("pointPack") }))
   const projection: Job<unknown, unknown> = {
     name: "staff_margin",
     when: () => true,
-    prepare: ({ key, accepted, before, event, now }) => effect {
+    prepare: ({ key, accepted, before, event, detail, now }) => effect {
       const wallet = parseWallet(accepted)
       if (key !== "" || !wallet?.made) return { kind: "skip" as const }
       const prior = parseWallet(before)
-      if (prior?.made && !(typeof event === "object" && event !== null && "type" in event && (event.type === "newMonth" || event.type === "releaseDomain"))) {
+      if (prior?.made && !packPosted(detail) && !(typeof event === "object" && event !== null && "type" in event && (event.type === "newMonth" || event.type === "releaseDomain"))) {
         const a = orgMargin(prior)
         const b = orgMargin(wallet)
         if (a.revenue === b.revenue && a.providerCost === b.providerCost) return { kind: "skip" as const }
       }
-      const { cashSpent, spent } = cashBasisWallet(wallet, [try readWalletBonus(key)])
-      return { kind: "run" as const, input: { now, cashSpent, spent } }
+      const { cashSpent, spent, pointPackCents } = cashBasisWallet(wallet, [try readWalletBonus(key)])
+      const correction = packPosted(detail) ? try readPackCorrection(detail, now) : undefined
+      return { kind: "run" as const, input: { now, cashSpent, spent, pointPackCents, correction } }
     },
     perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
       const wallet = parseWallet(accepted)
@@ -1141,11 +1172,14 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const snapshot = isMarginProjection(input) ? input : undefined
       const updatedAt = snapshot?.now ?? input
       if (cell.kind !== "org" || !wallet || typeof updatedAt !== "number" || !Number.isSafeInteger(seq)) throw { retryable: false }
+      if (snapshot?.correction) {
+        return try project({ kind: "margins", op: "correctPacks", orgId: cell.org, ...snapshot.correction, seq, updatedAt }, lastAttempt)
+      }
       const cash = snapshot ? { ...wallet, cashSpent: snapshot.cashSpent, spent: snapshot.spent ?? wallet.spent } : wallet
-      const { revenue, providerCost } = orgMargin(cash)
+      const { margin, netMargin } = staffMargin({ ...cash, pointPackCents: snapshot?.pointPackCents ?? 0 })
       return try project({
         kind: "margins", op: "upsert", orgId: cell.org, period: currentMonth(updatedAt),
-        revenueCents: revenue, costCents: providerCost, marginCents: marginOf(cash), seq, updatedAt,
+        revenueCents: margin.revenue, costCents: margin.providerCost, marginCents: netMargin, seq, updatedAt,
       }, lastAttempt)
     },
     complete,

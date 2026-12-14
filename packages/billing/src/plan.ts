@@ -1,6 +1,13 @@
-// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, shown } from "@vc/kit"
 import { Schema } from "effect"
+import { WorkspaceOffer } from "./offers.ts"
+
+export const PaymentPortalUrl = Schema.String.check(Schema.makeFilter((href) => {
+  const url = URL.parse(href)
+  if (!url || url.origin !== "https://billing.stripe.com" || url.username || url.password) return false
+  return url.pathname === "/p/session" ? !!url.searchParams.get("secret")?.trim() : /^\/p\/session\/[^/]+/.test(url.pathname)
+}))
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -21,8 +28,10 @@ export const InviteAction = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("revoke"), promotion: PromotionId }),
 ])
 const discount = Schema.optional(BuilderDiscount)
+const offer = Schema.optional(WorkspaceOffer)
+const change = Schema.optional(Schema.Literals(["start", "upgrade", "schedule", "resume"]))
 export const PlanQuoteSchema = Schema.Struct({
-  quoteId: identifier, amount: nonnegative, credit: nonnegative, builders: positive, added: positive, discount,
+  quoteId: identifier, amount: nonnegative, credit: nonnegative, builders: positive, added: nonnegative, offer, change, discount,
   renewalAmount: Schema.optional(nonnegative),
   periodEnd: nonnegative, expiresAt: positive,
 })
@@ -35,7 +44,9 @@ export const BuilderPlanSchema = Schema.Struct({
     person: Schema.NonEmptyString, name: Schema.NonEmptyString, covered: Schema.Boolean,
     exclusion: Schema.optional(Schema.Literals(["disputed", "reversed", "restored"])),
   })),
-  renewing: nonnegative,
+  renewing: nonnegative, offer, nextOffer: offer,
+  rollover: Schema.optional(nonnegative), current: Schema.optional(nonnegative), frozen: Schema.optional(nonnegative),
+  expiresAt: Schema.optional(positive), releasesAt: Schema.optional(positive),
   renewalAmount: Schema.optional(nonnegative),
   belowMinimum: Schema.optional(Schema.Literal(true)),
   adjustment: Schema.optional(Schema.Literals(["dispute", "review", "reversed"])),
@@ -47,7 +58,7 @@ export const BuilderPlanSchema = Schema.Struct({
   paymentUrl: Schema.optional(Schema.NonEmptyString),
 })
 
-export const QuotePlanInput = Schema.Struct({ org: Schema.String, revision: positive, code: Schema.optional(InviteCode) })
+export const QuotePlanInput = Schema.Struct({ org: Schema.String, revision: positive, offer, code: Schema.optional(InviteCode) })
 
 export class StopRenewalInput extends Schema.Class<StopRenewalInput>("StopRenewalInput")({
   org: shown(Schema.String), revision: shown(positive), periodEnd: shown(positive), renewing: shown(positive),
@@ -55,7 +66,8 @@ export class StopRenewalInput extends Schema.Class<StopRenewalInput>("StopRenewa
 
 export class ApprovePlanInput extends Schema.Class<ApprovePlanInput>("ApprovePlanInput")({
   org: shown(Schema.String), revision: shown(positive), quoteId: shown(identifier),
-  amount: shown(nonnegative), credit: shown(nonnegative), builders: shown(positive), added: shown(positive),
+  amount: shown(nonnegative), credit: shown(nonnegative), builders: shown(positive), added: shown(nonnegative),
+  offer: shown(offer), change: shown(change),
   discount: Schema.optional(shown(BuilderDiscount)),
   renewalAmount: Schema.optional(shown(nonnegative)),
   periodEnd: shown(nonnegative), expiresAt: shown(positive),
@@ -65,6 +77,7 @@ export const Seat = Schema.Struct({ person: Schema.NonEmptyString, name: Schema.
 export const Roster = Schema.Struct({ revision: positive, seats: Schema.Array(Seat), billers: nonnegative })
 export const Grants = Schema.Struct({
   kind: Schema.Literal("builderGrants"), through: positive,
+  provider: Schema.optional(Schema.Struct({ customer: Schema.NonEmptyString, subscription: Schema.NonEmptyString })),
   seats: Schema.Array(Schema.Struct({ person: Schema.NonEmptyString, tenure: Schema.NonEmptyString })),
 })
 
@@ -74,10 +87,9 @@ const SubscriptionReference = {
 }
 const Subscription = { ...SubscriptionReference, checkout: Schema.NonEmptyString }
 export const UnpaidRenewal = Schema.Struct({
-  ...SubscriptionReference,
-  discount,
+  ...SubscriptionReference, offer, discount,
   orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, builders: positive, amount: positive,
-  periodStart: positive, periodEnd: positive, paymentUrl: Schema.optional(Schema.NonEmptyString),
+  periodStart: positive, periodEnd: positive, reviewedFrom: Schema.optional(positive), paymentUrl: Schema.optional(Schema.NonEmptyString),
 })
 const AdjustedInvoice = {
   orgId: Schema.NonEmptyString, attempt: identifier, subscription: Schema.NonEmptyString, invoice: Schema.NonEmptyString,
@@ -99,27 +111,56 @@ export const InvoiceSummary = Schema.Struct({
   invoice.refundedCents <= invoice.totalCents))
 export type InvoiceSummary = typeof InvoiceSummary.Type
 
+const reportMonth = Schema.String.check(Schema.isPattern(/^\d{4}-(0[1-9]|1[0-2])$/))
+export const InvoiceInput = Schema.Struct({
+  org: Schema.String, key: Schema.optional(Schema.String), reportMonth: Schema.optional(reportMonth),
+})
+const reportTimestamp = positive.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000))
+export const BusinessReports = Schema.Struct({
+  kind: Schema.Literal("businessReports"), through: reportTimestamp, revision: positive,
+  points: WorkspaceOffer.fields.points, cadence: WorkspaceOffer.fields.cadence,
+})
+export type BusinessReports = typeof BusinessReports.Type
+export const BusinessReport = Schema.Struct({
+  available: Schema.Literal(true), month: reportMonth, asOf: reportTimestamp,
+  usage: Schema.Array(Schema.Struct({
+    project: Schema.NonEmptyString, meter: Schema.Literals(["surplus", "boat", "runner", "machine", "device"]),
+    receipts: positive, charged: nonnegative,
+  })),
+  invoices: Schema.Array(InvoiceSummary),
+})
+export type BusinessReport = typeof BusinessReport.Type
+
 export const PaidInvoice = Schema.Struct({
-  ...Subscription, orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NullOr(Schema.NonEmptyString), discount,
+  ...Subscription, offer, previousPrice: Schema.optional(Schema.NonEmptyString), orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NullOr(Schema.NonEmptyString), discount,
   paid: Schema.Literal(true), reason: Schema.Literals(["subscription_create", "subscription_cycle", "subscription_update"]),
-  elapsed: Schema.optional(Schema.Literal(true)), adjustments: Schema.optional(Schema.Array(PlanAdjustment)),
+  elapsed: Schema.optional(Schema.Literal(true)), reviewedFrom: Schema.optional(positive), adjustments: Schema.optional(Schema.Array(PlanAdjustment)),
   builders: positive, previousBuilders: nonnegative, amount: nonnegative, periodStart: positive, periodEnd: positive,
 }).check(Schema.makeFilter((invoice) => invoice.amount > 0 ? invoice.paymentIntent !== null
   : invoice.paymentIntent === null && invoice.discount?.percent === 100 && !invoice.adjustments?.length))
+export const GrantTerm = Schema.Struct({
+  anchor: positive, expiresAt: positive, monthly: nonnegative, months: positive, released: positive,
+  amount: nonnegative, paidAt: positive, topUp: Schema.optional(Schema.Literal(true)),
+})
+export const GrantAdjustment = Schema.Struct({
+  reference: Schema.NonEmptyString, affectedAmount: positive, kind: Schema.Literals(["refund", "dispute"]),
+  status: Schema.Literals(["refunded", "partial", "paused", "won", "lost"]),
+})
 export const CreditGrant = Schema.Struct({
+  term: Schema.optional(GrantTerm),
   invoice: Schema.NonEmptyString,
-  seats: Schema.Array(Seat), granted: Schema.optional(nonnegative), remaining: nonnegative, adjustments: Schema.Array(PlanAdjustment),
+  seats: Schema.Array(Seat), granted: Schema.optional(nonnegative), remaining: nonnegative, adjustments: Schema.Array(GrantAdjustment),
 })
 const Contract = Schema.Struct({
   discount, periodStart: Schema.optional(positive),
   credits: Schema.Array(CreditGrant),
-  ...Subscription, periodEnd: positive, seats: Schema.Array(Seat), expired: Schema.Boolean,
+  ...Subscription, offer, baseInvoice: Schema.optional(Schema.NonEmptyString), nextOffer: offer, nextPrice: Schema.optional(Schema.NonEmptyString), periodEnd: positive, seats: Schema.Array(Seat), expired: Schema.Boolean,
   canceled: Schema.optional(Schema.Boolean),
   renewalOff: Schema.optional(Schema.Boolean),
 })
 const Request = {
   discount, code: Schema.optional(InviteCode),
-  quoteId: identifier, revision: positive, at: positive, seats: Schema.Array(Seat),
+  offer, quoteId: identifier, revision: positive, at: positive, seats: Schema.Array(Seat),
   closure: Schema.optional(nonnegative), uncertain: Schema.optional(Schema.Boolean),
 }
 export const QuoteRequest = Schema.Struct({ ...QuotePlanInput.fields, quoteId: identifier })
@@ -130,7 +171,7 @@ export const PlanRelease = Schema.Union([
   Schema.Struct({ ...ReleasedAttempt, kind: Schema.Literal("subscription"), subscription: Schema.NonEmptyString, customer: Schema.NonEmptyString }),
 ])
 export const PlanProbe = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("checkout"), checkout: Schema.NonEmptyString, attempt: identifier, builders: positive, discount }),
+  Schema.Struct({ kind: Schema.Literal("checkout"), checkout: Schema.NonEmptyString, attempt: identifier, builders: positive, offer, discount }),
   Schema.Struct({ kind: Schema.Literal("upgrade"), subscription: Schema.NonEmptyString, invoice: Schema.NonEmptyString, attempt: identifier }),
   Schema.Struct({ kind: Schema.Literal("cycle"), subscription: Schema.NonEmptyString, attempt: identifier, customer: Schema.NonEmptyString, priorEnd: positive }),
 ])
@@ -154,11 +195,12 @@ const Pending = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("renewal"), ...UnpaidRenewal.fields, reduction: Schema.optional(Reduction) }),
   Schema.Struct({ phase: Schema.Literal("updating"), ...Request, ...Reduction.fields }),
 ])
-export const WorkspacePlan = Schema.Struct({ roster: Roster, contract: Schema.optional(Contract), action: Pending })
+export const WorkspacePlan = Schema.Struct({ roster: Roster, frozen: Schema.optional(Schema.Array(CreditGrant)), contract: Schema.optional(Contract), action: Pending })
 export type WorkspacePlan = typeof WorkspacePlan.Type
 export const StoredPlan = Schema.fromJsonString(WorkspacePlan)
 export const PlanResult = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["failed", "review", "reduced"]) }),
+  Schema.Struct({ kind: Schema.Literals(["failed", "review"]) }),
+  Schema.Struct({ kind: Schema.Literal("reduced"), targetPrice: Schema.optional(Schema.NonEmptyString) }),
   Schema.Struct({ kind: Schema.Literal("quote"), amount: nonnegative, discount }),
   Schema.Struct({ kind: Schema.Literal("checkout"), id: Schema.NonEmptyString, url: Schema.NonEmptyString, expiresAt: positive }),
   Schema.Struct({ kind: Schema.Literal("settling"), id: Schema.NonEmptyString, invoice: Schema.NonEmptyString }),

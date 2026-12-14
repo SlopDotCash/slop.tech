@@ -28,7 +28,7 @@ import { beginPwaBuild, finishLaunch } from "../../drafts.vibe"
 import { normalizePreviewUrl } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { agoText, credits } from "../../money.ts"
+import { agoText, points } from "../../money.ts"
 import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -204,7 +204,7 @@ function Domains({ where, project, info, production, canApprove, loading, manage
           <div className="flex flex-wrap items-center gap-2">
             <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={address} disabled={pending}
               onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
-            <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {credits(canAdd.quotedMonthlyCents)}/month</Button>
+            <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {points(canAdd.quotedMonthlyCents)}/month</Button>
           </div>
           <p className="text-sm text-muted-foreground">{hostname && !valid ? "Enter a hostname like www.example.com, without a protocol or path." : "The hosting fee starts when the domain goes live and applies once per calendar month. Registration and renewal are separate."}</p>
         </form>
@@ -237,7 +237,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
         {web.services.map((s) => (
           <Card key={s.kind} className="gap-2 p-4">
             <span className="text-sm font-medium">{serviceNames[s.kind]}</span>
-            <span className="text-xs text-muted-foreground">{credits(s.monthCents)} a month</span>
+            <span className="text-xs text-muted-foreground">{points(s.monthCents)} a month</span>
             {s.state === "on" ? <Badge variant="success" dot className="w-fit">Running</Badge> : canBuild ? (
               <Button size="sm" variant="outline" onClick={() => setQuote(s)}>Start</Button>
             ) : null}
@@ -247,7 +247,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
       <Dialog open={quote !== undefined} onOpenChange={(open) => { if (!open) setQuote(undefined) }}>
         <DialogContent>
           <DialogTitle>Start {quote ? serviceNames[quote.kind] : ""}</DialogTitle>
-          <p className="text-sm text-muted-foreground">Billed at {quote ? credits(quote.monthCents) : ""} a month on top of usage, until it is stopped.</p>
+          <p className="text-sm text-muted-foreground">Billed at {quote ? points(quote.monthCents) : ""} a month on top of usage, until it is stopped.</p>
           <CardFooter>
             <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
             <Button
@@ -258,7 +258,7 @@ function Data({ web, act, canApprove, canBuild }: { readonly web: WebFrame; read
                 void act.run(kind === "postgres" ? "hosting_askForPostgres" : "hosting_startService", { kind }, `${serviceNames[kind]} starting`).then(() => setQuote(undefined))
               }}
             >
-              Start for {quote ? credits(quote.monthCents) : ""} a month
+              Start for {quote ? points(quote.monthCents) : ""} a month
             </Button>
           </CardFooter>
         </DialogContent>
@@ -275,7 +275,7 @@ function Health({ web }: { readonly web: WebFrame }) {
       <div className="grid grid-cols-3 gap-3">
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Requests</span><strong className="text-xl tabular-nums">{h.requests.toLocaleString("en-US")}</strong></Card>
         <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Errors</span><strong className={h.errors ? "text-xl text-destructive tabular-nums" : "text-xl tabular-nums"}>{h.errors}</strong></Card>
-        <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{credits(h.costCents)}</strong></Card>
+        <Card className="gap-1 p-4"><span className="text-xs text-muted-foreground">Cost</span><strong className="text-xl tabular-nums">{points(h.costCents)}</strong></Card>
       </div>
       {h.logs.length > 0 ? (
         <Disclosure summary="Logs">

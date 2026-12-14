@@ -82,8 +82,8 @@
 
   const quote = (s, calc) => {
     const key = keyOf(s);
-    const plan = s.plans.find((p) => p.id === "builder");
-    const costs = { plan: plan.price * 100, provider: 0, markup: 0, rounding: 0, included: plan.includedCents };
+    const offer = { plan: "Pro", cadence: s.ui.pricingCadence || "month", points: Number(s.ui.pricingPoints || 100) };
+    const costs = { plan: Studio.offerPrice(offer), provider: 0, markup: 0, rounding: 0, included: offer.points * Studio.pointUnits };
     const rows = new Map();
     let bill = VC.applyKey(key, costs);
     UNITS.forEach((u) => u.of.forEach(([item, each, once]) => {
@@ -118,17 +118,24 @@
   };
 
   const plans = (s) => {
-    const t = terms(s);
-    const builder = s.plans.find((p) => p.id === "builder");
-    const start = s.me.signedIn ? "" : `<div class="push">${ui.btn("Start free", "signin-mode", { data: { mode: "join" } })}</div>`;
-    return `<div class="pricing-plans">
-      <div class="card"><strong>Free</strong>
-        <div class="row base wrap"><span class="huge">10 prompts</span><span>+ 2 hours of machine builds</span></div>
-        <ul><li>One allowance for your first workspace. No card required.</li><li>5 credits for other usage and extra build time. Free ends after 30 days or when those credits run out.</li><li>Automatic repairs and retries use the original prompt. Choose Builder for more prompts.</li></ul>${start}</div>
-      <div class="card"><strong>Builder</strong>
-        <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
-        <ul><li>${ui.credits(builder.includedCents)} each month. Subscriptions, proration and top-ups grant 1.5 credits per $1 paid; one credit has $1 face value.</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>Surplus generation uses credits at 2.5× actual provider cost (150% markup). Prices vary by model and request; fractions carry forward.</li><li>Slop runners and Boat compute on Linux, macOS and Windows use credits. GitHub Actions costs 0 credits to Slop; GitHub may bill separately.</li><li>Your own model key has no Slop generation charge.</li><li>Paid work pauses at zero or the cap. A $25 top-up adds 37.50 credits; it does not raise a cap or start a subscription.</li></ul>${start}</div>
-    </div>`;
+    const cadence = s.ui.pricingCadence || "month";
+    const points = Number(s.ui.pricingPoints || 100);
+    const start = s.me.signedIn ? ui.btn("Manage plan", null, { go: "usage" }) : ui.btn("Start free", "signin-mode", { data: { mode: "join" } });
+    return `<section class="stack" aria-label="Plans"><div class="row wrap between">
+      ${ui.seg("ui.pricingCadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
+      <label>Monthly points <select class="input" data-model="ui.pricingPoints" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
+      <div class="pricing-plans"><div class="card"><strong>Free</strong>
+        <div class="row base wrap"><span class="huge">${Studio.freePromptLimit} prompts</span><span>+ ${Studio.freeBuildSeconds / Studio.hourSeconds} hours of machine builds</span></div>
+        <ul><li>One allowance for your first workspace. No card required.</li><li>${ui.credits(Studio.trialGrant)} for other usage and extra build time. Free ends after ${Studio.trialLength} days or when those points run out.</li><li>Automatic repairs and retries use the original prompt. Choose a paid plan for more prompts.</li></ul><div class="push">${start}</div></div>
+      ${["Pro", "Business"].map((plan) => `<div class="card"><strong>${plan}</strong>
+        <div class="row base wrap"><span class="huge">${fee(Studio.offerPrice({ plan, cadence, points }))}</span><span class="quiet">per workspace, ${cadence === "year" ? "paid annually" : "a month"}</span></div>
+        <ul><li>${points.toLocaleString()} points deposited monthly${cadence === "year" ? ", 12 times per annual term" : ""}.</li><li>All builders included at no added cost.</li>
+          <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</li>
+          ${plan === "Business" ? "<li>Monthly project spending reports and invoice exports.</li>" : ""}
+          <li>50-point top-ups · ${plan === "Pro" ? "$15" : "$30"} · valid 12 months.</li>
+          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${start}</div></div>`).join("")}</div>
+      <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
+    </section>`;
   };
 
   const slider = (s, u) => `<label class="stack tight" for="pricing-${u.key}"><span class="row between"><span>${u.label}</span><span class="num" data-tick="pricing-${u.key}">${s.ui.calc[u.key]}</span></span>
@@ -145,15 +152,15 @@
     const t = terms(s);
     const paid = q.usage ? (q.usage - q.free) / q.usage : 0;
     const first = Object.keys(ZERO).every((k) => s.ui.calc[k] === { ...ZERO, ...PRESETS[0][2] }[k]);
-    return `<div class="row between base"><span class="quiet">${first ? "Credits to build" : "Monthly usage"}</span><span class="huge">${ui.credits(q.total)}</span></div>
-      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Base credits" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }], "Monthly costs with included usage outlined")}
+    return `<div class="row between base"><span class="quiet">${first ? "Points to build" : "Monthly usage"}</span><span class="huge">${ui.credits(q.total)}</span></div>
+      ${ui.bar([{ value: q.provider * paid, tone: "s1", label: "Base points" }, { value: q.markup * paid, tone: "s2", label: "Markup" }, { value: q.rounding * paid, tone: "s3", label: "Hourly rate rounding" }, { value: q.free, tone: "pricing-free", label: "Included usage" }], "Monthly costs with included usage outlined")}
       <div class="stack tight">
-        <div class="line"><span class="swatch s1"></span><span>Base credits</span>${ui.credits(q.provider)}</div>
+        <div class="line"><span class="swatch s1"></span><span>Base points</span>${ui.credits(q.provider)}</div>
         <div class="line"><span class="swatch s2"></span><span>Markup ${was(pct(s.billing.markup), pct(t.rate))}</span>${ui.credits(q.markup)}</div>
         ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.credits(q.rounding)}</div>` : ""}
         <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.credits(-q.free)}</div>
-        <div class="line"><span>Top-up credits needed</span>${ui.credits(q.total - q.free)}</div>
-        <div class="line"><span class="swatch s5"></span><span>Builder plan</span><span>${was(ui.money(s.plans.find((p) => p.id === "builder").price * 100), ui.money(q.planCents))}</span></div>
+        <div class="line"><span>Additional points needed</span>${ui.credits(Math.max(0, q.total - q.free))}</div>
+        <div class="line"><span class="swatch s5"></span><span>Pro workspace plan</span><span>${ui.money(q.planCents)}${s.ui.pricingCadence === "year" ? "/year" : "/month"}</span></div>
       </div>`;
   };
 
@@ -161,7 +168,7 @@
     const q = quote(s, s.ui.calc);
     if (!q.rows.length) return `<span class="small quiet">Nothing yet</span>`;
     const line = (l) => `<div class="line small"><span class="clip">${esc(l.name)}</span><span class="quiet pricing-provider">${ui.credits(l.total)}</span>${ui.credits(l.pay)}</div>`;
-    return `<div class="line tiny quiet"><span class="pricing-provider">Base credits</span><span>Credits used</span></div>
+    return `<div class="line tiny quiet"><span class="pricing-provider">Base points</span><span>Points used</span></div>
       ${q.rows.map(line).join("")}<p class="tiny quiet">We round the hourly rate up once and bill by the second. Other items use whole cents of markup per item.</p>`;
   };
 
@@ -182,13 +189,13 @@
     const t = terms(s);
     const row = (p) => {
       const cents = p.provider === null ? null : p.provider * 100;
-      const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>0 credits to Slop</strong>`]
-        : cents === null ? [`<span class="quiet">Varies by model and request</span>`, `<strong>2.5× actual Surplus cost in credits</strong>`]
+      const cells = p.own ? [`<span class="quiet">yours</span>`, `<strong>0 points to Slop</strong>`]
+        : cents === null ? [`<span class="quiet">Varies by model and request</span>`, `<strong>2.5× actual Surplus cost in points</strong>`]
         : [price(cents), `<strong>${price(pays(p, t))}</strong>`];
       return `<tr><td><span>${esc(nameOf(p.item))}</span> ${cents !== null && !p.own ? `<span class="small quiet unit nowrap">${esc(unitOf(p.unit))}</span>` : ""}</td>${cells.map((c) => `<td class="r nowrap">${c}</td>`).join("")}</tr>`;
     };
     const table = `<div class="stack"><span class="small quiet">We add ${pct(VC_MARKUP)} to the provider price. For machines and browser tests, we round the hourly rate up to a whole cent once before discounts and bill by the second.</span>
-      <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Base credits</th><th class="r">Credits used</th></tr></thead>
+      <div class="card flush scroll-x"><table class="table pricing-table"><thead><tr><th>Item</th><th class="r">Base points</th><th class="r">Points used</th></tr></thead>
       ${GROUPS.map(([g, label]) => `<tbody><tr><th colspan="3" scope="rowgroup">${label}</th></tr>${s.prices.filter((p) => p.group === g).map(row).join("")}</tbody>`).join("")}</table></div></div>`;
     return ui.disclosure("pricing-list", "Full price list", table);
   };

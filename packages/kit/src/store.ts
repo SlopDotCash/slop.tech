@@ -16,6 +16,11 @@ export const cellSchema = [
   "create table lease (id text primary key, holder text, until integer, epoch integer)",
 ] as const
 
+export const orgCellSchema = [
+  ...cellSchema,
+  "create index billing_usage_at on row (area, kind, json_extract(body, '$.at')) where area='billing' and kind='usageReceipt'",
+] as const
+
 class RolledBack extends Error {}
 
 /** @throws {never} */

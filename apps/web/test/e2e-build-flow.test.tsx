@@ -196,7 +196,10 @@ async function startRealShapeServer() {
       const branch = input.branch ?? "develop"
       const head = "d".repeat(40)
       return writeJson(req, res, 200, { kind: "history", branch, head, branches: [branch],
-        commits: [{ sha: head, message: "Add due dates and dark mode", author: "Shaw", date: "2026-12-12T10:00:00Z" }],
+        commits: [
+          { sha: head, message: "Add due dates and dark mode", author: "Shaw", date: "2026-12-12T10:00:00Z" },
+          { sha: "a".repeat(40), message: "Before due dates", author: "Sam", date: "2026-05-01T12:00:00Z" },
+        ],
       })
     }
     if (path.startsWith("/api/v1/tools/")) {
@@ -400,27 +403,28 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.isNull(document.querySelector('main a[href*="/build/"]'))
 
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
-  const runKey = (revision: string) => `refs/heads/thread/${threadId}:${revision}`
+  const runKey = (revision: string, owner = threadId) => `refs/heads/thread/${owner}:${revision}`
   const checksSub = (revision: string) => `project:${srv.orgId}/${projectId}/checks/${runKey(revision)}`
   const hostingSub = `project:${srv.orgId}/${projectId}/hosting/`
   const thread = threadNumberOf(threadId)
   const sha = "a".repeat(40)
   const previewFor = (revision: string) => `https://tenant-stage.slop.tech/_slop/preview/${"f".repeat(64)}/${revision}/`
   const previewUrl = previewFor(sha)
-  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId) => {
+  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId, number = thread) => {
     srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
       kind: "hosting_detail",
-      previews: [{ thread, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
+      previews: [{ thread: number, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
     }])
   }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
 
-  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false, result = "Passed") => {
-    const id = main ? "refs/heads/main:" + revision : runKey(revision)
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, { trigger: main ? "Merge" : "Push", position: 10, result, reused: 2, billed: 18, shows: "NoEvidence", opened: false }, [{
+  const checked = (revision: string, fields: Record<string, unknown> = {}, main = false, result = "Passed", owner = threadId) => {
+    const id = main ? "refs/heads/main:" + revision : runKey(revision, owner)
+    const state = { trigger: main ? "Merge" : "Push", position: 10, result, reused: 2, billed: 18, shows: "NoEvidence", opened: false }
+    const detail = [{
       kind: "checks_detail",
       runKey: id,
-      thread: main ? "main" : threadId,
+      thread: main ? "main" : owner,
       sha: revision,
       stages: [
         { name: "Restore", label: "Set up", status: "ok", cached: true, secs: 1 },
@@ -437,7 +441,9 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       checkLog: "All 10 stages passed in 19s",
       previewUrl,
       ...fields,
-    }])
+    }]
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, state, detail)
+    if (!main) srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${owner}`, state, detail)
   }
   act(() => {
     srv.publish(containerSub, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx_todo_1", currentCommand: "pnpm test" }])
@@ -708,14 +714,14 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").length, 1)
   visit("Build")
   await page.shows("Build complete")
-  const reviewUndo = async (branch: string, head: string) => {
-    visit("Chat")
+  const reviewUndo = async (branch: string, head: string, fromBuild = false) => {
+    if (!fromBuild) visit("Chat")
     await clickButton("Undo")
     await page.shows("Undo in a new chat")
     assert.deepStrictEqual(srv.historyRequests.at(-1), { org: srv.orgId, project: projectId, kind: "compare", branch, head, selected: next, action: "undo" })
     await clickButton("Cancel")
-    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, 1)
-    visit("Build")
+    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, fromBuild ? 4 : 1)
+    if (!fromBuild) visit("Build")
   }
   await reviewUndo("thread/" + threadId, next)
   const mirror = (mirrored?: boolean) => srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`,
@@ -810,6 +816,72 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.notStrictEqual(recoveryThread, threadId)
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${recoveryThread}`))
   assert.strictEqual(connectionState(), "connected")
+
+  act(() => navigate(`/${srv.orgId}/${projectId}/settings/history`))
+  await clickButton("View history")
+  await clickButton("Compare")
+  await clickButton("Restore as a new change")
+  const restored = await waitForUi(() => {
+    const start = srv.toolCalls.filter((call) => call.tool === "chat_startThread").at(-1)
+    assert.deepStrictEqual(start?.input.recovery, { action: "restore", branch: "develop", selected: sha, head: next, tree: "e".repeat(40) })
+    const restoredThread = ids.parse("ThreadId", start?.input.thread) ?? assert.fail("Missing recovery thread")
+    assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${restoredThread}`)
+    return restoredThread
+  })
+  const buildPath = `/${srv.orgId}/${projectId}/build/${restored}`
+  const latest = `project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${restored}`
+  const previous = "1".repeat(40)
+  const failed = "2".repeat(40)
+  const result = (revision: string, outcome: "Failed" | "Cancelled") => srv.publish(latest, {
+    trigger: "Push", result: outcome, position: 0,
+  }, [{
+    kind: "checks_detail", thread: restored, sha: revision, runKey: runKey(revision, restored),
+    stages: [{ name: "Restore", label: "Set up", status: outcome === "Failed" ? "fail" : "off", log: outcome === "Failed" ? "Lockfile mismatch" : undefined }],
+  }])
+  act(() => {
+    srv.publish(`thread:${srv.orgId}/${projectId}/${restored}/chat/${restored}`, { stage: "Review", mode: "Build" }, [{
+      kind: "chat_meta", turns: [], title: "Restore earlier version", draftAttachments: [],
+      buildState: { phase: "checking", sha: previous, runKey: runKey(previous, restored), currentStep: "Checking", steps: [] },
+    }])
+    result(previous, "Cancelled")
+    navigate(buildPath)
+  })
+  await page.shows("Checks cancelled")
+  act(() => result(failed, "Failed"))
+  await page.shows("Lockfile mismatch")
+  await page.shows(failed.slice(0, 12))
+  assert.notInclude(document.body.textContent ?? "", previous.slice(0, 12))
+  act(() => navigate(buildPath + "?revision=" + previous))
+  const latestBuild = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${buildPath}"]`) ?? assert.fail("No latest build"))
+  act(() => latestBuild.click())
+  await page.shows("Lockfile mismatch")
+  act(() => checked(next, { thread: threadId }, false, "Passed", restored))
+  await page.shows("Waiting for branch checks")
+  noPreview()
+  act(() => checked(next, {}, false, "Passed", restored))
+  await page.shows("Git push passed checks")
+  noPreview()
+  const livePush = () => hosting("Live", previewFor(next), next, restored, threadNumberOf(restored))
+  const pushed = () => document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href
+  act(livePush)
+  await waitForUi(() => assert.strictEqual(pushed(), previewFor(next)))
+  noCurrentPreview()
+  act(() => hosting("Live", previewFor(previous), next, restored, threadNumberOf(restored)))
+  await waitForUi(noPreview)
+  act(livePush)
+  await waitForUi(() => assert.strictEqual(pushed(), previewFor(next)))
+  act(() => result(failed, "Failed"))
+  await page.shows("Lockfile mismatch")
+  noPreview()
+  act(() => checked(next, {}, false, "Passed", restored))
+  await page.shows("Git push passed checks")
+  noCurrentPreview()
+  await reviewUndo("thread/" + restored, next, true)
+  const exportLink = document.querySelector<HTMLAnchorElement>(`a[href$="/settings/history?revision=${next}"]`) ?? assert.fail("Missing export link")
+  act(() => exportLink.click())
+  await clickButton("Export source")
+  await page.shows("Download todo.tar.gz")
+  assert.strictEqual(srv.toolCalls.filter((call) => call.tool === "projects_exportProject").at(-1)?.input.selected, next)
 })
 
 it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
@@ -1052,7 +1124,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const composer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer"))
   srv.generation.kind = "subscriptionRequired"
   act(() => { window.dispatchEvent(new Event("pageshow")) })
-  await page.shows("A Builder subscription is required")
+  await page.shows("A paid subscription is required")
   const edits = [
     { id: "u8", role: "user", kind: "message", tier: "High", mode: "Build", text: "Group tasks by priority", createdAt: 8 },
     { id: "u9", role: "user", kind: "message", action: "applyCheckpoint", mode: "Build", text: "Keep headings visible", createdAt: 9 },
@@ -1088,8 +1160,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(composer.value, "Keep the assignment filter")
   srv.generation.kind = "trial"
   await clickButton("Check again")
-  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "A Builder subscription is required"))
-  assert.notInclude(document.body.textContent ?? "", "Surplus generation uses your trial credits")
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "A paid subscription is required"))
+  assert.notInclude(document.body.textContent ?? "", "Free includes")
   await waitForUi(() => assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Check again")))
   await clickButton("Send")
   await waitForUi(() => {

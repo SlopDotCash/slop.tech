@@ -500,9 +500,9 @@ export function productionAreas(areas: ReadonlyArray<AreaModule<string>>, db: D1
       ...area,
       listens: area.listens.map((listener) => listener.type !== "swarm.plan" ? listener : {
         ...listener,
-        event: (input, key) => effect {
+        event: (input, key, now) => effect {
           if (try swarmSuspended()) return []
-          const plan = listener.event(input, key)
+          const plan = listener.event(input, key, now)
           return Effect.isEffect(plan) ? try plan : plan
         },
       }),

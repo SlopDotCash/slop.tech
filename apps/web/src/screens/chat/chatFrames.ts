@@ -206,21 +206,26 @@ export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCe
     ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
     : undefined
 
-export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread): Watch<ChecksCellFrame> | undefined => {
+export const followsBranch = (active: Thread | undefined) =>
+  active?.state === "review" && !active.merged && active.workerGoal === undefined && !active.applyingCheckpoint && !active.setAside
+
+export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread, followBranch: boolean): Watch<ChecksCellFrame> | undefined => {
   const build = active.buildState
   if (active.id !== thread || active.state === "unstarted" || active.state === "working" || !build || !Schema.is(SourceRevisionSchema.fields.sha)(build.sha)) return undefined
   if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !ids.parse("ThreadId", thread)) return undefined
-  const key = checksRunKey(`refs/heads/thread/${thread}`, build.sha)
-  return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key } : undefined
+  const ref = `refs/heads/thread/${thread}`
+  const key = checksRunKey(ref, build.sha)
+  return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: followBranch ? ref as InstanceKey : key } : undefined
 }
 
-export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"]) {
+export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"], followBranch = false) {
   if (source) {
     const trigger = source.ref === "refs/heads/main" ? "Merge" : "Push"
     return checks?.trigger === trigger && checks.sha === source.sha && checks.runKey === checksRunKey(source.ref, source.sha) ? checks : undefined
   }
-  return active && checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
-    && checks.sha === active.buildState.sha ? checks : undefined
+  if (!active || checks?.trigger !== "Push" || checks.thread !== active.id || !Schema.is(SourceRevisionSchema.fields.sha)(checks.sha) ||
+      /^0+$/.test(checks.sha) || checks.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, checks.sha)) return undefined
+  return followBranch || (checks.runKey === active.buildState?.runKey && checks.sha === active.buildState?.sha) ? checks : undefined
 }
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({
@@ -354,15 +359,26 @@ export type ResolvedPreview =
       readonly previous?: { readonly url: string; readonly sha: string }
     }
 
+function currentPreview(active: Thread, hosting: HostingCellFrame | undefined) {
+  const thread = threadNumberOf(active.id)
+  const entries = hosting?.previews.filter((p) => p.thread === thread)
+  return entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+}
+
+export function pushedPreview(active: Thread, sha: string, hosting: HostingCellFrame | undefined) {
+  if (!hosting || hosting.paused || hosting.stopped || active.paused || active.stopped) return undefined
+  const current = currentPreview(active, hosting)
+  return current?.state === "Live" && current.sha === sha
+    ? normalizePreviewUrl(current.previewUrl, sha, window.location.hostname) : undefined
+}
+
 export const resolvePreview = (
   active: Thread,
   checks: ChecksCellFrame | undefined,
   hosting: HostingCellFrame | undefined,
 ): ResolvedPreview => {
   if (active.paused || active.merged || hosting?.paused || hosting?.stopped) return { state: "None" }
-  const thread = threadNumberOf(active.id)
-  const entries = hosting?.previews.filter((p) => p.thread === thread)
-  const current = entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+  const current = currentPreview(active, hosting)
   const prior = current?.sha && (current.state === "Building" || current.state === "Failed") &&
     (!active.buildState?.sha || active.buildState.sha === current.sha) ? current.lastGood : undefined
   const previousUrl = prior && normalizePreviewUrl(prior.previewUrl, prior.sha, window.location.hostname)

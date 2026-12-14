@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net"
 import { assert, it } from "@effect/vitest"
 import nativeWorkflow from "@repo/native/slop-native.json" with { type: "json" }
 import checksWorkflow from "@vc/checks/slop-checks.json" with { type: "json" }
-import { BuyDomainInput, initial as initialWallet, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
+import { BuyDomainInput, initial as initialWallet, type WorkspaceOffer, PlanQuoteSchema, QuoteDomainInput, StopRenewalInput } from "@vc/billing"
 import { ids, mostSubscriptions, threadNumberOf } from "@vc/kit"
 import { Layer, ManagedRuntime, Schema } from "effect"
 import { TestClock } from "effect/testing"
@@ -135,6 +135,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const role = options.role ?? "Owner"
   const staff = options.staff === true
   let signedIn = options.signedIn ?? true
+  let user = options.firstOrg === undefined
+    ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
+    : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
   let failSession = options.failFirstSession
   let stallWatch = options.stallFirstWatchError
   let organization = options.firstOrg === undefined ? { id: options.checkoutOrg, slug: "tidewater", name: "Tidewater Studio" } : undefined
@@ -180,6 +183,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let pendingConsent: string | undefined
   let invalidCallback = false
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
+  let portalSessions = 0
   let checkoutAsk = ids.make("AskId")
   let planQuote = ids.make("IdemKey")
   const replaceQuote = () => (planQuote = ids.make("IdemKey"))
@@ -483,12 +487,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 503, {})
         }
         if (!signedIn) return writeJson(req, res, 401, { error: "unauthorized" })
-        const user = options.firstOrg === undefined
-          ? { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" }
-          : { id: "mara", name: "mara.okafor@tidewater.example", email: "mara.okafor@tidewater.example" }
         return writeJson(req, res, 200, { user })
       }
-      if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== "mara") {
+      if (path.startsWith("/auth/organization/") && req.headers["x-slop-person"] !== user.id) {
         return writeJson(req, res, 403, { code: "ACCOUNT_CHANGED" })
       }
       if (path.startsWith("/auth/agent-connections")) {
@@ -814,6 +815,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       }
 
       if (path.startsWith("/api/v1/tools/")) {
+        const expected = req.headers["x-slop-person"]
+        if (expected !== undefined && (!signedIn || expected !== user.id)) return writeJson(req, res, 401, {})
         const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
         const body = await readJsonBody(req)
         const idem = req.headers["idempotency-key"]
@@ -971,16 +974,33 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           domainOrder = ids.make("IdemKey")
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
+        if (tool === "billing_readInvoices" && body.org === organizationId && typeof body.reportMonth === "string") {
+          if (!signedIn || expected !== user.id) return writeJson(req, res, 401, {})
+          await exportDelays.shift()
+          const month = body.reportMonth
+          const date = new Date(month + "-01T00:00:00Z")
+          const periodStart = date.getTime()
+          const periodEnd = date.setUTCMonth(date.getUTCMonth() + 1)
+          return writeJson(req, res, 200, { kind: "done", seq, value: {
+            available: true, month, asOf: Date.now(),
+            usage: [
+              { project: "prj_harbor", meter: "boat", receipts: 123, charged: 45 },
+              { project: '=SUM(1,2)"', meter: "surplus", receipts: 4, charged: 60 },
+            ],
+            invoices: [{ kind: "planInvoice", id: "in_test", periodStart, periodEnd,
+              totalCents: 5000, refundedCents: 1250, creditHundredths: 2250, status: "partial" }],
+          } })
+        }
         if (tool === "billing_quotePlan" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Number.isInteger(body.revision)) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { quoteId: replaceQuote() } })
         }
         if ((tool === "billing_topUp" || tool === "billing_refund" || tool === "billing_reserveDomain" ||
-            tool === "billing_approvePlan" || tool === "billing_stopRenewal") && options.checkoutOrg !== undefined) {
+            tool === "billing_approvePlan" || tool === "billing_stopRenewal" || tool === "billing_managePlan") && options.checkoutOrg !== undefined) {
           const valid = tool === "billing_reserveDomain"
             ? Schema.is(BuyDomainInput)(body) && body.orderId === domainOrder && body.project === domainProject
             : tool === "billing_approvePlan" ? Schema.is(PlanQuoteSchema)(body) && body.quoteId === planQuote
             : tool === "billing_stopRenewal" ? Schema.decodeUnknownOption(StopRenewalInput)(body)._tag === "Some"
-            : typeof body.amount === "number" && Number.isInteger(body.amount)
+            : tool === "billing_managePlan" || (typeof body.amount === "number" && Number.isInteger(body.amount))
           if (body.org !== options.checkoutOrg || !valid || idem === undefined) {
             return writeJson(req, res, 400, { kind: "refused", why: { kind: "NotAnInput", issues: "invalid wallet request" } })
           }
@@ -992,6 +1012,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
               : tool === "billing_approvePlan" ? { quoteId: planQuote }
               : tool === "billing_stopRenewal" ? { periodEnd: body.periodEnd, renewing: body.renewing }
+              : tool === "billing_managePlan" ? { url: ++portalSessions === 1 ? "https://billing.stripe.com/p/session/test_workspace" : "https://billing.stripe.com/p/session?secret=test_workspace" }
               : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
             return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
           }
@@ -1235,6 +1256,10 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     stopEmailResponses,
     publish,
     setSignedIn: (next: boolean) => { signedIn = next },
+    switchAccount: (next: typeof user) => {
+      user = next
+      scenes[`org:${organizationId}/identity/${user.id}`] = { name: "Tidewater Studio", role, ...active }
+    },
     stop,
   }
 }
@@ -1375,7 +1400,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   await import("../src/Workspace.tsx")
   const org = ids.make("OrgId")
   const channel = `org:${org}/billing/`
-  const current = { ...initialWallet, made: true, balance: 4250, builders: 1 }
+  const current = { ...initialWallet, made: true, balance: 4250, builders: 1, paidFor: 1 }
   const first = { person: "devon", name: "Devon Brooks", covered: false }
   const active = { ...first, covered: true }
   const plan = { kind: "builderPlan", revision: 10, seats: [first], renewing: 0, phase: "ready" }
@@ -1389,7 +1414,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   try {
     await owner.shows("Open billing")
     clickLink("Open billing")
-    await owner.lands(`/${org}/billing`)
+    await owner.lands(`/${org}/billing?plan=Pro&points=100&cadence=month`)
     await owner.shows("Top up")
     assert.isEmpty(planControls())
     const update = (row: object) => act(() => owner.srv.publish(channel, current, [row]))
@@ -1452,7 +1477,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     assert.strictEqual(paidAccess("Devon Brooks"), "After payment")
     act(() => owner.srv.publish(channel, { ...current, paidFor: 1, included: 500 }, [{ ...plan, seats: [active], renewing: 1 }]))
     await waitForUi(() => assert.strictEqual(paidAccess("Devon Brooks"), "Active"))
-    assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.50 credits")
+    assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "141.67 points")
     const beforeRenewal = [...owner.srv.toolCalls]
     act(() => owner.srv.publish(channel, declined, [renewal]))
     await owner.shows("The renewal invoice is unavailable")
@@ -1461,7 +1486,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     await clickButton("Pay renewal on Stripe")
     assert.deepStrictEqual(redirect.mock.calls, [[checkout.checkoutUrl], [invoice.paymentUrl]])
     assert.strictEqual(paidAccess("Devon Brooks"), "No paid seat")
-    await owner.shows("Included credits remaining0.00 credits")
+    await owner.shows("Included points remaining0.00 points")
     assert.deepStrictEqual(owner.srv.toolCalls, beforeRenewal)
     act(() => owner.srv.publish(channel, declined, [{ ...invoice, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" }]))
     await waitForUi(() => assert.isEmpty(planControls()))
@@ -1469,7 +1494,7 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     act(() => owner.srv.publish(channel, { ...current, paidFor: 1, paidThroughMs: paidThrough, included: 500 }, [
       { ...plan, seats: [active], renewing: 1, paidThrough },
     ]))
-    await owner.shows("Included credits remaining5.00 credits")
+    await owner.shows("Included points remaining16.67 points")
     assert.strictEqual(paidAccess("Devon Brooks"), "Active")
     assert.deepStrictEqual(owner.srv.toolCalls, beforeRenewal)
     await clickButton("Turn off renewal")
@@ -1580,6 +1605,303 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
   await admin.close()
 }, journeyTimeout)
 
+it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores renewal, and reactivates suspended points (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/approvals/index.md, "Story: Step up for anything risky")`, async () => {
+  const org = ids.make("OrgId")
+  const channel = `org:${org}/billing/`
+  const requested = "plan=Business&points=400&cadence=year"
+  const page = await mountLoopback(`/start?${requested}`, { checkoutOrg: org, needsPasskey: true, signedIn: false, anotherWorkspace: true })
+  const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
+  const now = Date.now()
+  const end = now + 365 * 86400000
+  const base = { ...initialWallet, made: true, balance: 4200, builders: 3 }
+  const plan = { kind: "builderPlan", revision: 20, seats: [
+    { person: "devon", name: "Devon Brooks", covered: false },
+    { person: "jo", name: "Jo Reyes", covered: false },
+    { person: "sam", name: "Sam Bell", covered: false },
+  ], renewing: 0, phase: "ready", current: 0, rollover: 0, frozen: 0 }
+  const annual: WorkspaceOffer = { plan: "Pro", cadence: "year", points: 100 }
+  const business: WorkspaceOffer = { plan: "Business", cadence: "year", points: 200 }
+  const reports = { kind: "businessReports", through: end, revision: 20, points: business.points, cadence: business.cadence }
+  const monthly: WorkspaceOffer = { plan: "Pro", cadence: "month", points: 100 }
+  const publish = (row: object, wallet = base) => act(() => page.srv.publish(channel, wallet, [row]))
+  const select = (id: string, value: string) => setSelect(document.querySelector<HTMLSelectElement>(`#${id}`) ?? assert.fail(`Missing ${id}`), value)
+  const calls = (tool: string) => page.srv.toolCalls.filter((call) => call.tool === tool)
+  const quote = (offer: WorkspaceOffer, change: "start" | "upgrade" | "schedule" | "resume", amount: number, credit: number, periodEnd: number) => ({
+    quoteId: page.srv.planQuote(), offer, change, amount, credit, builders: 1, added: change === "start" ? 1 : 0, periodEnd, expiresAt: Date.now() + 300_000,
+  })
+  const approve = async (terms: ReturnType<typeof quote>, enroll = false) => {
+    const count = calls("billing_approvePlan").length
+    await clickButton("Continue to plan approval")
+    if (enroll) await clickButton("Add a passkey to approve this")
+    const label = `Approve $${(terms.amount / 100).toFixed(2)} with passkey`
+    await page.shows(label)
+    const first = calls("billing_approvePlan")[count] ?? assert.fail("Missing workspace approval")
+    assert.deepStrictEqual(first.input, { org, revision: 20, ...terms })
+    await clickButton(label)
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_approvePlan").slice(count), [first, { ...first, ask: page.srv.checkoutAsk() }]))
+  }
+  try {
+    await page.throughProvider("GitHub")
+    await page.shows("Choose a workspace for Business")
+    assert.deepStrictEqual(page.srv.signInReturns, [`/start?${requested}`])
+    clickLink("Tidewater Studio")
+    await page.lands(`/${org}/billing?${requested}`)
+    await page.shows("Top up")
+    publish(plan)
+    await page.shows("All builders in this workspace are included at no added cost")
+    assert.notInclude(page.text(), "per builder each month")
+    assert.deepStrictEqual(["plan", "points", "cadence"].map((id) => document.querySelector<HTMLSelectElement>(`#workspace-${id}`)?.value), ["Business", "400", "year"])
+    assert.isEmpty(calls("billing_quotePlan"))
+    assert.isEmpty(calls("billing_approvePlan"))
+    select("workspace-plan", "Pro")
+    select("workspace-points", "100")
+    select("workspace-cadence", "month")
+    select("workspace-cadence", "year")
+    await page.shows("$250.00/year")
+    await page.shows("12 monthly installments")
+    await clickButton("Review workspace plan")
+    await page.lands(`/${org}/billing`)
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual }))
+    const expiredQuote = quote(annual, "start", 25000, 3000, 0)
+    publish({ ...plan, phase: "quoted", quote: { ...expiredQuote, quoteId: ids.make("IdemKey") } })
+    await page.shows("Waiting for the latest plan details")
+    assert.isNull(document.querySelector('[aria-label="Workspace quote"]'))
+    publish({ ...plan, phase: "quoted", quote: { ...expiredQuote, expiresAt: Date.now() - 1 } })
+    await clickButton("Get a new quote")
+    await waitForUi(() => assert.lengthOf(calls("billing_quotePlan"), 2))
+    publish({ ...plan, phase: "quoted", quote: quote(annual, "start", 25000, 3000, 0) })
+    await page.shows("Due now$250.00")
+    await clickButton("Add invite code")
+    const code = document.querySelector<HTMLInputElement>('[aria-label="Workspace subscription"] input') ?? assert.fail("Missing workspace invite field")
+    setInput(code, " founder25 ")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual, code: "FOUNDER25" }))
+    const discounted = { ...quote(annual, "start", 18750, 3000, 0), discount: { promotion: "promo_founder", percent: 25, months: 0 }, renewalAmount: 18750 }
+    publish({ ...plan, phase: "quoted", quote: discounted })
+    await page.shows("Due now$187.50")
+    await page.shows("25% off each term")
+    await page.shows("Points added now100.00 points")
+    await clickButton("Change invite code")
+    setInput(document.querySelector<HTMLInputElement>('[aria-label="Workspace subscription"] input') ?? assert.fail("Missing code to remove"), "")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual }))
+    const original = quote(annual, "start", 25000, 3000, 0)
+    publish({ ...plan, phase: "quoted", quote: original })
+    await page.shows("Due now$250.00")
+    await page.shows("Points added now100.00 points")
+    await approve(original, true)
+    publish({ ...plan, phase: "checkout", quote: original, checkoutUrl: "https://checkout.stripe.com@untrusted.example/pay" })
+    await page.shows("Stripe Checkout is unavailable")
+    assert.isEmpty(redirect.mock.calls)
+    publish({ ...plan, phase: "checkout", quote: original, checkoutUrl: page.srv.checkoutUrl })
+    await clickButton("Open Stripe Checkout")
+    assert.deepStrictEqual(redirect.mock.calls, [[page.srv.checkoutUrl]])
+    const active = { ...plan, seats: plan.seats.map((seat) => ({ ...seat, covered: true })), renewing: 1, offer: annual, paidThrough: end,
+      current: 3000, rollover: 600, releasesAt: now + 30 * 86400000, expiresAt: end + 31 * 86400000 }
+    publish(active, { ...base, paidFor: 3, included: 3600 })
+    await page.shows("Current points100.00 points")
+    await page.shows("Rollover points20.00 points")
+    await page.shows("Next monthly points deposit")
+    assert.isNull(document.querySelector("#report-month"))
+    assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "140.00 points")
+    const due = { ...active, phase: "pending", paidThrough: undefined, current: 0, rollover: 0, frozen: 3600 }
+    publish(due, { ...base, planDeclined: true })
+    await page.shows("The renewal invoice is unavailable")
+    const invoice = "https://invoice.stripe.com/i/acct_test/workspace_renewal"
+    publish({ ...due, paymentUrl: "https://invoice.stripe.com@untrusted.example/pay" }, { ...base, planDeclined: true })
+    await page.shows("The renewal invoice is unavailable")
+    publish({ ...due, paymentUrl: invoice }, { ...base, planDeclined: true })
+    await clickButton("Pay renewal on Stripe")
+    assert.deepStrictEqual(redirect.mock.calls, [[page.srv.checkoutUrl], [invoice]])
+    publish(active, { ...base, paidFor: 3, included: 3600 })
+    await page.shows("Current points100.00 points")
+    await clickButton("Update payment method")
+    await page.shows("Open payment settings with passkey")
+    const management = calls("billing_managePlan")[0] ?? assert.fail("Missing payment settings approval")
+    assert.deepStrictEqual(management.input, { org })
+    await clickButton("Open payment settings with passkey")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_managePlan"), [management, { ...management, ask: page.srv.checkoutAsk() }]))
+    await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls.at(-1), ["https://billing.stripe.com/p/session/test_workspace"]))
+    await clickButton("Update payment method")
+    await page.shows("Open payment settings with passkey")
+    await clickButton("Open payment settings with passkey")
+    await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls.at(-1), ["https://billing.stripe.com/p/session?secret=test_workspace"]))
+    await clickButton("Buy points")
+    await page.shows("Pro top-ups cost $15.00 per 50 points")
+    await page.shows("expire 12 months after purchase")
+    select("topup-amount", "3000")
+    await page.shows("100.00 points added after Stripe confirms payment")
+    await clickButton("Continue to Stripe")
+    await page.shows("Approve with passkey")
+    const topup = calls("billing_topUp").at(-1) ?? assert.fail("Missing point top-up")
+    assert.deepStrictEqual(topup.input, { org, amount: 3000, plan: "Pro", points: 100 })
+    assert.isTrue(document.querySelector<HTMLSelectElement>("#topup-amount")?.disabled)
+    await clickButton("Approve with passkey")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_topUp"), [topup, { ...topup, ask: page.srv.checkoutAsk() }]))
+    await clickButton("Cancel")
+    await clickButton("Top up")
+    setInput(document.querySelector<HTMLInputElement>("input#topup-amount") ?? assert.fail("Missing prepaid wallet input"), "12.34")
+    await clickButton("Continue to Stripe")
+    await page.shows("Approve with passkey")
+    const cash = calls("billing_topUp").at(-1) ?? assert.fail("Missing prepaid wallet request")
+    assert.deepStrictEqual(cash.input, { org, amount: 1234 })
+    await clickButton("Approve with passkey")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_topUp").slice(2), [cash, { ...cash, ask: page.srv.checkoutAsk() }]))
+    await clickButton("Cancel")
+    select("workspace-plan", "Business")
+    select("workspace-points", "200")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
+    const upgrade = quote(business, "upgrade", 12500, 1500, end)
+    publish({ ...active, phase: "quoted", quote: upgrade })
+    await page.shows("Upgrade charge now$125.00")
+    await approve(upgrade)
+    const upgraded = { ...active, offer: business, current: 4500 }
+    act(() => page.srv.publish(channel, base, [upgraded, reports]))
+    await page.shows("Business workspace subscription")
+    const month = await waitForUi(() => document.querySelector<HTMLInputElement>("#report-month") ?? assert.fail("Missing report month"))
+    setInput(month, "2025-01")
+    await clickButton("View report")
+    const download = (name: string) => waitForUi(() => {
+      const link = document.querySelector<HTMLAnchorElement>(`a[download="${name}-2025-01.csv"]`) ?? assert.fail("No report download")
+      return decodeURIComponent(link.href.slice(link.href.indexOf(",") + 1)).trim().split("\r\n").slice(1)
+    })
+    const usage = await download("usage")
+    assert.deepStrictEqual(calls("billing_readInvoices").at(-1)?.input, { org, reportMonth: "2025-01" })
+    assert.deepStrictEqual(usage.map((row) => row.split(",").slice(2).join(",")), [
+      '"prj_harbor","Boat containers",123,1.5', `"'=SUM(1,2)""","Model usage",4,2`,
+    ])
+    assert.deepStrictEqual((await download("invoices")).map((row) => row.slice(row.indexOf(",") + 1)), [
+      '"in_test","2025-01-01T00:00:00.000Z","2025-02-01T00:00:00.000Z","Partially refunded",50,12.5,75',
+    ])
+    setInput(month, "2025-02")
+    assert.isNull(document.querySelector("a[download]"))
+    const pendingReport = Promise.withResolvers<void>()
+    page.srv.exportDelays.push(pendingReport.promise)
+    try {
+      await clickButton("View report")
+      await waitForUi(() => assert.isEmpty(page.srv.exportDelays))
+      setInput(month, "2025-01")
+      await clickButton("View report")
+      assert.lengthOf(await download("usage"), 2)
+    } finally {
+      pendingReport.resolve()
+    }
+    await clickButton("Buy points")
+    await page.shows("Business top-ups cost $30.00 per 50 points")
+    await clickButton("Cancel")
+    assert.lengthOf(await download("usage"), 2)
+    select("workspace-plan", "Pro")
+    select("workspace-points", "100")
+    select("workspace-cadence", "month")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: monthly }))
+    const scheduled = quote(monthly, "schedule", 0, 0, end)
+    publish({ ...upgraded, phase: "quoted", quote: scheduled })
+    await page.shows("No charge now. This change starts")
+    await approve(scheduled)
+    publish({ ...upgraded, nextOffer: monthly })
+    await page.shows("Scheduled: Pro · 100 points/month at $25.00/month")
+    await clickButton("Turn off renewal")
+    await page.shows("Unexpired paid points are then suspended")
+    await clickButton("Continue to confirmation")
+    await clickButton("Turn off renewal with passkey")
+    await waitForUi(() => assert.lengthOf(calls("billing_stopRenewal"), 2))
+    act(() => page.srv.publish(channel, base, [{ ...upgraded, phase: "ending", renewing: 0, paidThrough: undefined, endingAt: end }, reports]))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
+    await clickButton("Restore renewal")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
+    const restored = quote(business, "resume", 0, 0, end)
+    publish({ ...upgraded, phase: "quoted", quote: restored })
+    await page.shows("Restore renewal without a charge now")
+    await approve(restored)
+    publish(upgraded)
+    await page.shows("Business workspace subscription")
+    publish({ ...plan, frozen: 2100, expiresAt: end })
+    await page.shows("Suspended paid points70.00 points")
+    assert.isNull(document.querySelector("#report-month"))
+    assert.isNull(document.querySelector("a[download]"))
+    await clickButton("Review resubscription")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: monthly }))
+    const restart = quote(monthly, "start", 2500, 3000, 0)
+    publish({ ...plan, frozen: 2100, phase: "quoted", quote: restart })
+    await approve(restart)
+    publish({ ...active, offer: monthly, current: 3000, rollover: 2100, frozen: 0 }, { ...base, cap: 20000 })
+    await page.shows("Suspended paid points0.00 points")
+    await page.shows("Rollover points70.00 points")
+    await clickButton("Cap 666.67 points")
+    setInput(document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("Missing cap editor"), "100")
+    page.srv.switchAccount({ id: "jo", name: "Jo Reyes", email: "jo@tidewater.example" })
+    await clickButton("Save cap")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/jo`))
+    await page.shows("Cap 666.67 points")
+    assert.isEmpty(calls("billing_changeCap"))
+    assert.isNull(document.querySelector("#cap-amount"))
+    select("workspace-plan", "Business")
+    const previous = page.srv.planQuote()
+    page.srv.switchAccount({ id: "sam", name: "Sam Bell", email: "sam@tidewater.example" })
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/sam`))
+    assert.strictEqual(page.srv.planQuote(), previous)
+    await page.shows("Update payment method")
+    const beforeSwitch = calls("billing_managePlan")
+    page.srv.switchAccount({ id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" })
+    await clickButton("Update payment method")
+    await waitForUi(() => assert.include(page.srv.watchConnections().flat(), `org:${org}/identity/mara`))
+    assert.deepStrictEqual(calls("billing_managePlan"), beforeSwitch)
+  } finally {
+    redirect.mockRestore()
+    await page.close()
+  }
+  const admin = await mountLoopback("/tidewater/billing", { checkoutOrg: org, role: "Admin" })
+  try {
+    await admin.shows("Plan charged")
+    act(() => admin.srv.publish(channel, base, [{ ...plan, offer: monthly, paidThrough: end, renewing: 1 }]))
+    await admin.shows("An Owner or Billing member can approve subscription changes")
+    assert.isEmpty([...document.querySelectorAll('[aria-label="Workspace subscription"] button')].filter((button) => !button.hasAttribute("disabled")))
+    assert.isTrue(document.querySelector<HTMLSelectElement>("#workspace-plan")?.disabled)
+    act(() => admin.srv.publish(channel, base, [reports]))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
+    act(() => admin.srv.publish(channel, base, [{ ...reports, through: end + 86400000 }]))
+    await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
+    act(() => admin.srv.publish(`org:${org}/identity/mara`, { role: "Admin", name: "Tidewater Studio", phase: "Active", suspended: true, daysDeleted: 0 }))
+    await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+    assert.isNull(document.querySelector("#report-month"))
+    act(() => admin.srv.publish(`org:${org}/identity/mara`, { role: "Admin", name: "Tidewater Studio", phase: "Active", suspended: false, daysDeleted: 0 }))
+    await waitForUi(() => assert.exists(document.querySelector("#report-month")))
+    const date = new Date(now)
+    const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1))
+    vi.setSystemTime(next)
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    const nextMonth = next.toISOString().slice(0, 7)
+    await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#report-month")?.max, nextMonth))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector(`a[download="usage-${nextMonth}.csv"]`)))
+    const delayed = Promise.withResolvers<void>()
+    admin.srv.exportDelays.push(delayed.promise)
+    try {
+      act(() => { window.dispatchEvent(new Event("pagehide")) })
+      await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+      act(() => { window.dispatchEvent(new Event("pageshow")) })
+      await waitForUi(() => assert.isEmpty(admin.srv.exportDelays))
+      admin.srv.setSignedIn(false)
+      act(() => { window.dispatchEvent(new Event("focus")) })
+      await admin.shows("Sign in with passkey")
+    } finally {
+      delayed.resolve()
+    }
+    assert.isNull(document.querySelector("#report-month"))
+    assert.isNull(document.querySelector("a[download]"))
+  } finally {
+    vi.useRealTimers()
+    await admin.close()
+  }
+}, journeyTimeout)
+
 function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer>>, org: string, project: string, title: string) {
   const threadId = `thr_${project.slice(4)}`
   const thread = threadNumberOf(threadId)
@@ -1589,9 +1911,11 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
   const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
   srv.publish(`project:${org}/${project}/projects/${project}`, { name: title, phase: "Active", provisioned: 4, mirrored: false, running: 0, waiting: 0 })
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
-  srv.publish(`project:${org}/${project}/checks/${runKey}`, { trigger: "Push", position: 10, result: "Passed" }, [{
-    kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
-  }])
+  for (const key of [runKey, `refs/heads/thread/${threadId}`]) {
+    srv.publish(`project:${org}/${project}/checks/${key}`, { trigger: "Push", position: 10, result: "Passed" }, [{
+      kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
+    }])
+  }
   srv.publish(`project:${org}/${project}/hosting/`, { pushed: 1, production: 0, paused: false, stopped: false }, [{
     kind: "hosting_detail", previews: [{ thread, threadId, sha, previewUrl, state: "Live" }],
   }])
@@ -1787,7 +2111,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   assert.includeMembers(doors, ["GitHub", "Google", "Email me a link"])
   assert.notInclude(doors, "Apple")
   await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
-  await page.shows("5 trial credits for extra usage")
+  await page.shows("16.67 points for extra usage")
   await page.shows("No card")
 
   const emailField = document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field")
@@ -2626,7 +2950,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     await page.lands(`/approve/${pendingApproval}?org=${org}`)
     await page.shows("Spending cap increase")
     await page.shows("A workspace member")
-    await page.shows("Increase by20.00 credits")
+    await page.shows("Increase by66.67 points")
     await page.shows("Hard to undo")
     await clickButton("Continue to approval")
     await page.shows("Approve with passkey")
@@ -2660,12 +2984,14 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
 }, journeyTimeout)
 
 it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, SSE cap-exceeded banner, passkey-approved Checkout, refunds and domain registration (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "A top-up is at least $10"; spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on")`, async () => {
-  const pub = await mountLoopback("/pricing", { signedIn: false })
-  await pub.shows("Builder")
-  await pub.shows("37.50 credits")
-  await pub.shows("2.5× actual provider cost")
-  await pub.shows("GitHub Actions costs 0 credits to Slop")
-  await pub.shows("1.5 credits per $1 paid")
+  const firstOrg = ids.make("OrgId")
+  const pub = await mountLoopback("/pricing", { signedIn: false, firstOrg })
+  await pub.shows("Pro")
+  await pub.shows("Business")
+  await pub.shows("100 points per workspace each month")
+  await pub.shows("2.5× actual Surplus cost")
+  await pub.shows("GitHub Actions costs 0 points to Slop")
+  await pub.shows("$15 per 50 points")
   const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
   const example = (name: string) => {
     const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
@@ -2677,17 +3003,17 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     if (!control) assert.fail(`no pricing disclosure for ${name}`)
     act(() => control.click())
   }
-  assert.strictEqual(total(), "5.87 credits")
-  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "0.00 credits")
+  assert.strictEqual(total(), "19.57 points")
+  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "0.00 points")
   example("Busy app")
-  assert.strictEqual(total(), "262.47 credits")
-  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "224.97 credits")
+  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
   example("First version")
-  assert.strictEqual(total(), "7.57 credits")
+  assert.strictEqual(total(), "25.23 points")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
-  assert.include(receipt.textContent ?? "", "0.35 credits")
+  assert.include(receipt.textContent ?? "", "1.17 points")
   expand("Every line")
-  assert.include(receipt.textContent ?? "", "0.37 credits")
+  assert.include(receipt.textContent ?? "", "1.23 points")
   expand("Adjust")
   const adjust = (name: string, value: string) => {
     const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
@@ -2697,39 +3023,45 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "13.44 credits")
-  adjust("Builders", "3")
-  assert.strictEqual(total(), "13.44 credits")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−13.44 credits")
+  assert.strictEqual(total(), "44.80 points")
+  const tier = document.querySelector<HTMLSelectElement>('[aria-label="Workspace plans"] select') ?? assert.fail("Missing points tier")
+  setSelect(tier, "400")
+  assert.strictEqual(total(), "44.80 points")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−44.80 points")
   example("Busy app")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Monthly builder fee"]')?.textContent, "$75.00")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−112.50 credits")
-  assert.strictEqual(total(), "262.47 credits")
-  adjust("Builders", "0")
-  assert.isUndefined(total())
-  adjust("Builders", "1")
-  assert.strictEqual(total(), "262.47 credits")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Workspace payment"]')?.textContent, "$100.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
+  assert.strictEqual(total(), "874.90 points")
+  setSelect(tier, "100")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Workspace payment"]')?.textContent, "$25.00")
+  assert.strictEqual(total(), "874.90 points")
   expand("Full price list")
   const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
-    ["0.03600 credits", "0.07000 credits"], ["0.07200 credits", "0.13000 credits"], ["0.01800 credits", "0.04000 credits"],
+    ["0.12000 points", "0.23333 points"], ["0.24000 points", "0.43333 points"], ["0.06000 points", "0.13333 points"],
   ])
-  clickLink("Sign in for Builder")
-  await pub.lands("/signin?mode=in")
+  clickLink("Get started")
+  await pub.lands("/start?plan=Pro&points=100&cadence=month")
+  await pub.throughProvider("GitHub")
+  await pub.shows("Name your organization")
+  setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("Missing organization name"), "Riverside Studio")
+  await clickButton("Continue")
+  await pub.lands(`/${firstOrg}/billing?plan=Pro&points=100&cadence=month`)
+  assert.isEmpty(pub.srv.toolCalls)
   await pub.close()
 
   const page = await mountLoopback("/tidewater/billing")
   await page.shows("Machines")
-  await page.shows("9.00 credits")
-  await page.shows("1.80 credits")
+  await page.shows("30.00 points")
+  await page.shows("6.00 points")
   await page.shows("Top up")
 
   const priced = { ...initialWallet, made: true, spent: 4205, cashSpent: 4205, markupSpent: 700, machinePaid: 5, machineProviderMilli: 3600 }
   const amounts = () => [...document.querySelectorAll('table[aria-label="Itemized usage table"] tbody tr')].map((row) =>
     [...row.querySelectorAll("td")].slice(1).map((cell) => cell.textContent))
-  const invoiceAmounts = () => [...document.querySelectorAll('table[aria-label="Builder invoices"] tbody tr')].map((row) =>
+  const invoiceAmounts = () => [...document.querySelectorAll('table[aria-label="Subscription invoices"] tbody tr')].map((row) =>
     [...row.querySelectorAll("td")].slice(2).map((cell) => cell.textContent))
-  assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$0.00", "57.00 credits"]])
+  assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$0.00", "190.00 points"]])
   const detail = { kind: "usageReceipt", at: Date.UTC(2026, 11, 12, 9), project: "harbor", quoted: 0, charged: 0 }
   act(() => page.srv.publish("org:tidewater/billing/", priced, [
     { kind: "planInvoice", id: "in_november", periodStart: Date.UTC(2026, 10, 1), periodEnd: Date.UTC(2026, 11, 1),
@@ -2748,21 +3080,21 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   })
   const when = new Date(detail.at).toISOString()
   await waitForUi(() => assert.deepStrictEqual(receipts(), [
-    [when, [321, 88], "$0.001999", "0.0049975 credits", "0.00 credits"],
-    [when, [15], "$0.020000", "0.036 credits", "0.03 credits"],
-    [when, [500], "$0.005000", "0.00972222 credits", "0.00 credits"],
+    [when, [321, 88], "$0.001999", "0.01665833 points", "0.00 points"],
+    [when, [15], "$0.020000", "0.12 points", "0.10 points"],
+    [when, [500], "$0.005000", "0.03240741 points", "0.00 points"],
   ]))
-  assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$1.00", "55.50 credits"]])
+  assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$1.00", "185.00 points"]])
   await waitForUi(() => assert.deepStrictEqual(amounts(), [
-    ["35.00 credits", "7.00 credits", "42.00 credits"], ["0.03 credits", "0.02 credits", "0.05 credits"],
+    ["116.67 points", "23.33 points", "140.00 points"], ["0.10 points", "0.07 points", "0.17 points"],
   ]))
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, cap: 4201, spent: 4201, cashSpent: 4201, machinePaid: 1 }))
   await waitForUi(() => assert.deepStrictEqual(amounts(), [
-    ["35.00 credits", "7.00 credits", "42.00 credits"], ["0.03 credits", "−0.02 credits", "0.01 credits"],
+    ["116.67 points", "23.33 points", "140.00 points"], ["0.10 points", "−0.07 points", "0.03 points"],
   ]))
   act(() => page.srv.publish("org:tidewater/billing/", { ...priced, machineProviderMilli: undefined }))
   await waitForUi(() => assert.isEmpty(amounts()))
-  assert.include(page.text(), "42.05 credits")
+  assert.include(page.text(), "140.17 points")
   act(() => page.srv.publish("org:tidewater/billing/", { spentCents: 0, capCents: 0, month: "December" }))
   await page.shows("Paid work paused at the cap")
   assert.notInclude(page.text(), "No cap")
@@ -2783,35 +3115,40 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   const redirect = vi.spyOn(window.location, "assign").mockImplementation(() => undefined)
   try {
     const wallet = () => document.querySelector('[aria-label="Wallet balance"]')?.textContent
-    await waitForUi(() => assert.strictEqual(wallet(), "42.00 credits"))
-    await checkout.shows("Base credits35.00 credits")
-    await checkout.shows("Markup7.00 credits")
-    await checkout.shows("Usage paid from wallet32.00 credits")
-    await checkout.shows("Included credits remaining0.00 credits")
+    await waitForUi(() => assert.strictEqual(wallet(), "140.00 points"))
+    await checkout.shows("Base points116.67 points")
+    await checkout.shows("Markup23.33 points")
+    await checkout.shows("Usage paid from wallet106.67 points")
+    await checkout.shows("Included points remaining0.00 points")
     await checkout.shows("Plan charged · 3 builders$75.00")
     assert.notInclude(checkout.text(), "Project spend caps")
     assert.notInclude(checkout.text(), "$50.00")
     assert.notInclude(checkout.text(), "$65.43")
     assert.notInclude(checkout.text(), "No metered usage")
-    await clickButton("Cap 200.00 credits")
+    await clickButton("Cap 666.67 points")
     const input = await waitForUi(() => document.querySelector<HTMLInputElement>("#cap-amount") ?? assert.fail("no cap input"))
-    setInput(input, "123.45")
+    setInput(input, "411.50")
     await clickButton("Save cap")
-    await checkout.shows("42.00 credits of 123.45 credits")
+    await checkout.shows("140.00 points of 411.50 points")
     assert.deepStrictEqual(checkout.srv.toolCalls.find((call) => call.tool === "billing_changeCap")?.input, { org, cap: 12345 })
-    await clickButton("Cap 123.45 credits")
-    await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "123.45"))
+    await clickButton("Cap 411.50 points")
+    await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#cap-amount")?.value, "411.50"))
     await clickButton("Cancel")
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 12346, balance: 4200 }))
+    await clickButton("Cap 411.53 points")
+    await clickButton("Save cap")
+    await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
+    assert.lengthOf(checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeCap"), 1)
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
-    await checkout.shows("42.00 credits of 200.00 credits")
+    await checkout.shows("140.00 points of 666.67 points")
     await clickButton("Top up")
     const topUpInput = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
     setInput(topUpInput, "8.20")
     assert.isTrue(topUpInput.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
     setInput(topUpInput, "25")
-    await checkout.shows("37.50 credits added after Stripe confirms payment")
+    await checkout.shows("125.00 points added after Stripe confirms payment")
     setInput(topUpInput, "12.34")
-    await checkout.shows("18.51 credits added after Stripe confirms payment")
+    await checkout.shows("61.70 points added after Stripe confirms payment")
     await clickButton("Continue to Stripe")
     assert.isTrue(topUpInput.readOnly)
     const checkoutCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_topUp")
@@ -2843,9 +3180,9 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls, [[checkout.srv.checkoutUrl]]))
     assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
-    assert.strictEqual(wallet(), "42.00 credits")
+    assert.strictEqual(wallet(), "140.00 points")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 6051 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
-    await waitForUi(() => assert.strictEqual(wallet(), "60.51 credits"))
+    await waitForUi(() => assert.strictEqual(wallet(), "201.70 points"))
     await clickButton("Cancel")
     await clickButton("Request refund")
     await checkout.shows("$54.34")
@@ -2868,7 +3205,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => checkout.srv.publish(`org:${org}/billing/`, { made: true, dormantClosed: true, spent: 4200, cap: 20000, balance: 0 }))
     await checkout.shows("This wallet is inactive.")
     assert.notInclude(checkout.text(), "Top up")
-    assert.notInclude(checkout.text(), "Cap 200.00 credits")
+    assert.notInclude(checkout.text(), "Cap 666.67 points")
     act(() => checkout.srv.publish(`org:${org}/billing/`, { made: false, spent: 0, cap: 5000, balance: 0 }))
     await checkout.shows("Wallet information is unavailable.")
     assert.isUndefined(wallet())
@@ -2971,7 +3308,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     update(held, registrar, { ...reserved, status: "checking" })
     await checkout.shows("Awaiting registrar confirmation")
     act(() => navigate("/tidewater/billing"))
-    await checkout.shows("11.43 credits reserved for a domain order")
+    await checkout.shows("38.10 points reserved for a domain order")
     assert.notInclude(checkout.text(), "Request refund")
     update(held, { ...reserved, status: "review" })
     act(() => navigate(path))
@@ -3094,7 +3431,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   await clickButton("Email me a link")
   await clickButton("Back")
   await payer.throughProvider("GitHub")
-  await payer.shows("42.00 credits")
+  await payer.shows("140.00 points")
   assert.deepStrictEqual(payer.srv.signInReturns, ["/", payerLink, payerLink])
   assert.isNull(document.querySelector('[aria-label="Production"]'))
   act(() => navigate("/tidewater"))
@@ -3147,11 +3484,12 @@ it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unc
   }, [{
     kind: "builderPlan", revision: 10, seats: [{ person: "devon", name: "Devon Brooks", covered: true }],
     renewing: 1, phase: "ready", paidThrough,
-  }]))
-  await page.shows("Trial credit remaining · 12d left2.25 credits")
+  }, { kind: "walletRefunds", refundableCents: 2833 }]))
+  await page.shows("Trial points remaining · 12d left7.50 points")
   const checkBilling = () => {
-    assert.include(page.text(), "Prepaid wallet42.50 credits")
-    assert.include(page.text(), "Included credits remaining5.00 credits")
+    assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$28.33")
+    assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "141.67 points")
+    assert.include(page.text(), "Included points remaining16.67 points")
     assert.include(page.text(), "Currently renewing · 1$25.00/mo")
     assert.strictEqual(document.querySelector('output[aria-label="Paid access for Devon Brooks"]')?.textContent, "Active")
     assert.isNull(document.querySelector('input[aria-label="Deal key"]'))
@@ -3289,7 +3627,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const scope = { org, project }
   await waitForUi(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }]))
   act(() => mirror(true))
-  await clickButton("Use Slop runners and spend credits")
+  await clickButton("Use Slop runners and spend points")
   await waitForUi(() => assert.deepStrictEqual(selections(), [{ ...scope, githubCI: true }, { ...scope, githubCI: false }]))
   await clickButton("Move back to Slop")
   await waitForUi(() => assert.deepStrictEqual(owner.srv.toolCalls.find(call => call.tool === "projects_stopMirror")?.input, scope))
@@ -3576,11 +3914,11 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.isTrue(domain.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
   assert.isFalse(page.srv.toolCalls.some(({ tool }) => tool === "hosting_addDomain"))
   setInput(domain, "taken.example")
-  await clickButton("Add for 1.37 credits/month")
+  await clickButton("Add for 4.57 points/month")
   await page.shows("This hostname is already linked.")
   await waitForUi(() => assert.isFalse(domain.disabled))
   setInput(domain, " BOOK.Tidewater.Example ")
-  await clickButton("Add for 1.37 credits/month")
+  await clickButton("Add for 4.57 points/month")
   await page.shows("book.tidewater.example")
   await page.shows("Waiting for DNS and certificate")
   await page.shows("customers.slop.tech")
@@ -3677,7 +4015,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
     "Plan charges": "$50.00", "Usage paid from wallet": "$40.00", "Paid this month": "$90.00",
   })
   await page.shows("Showing the 200 most recently updated projects.")
-  await page.shows("6 prompts · 9 model calls · 400 tokens · 4m 0s compute · 1.25 credits")
+  await page.shows("6 prompts · 9 model calls · 400 tokens · 4m 0s compute · 4.17 points")
   const projects = document.querySelectorAll('ul[aria-label="Projects"] li')
   assert.deepStrictEqual([projects.length, projects[0]?.firstChild?.textContent, projects[199]?.firstChild?.textContent], [200, "Harbor Booking", "Project 200"])
   assert.include(projects[199]?.textContent ?? "", "No usage recorded")

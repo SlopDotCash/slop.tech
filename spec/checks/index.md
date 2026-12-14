@@ -25,6 +25,17 @@ to the run selected at that moment. Its saved state, event log and sequence
 number agree whether I read through the thread or open that run directly.
 A later push moves the thread to the new run without relabeling old events.
 
+In Build, an open review thread follows checks for the latest push to its
+own Git branch, including a push after restoring a commit from History.
+The commit shown, check stages, logs, export and undo all refer to the
+same revision. A link pinned to an older revision offers the latest build.
+If the branch has moved beyond the revision reviewed in Chat, Build keeps
+the earlier diff and preview out of view. A live preview for the new push
+can be opened only when its thread, commit and address match the latest
+passed run. It does not replace the review in Chat. Passing checks on a direct Git
+push alone cannot approve a merge or a release. Worker tasks, imports and
+merged revisions continue to show checks for their exact recorded commit.
+
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
 The stages are restore, generate, model, simulate, replay, types, proofs,
@@ -713,7 +724,7 @@ pure val acceptIdentityStopChecks: W::Wire = {
 }
 pure val acceptBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsImportChecks: W::Wire = {

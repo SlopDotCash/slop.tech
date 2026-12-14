@@ -1,6 +1,9 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"
+// spec/billing/index.md, "Story: Know what everything costs"
 import { Alert, Button, cn, Input, Label, Textarea } from "@repo/ui"
+import type { WorkspaceOffer } from "@vc/billing"
 import { ids } from "@vc/kit"
+import { Stream } from "effect"
 import { useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
@@ -17,9 +20,10 @@ import { useLive } from "../../live.ts"
 import { Link } from "../../Link.tsx"
 import { type Kept, navigate, readWorkspace, trackVisit } from "../../location.ts"
 import { createProjectAndThread } from "../../projects.ts"
-import { href, startHref, type StartReturn } from "../../routes.ts"
+import { billingHref, href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { createOrganization, type OrgLink, type Viewer } from "../../session.vibe"
+import { Settle } from "../../Settle.tsx"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { type Vendor, vendors } from "./catalog.ts"
@@ -42,15 +46,16 @@ const suggestedOrgName = (viewer: Viewer): string => {
   return profileName && profileName !== viewer.email ? profileName : emailName || "My Studio"
 }
 
-interface FirstOrganizationProps {
+type FirstOrganizationProps = {
   readonly runtime: AppRuntime
   readonly viewer: Viewer
   readonly kept: Kept
-  readonly agent?: Vendor
-  readonly onCreated: (org: OrgLink) => Promise<void>
-}
+} & (
+  | { readonly offer: WorkspaceOffer; readonly agent?: never; readonly onCreated?: never }
+  | { readonly offer?: never; readonly agent?: Vendor; readonly onCreated: (org: OrgLink) => Promise<void> }
+)
 
-function FirstOrganization({ runtime, viewer, kept, agent, onCreated }: FirstOrganizationProps) {
+function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: FirstOrganizationProps) {
   const suggestion = suggestedOrgName(viewer)
   const [name, setName] = useState("")
   const [busy, setBusy] = useState(false)
@@ -75,7 +80,7 @@ function FirstOrganization({ runtime, viewer, kept, agent, onCreated }: FirstOrg
     setError(undefined)
     const first = viewer.orgs.length === 0
     const destination = agent ? { agent } : { step: "project" as const }
-    if (first) navigate(startHref({ place: "start", ...destination }), { replace: true })
+    if (first && !offer) navigate(startHref({ place: "start", ...destination }), { replace: true })
     const stillHere = trackVisit()
     const outcome = await attempt(runtime, createOrganization({ name: trimmed, slug }))
     if (!stillHere() || draftOwner() !== viewer.id) {
@@ -87,6 +92,7 @@ function FirstOrganization({ runtime, viewer, kept, agent, onCreated }: FirstOrg
       setError(outcome.error?.reason ?? "Could not create your organization.")
       return
     }
+    if (offer) return navigate(billingHref(outcome.value.id, offer), { replace: true })
     if (!first || agent) navigate(startHref({ place: "start", org: outcome.value.id, ...destination }), { replace: true })
     if (!agent) await onCreated(outcome.value)
   }
@@ -258,7 +264,23 @@ interface StartProps {
   readonly destination: StartReturn
 }
 
-export function Start({ runtime, viewer, destination }: StartProps) {
+export function Start(props: StartProps) {
+  const { runtime, viewer, destination: { offer } } = props
+  if (!offer) return <ProjectStart {...props} />
+  if (!viewer.orgs.length) return <FirstOrganization runtime={runtime} viewer={viewer} kept={{}} offer={offer} />
+  if (viewer.orgs.length === 1) {
+    const home = billingHref(viewer.orgs[0].id, offer)
+    return <><PageLoading /><Settle runtime={runtime} id={home} facts={() => Stream.make({ home })} /></>
+  }
+  return (
+    <div className="mx-auto flex w-full max-w-md flex-col gap-4 pt-8">
+      <h1 className="text-2xl font-semibold tracking-tight">Choose a workspace for {offer.plan}</h1>
+      {viewer.orgs.map(({ id, name }) => <Button asChild variant="outline" key={id}><Link to={billingHref(id, offer)}>{name}</Link></Button>)}
+    </div>
+  )
+}
+
+function ProjectStart({ runtime, viewer, destination }: StartProps) {
   const { agent, step, org } = destination
   const [starting, setStarting] = useState(false)
   const draft = useProjectDraft(runtime, viewer.id, starting)

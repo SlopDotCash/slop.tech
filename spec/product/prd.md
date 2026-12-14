@@ -870,12 +870,12 @@ Stories: [Sign in and stay signed in](../identity/index.md#story-sign-in-and-sta
 
 Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 
-- **Credits** have a face value of $1 each. Stripe collects dollars. Each
-  successful subscription, seat adjustment and top-up grants 1.50 credits
-  per dollar paid. Trial grants and existing balances keep their value.
-  Spend trial, then included credits, then purchased credits. Hold unused
-  credits during disputes. Reversals remove the corresponding grant.
-  A refund returns only unused principal. Bonus credits have no cash value.
+- **Points** are shared by the whole workspace. One point covers 30 hundredths
+  of an internal service credit. Round at settlement, keeping fractional usage
+  across calls. Stripe collects dollars. Keep purchased balances, trial grants
+  and legacy plans at their original rates. Spend trial first, then the points
+  expiring soonest, then the prepaid wallet. A refund only returns unused
+  cash principal. Promotional and subscription grants have no cash value.
 - **Surplus** offers Normal (GPT-6.2 Sol) and High (GPT-6.3 Astra). Read
   offers per model from [the market](https://api.surplusintelligence.ai/api/markets).
   Use a trusted-only Surplus buyer key. Quote healthy, available, trusted
@@ -893,22 +893,36 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   Provider-confirmed seconds include failed jobs. Replays and older readings
   add nothing. GitHub Actions spends zero Slop credits on all platforms.
   Slop services used outside those runs retain their own charges.
-- **Builder** costs $25 a month for each Owner, Admin and Developer.
-  Each paid builder adds 37.50 monthly credits to the workspace. Billing members, reviewers and pending invitations are free.
-  A team with three builders pays $75 and shares 112.50 credits.
-  Mid-month additions require approval by an Owner or Billing member
-  for the prorated amount and the corresponding share of 37.50 credits.
-  A builder added halfway through the term costs $12.50 and adds 18.75 credits.
-  Slop rounds fractional cents of credit down. Only a confirmed payment
-  enables generation for the added builder. Removing a seat ends its
-  renewal. After a reduction, the price of a new seat uses the current
-  renewing quantity and the part of the month that remains. For example,
-  going from four seats to two and then adding one with 20% of the term
-  left costs $5 and includes 7.50 credits.
+- **Pro and Business** cost $25 and $50 monthly for 100 points per workspace.
+  All authorized builders share the plan. Inviting, promoting or removing a
+  member never changes the price. Additional tiers offer 200, 400, 800, 1200,
+  2000, 3000, 4000, 5000, 7500 or 10000 monthly points. Show the actual
+  charge for the selected tier. Annual checkout charges ten monthly payments
+  up front and unlocks the allowance monthly on the UTC billing anniversary,
+  using the last day of shorter months. Monthly grants last two billing
+  cycles. Annual grants expire one month after the paid year. A paid workspace
+  can add packs of 50 points for $15 on Pro or $30 on Business, valid for
+  twelve months. Ending the subscription freezes unexpired points. Paying
+  again restores only the unexpired remainder, never the original grant.
+  An immediate upgrade costs the full difference for the current monthly
+  allowance. Annual billing includes the current and all later monthly
+  allowances in the term, each worth one twelfth of the annual price.
+  Stripe rounds its credit and debit to cents separately. The payer must
+  approve the exact charge before payment. Release only the difference
+  in points. A quote cannot
+  cross the next allowance boundary. Apply downgrades and cadence changes
+  at renewal. Stopping renewal and undoing a scheduled change preserve the
+  paid term. Legacy per-builder contracts keep their original $25 per builder
+  and prorated additions until canceled.
+- **Business billing reports** let Owners, Admins and Billing members review
+  monthly metered spending by project and service and export that report and
+  the month's subscription invoices. Keep ordinary invoice access on every
+  plan. Use actual debits across the full UTC month and show when the
+  report was generated.
   Production uses live card Checkout on slop.tech. Staging uses Stripe's
   sandbox. Checkout, invoices, payment records and their reversals must all
   match that environment. A test payment can never grant production access.
-  Only successful refunds count toward a full reversal of a Builder payment.
+  Only successful refunds count toward a full reversal of a plan payment.
   Pending, failed or canceled refunds leave seats and credit intact. A partial
   refund flags the invoice for review. A dispute holds access and unused credit
   for the matched payment only. Slop records the amount Stripe reports even
@@ -920,14 +934,12 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   cannot authorize the replacement.
 - **Wallet** holds prepaid credits that pay for usage past what the plan includes;
   the plan fee is charged to the card, which an Owner or a Billing member
-  changes on Billing. Only an Owner or a Billing member moves money: tops
-  up, turns on automatic top-up, replaces the card, asks for a refund, sets
+  changes through Stripe after passkey approval. Only an Owner or a Billing
+  member tops up, replaces the card, asks for a refund, sets
   caps and reviews any recorded deal key. The top-up amount stays fixed from the
   first request through passkey confirmation. If approval expires, the
-  payer can edit the amount and start a fresh approval. A top-up starts
-  at $10. Automatic top-up buys 37.50 credits for $25
-  when the wallet, counting included usage and trial credit, holds under
-  5 credits, if the user turns it on. A paid balance buys
+  payer can edit the amount and start a fresh approval. Legacy wallet
+  deposits start at $10. A prepaid cash balance buys
   only Slop services, cannot be transferred and does not expire. Its unused
   principal is refunded when an Owner or a Billing member asks, or
   with the final invoice when an organization is purged.
@@ -938,7 +950,7 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **Free** includes 10 prompts and two hours of build time on machines.
   Retries for the same instruction do not consume another prompt. Replayed
   machine receipts do not consume more time. Billing shows what remains.
-  The trial also provides 5 credits for 30 days, no card, granted when the person's
+  The trial also provides 16.67 points (5 internal credits) for 30 days, no card, granted when the person's
   first organization is made (their email is verified at sign-up), once per
   person: a later organization the same person makes starts with no
   trial credit and needs a card before anything runs. It
@@ -984,8 +996,9 @@ Stories: [Know what everything costs](../billing/index.md#story-know-what-everyt
 
 Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#pricing`, `#admin`.
 
-Staff issue Builder invite codes in Discounts for 1–100% off, either for
-a fixed number of months or for the life of the subscription. An Owner or
+Staff issue subscription invite codes in Discounts for 1–100% off. Codes with
+a month limit apply to monthly plans. Lifetime codes also work on annual
+plans. Redeeming a code leaves the monthly allocation intact. An Owner or
 Billing member enters a code before the first quote. The quote shows the
 reduced charge, the duration, the regular price and the full included credit.
 Approval binds those terms. Stripe must confirm the code again at checkout.
@@ -1047,7 +1060,7 @@ Prototype: `#admin`. Organizations, Discounts and Logs are the hosted views.
 Cleanup and local deal keys remain design previews.
 
 See each organization's revenue for the month against its provider cost,
-lowest margin first. Issue and revoke Builder invite codes. Confirm the
+lowest margin first. Issue and revoke subscription invite codes. Confirm the
 organization before suspending or reinstating it. Suspension stops its sessions,
 containers and cloud boxes; production keeps serving and data is kept;
 members can still sign in, read and pay; nothing new starts until staff reinstate
@@ -1134,13 +1147,14 @@ parties through an outbound proxy that adds credentials outside the box.
 
 ## Pricing
 
-Show the trial (5 credits for 30 days without a card) and Builder ($25 per
-builder a month with 37.50 shared credits per seat). Open Billing for the
+Show the trial (16.67 points for 30 days without a card), Pro ($25) and
+Business ($50), each starting at 100 monthly points shared by the whole
+workspace. Carry the selected tier and cadence into Billing for the
 selected workspace. Owners and Billing members approve quotes. A top-up
 does not start a subscription. Show variable model estimates separately
 from the infrastructure calculator. All charges follow [billing](../billing/prices.md).
 
-| What | Unit | Provider USD | Credits | Average app |
+| What | Unit | Provider USD | Internal credits (divide by 0.30 for points) | Average app |
 |---|---|---|---|---|
 | **Your agent** | | | | |
 | Your subscription or API key | | yours | 0 | all of it |
