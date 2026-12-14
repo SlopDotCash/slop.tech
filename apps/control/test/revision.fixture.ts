@@ -28,7 +28,7 @@ export const discussionProject = {
     { story: "Submit work", method: "POST", path: "/api/submit", status: 200 },
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
-  ],
+  ] satisfies typeof ApiChecks.Type,
   resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
   migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL);",
   client: `import { useState } from "react"
