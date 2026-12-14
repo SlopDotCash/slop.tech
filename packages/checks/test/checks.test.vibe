@@ -517,6 +517,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         const runtime = try cells.at(to)
         const from = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
         const failures = [
+          ["contractTools", 0, "Restore", false],
           ["staleLockfile", 0, "Restore", false],
           ["unproved", 6, "Proofs", false],
           ["staleSpec", 8, "Exploration", false],

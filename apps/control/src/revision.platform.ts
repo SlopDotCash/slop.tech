@@ -36,7 +36,7 @@ export class InvalidManifest extends Error {}
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
-  issue: Schema.optional(Schema.Union([RevisionServerIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "staleSpec", "unproved"])])),
+  issue: Schema.optional(Schema.Union([RevisionServerIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "staleSpec", "unproved"])])),
   probe: Schema.optional(ServerProbe),
   compiler: Schema.optional(CompilerFinding),
 }));
@@ -53,7 +53,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   }
   if (failedSeconds !== undefined) {
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
-        ((issue === "staleLockfile" || issue === "unsupportedToolchain") && seconds.length !== 0) ||
+        ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
         (issue === "unproved" && seconds.length !== 6) || (issue === "staleSpec" && seconds.length !== 8) ||
         (compiler && (seconds.length !== 5 || issue))) {
       throw new InvalidManifest("Invalid failure report");

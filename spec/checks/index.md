@@ -144,6 +144,14 @@ aliases, verify the paths and bytes of the complete runner against its
 reviewed digest before copying it into the isolated tools directory.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
+When the project includes contract tests, run them against disposable
+local chains. For a Foundry package install Forge, Anvil, the Solidity
+compiler and Z3. For a Solana package include Rust, Agave and its
+matching program tools. Verify pinned archives before extraction and keep
+these tools out of the application artifact. A missing tool or failed
+contract check blocks the release. Never use a live network or wallet
+to qualify these flows. A project without contract packages needs none
+of those downloads.
 Install Chromium for the packaged preview when the checkout includes a
 server journey. A static build without that journey needs no browser
 installation for packaging.

@@ -212,7 +212,7 @@ export const ServerProbe = Schema.Union([Schema.Struct({
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 })])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
-  "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
+  "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "incompatibleTypes", "unproved", "staleSpec",
 ])])
 export type RevisionIssue = typeof revisionIssue.Type
