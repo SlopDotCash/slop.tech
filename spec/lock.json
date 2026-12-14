@@ -1354,8 +1354,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "3eaec83d14fb",
-        "9faf36b5edba",
+        "1d740d3f64d3",
+        "174b12e0427e",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1607,7 +1607,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "fa1f7e81b240",
+        "dd2f0e294d81",
         "7cf76abaeaed",
         "74a1d395d6ee"
       ],
@@ -1642,7 +1642,7 @@
         "05362f5f4e73"
       ],
       "Story: Check every change / GitHub Actions checks the selected commit without spending Slop credits": [
-        "8a463a1bf752",
+        "1838f9c45587",
         "40c637867da3",
         "05362f5f4e73"
       ],
@@ -1662,7 +1662,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "b0c78f4de011",
+        "72b3a8795291",
         "d107b0aa627e",
         "05362f5f4e73"
       ],
@@ -2431,7 +2431,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "6e23ac96a808",
+        "a2d3a567dcbd",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2466,7 +2466,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "01346628abc0"
+        "3aec3ed1c7d5"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
