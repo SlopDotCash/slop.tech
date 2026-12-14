@@ -19,7 +19,7 @@ import { parsePersonId } from "./lists.vibe"
 import { ProjectHistory, removedSince, WalletStatus, wholeOrg, projectAdmission } from "./policies.vibe"
 import { matchesWorkflow, type ActionsAccess } from "./github-actions.vibe"
 import { transferRef } from "./git-transfer.vibe"
-import { bootstrapRevisionSandbox, revisionEnvironment, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
+import { bootstrapRevisionSandbox, revisionEnvironment, revisionLifetime, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
 import { downloadArtifact } from "./revision.platform.ts"
 
 type Project = Extract<CellRef, { readonly kind: "project" }>
@@ -153,7 +153,7 @@ const appSetup = "GitHub App credentials are missing or invalid. Check the app I
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
 const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
-const sandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
+const exportSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
 const requestLifetimeMs = 24 * 60 * 60 * 1000
 const archiveLimit = 32 * 1024 * 1024
 
@@ -480,15 +480,21 @@ const expiredArchive = Schema.Struct({ expires: Schema.Int, path: Schema.String.
 export function drainArchives(db: D1DatabaseLike, storage: unknown, now: number) {
   return Effect.tryPromise({
     try: async () => {
-      const result = await db.batch([
-        db.prepare(archiveTable),
-        db.prepare("SELECT expires, path FROM source_archive_expiry WHERE expires <= ? ORDER BY expires LIMIT 50").bind(now),
-      ])
-      const expired = Schema.decodeUnknownSync(Schema.Array(expiredArchive))(result[1]?.results)
-      if (!expired.length) return
-      if (!canPurge(storage)) throw new Error("Export storage unavailable")
-      await storage.delete(expired.map((row) => row.path))
-      await db.batch(expired.map((row) => db.prepare("DELETE FROM source_archive_expiry WHERE expires = ? AND path = ?").bind(row.expires, row.path)))
+      const limit = 250
+      for (let page = 0; page < 4; page += 1) {
+        const result = await db.batch([
+          db.prepare(archiveTable),
+          db.prepare("SELECT expires, path FROM source_archive_expiry WHERE expires <= ? ORDER BY expires LIMIT ?").bind(now, limit),
+        ])
+        const expired = Schema.decodeUnknownSync(Schema.Array(expiredArchive))(result[1]?.results)
+        if (!expired.length) return
+        if (!canPurge(storage)) throw new Error("Export storage unavailable")
+        await storage.delete(expired.map((row) => row.path))
+        await db.prepare(`DELETE FROM source_archive_expiry WHERE (expires, path) IN
+          (SELECT json_extract(value, '$.expires'), json_extract(value, '$.path') FROM json_each(?))`)
+          .bind(JSON.stringify(expired)).run()
+        if (expired.length < limit) return
+      }
     },
     catch: () => ({ retryable: true }),
   })
@@ -553,13 +559,14 @@ effect function execute(
   const provider = makeBoatProviderLayer({ BOAT_API_KEY: boatConfig.apiKey }, { ...config.endpoints, boat: boatConfig.apiUrl })
   provide provider {
     const boat = try BoatProvider
+    const ttlSeconds = operation.kind === "export" ? exportSeconds : revisionLifetime
     const sandbox = boat.createSandbox({
       name: "source-" + ids.make("IdemKey").slice(-12),
       noEnv: true,
-      ttlSeconds: sandboxSeconds,
+      ttlSeconds,
     }) catch effect () => { throw unavailable }
     const meter = config.boatMeter
-    if (meter) meter.open({ org: cell.org, project: cell.project, sandbox: sandbox.id, ttlSeconds: sandboxSeconds }) catch effect () => {
+    if (meter) meter.open({ org: cell.org, project: cell.project, sandbox: sandbox.id, ttlSeconds }) catch effect () => {
       boat.deleteSandbox(sandbox.id) catch () => undefined
       throw unavailable
     }
@@ -1043,7 +1050,7 @@ effect function prepareExport(
     return saved.receipt
   }
   if (saved.ticket !== ticket) {
-    if (!saved.ticket || now - saved.started >= sandboxSeconds * 1000) throw "This export did not finish. Prepare a new copy."
+    if (!saved.ticket || now - saved.started >= exportSeconds * 1000) throw "This export did not finish. Prepare a new copy."
     throw retryExport
   }
   const prepared = try Effect.result(effect {
@@ -1052,18 +1059,23 @@ effect function prepareExport(
     if (result.kind !== "archive") throw invalidArchive
     const { bytes, archive } = result
     const path = projectFiles(cell, "exports") + ticket
-    const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
-    const stored = try Effect.tryPromise({
-      try: async () => {
-        await db.batch([
-          db.prepare(archiveTable),
-          db.prepare("INSERT INTO source_archive_expiry (expires, path) VALUES (?, ?)").bind(expires, path),
-        ])
-        return storage.put(path, bytes, { sha256: archive.digest })
-      },
+    const provisional = (try git.clock.now) + (revisionSeconds.artifact + archiveLifetimeSeconds) * 1000
+    const reserve = "INSERT INTO source_archive_expiry (expires, path) VALUES (?, ?)"
+    try Effect.tryPromise({
+      try: () => db.batch([db.prepare(archiveTable), db.prepare(reserve).bind(provisional, path)]),
       catch: () => invalidArchive,
     })
+    const put = Effect.tryPromise(() => storage.put(path, bytes, { sha256: archive.digest }))
+    const stored = Effect.timeout(put, revisionSeconds.artifact * 1000) catch effect () => { throw invalidArchive }
     if (!stored || stored.size !== archive.size) throw invalidArchive
+    const expires = (try git.clock.now) + archiveLifetimeSeconds * 1000
+    try Effect.tryPromise({
+      try: () => db.batch([
+        db.prepare("DELETE FROM source_archive_expiry WHERE expires = ? AND path = ?").bind(provisional, path),
+        db.prepare(reserve).bind(expires, path),
+      ]),
+      catch: () => invalidArchive,
+    })
     const scope = selection.scope ?? "source"
     const grant = { scope, org: cell.org, project: cell.project, id: ticket, sha: archive.sha, digest: archive.digest, size: archive.size, expires }
     const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
