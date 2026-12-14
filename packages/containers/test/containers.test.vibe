@@ -160,6 +160,18 @@ effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCe
   const ref: CellRef = { kind: "container", org, project, container }
   const labels = { org, project, container }
   const initial = try readContainer(cells, ref, container)
+  const organization: CellRef = { kind: "org", org }
+  const lease = ids.make("LeaseId")
+  const requested = try (try cells.at(organization)).command({
+    kind: "signal",
+    signal: {
+      id: ids.make("IdemKey"), from: ref, to: organization, key: project as unknown as InstanceKey,
+      body: { kind: "ask", lease, project, at: try cells.clock.now, reading: 0 },
+      cause: { cell: ref, area: "~kit", key: lease as unknown as InstanceKey, seq: 0 },
+    },
+  })
+  try Effect.try(() => assert.strictEqual(requested.kind, "ack"))
+  try cells.settle()
   const assigned = "bx_current"
   const storage = cellName(ref)
   try Effect.try(() => {

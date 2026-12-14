@@ -110,7 +110,7 @@ interface SwarmDetail {
 
 const ScheduleOrigin = Schema.Struct({ ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
 const GoalInstruction = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.trim().length > 0))
-const PlanRequest = { tier: SurplusTier, instruction: GoalInstruction }
+const PlanRequest = { tier: SurplusTier, instruction: Schema.optional(GoalInstruction) }
 const GoalPlan = Schema.Union([
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString }),
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: Schema.NonEmptyString }),
@@ -264,8 +264,8 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const launch = {
       ...selected, ...(origin?.person && requester), instruction, phase: to, ticket: ids.make("IdemKey"), accepted: false, source: undefined,
     }
-    try saveSlots(key, [...others, launch])
     const inputs = saved?.phase === "ready" ? [worker(launch)] : saved?.phase === "planning" ? [] : [try plan]
+    try saveSlots(key, [...others, launch])
     return batch(inputs, reportFor(launch, "Retrying", tier))
   },
   readForDelivery: (key) => effect {
@@ -287,18 +287,18 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const active = try pending
     if (!active) return []
     const launched = try Effect.result(effect {
-      if (active.paused || context.cell.kind !== "project") throw { retryable: false }
+      if (!active.plan?.instruction || active.paused || context.cell.kind !== "project") throw { retryable: false }
       try admit(context.cell, request.person, request.owner)
       const fresh = try pending
-      if (!fresh || fresh.paused) throw { retryable: false }
+      if (!fresh?.plan || fresh.paused) throw { retryable: false }
       if (request.kind === "plan") {
-        if (fresh.plan?.phase !== "planning") throw { retryable: false }
+        if (fresh.plan.phase !== "planning" || !fresh.plan.instruction) throw { retryable: false }
         const { instruction, tier } = fresh.plan
         const generation = { org: context.cell.org, project: context.cell.project, operation: idem, tier, usage: context.usage }
         const paid = try providers.decompose(generation, { instruction, tasks: Swarm.total(accepted) })
         return { tier, instruction, phase: "ready" as const, text: paid.summary }
       }
-      if (!fresh.slot || fresh.plan?.phase !== "ready") throw { retryable: false }
+      if (!fresh.slot || fresh.plan.phase !== "ready" || !fresh.plan.instruction) throw { retryable: false }
       const goal = key || context.cell.project
       const task = `${goal}-t${fresh.slot.number}`
       const branch = `thread/${fresh.slot.thread}`

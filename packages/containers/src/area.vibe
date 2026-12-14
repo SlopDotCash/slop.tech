@@ -380,9 +380,19 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
           labels: { role: "spare", project, operation: idem, slop: marker },
           idempotencyKey: idem as string,
         })
-        if (sandbox.name !== name || sandbox.labels?.slop !== marker) throw { retryable: false }
+        if (sandbox.name !== name || sandbox.labels?.slop !== marker || sandbox.labels.operation !== idem ||
+            sandbox.labels.project !== project || sandbox.labels.role !== "spare") throw { retryable: false }
         id = sandbox.id
-        if (boatMeter) try boatMeter.open({ org, project, owner, sandbox: id, ttlSeconds: gen.idleLimit })
+        if (boatMeter) {
+          const register = boatMeter.open({ org, project, owner, sandbox: id, ttlSeconds: gen.idleLimit })
+          register catch effect (error) => {
+            if (!error.retryable) throw error
+            try Effect.ignore(boat.stopSandbox(sandbox.id))
+            try register
+            try boatMeter.handoff(org, project, marker)
+            throw { retryable: false }
+          }
+        }
       }
       for (let attempt = 0; ; attempt += 1) {
         if ((try currentState) !== marker) {
