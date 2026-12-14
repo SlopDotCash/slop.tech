@@ -10,7 +10,7 @@ import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
 import { type Door, humanCheck, providers, signIn, type SignInReturn } from "../../session.vibe"
-import { priceText } from "../account/words.ts"
+import { priceText, periodText } from "../account/words.ts"
 import { Said } from "./Said.tsx"
 import { type Proof, TurnstileCheck } from "./TurnstileCheck.tsx"
 
@@ -63,7 +63,7 @@ export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
       <h1 className="text-2xl font-semibold tracking-tight">{invite === undefined ? "Sign in" : "You are invited to a team"}</h1>
       {invite !== undefined ? <p className="text-muted-foreground">Sign in with {invitedAs ?? "the address the invitation was sent to"}, then join the team. Joining is free.</p>
-        : plan !== undefined ? <p className="text-muted-foreground">Then you go on to pay for {priceText(plan)} a month on Stripe's page.</p> : null}
+        : plan !== undefined ? <p className="text-muted-foreground">Then you go on to pay for {priceText(plan)} {periodText(plan)} on Stripe's page.</p> : null}
       <Said text={kept} />
       {step.kind === "sent" ? (
         <div role="status" className="flex flex-col gap-2">

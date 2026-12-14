@@ -74,9 +74,9 @@ export effect function topUpCredits(person: PersonId) {
   try leaveFor(person, (view) => view.account.orders.find((o) => o.id === order)?.checkout ?? "")
 }
 
-export effect function openPortal(person: PersonId) {
-  try asked(toolOpenPortal.instance.fullName, { person })
-  try leaveFor(person, (view) => view.account.portal)
+export effect function openPortal(person: PersonId, plan?: PaidPlan) {
+  try asked(toolOpenPortal.instance.fullName, { person, plan })
+  try leaveFor(person, (view) => view.account.portalPlan === (plan ?? "Free") ? view.account.portal : "")
 }
 
 export effect function cancelPlan(person: PersonId) {

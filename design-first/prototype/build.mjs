@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Script } from "node:vm";
 
 const root = import.meta.dirname;
 const src = join(root, "src");
@@ -18,6 +19,8 @@ const css = readdirSync(join(src, "screens")).filter((name) => name.endsWith(".c
 const script = [read("core.js"), read("data.js"), ...screens.map((name) => read(join("screens", name))), read("demo.js"), read("boot.js")]
   .join("\n")
   .replaceAll("</script", "<\\/script");
+
+new Script(script, { filename: "prototype.js" });
 
 const head = `${read("head.html").trim()}
 <style>
