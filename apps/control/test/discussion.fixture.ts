@@ -275,13 +275,18 @@ export function discussionCreation(server = discussionProject.server, ...modules
     ] } },
     { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [screen] } },
     { kind: "tool_use", name: "write", input: { files: [screen], next: "Write the screen again." } },
-    { kind: "tool_use", name: "write", input: { files: [
-      { path: "server/index.mjs", content: server }, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
-      { path: "server/migrations/0001_jobs.sql", content: migration }, ...modules,
-    ], next: "Wire the UI and check approvals." } },
+    { kind: "tool_use", name: "write", input: {
+      files: [{ path: "server/index.mjs", content: server }, ...modules],
+      remaining: ["server/schema.mjs", "server/migrations/0001_jobs.sql"],
+    } },
+    { kind: "tool_use", name: "inspect", input: { paths: ["server/index.mjs"] } },
+    { kind: "tool_use", name: "write", input: { files: [{ path: "server/schema.mjs", content: schema }] } },
     { kind: "blocks", stopReason: "max_tokens", content: [{ type: "tool_use", name: "write", input: {
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
     } }] },
+    { kind: "tool_use", name: "write", input: { files: [
+      { path: "server/migrations/0001_jobs.sql", content: migration },
+    ], next: "Wire the UI and check approvals." } },
     { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "write", input: { files: [
       { path: "src/discarded.ts", content: "throw new Error('Unexpected module')" },
@@ -291,6 +296,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },
     { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx", "server/check.mjs", "server/index.mjs"] } },
+    { kind: "tool_use", name: "write", input: {
+      files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
+    } },
+    { kind: "tool_use", name: "build", input: { summary: "Added bindings.", files: [{ path: "server/resources.json", content: resources }] } },
     { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
       { path: "server/check.mjs", content: journey },
     ] } },

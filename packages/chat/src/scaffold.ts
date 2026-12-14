@@ -101,6 +101,7 @@ const Edit = Schema.Struct({
 const Write = Schema.Struct({
   files: Schema.Array(SourceFile),
   edits: Schema.optional(Schema.Array(Edit).check(Schema.isMaxLength(50))),
+  remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
@@ -262,6 +263,7 @@ export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorCo
   return [
     "Build the requested application end to end. Send one tool call per turn. Each response fits 8192 tokens. Split large files into modules.",
     part ? guard + " Implement the approved plan in batches. Keep files already staged. Omit the approved PRD and API outcomes from tool calls. Never claim verification before checks run." : context,
+    ...(part ? ["For a large part, split routes, components or journeys into modules. In write.remaining list the paths still needed for this part only. Write those files in later batches. The build waits for every listed file."] : []),
     ...(!part ? [
       phase === "start" ? "Use plan for planning and design only for view edits. Ask a blocking question before writing."
         : phase === "staged" ? "Continue the staged work until all requested behaviors work." : "Implement the requested changes. Ask a blocking question before writing.",

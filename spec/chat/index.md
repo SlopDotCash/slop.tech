@@ -409,6 +409,14 @@ first missing part of the draft. Start with the server, connect the
 interface to its actual routes and exercise both through the running
 app. Show the current part in Chat. Choose it from the staged source,
 even when the agent writes the interface first or omits its next step.
+When one part needs several batches, the agent can name the modules
+it still needs to write for that part. Stay on the same part until
+each named file is staged. Keep outstanding paths across inspections,
+interrupted replies and discarded edits. A later batch can add work
+but cannot clear a path by omitting it. A submission that supplies the
+last missing file still goes through a separate review. Keep the same
+limits on draft steps and bytes. Show the builder the current part
+without asking them to manage files.
 For a new app, tell the agent which runtime dependencies the project
 provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
@@ -543,11 +551,18 @@ pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJo
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
 
-pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool): bool =
-  complete and (not(firstServerBuild) or reviewing)
+pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
+  if (pending) writing else nextPart
 
-pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool): bool =
-  maySubmitDraft(complete, true, reviewing) implies (complete and reviewing)
+pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool, pending: bool): bool =
+  complete and not(pending) and (not(firstServerBuild) or reviewing)
+
+pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool, pending: bool): bool =
+  maySubmitDraft(complete, true, reviewing, pending) implies (complete and reviewing and not(pending))
+
+pure def lawFinishNamedModules(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): bool =
+  if (pending) activePart(nextPart, writing, true) == writing and not(maySubmitDraft(true, true, true, true))
+  else activePart(nextPart, writing, false) == nextPart
 
 pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   draftComplete(true, hasClient, hasServer, hasJourney, hasChecks) implies (hasServer and hasJourney and hasChecks)

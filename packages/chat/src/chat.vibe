@@ -9,7 +9,7 @@ import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
 } from "@vc/kit"
 import * as Chat from "../gen/chat.effect.vibe"
-import type { Actor, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
+import type { Actor, ApplicationPart, AttachmentKind, Event, Halt, Mode, Need, Thread, WorkerReport } from "../gen/chat.effect.vibe"
 import { classifyAttachment, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, normalizeAttachment } from "./attachments.ts"
 import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type LlmReply, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
@@ -583,6 +583,7 @@ interface ProjectDraft {
   readonly operation: IdemKey
   readonly step: number
   readonly awaitingWrite?: true | "unchanged" | "runtime" | "format"
+  readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly planReview?: "classify" | "write"
   readonly files: PreparedChanges["files"]
   readonly next?: string
@@ -775,7 +776,9 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
 function applicationPart(job: CoordinateJobInput) {
   if (job.mode !== "Build" || job.planBase !== null || !job.server || job.repairs) return undefined
   const paths = new Set(job.draft?.files.map(file => file.path))
-  return Chat.nextApplicationPart(paths.has("src/App.tsx"), paths.has("server/index.mjs") || paths.has("server/index.ts"), paths.has("server/check.mjs"))
+  const next = Chat.nextApplicationPart(paths.has("src/App.tsx"), paths.has("server/index.mjs") || paths.has("server/index.ts"), paths.has("server/check.mjs"))
+  const remaining = job.draft?.remaining
+  return Chat.activePart(next, remaining?.part ?? next, !!remaining)
 }
 
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
@@ -827,6 +830,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push("Compare server/check.mjs with the actual routes and approved outcomes. Preserve their coverage.", serverCheckGuide)
   }
   const part = applicationPart(input)
+  if (input.draft?.remaining) {
+    lines.push("Continue this part. Still to write: " + input.draft.remaining.paths.join(", ") + ". Supply the missing modules before moving on.")
+    return lines.join("\n\n")
+  }
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
     "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Handle malformed input and unknown paths. For D1 lists return the results array, without database metadata.")
@@ -854,9 +861,6 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   const staged = draft?.files ?? []
   const edits = plan.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, draft)) : []
   const files = edits?.length ? stageFiles(staged, edits) : staged
-  if (files.length > 1024 || new TextEncoder().encode(JSON.stringify(files)).length > 4 * 1024 * 1024) {
-    return stopped("The draft exceeded its safe size. No partial changes were published.")
-  }
   const retry = "The edit did not match exactly once. Inspect the file and retry using a unique excerpt."
   const repeated = plan.kind === "write" && edits !== undefined && files.length === staged.length &&
     files.every((file, index) => file.path === staged[index]?.path && file.content === staged[index]?.content)
@@ -866,9 +870,19 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   if (plan.kind === "inspect" && JSON.stringify(plan.query) === JSON.stringify(draft?.query)) {
     return stopped("The requested source was unavailable. The repository is unchanged.")
   }
+  const part = applicationPart(job)
+  const remaining = new Set(draft?.remaining?.paths)
+  if (part && plan.kind === "write" && edits && !repeated) {
+    for (const path of plan.batch.remaining ?? []) remaining.add(path)
+    for (const file of files) remaining.delete(file.path)
+  }
+  if (files.length + remaining.size > 1024 || new TextEncoder().encode(JSON.stringify([...files, ...remaining])).length > 4 * 1024 * 1024) {
+    return stopped("The draft exceeded its safe size. No partial changes were published.")
+  }
   const input: CoordinateJobInput = {
     ...job, draft: {
       step, base, files, paths, omitted, operation: ids.make("IdemKey"),
+      remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       planReview: draft?.planReview,
       awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
@@ -961,7 +975,8 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   const proposed = plan?.kind === "write" ? [...plan.batch.files, ...(plan.batch.edits ?? [])] : plan?.kind === "changes" ? plan.files : []
-  if (plan?.kind === "format" || proposed.some(file => !Chat.mayWriteSource(base !== null, file.path))) {
+  const pending = plan?.kind === "write" ? plan.batch.remaining ?? [] : []
+  if (plan?.kind === "format" || [...proposed.map(file => file.path), ...pending].some(path => !Chat.mayWriteSource(base !== null, path))) {
     if (!Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!job.draft?.awaitingWrite)) {
       const cause = plan?.kind === "format" ? "The agent sent an invalid set of files." : "The agent tried to replace the app setup."
       return stopped(cause + " No partial changes were published.")
@@ -1008,7 +1023,7 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   const complete = Chat.draftComplete(server, names.has("src/App.tsx"),
     names.has("server/index.mjs") || names.has("server/index.ts"), names.has("server/check.mjs"), Boolean(apiChecks))
   const part = applicationPart(job)
-  if (base === null && !Chat.maySubmitDraft(complete, part !== undefined, part === "AppReview")) {
+  if (base === null && !Chat.maySubmitDraft(complete, part !== undefined, part === "AppReview", !!job.draft?.remaining)) {
     const next = complete ? "Review the assembled application against the approved plan." :
       "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API and the browser. Supply any missing API expectations."
     return continueDraft({ ...job, server, apiChecks, listing: plan.listing ?? job.listing, requirements: job.requirements ?? plan.requirements },

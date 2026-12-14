@@ -618,6 +618,14 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const db = registry.db
     const { dispatch, tracked, publication, grants, ingress, serve, dispatcher } = try publicationFixture(db, org, project, thread)
     const first = try submit("create")
+    const { endpoints } = try Twins
+    const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+    const prompts = history.messages.map(row => row.prompt)
+    try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)
+    try same(prompts.filter(text => text.includes("Still to write: server/migrations/0001_jobs.sql.")).length, 2)
+    try check(prompts.at(-2)?.includes("Still to write: server/resources.json.") === true &&
+      prompts.at(-1)?.includes("Review every approved story") === true, "review the last named module before submitting")
     const refused = try Effect.result(uploadRevision({ ...tracked, connections: "[]" }, {
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
     }))
