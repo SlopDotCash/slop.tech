@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Take it back"; spec/hosting/index.md, "Story: Run a long-lived backend"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"; spec/hosting/index.md, "Story: Wire and tool bindings for hosting"
-import { AppConnectionPin, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
+import { CellStore, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, shown, threadNumberOf, wholeState } from "@vc/kit"
 import type { Acting, AreaModule, CellRef, Endpoints, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, LogPosition, OrgId, ProjectId, RevisionChecks, SourceRevision, WireInstance } from "@vc/kit"
 import {
   acceptApprovalsApproveHosting,
@@ -707,19 +707,19 @@ function hostingClock(state: App, _last: Instant, _now: Instant, ticks: TimerTic
   return { events }
 }
 
-schema DeployPreviewJobInput {
-  thread: number
-  threadId?: string
-  sha?: string
-  version: number
-  scriptName: string
-  etag?: string
-  sessionCookie?: string
-  connections?: AppConnectionPin
-  uploadedAlready: boolean
-  previewHtml?: string
-  previewBundle?: string
-}
+const DeployPreviewJobInput = Schema.Struct({
+  thread: Schema.Int,
+  threadId: Schema.optionalKey(Schema.String),
+  sha: Schema.optionalKey(Schema.String),
+  version: Schema.Int,
+  scriptName: RevisionArtifactSchema.fields.scriptName,
+  etag: Schema.optionalKey(RevisionArtifactSchema.fields.etag),
+  sessionCookie: RevisionArtifactSchema.fields.sessionCookie,
+  connections: RevisionArtifactSchema.fields.connections,
+  uploadedAlready: Schema.Boolean,
+  previewHtml: Schema.optionalKey(Schema.String),
+  previewBundle: Schema.optionalKey(Schema.String),
+})
 
 schema ExpirePreviewJobInput {
   entries: Array<{ readonly thread: number; readonly scriptName: string }>
@@ -754,7 +754,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           ...(artifact?.connections ? { connections: artifact.connections } : {}),
           ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
           ...(hostingDetail?.previewBundle !== undefined ? { previewBundle: hostingDetail.previewBundle } : {}),
-        } satisfies DeployPreviewJobInput,
+        } satisfies typeof DeployPreviewJobInput.Type,
       }
     },
     perform: (key: InstanceKey, _accepted: App, _idem, { cell, input, lastAttempt }) =>
