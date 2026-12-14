@@ -1354,8 +1354,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "190b3731c655",
-        "9b32e2932fc9",
+        "2c6cb08b8ea6",
+        "9faf36b5edba",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1440,7 +1440,7 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Approving a plan builds the reviewed wording in one answer": [
-        "5852d3bd098d",
+        "73d9e3e7efaf",
         "66057d210d1e",
         "e38bfb615db7"
       ],
@@ -1607,7 +1607,7 @@
         "151bfbaddcf7"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "af35eed792c0",
+        "571b4af90092",
         "7cf76abaeaed",
         "d15b2c890db7"
       ],
@@ -1779,13 +1779,13 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "64858a42b679",
-        "166955e550ef",
+        "1e16a302dfcd",
         "678a048cc563"
       ]
     },
     "spec/containers/index.md": {
       "@document": [
-        "cabe6650728f"
+        "3db97427713d"
       ],
       "## Story: Start working in seconds": [
         "8586e2ea1323"
@@ -2028,7 +2028,7 @@
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "672153e18db7",
+        "9d19218b2396",
         "678a048cc563"
       ]
     },
@@ -2431,7 +2431,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "be62e99ea7cf",
+        "0af94ca24f35",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2441,7 +2441,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
-        "e839ea997762",
+        "84104fbacf76",
         "4a2aa28e99ab",
         "c2c92b07b7a3"
       ],
@@ -2466,7 +2466,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "d65ad7b607c6"
+        "2fce6340a887"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
@@ -2973,7 +2973,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "2064b4df58b4"
+        "b84db34de436"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
@@ -3147,7 +3147,7 @@
         "9baa2856be02"
       ],
       "Story: Keep my work mine / An export holds the repository, the data, the secrets' names, what needs another host and a deploy file, and leaves none of them out": [
-        "00ca92e941dc",
+        "6116a208cfea",
         "846b402c1453",
         "9baa2856be02"
       ],
