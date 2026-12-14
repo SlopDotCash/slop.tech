@@ -926,6 +926,13 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   refresh()
   await page.shows("Could not verify generation access.")
   assert.notInclude(page.text(), "Your paid seat includes")
+  assert.notInclude(page.text(), "Surplus generation uses your shared points.")
+  access.status = 200
+  refresh()
+  await page.shows("Surplus generation uses your shared points.")
+  access.status = 503
+  refresh()
+  await page.shows("Could not verify generation access.")
   access.status = 200
   access.reply.kind = "subscriptionRequired"
   delete access.reply.through

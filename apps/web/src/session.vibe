@@ -138,8 +138,8 @@ export function generationAccess(person: PersonId, org: OrgId) {
     if (!available) return checking
     return Stream.concat(checking, Stream.mapEffect(Stream.tick("1 minute"), () => effect {
       const session = try Session
-      if (!session.generation) throw generationUnavailable
-      return try session.generation(person, org)
+      if (!session.generation) return undefined
+      return session.generation(person, org) catch () => undefined
     }))
   })
 }
