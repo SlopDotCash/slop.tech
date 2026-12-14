@@ -294,6 +294,12 @@
         "@vc/review#typecheck",
         "@vc/builds#typecheck",
         "@vc/kit#typecheck",
+        "@vc/control#typecheck",
+        "@vc/harness#typecheck",
+        "@vc/twins#typecheck",
+        "@vc/box#typecheck",
+        "vibecloud#typecheck",
+        "@vc/cache-gateway#typecheck",
         "@vc/dispatch#typecheck",
         "@vc/web#typecheck"
       ],
