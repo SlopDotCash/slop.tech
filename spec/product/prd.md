@@ -1487,6 +1487,17 @@ main branch and use `--check` to verify a checkout. Under Settings → Code, an 
 GitHub Actions and verifies the active workflow against the connected
 repository. A missing or revoked workflow never falls back to a paid runner.
 
+For a local website check, run `pnpm install` and `pnpm start` in a trusted
+[vibestack-emulators](https://github.com/SlopDotCash/vibestack-emulators)
+checkout. Set `VIBESTACK_EMULATORS_DIR` to its absolute path in the Slop
+shell. Use `pnpm cli twin websites cloudflare google gmail --run preview --json`
+to get browser and API links for the same synthetic run. Omit the IDs to
+list every site. Add `--browse` to check sign-in, demo verification, search
+and reset in a separate Puppeteer run. Chrome can be selected with `CHROME`.
+Set `VIBESTACK_TWINS_URL` to override the default loopback origin
+`http://127.0.0.1:4319`. This check leaves Control, local API twins, preview
+deployments and provider credentials untouched.
+
 Run `pnpm cli twin parity github --json` to compare the local GitHub
 emulator with [Vercel Emulate](https://github.com/vercel-labs/emulate).
 `matchesContracts` checks the documented expectations, while `agrees`

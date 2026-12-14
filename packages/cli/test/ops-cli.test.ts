@@ -217,6 +217,24 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     }
   });
 
+  it('keeps shared website checks separate from API twin startup (spec/checks/index.md, "Story: Check every change")', async () => {
+    const help = await execCli(["twin", "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain("websites [site ...]");
+    const wrongMode = await execCli(["twin", "up", "--browse", "--json"]);
+    expect(wrongMode.code).toBe(2);
+    expect(wrongMode.json).toMatchObject({ ok: false, error: "--run and --browse require twin websites." });
+    vi.stubEnv("VIBESTACK_EMULATORS_DIR", "../untrusted");
+    try {
+      const result = await execCli(["twin", "websites", "cloudflare", "--run", "example", "--browse", "--json"]);
+      expect(result.code).toBe(2);
+      expect(result.json).toMatchObject({ ok: false });
+      expect(result.json).toHaveProperty("error", expect.stringContaining("VIBESTACK_EMULATORS_DIR"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "none" = "links";
     const revision = "ab".repeat(20);
