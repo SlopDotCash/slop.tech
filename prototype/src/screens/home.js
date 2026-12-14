@@ -80,7 +80,6 @@ slop-studio[view="showcase"] { position: relative; }
     if (!VC.chooseWorkspace("build")) return;
     if (!VC.canGenerate(s)) return VC.toast(VC.generationMessage(s));
     VC.keepHomeDraft();
-    s.ui.buildMode = "build";
     VC.act("create-project");
   });
 })();

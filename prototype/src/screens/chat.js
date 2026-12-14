@@ -623,7 +623,6 @@
     const { tier } = VC.chatDraft(s, "root").draft;
     if (!build(s, s.prd.map((part) => part.body || part.title).join("\n"), { tier })) return;
     VC.free.accept(s);
-    s.ui.buildMode = "build";
     s.design.screen.panels[0].rows[0][0] = overview.body || overview.title;
     s.design.versions.unshift({ n: 1, minutesAgo: 0, by: s.me.name, note: "First screen", fixes: [] });
     s.ui.designVersion = 1;
@@ -1014,7 +1013,8 @@
     const { mark, tier, attachments } = draft;
     if (!text && !attachments.length) return;
     if (/^\/(goal|swarm)$/.test(text)) { VC.toast("Say what to build"); return; }
-    const plan = id === "root" && s.ui.buildMode === "plan";
+    const pendingPlan = id === "root" && VC.pendingPlan(s);
+    const plan = pendingPlan || draft.designChange;
     if (VC.project().capPaused && !plan) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
     if (id === "root" && !plan && !chosen(s, order(s)).length) { VC.toast("Connect your agent first"); return; }
     s.ui.dialog = null;
@@ -1031,7 +1031,7 @@
     }
     const beforeReply = c.messages.root.length;
     const promptForWork = text || attachments.map((a) => a.name).join(", ");
-    if (VC.pendingPlan(s) && c.prd.length) {
+    if (pendingPlan && c.prd.length) {
       c.prd[0].body += "\n" + promptForWork;
       c.messages.root.filter((m) => m.brief).forEach((m) => { m.brief = false; });
       say(c, id, { from: "agent", text: "Added to the plan.", brief: true });
@@ -1049,7 +1049,6 @@
     if (!m?.build || !buildOrAsk(VC.state, m.build, m.tier)) return;
     VC.free.accept(VC.state);
     m.build = null;
-    VC.state.ui.buildMode = "build";
   });
   VC.on("goal-stop-ask", (el) => {
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
@@ -1706,7 +1705,6 @@
       build(s, promptForWork, { tier, via: by?.id });
       say(c, "root", { from: "agent", card: { kind: "made", env: s.envs[0].id } });
     } else if (promptForWork) {
-      s.ui.buildMode = "plan";
       say(c, "root", { from: "agent", text: "Your first plan is ready.", brief: true });
     }
     if (!agent) VC.toast(repo ? `${name} created. Checking` : `${name} created`);

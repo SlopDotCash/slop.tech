@@ -283,7 +283,6 @@
     const s = VC.state;
     const before = s.projects.length;
     Object.assign(s.ui.newProject, { start: "browser", from: "prompt", repo: null });
-    s.ui.buildMode = "build";
     VC.act("create-project");
     if (s.projects.length > before) s.ui.startDone = null;
   });
