@@ -743,7 +743,7 @@ const JOURNEYS = [
     await expect('.prd-row li:has-text("Run the day"):has-text("GET /api/arrivals · 403")');
     await see("GET /api/departures · 200", "GET /api/arrivals · 200");
   }],
-  ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait }) => {
+  ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait, demo, open }) => {
     at("merge from the thread"); await thread("t4"); await press("Merge"); await toast("Merged"); await see("Checking v42");
     at("main is checked"); await wait(50); await see("Production is behind");
     at("then deploy it"); await press("Deploy to production"); await see("SQLite and private files", "Preview data stays separate"); await passkey(); await toast("Deployed v42 to production");
@@ -752,6 +752,28 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     await tap("#toasts .toast-undo"); await see("v42 uses SQLite and private files.");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
+    at("review the missing mail connection on the next merge");
+    await open("build");
+    await demo("mail-access");
+    await wait(50);
+    const download = page.locator('a[download="request.json"]');
+    const request = await download.evaluate(async (link) => (await fetch(link.href)).json());
+    deepStrictEqual(request.requirements, [{ kind: "send_email", name: "MAIL" }]);
+    const revision = () => page.evaluate(() => {
+      const { id, sha, state } = VC.state.runs.find((item) => item.thread === "root");
+      return { id, sha, state, version: VC.state.envs.find((env) => env.id === "preview-root").version };
+    });
+    const failed = await revision();
+    deepStrictEqual([request.ref, request.sha, failed.state], ["refs/heads/main", failed.sha, "fail"]);
+    at("connect the sender and retry the same version");
+    await demo("mail-access");
+    await tap('[data-act="retry-checks"]');
+    await wait(50);
+    const retried = await revision();
+    if (retried.id === failed.id || await download.count()) throw new Error("the earlier failure is still actionable");
+    deepStrictEqual(retried, { ...failed, id: retried.id, state: "ok" });
+    await open("build?run=" + failed.id);
+    if (await has('[data-act="retry-checks"]') || await download.count()) throw new Error("a superseded run still offers setup or retry");
   }],
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity, passkey }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
