@@ -85,6 +85,7 @@ interface FakeServerOptions {
   readonly socialReplies?: ReadonlyArray<Promise<Response>>
   readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
+  readonly additionalMember?: string
   readonly pendingProjectList?: boolean
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
@@ -164,6 +165,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         ],
       },
     }
+
+    if (options.additionalMember) scenes[`org:${orgId}/identity/${options.additionalMember}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
 
     const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response | Promise<Response> => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
@@ -248,10 +251,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     return {
       fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
-      switchPerson: (person: string) => {
-        scenes[`org:${orgId}/identity/${person}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
-        sessionPerson = person
-      },
+      switchPerson: (person: string) => { sessionPerson = person },
       disconnectChat: () => disconnectChat(),
       social,
       toolCalls,
@@ -742,7 +742,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isDefined(previous)
     await first.close()
     const changed = Promise.withResolvers<void>()
-    const second = mountApp("/", { signedIn: true, person: "other", sessionReady: changed.promise, pendingProjectList: true })
+    const second = mountApp("/", { signedIn: true, person: "other", additionalMember: "returning", sessionReady: changed.promise, pendingProjectList: true })
     await second.shows("What do you want to build?")
     assert.strictEqual(field().value, "")
     setTextarea(field(), "A shopping list")
@@ -766,7 +766,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       visibility.mockReturnValue("visible")
       act(() => { document.dispatchEvent(new Event("visibilitychange")) })
       await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "returning"))
-      await second.shows("Send")
+      await second.shows("Your projects")
+      assert.notInclude(second.text(), "A shopping list")
       second.server.switchPerson("other")
       act(() => { window.dispatchEvent(new Event("focus")) })
       await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "other"))

@@ -82,6 +82,9 @@ jobs:
           path: ${{ env.TURBO_CACHE_DIR }}
           key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ env.DEPLOY_SHA }}
       - run: pnpm all build
+      - name: Confirm staging still serves this revision and all three examples
+        if: env.DEPLOY_STAGE == 'production'
+        run: pnpm cli deploy --stage staging --verify --url https://staging.slop.tech
       - name: Check that main did not move during the build
         env:
           GH_TOKEN: ${{ github.token }}
