@@ -5,8 +5,7 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts",
-    "./fetch": "./src/fetch.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "typecheck": "vibelang --noEmit -p .",

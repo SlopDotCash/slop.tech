@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import type { Endpoints } from "@vc/kit";
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect } from "@vc/kit";
 import { sha256Hex, uploadBytes, verifyTrustedManifest, type TrustedManifestPayload } from "./crypto.ts";
 
 export interface StoredCacheObject {

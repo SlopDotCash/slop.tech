@@ -1,11 +1,10 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 import { BuyDomainInput, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, stripeLivemode, type DomainRequest, type HeldRegistration, type Registrar } from "@vc/billing"
-import { ids, type InstanceKey, type SqlDriver } from "@vc/kit"
+import { fetchWithoutRedirect, ids, type InstanceKey, type SqlDriver } from "@vc/kit"
 import { hmacSign } from "./auth.platform.ts"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
-import { fetchWithoutRedirect } from "@vc/kit/fetch"
 
 const Money = Schema.String.check(Schema.isPattern(/^(0|[1-9]\d{0,5})\.\d{2}$/))
 schema TwinClock { readonly now: number; readonly namespace: string }

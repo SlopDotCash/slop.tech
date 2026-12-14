@@ -2,7 +2,7 @@
 import { decodeUtf8, fromBase64Url, toBase64Url } from "./auth.platform.ts"
 
 module platform {
-  import { fetchWithoutRedirect } from "@vc/kit/fetch"
+  import { fetchWithoutRedirect } from "@vc/kit"
 
   export async function githubKeys(fetcher: typeof globalThis.fetch = globalThis.fetch) {
     const response = await fetchWithoutRedirect("https://token.actions.githubusercontent.com/.well-known/jwks", {

@@ -1,7 +1,6 @@
 // spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits"
 import { Schema } from "effect";
-import { BuildOwnerSchema } from "@vc/kit";
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect, BuildOwnerSchema } from "@vc/kit";
 import nativeTemplate from "@repo/native/slop-native.json" with { type: "json" };
 import { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt } from "@repo/native";
 export { GitHubNativeBinding, GitHubNativeBuild, GitHubNativeOperation, GitHubNativeReceipt };

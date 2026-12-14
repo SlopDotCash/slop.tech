@@ -27,7 +27,7 @@ export service HandoffProvider {
 }
 
 module webhttp {
-  import { fetchWithoutRedirect } from "@vc/kit/fetch"
+  import { fetchWithoutRedirect } from "@vc/kit"
 
   export async function postJson(url: string, key: string | undefined, body: unknown, idem: string) {
     const response = await fetchWithoutRedirect(url, {

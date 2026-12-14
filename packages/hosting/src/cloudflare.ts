@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Watch logs, requests, errors and cost"
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect } from "@vc/kit";
 import { Schema } from "effect";
 
 export interface CloudflareConfig {

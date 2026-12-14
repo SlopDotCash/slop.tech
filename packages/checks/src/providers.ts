@@ -1,6 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"
-import { boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect, boatAcceptsCommands, fingerprint, SourceRevisionSchema, threadNumberOf, type Instant, type OrgId, type ProjectId } from "@vc/kit";
 import { Schema } from "effect";
 import type { Stage } from "../gen/checks.ts";
 

@@ -3,16 +3,15 @@ import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/ch
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { projectHistory } from "@vc/projects"
 import { removedSince } from "./policies.vibe"
-import { SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
+import { fetchWithoutRedirect, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
-import { fetchWithoutRedirect } from "@vc/kit/fetch"
 import { packageKey } from "./revision-work.vibe"
 import { assetLimits, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
 
 module platform {
-  import { fetchWithoutRedirect } from "@vc/kit/fetch"
+  import { fetchWithoutRedirect } from "@vc/kit"
 
   export async function download(url: string, headers: Record<string, string>) {
     const response = await fetch(url, { headers, redirect: "manual" })

@@ -28,6 +28,7 @@ export async function checkPreviewStorageInWorker(registry: DatabaseSync, dispat
   const { apiUrl, r2ApiUrl, namespace, accountId, token, storageToken } = dispatch;
   const { outputFiles } = await build({
     bundle: true, format: "esm", write: false,
+    alias: { "@vc/kit": join(import.meta.dirname, "../../../packages/kit/src/fetch.ts") },
     stdin: { resolveDir: import.meta.dirname, contents: `
       import { provisionAppBucket, provisionAppDatabase } from "../../../packages/hosting/src/cloudflare.ts";
       export default { async fetch(request) {

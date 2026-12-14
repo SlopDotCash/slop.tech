@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Schema } from "effect";
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect } from "@vc/kit";
 import { type GitHubNativePreview, NativeReceiptStatus, NativeTrack, NativeJob, NativeArtifact, RunnerError } from "@repo/native";
 export { NativeTrack, NativeJob, NativeArtifact, RunnerError };
 

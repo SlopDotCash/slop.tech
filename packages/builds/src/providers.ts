@@ -1,7 +1,7 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"
 import { Context, Effect, Layer, Schema } from "effect";
 import type { BuildOwner, Endpoints, SourceRevision } from "@vc/kit";
-import { fetchWithoutRedirect } from "@vc/kit/fetch";
+import { fetchWithoutRedirect } from "@vc/kit";
 import type { Platform } from "../gen/builds.ts";
 import { builtOn, triedOn } from "../gen/builds.ts";
 import { signAscEs256Jwt } from "./crypto.ts";
