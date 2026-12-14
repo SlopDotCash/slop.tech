@@ -1,4 +1,5 @@
 // spec/builds/index.md, "Story: Create the app"; spec/web/index.md, "Story: Create the app, follow its build and publish it"
+import { pointUnits } from "../../../gen/billing__prices.ts"
 import { Alert, Badge, Button, Dialog, DialogClose, DialogContent, DialogTitle, Disclosure, Input, Label, Select, SelectOption } from "@repo/ui"
 import { ids, nativePrices, nativeArtifact, nativeDestinations, type IdemKey, type NativeJobView, type NativeRequest, type NativeResponse, type NativeTrack, validRunnerUrl } from "@vc/kit"
 import { useState } from "react"
@@ -96,8 +97,8 @@ function Destination({ place, version, target, runner, select }: {
     <Badge>{runner === "github" ? "GitHub Actions" : "Slop runners"}</Badge>
     <p className="text-sm text-muted-foreground">{runner === "github"
       ? "Use the connected GitHub workflow for builds and submissions. GitHub handles runner charges."
-      : `Slop builds and new retries cost ${nativePrices.build.reserveUnits / 2_000_000} credits for up to 30 minutes. Submissions cost ${nativePrices.submit.reserveUnits / 2_000_000} credits for up to 5 minutes.`}
-      {" "}Slop device previews cost {nativePrices.preview.reserveUnits / 2_000_000} credits for up to 10 minutes on either runner. Build history checks the current project runner.</p>
+      : `Slop builds and new retries cost ${(nativePrices.build.reserveUnits / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 4 })} points for up to 30 minutes. Submissions cost ${(nativePrices.submit.reserveUnits / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 4 })} points for up to 5 minutes.`}
+      {" "}Slop device previews cost {(nativePrices.preview.reserveUnits / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 4 })} points for up to 10 minutes on either runner. Build history checks the current project runner.</p>
     {version ? <>
       <Label htmlFor="store-id">Application ID</Label>
       <div className="flex flex-wrap items-center gap-2">
@@ -152,7 +153,7 @@ function Destination({ place, version, target, runner, select }: {
         <DialogTitle>Submit to {titles[track]}?</DialogTitle>
         <p className="break-all text-sm">{appId} · Build {version} from {current.ref}</p>
         <p className="break-all font-mono text-xs">{store.name} · SHA-256 {store.sha256}</p>
-        <p className="text-sm">{runner === "github" ? "This submission runs in GitHub Actions and uses no Slop credits." : `Slop charges ${nativePrices.submit.reserveUnits / 2_000_000} credits when the host accepts this submission for up to 5 minutes.`}</p>
+        <p className="text-sm">{runner === "github" ? "This submission runs in GitHub Actions and uses no Slop points." : `Slop charges ${(nativePrices.submit.reserveUnits / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 4 })} points when the host accepts this submission for up to 5 minutes.`}</p>
         <p className="text-sm">The publisher account linked to this project will submit this package. The store may make it available to this audience after review.</p>
         <div className="flex justify-end gap-2">
           <DialogClose asChild><Button disabled={busy} variant="outline">Cancel</Button></DialogClose>

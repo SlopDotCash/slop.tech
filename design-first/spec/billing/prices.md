@@ -1,43 +1,122 @@
 # Plans
 
-A credit has one dollar of face value. Paid subscriptions, paid proration
-and top-ups grant 1.5 credits per dollar received. Trial value is unchanged:
-the legacy ten-call trial becomes ten credits, with no purchase bonus.
-Balances use half-microcredits (2,000,000 units per credit), so every
-2.5-times Surplus microdollar charge is exact, including sub-cent remainders.
+A point spends 0.30 internal credits. Each internal credit has a dollar
+of face value and 2,000,000 units so fractional charges stay exact.
+Existing cash purchases and grandfathered subscriptions retain their
+1.5 credits per dollar. Free retains ten internal credits per month.
 
 ## Story: Know what a plan gives
 
-> As a person choosing a plan, I want to see its included credits and the
-> actual usage prices before paying.
+> As a person choosing a plan, I want to see its monthly points and
+> the amount that will actually be charged before paying.
 
-### Free and paid plans include credits; Builder costs $25 for 37.5 credits
+### Pro and Business have eleven monthly allowances and two billing intervals
 
-P20 remains a legacy Stripe plan. New customers choose Builder, P100 or
-P200; legacy subscribers keep their price and receive the same 1.5 bonus
-on subsequent paid invoices. A paid plan is not itself proof of payment.
+Annual plans charge ten monthly prices up front and release twelve monthly
+allowances. Pro and Business at a given point level deliver the same
+allowance. Only the current offerings can start a new subscription.
+P20, Builder, P100 and P200 retain their previous renewal prices.
 
 ```quint
 import sizes.* from "../models/sizes"
 type Plan = Free | P20 | Builder | P100 | P200
-pure val plans: List[Plan] = [Free, Builder, P100, P200]
-pure def listedPlan(p: Plan): bool = plans.some(offered => offered == p)
-pure def priceOf(p: Plan): int = if (p == P20) 2000 else if (p == Builder) 2500 else if (p == P100) 10000 else if (p == P200) 20000 else 0
+  | Pro100 | Pro200 | Pro400 | Pro800 | Pro1200 | Pro2000 | Pro3000 | Pro4000 | Pro5000 | Pro7500 | Pro10000
+  | Pro100Annual | Pro200Annual | Pro400Annual | Pro800Annual | Pro1200Annual | Pro2000Annual | Pro3000Annual | Pro4000Annual | Pro5000Annual | Pro7500Annual | Pro10000Annual
+  | Business100 | Business200 | Business400 | Business800 | Business1200 | Business2000 | Business3000 | Business4000 | Business5000 | Business7500 | Business10000
+  | Business100Annual | Business200Annual | Business400Annual | Business800Annual | Business1200Annual | Business2000Annual | Business3000Annual | Business4000Annual | Business5000Annual | Business7500Annual | Business10000Annual
+pure val plans: List[Plan] = [Free,
+  Pro100, Pro200, Pro400, Pro800, Pro1200, Pro2000, Pro3000, Pro4000, Pro5000, Pro7500, Pro10000,
+  Pro100Annual, Pro200Annual, Pro400Annual, Pro800Annual, Pro1200Annual, Pro2000Annual, Pro3000Annual, Pro4000Annual, Pro5000Annual, Pro7500Annual, Pro10000Annual,
+  Business100, Business200, Business400, Business800, Business1200, Business2000, Business3000, Business4000, Business5000, Business7500, Business10000,
+  Business100Annual, Business200Annual, Business400Annual, Business800Annual, Business1200Annual, Business2000Annual, Business3000Annual, Business4000Annual, Business5000Annual, Business7500Annual, Business10000Annual
+]
+type Tier = { points: int, monthly: int, annual: bool, business: bool }
+pure def tier(points: int, monthly: int, annual: bool, business: bool): Tier =
+  { points: points, monthly: monthly, annual: annual, business: business }
+pure def tierOf(p: Plan): Tier =
+  match p {
+    | Free => tier(0, 0, false, false)
+    | P20 => tier(0, 2000, false, false)
+    | Builder => tier(0, 2500, false, false)
+    | P100 => tier(0, 10000, false, false)
+    | P200 => tier(0, 20000, false, false)
+    | Pro100 => tier(100, 2500, false, false)
+    | Pro200 => tier(200, 5000, false, false)
+    | Pro400 => tier(400, 10000, false, false)
+    | Pro800 => tier(800, 20000, false, false)
+    | Pro1200 => tier(1200, 29400, false, false)
+    | Pro2000 => tier(2000, 48000, false, false)
+    | Pro3000 => tier(3000, 70500, false, false)
+    | Pro4000 => tier(4000, 92000, false, false)
+    | Pro5000 => tier(5000, 112500, false, false)
+    | Pro7500 => tier(7500, 168800, false, false)
+    | Pro10000 => tier(10000, 225000, false, false)
+    | Pro100Annual => tier(100, 2500, true, false)
+    | Pro200Annual => tier(200, 5000, true, false)
+    | Pro400Annual => tier(400, 10000, true, false)
+    | Pro800Annual => tier(800, 20000, true, false)
+    | Pro1200Annual => tier(1200, 29400, true, false)
+    | Pro2000Annual => tier(2000, 48000, true, false)
+    | Pro3000Annual => tier(3000, 70500, true, false)
+    | Pro4000Annual => tier(4000, 92000, true, false)
+    | Pro5000Annual => tier(5000, 112500, true, false)
+    | Pro7500Annual => tier(7500, 168800, true, false)
+    | Pro10000Annual => tier(10000, 225000, true, false)
+    | Business100 => tier(100, 5000, false, true)
+    | Business200 => tier(200, 10000, false, true)
+    | Business400 => tier(400, 20000, false, true)
+    | Business800 => tier(800, 40000, false, true)
+    | Business1200 => tier(1200, 58800, false, true)
+    | Business2000 => tier(2000, 96000, false, true)
+    | Business3000 => tier(3000, 141000, false, true)
+    | Business4000 => tier(4000, 184000, false, true)
+    | Business5000 => tier(5000, 225000, false, true)
+    | Business7500 => tier(7500, 330000, false, true)
+    | Business10000 => tier(10000, 430000, false, true)
+    | Business100Annual => tier(100, 5000, true, true)
+    | Business200Annual => tier(200, 10000, true, true)
+    | Business400Annual => tier(400, 20000, true, true)
+    | Business800Annual => tier(800, 40000, true, true)
+    | Business1200Annual => tier(1200, 58800, true, true)
+    | Business2000Annual => tier(2000, 96000, true, true)
+    | Business3000Annual => tier(3000, 141000, true, true)
+    | Business4000Annual => tier(4000, 184000, true, true)
+    | Business5000Annual => tier(5000, 225000, true, true)
+    | Business7500Annual => tier(7500, 330000, true, true)
+    | Business10000Annual => tier(10000, 430000, true, true)
+  }
+pure def listedPlan(p: Plan): bool = p == Free or tierOf(p).points > 0
+pure def annualPlan(p: Plan): bool = tierOf(p).annual
+pure def businessPlan(p: Plan): bool = tierOf(p).business
+pure def priceOf(p: Plan): int = tierOf(p).monthly * (if (annualPlan(p)) 10 else 1)
 pure def isPaid(p: Plan): bool = p != Free
+pure val topUpPoints = 50
+pure def topUpCents(p: Plan): int = if (tierOf(p).points == 0) 0 else if (businessPlan(p)) 3000 else 1500
 pure def lawOnlyFreeCostsNothing(p: Plan): bool = (priceOf(p) == 0) iff not(isPaid(p))
 ```
 
 ### Paid dollars grant 1.5 credits and the trial does not receive a bonus
 
+This cash conversion is preserved for all legacy purchases. New plans
+issue their listed points instead. A larger price within the same
+family and billing interval buys a larger monthly allowance. Prices
+for legacy subscriptions are compared only with each other and Free.
+
 ```quint
 pure val creditUnits = 2000000
+pure val pointUnits = 600000
 pure def purchased(cents: int): int = if (cents > 0) cents * 30000 else 0
-pure def allowanceOf(p: Plan): int = if (p == Free) 10 * creditUnits else purchased(priceOf(p))
+pure def allowanceOf(p: Plan): int =
+  if (p == Free) 10 * creditUnits else if (listedPlan(p)) tierOf(p).points * pointUnits else purchased(priceOf(p))
 pure def includedCreditCents(p: Plan): int = allowanceOf(p) / 20000
 pure def creditCents(units: int): int = if (units <= 0) 0 else units / 20000
+pure def pointCents(units: int): int = if (units <= 0) 0 else units / (pointUnits / 100)
 pure val qValues = Set(-1, 0, 1, 3, 4, 7, 40, 1200, 20000)
 pure def lawALargerPlanGivesMore(a: Plan, b: Plan): bool =
-  priceOf(a) < priceOf(b) implies allowanceOf(a) < allowanceOf(b)
+  (priceOf(a) < priceOf(b) and (a == Free or (listedPlan(a) == listedPlan(b) and
+    annualPlan(a) == annualPlan(b) and businessPlan(a) == businessPlan(b)))) implies allowanceOf(a) < allowanceOf(b)
+pure def lawPointsRoundDown(q: int): bool =
+  q >= 0 implies (pointCents(q) * pointUnits <= q * 100 and q * 100 < (pointCents(q) + 1) * pointUnits)
 pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
   q >= 0 implies (creditCents(q) * 20000 <= q and q < (creditCents(q) + 1) * 20000)
 ```
@@ -45,19 +124,23 @@ pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
 ### A built app keeps 100 MiB at each of its addresses on Free, 1 GiB on $20 and $25, 5 GiB on $100 and 10 GiB on $200
 
 Each address has its own limit on record contents under the owner's plan.
+The cap uses the monthly list price even for yearly plans. Every paid plan
+starts at 1 GiB, rises to 5 GiB at $100 and reaches 10 GiB at $200.
 The limit is a ceiling. The [database limit](https://developers.cloudflare.com/durable-objects/platform/limits/)
 also counts indexes, accounts and temporary copies of Site data. A write
 can therefore run out of space before it reaches the plan limit.
-A larger plan never reduces the limit on record contents. Free builds no
+A larger monthly price never reduces the limit on record contents. Free builds no
 app, so a Free app is one whose owner's paid plan ended: it keeps running
 in the smaller room.
 
 ```quint
 pure val mebibyte = 1048576
 pure def addressBytesOf(p: Plan): int =
-  if (p == Free) 100 * mebibyte else if (p == P100) 5120 * mebibyte else if (p == P200) 10240 * mebibyte else 1024 * mebibyte
+  val price = tierOf(p).monthly
+  if (price == 0) 100 * mebibyte else if (price < 10000) 1024 * mebibyte else if (price < 20000) 5120 * mebibyte else 10240 * mebibyte
+pure def largerRoomAvailable(p: Plan): bool = addressBytesOf(p) < addressBytesOf(P200)
 pure def lawALargerPlanNeverKeepsLess(a: Plan, b: Plan): bool =
-  priceOf(a) <= priceOf(b) implies addressBytesOf(a) <= addressBytesOf(b)
+  tierOf(a).monthly <= tierOf(b).monthly implies addressBytesOf(a) <= addressBytesOf(b)
 pure def lawEveryPlanKeepsAtLeast100MiB(p: Plan): bool = addressBytesOf(p) >= 100 * mebibyte
 ```
 

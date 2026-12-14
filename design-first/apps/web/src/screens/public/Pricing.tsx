@@ -1,8 +1,8 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/prices.md, "Story: Know what a plan gives"; spec/billing/index.md, "Story: Choose a plan"
-import { Alert, Button, useToast } from "@repo/ui"
+import { Alert, Button, Select, useToast } from "@repo/ui"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { allowed, includedCreditCents, costOf, type PaidPlan, type Plan, plans, creditUnits } from "../../../gen/billing__prices.ts"
+import { addressBytesOf, allowed, annualPlan, businessPlan, allowanceOf, pointCents, costOf, type PaidPlan, type Plan, plans, tierOf, topUpCents, topUpPoints } from "../../../gen/billing__prices.ts"
 import { sizes } from "../../../gen/models__sizes.ts"
 import { choiceOn, type PlanChoice } from "../../../gen/web.effect.vibe"
 import { accountOf, choosePlan, openPortal } from "../../account.vibe"
@@ -17,25 +17,23 @@ import { ids, type ProjectId } from "@vc/kit"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
-import { count, priceText } from "../account/words.ts"
-import { sizeHints } from "../project/words.ts"
+import { count, priceText, periodText } from "../account/words.ts"
+import { roomSaid, sizeHints } from "../project/words.ts"
 
-const gives: Readonly<Record<Plan, ReadonlyArray<string>>> = {
-  Free: ["Surplus Normal", "Design, stories and version history", "Share with anyone"],
-  Builder: ["Normal and High", "Create and publish your app", "Your own domain"],
-  P20: ["Normal and High", "Create and publish your app", "Your own domain"],
-  P100: ["Everything in Builder"],
-  P200: ["Everything in Builder"],
-}
+const gives = (plan: Plan) => plan === "Free"
+  ? ["Surplus Normal", "Design, stories and version history", "Share with anyone"]
+  : ["Normal and High", "Build, publish and use your own domain",
+    annualPlan(plan) ? "Points expire one month after your year ends" : "Unused points carry over one month",
+    `${topUpPoints} extra points for $${topUpCents(plan) / 100}`]
 
 const never = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation using your own key"]
 
 const answers: ReadonlyArray<readonly [string, string]> = [
-  ["What happens when credits run out?", "Paid work stops. Your designs, stories and existing artifacts stay available."],
-  ["How are credits priced?", "$1 is one credit of face value. Paid subscriptions, proration and top-ups grant 1.5 credits per dollar. Builder costs $25 and includes 37.5 credits."],
+  ["What happens when points run out?", "Paid work stops. Your designs, stories and existing artifacts stay available."],
+  ["How are points priced?", "One point covers $0.30 of metered usage. Each paid plan releases points monthly. Paying yearly costs ten monthly payments for twelve releases."],
   ["What does generation cost?", "2.5 times Surplus actual buyer cost. Normal and High prices vary with usage and current market prices. Failed, stopped and repair attempts are charged for actual usage."],
   ["What does compute cost?", "Slop Boat and native runners on all operating systems use provider cost × 1.80. External GitHub Actions have no Slop charge."],
-  ["Do credits carry over?", "Purchased credits carry over. Pending provider receipts keep their reservation until reconciled."],
+  ["Do points carry over?", "Monthly points last two months from issue. Yearly points last until one month after the term. Top-ups last twelve months. Paid points lock when your plan ends. Resubscribing unlocks any that have not expired. Older cash purchases keep their value."],
   ["How do I cancel?", "In Plan and billing, choose Cancel plan. Your access lasts through the paid period."],
 ]
 
@@ -46,7 +44,7 @@ function useStripe(runtime: AppRuntime, viewer: Viewer | undefined, plan: Plan, 
   const go = async () => {
     if (viewer === undefined || plan === "Free") return
     setBusy(true)
-    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, back) : openPortal(viewer.id))
+    const outcome = await attempt(runtime, choice === "Checkout" ? choosePlan(viewer.id, plan, back) : openPortal(viewer.id, plan))
     setBusy(false)
     if (outcome.kind === "failed") toast({ title: outcome.error?.reason ?? "Stripe's page did not open. Try again.", variant: "danger" })
   }
@@ -86,7 +84,7 @@ function Chosen({ runtime, viewer, plan }: { readonly runtime: AppRuntime; reado
   return (
     <Alert role="status">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="grow">You chose {priceText(plan)} a month. Pay for it on Stripe's page.</span>
+        <span className="grow">You chose {priceText(plan)} {periodText(plan)}. Pay for it on Stripe's page.</span>
         <Button size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
       </div>
     </Alert>
@@ -107,7 +105,7 @@ function YourPlans({ runtime, viewer, chosen, from }: { readonly runtime: AppRun
     : undefined
   const project = from === undefined ? undefined : ids.parse("ProjectId", from)
   const back = project === undefined ? undefined : <BackTo runtime={runtime} viewer={viewer} project={project} />
-  return <Plans runtime={runtime} viewer={viewer} account={account} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
+  return <Plans key={account?.plan} runtime={runtime} viewer={viewer} account={account} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
 }
 
 export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
@@ -118,6 +116,10 @@ const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, pla
   viewer === undefined ? "SignInFirst" : account === undefined ? "NoChoice" : choiceOn(account, true, plan)
 
 function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
+  const [yearly, setYearly] = useState(() => annualPlan(account?.plan ?? "Free"))
+  const [points, setPoints] = useState(() => tierOf(account?.plan ?? "Free").points || 100)
+  const shown = plans.filter((p) => p === "Free" || (annualPlan(p) === yearly && tierOf(p).points === points))
+  const levels = plans.filter((p) => p !== "Free" && !annualPlan(p) && !businessPlan(p))
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
       <div className="flex flex-col gap-4">
@@ -125,17 +127,31 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
         <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
         {notice}
       </div>
-      <ul aria-label="Plans" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {plans.map((plan) => (
-          <li key={plan} aria-label={priceText(plan)} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
-            <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">a month</span>}</h2>
-            <p><strong className="tabular-nums">{count(includedCreditCents(plan) / 100)}</strong> included credits</p>
-            <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives[plan].map((give) => <li key={give}>{give}</li>)}</ul>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="flex flex-col gap-2 text-sm font-medium">Monthly points
+          <Select id="plan-points" value={String(points)} onValueChange={(next) => setPoints(Number(next))}>
+            {levels.map((p) => <option key={p} value={tierOf(p).points}>{count(tierOf(p).points)}</option>)}
+          </Select>
+        </label>
+        <label className="flex flex-col gap-2 text-sm font-medium">Billing
+          <Select id="plan-interval" value={yearly ? "year" : "month"} onValueChange={(next) => setYearly(next === "year")}>
+            <option value="month">Monthly</option>
+            <option value="year">Yearly · two months free</option>
+          </Select>
+        </label>
+      </div>
+      <ul aria-label="Plans" className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {shown.map((plan) => (
+          <li key={plan} aria-label={plan === "Free" ? plan : businessPlan(plan) ? "Business" : "Pro"} className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 shadow-sm aria-[current=true]:border-ring" aria-current={plan === account?.plan ? "true" : undefined}>
+            <strong>{plan === "Free" ? plan : businessPlan(plan) ? "Business" : "Pro"}</strong>
+            <h2 className="flex items-baseline gap-1.5"><span className="text-2xl font-semibold tracking-tight">{plan === "Free" ? "$0" : priceText(plan)}</span>{plan === "Free" ? null : <span className="text-sm text-muted-foreground">{periodText(plan)}</span>}</h2>
+            <p><strong className="tabular-nums">{count(pointCents(allowanceOf(plan)) / 100)}</strong> points a month</p>
+            <ul className="flex flex-1 flex-col gap-1 text-sm text-muted-foreground">{gives(plan).map((give) => <li key={give}>{give}</li>)}<li>{roomSaid(addressBytesOf(plan))} per app address</li></ul>
             <div><PlanButton runtime={runtime} viewer={viewer} account={account} plan={plan} choice={choiceFor(viewer, account, plan)} back={returnTo} /></div>
           </li>
         ))}
       </ul>
-      <p className="text-sm text-muted-foreground">On every plan: as many projects, viewers and team members as you like.</p>
+      <p className="text-sm text-muted-foreground">Design Studio plans belong to individuals. Projects, viewers and team members are unlimited. Each person spends their own points.</p>
       <div className="grid grid-cols-1 gap-8 md:grid-cols-2">
         <section aria-labelledby="price-call" className="flex flex-col gap-3">
           <h2 id="price-call" className="text-lg font-semibold tracking-tight">What each message uses</h2>
@@ -149,7 +165,7 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
             {(["CreateApp", "UpdateApp"] as const).map((work) => (
               <li key={work} className="flex items-center gap-3 p-3">
                 <span className="flex grow flex-col"><strong>{work === "CreateApp" ? "Create app" : "Update app"}</strong><span className="text-sm text-muted-foreground">{work === "CreateApp" ? "Turns your design into a real app." : "Brings the app up to date with the design."}</span><span className="text-xs text-muted-foreground">On paid plans</span></span>
-                <span className="text-sm whitespace-nowrap tabular-nums">Est. {costOf(work, "Normal") / creditUnits} credits; actual usage billed</span>
+                <span className="text-sm whitespace-nowrap tabular-nums">Est. {count(pointCents(costOf(work, "Normal")) / 100)} points at estimated usage</span>
               </li>
             ))}
           </ul>

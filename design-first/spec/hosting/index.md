@@ -652,7 +652,7 @@ the owner may not have.
 pure def maySeeTheData(v: AppVisitor): bool = v.appMaker
 pure def copiedToThePublishedApp(s: AppShelf): bool = s == SiteShelf
 pure def dataPageOffersALargerPlan(heard: bool, plan: Pr::Plan): bool =
-  heard and Pr::priceOf(plan) < Pr::priceOf(Pr::P200)
+  heard and Pr::largerRoomAvailable(plan)
 
 pure def lawWhoSeesTheDataReadsAndTidiesEveryRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
   maySeeTheData(v) implies (mayReadRecord(s, v, owner) and mayChangeRecord(s, v, owner))
@@ -939,8 +939,9 @@ intact. A larger plan cannot increase the capacity of the database.
 
 The room for record contents is the plan's
 ([Plans](../billing/prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)),
-as the app last heard it, and a larger plan lifts an address that was full
-on a smaller one at once. A full address still takes a record small enough
+as the app last heard it, and a larger cap lifts an address that was full
+on a smaller one at once. At a higher monthly list price an address
+never fills sooner, even across billing intervals. A full address still takes a record small enough
 to fit what is left, and refuses any that would go past the room. An address
 that keeps more than its room, as after its owner moves to a smaller plan,
 still takes every change that does not make it keep more: an edit that
@@ -987,7 +988,7 @@ pure val fromPlaceTodayValues = Set(0, 199, 200)
 pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
   inboxFits(bytes, inboxKept, kept, plan) implies inboxKept + bytes < Pr::addressBytesOf(plan)
 pure def lawALargerPlanNeverFillsSooner(kept: int, smaller: Pr::Plan, larger: Pr::Plan): bool =
-  (Pr::priceOf(smaller) <= Pr::priceOf(larger) and roomFull(kept, larger)) implies roomFull(kept, smaller)
+  (Pr::tierOf(smaller).monthly <= Pr::tierOf(larger).monthly and roomFull(kept, larger)) implies roomFull(kept, smaller)
 pure def lawAFullAddressStillTakesARecordThatFitsWhatIsLeft(kept: int, plan: Pr::Plan): bool =
   (roomFull(kept, plan) and kept < Pr::addressBytesOf(plan)) implies recordFits(Pr::addressBytesOf(plan) - kept, kept, plan)
 pure def lawNoRecordGoesPastTheRoom(bytes: int, kept: int, plan: Pr::Plan): bool =

@@ -173,7 +173,8 @@ export function makeDomainTwin(kept: DomainKept, { now, next, save, tell }: Twin
       if (order === undefined) continue
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const payment = `pi_${eventId.slice(-12)}`
-      if (canOrderPaid(a, eventId, order.id, payment, "Stripe")) billing.setAccount(id, orderPaid(a, eventId, order.id, payment, "Stripe"))
+      const made = now()
+      if (canOrderPaid(a, eventId, order.id, payment, made, "Stripe")) billing.setAccount(id, orderPaid(a, eventId, order.id, payment, made, "Stripe"))
       const host = Object.keys(kept.domains).find((each) => kept.domains[each]?.order === order.id)
       if (host !== undefined && stepped(host, { type: "paid", order: order.id, registrant: Domains.noRegistrant }, "Billing")) stepped(host, { type: "registered", expires: now() + year }, "Platform")
       return order.back

@@ -72,6 +72,8 @@ import {
   usageAt,
   legacyFace,
   legacyUnits,
+  canTickPoints,
+  tickPoints,
   canRetryUsage,
   awaitingReceipt,
   retryUsage,
@@ -86,7 +88,7 @@ import {
   type Party,
   type Reminder,
 } from "../gen/billing.effect.vibe"
-import { Schemas as PriceSchemas, allowed, isPaid, priceOf, creditCents, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
+import { Schemas as PriceSchemas, allowed, isPaid, listedPlan, priceOf, creditCents, pointCents, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
 import { Schemas as SizeSchemas } from "../gen/models__sizes.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { BillingProviders, billingProvidersLayer, lookupKeyOf, planOf, stripeApiVersion, type BillingProviderError } from "./providers.vibe"
@@ -100,13 +102,14 @@ export function decodeAccount(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const value = raw as Record<string, unknown>
   const reminder = value.reminder
-  const state = { told: initial.told, heardAt: initial.heardAt, freeFrom: value.periodStarts, back: initial.back, owed: initial.owed, ...value }
+  const state = { portalPlan: initial.portalPlan, told: initial.told, heardAt: initial.heardAt, freeFrom: value.periodStarts, back: initial.back, owed: initial.owed, ...value }
   const upgraded = typeof reminder === "object" && reminder !== null ? { ...state, reminder: { failed: false, page: "", ...reminder } } : state
-  if (value.version === 2) return decodeState({ receipts: [], ...upgraded })
+  if (value.version === 3) return decodeState(upgraded)
+  if (value.version === 2) return decodeState({ receipts: [], ...upgraded, lots: [], now: 0, version: 3 })
   const plan = Schema.decodeUnknownOption(PriceSchemas.Plan)(value.plan)
   if (Option.isNone(plan) || !Number.isSafeInteger(value.used) || !Number.isSafeInteger(value.held)) return decodeState(raw)
   const holds = Array.isArray(value.holds) ? value.holds : []
-  return decodeState({ ...upgraded, receipts: [], version: 2, granted: legacyFace(plan.value), trialRemaining: plan.value === "Free" ? Math.max(0, legacyFace(plan.value) - legacyUnits(plan.value, value.used as number)) : 0, usages: [], reconcileAt: 0,
+  return decodeState({ ...upgraded, lots: [], now: 0, receipts: [], version: 3, granted: legacyFace(plan.value), trialRemaining: plan.value === "Free" ? Math.max(0, legacyFace(plan.value) - legacyUnits(plan.value, value.used as number)) : 0, usages: [], reconcileAt: 0,
     used: legacyUnits(plan.value, value.used as number), held: legacyUnits(plan.value, value.held as number),
     holds: holds.map(({ quarters, ...entry }: { readonly quarters: number }) => ({ ...entry, units: legacyUnits(plan.value, quarters) })),
   })
@@ -124,6 +127,10 @@ export const billingMachine: GenMachine<Account, Event, Sender<Party>, Account> 
 export function billingClock(state: Account, _last: Instant, now: Instant): { readonly events: ReadonlyArray<Event>; readonly next?: Instant } {
   const events: Array<Event> = []
   let s = state
+  if (!s.closed && canTickPoints(s, now, platform)) {
+    events.push({ type: "tickPoints", now })
+    s = tickPoints(s, now, platform)
+  }
   const ends = freeMonthEnd(s, now)
   if (canNewPeriod(s, now, ends, platform)) {
     events.push({ type: "newPeriod", now, ends })
@@ -142,7 +149,10 @@ export function billingClock(state: Account, _last: Instant, now: Instant): { re
     s = retryUsage(s, now, platform)
   }
   const lapsed = s.lapsedAt >= 0 && !s.appsPaused && !s.closed
+  const transitions = s.closed ? [] : s.lots.flatMap((lot) => [lot.start, lot.expires]).filter((at) => at > s.now)
   const due = [
+    _last === now && events.length > 0 ? now + 1 : undefined,
+    ...transitions,
     awaitingReceipt(s) ? s.reconcileAt : undefined,
     s.subscription === "" && !s.closed ? s.periodEnds : undefined,
     lapsed && s.reminded < 3 ? reminderDue(s) : undefined,
@@ -183,11 +193,11 @@ const reminderText: Readonly<Record<number, { readonly subject: string; readonly
   3: { subject: "Your published apps pause in 3 days", text: "Your published apps pause in 3 days. Take a plan in Plan and billing to keep them running." },
 }
 
-const pastDueText = { subject: "Your slop.tech payment failed", text: "Your monthly payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
+const pastDueText = { subject: "Your slop.tech payment failed", text: "Your Design Studio subscription payment failed. Your plan stays while Stripe tries again; update your card in Plan and billing." }
 
 const buildText = {
   ready: { subject: "Your app is ready", text: "Your app is built and ready to try at its preview address. Open it on slop.tech:" },
-  failed: { subject: "Your app could not be built", text: "The build failed. Provider usage is charged in credits. Your preview and published app are unchanged. Try again from your app on slop.tech." },
+  failed: { subject: "Your app could not be built", text: "The build failed. Provider usage is charged in points. Your preview and published app are unchanged. Try again from your app on slop.tech." },
 }
 
 const appTabOf = (project: unknown) => {
@@ -244,8 +254,9 @@ const billingJobs: ReadonlyArray<Job<Event, Account, BillingProviders | Projecto
     when: (_accepted, event) => event.type === "openPortal",
     perform: (_key, accepted, idem) => effect {
       const providers = try BillingProviders
-      const url = try (providers.openPortal({ customer: accepted.customer, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
-      return [{ type: "portalOpened" as const, url }]
+      const plan = accepted.portalPlan ?? initial.portalPlan
+      const url = try (providers.openPortal({ customer: accepted.customer, subscription: accepted.subscription, plan, idempotencyKey: idem }) |> Effect.mapError(%, retryableOf))
+      return [{ type: "portalOpened" as const, url, plan }]
     },
   },
   {
@@ -425,7 +436,7 @@ const CheckoutInput = Schema.Struct({ person: Schema.String, plan: PriceSchemas.
 const personCell = (input: { readonly person: string }) => ({ cell: { kind: "person", person: input.person } as CellRef, key: account })
 
 export function accountView(a: Account) {
-  return { account: a, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 }
+  return { account: a, points: pointCents(left(a)) / 100, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 }
 }
 
 const AuthorizeInput = Schema.Struct({ person: Schema.String, operation: Schema.NonEmptyString, source: Schema.NonEmptyString,
@@ -460,7 +471,7 @@ const billingTools = bindTools(
     topUp: Schema.Struct({ person: Schema.String, order: Schema.String }),
     readAccount: PersonInput,
     startCheckout: CheckoutInput,
-    openPortal: PersonInput,
+    openPortal: Schema.Struct({ person: Schema.String, plan: Schema.optional(PriceSchemas.PaidPlan) }),
     cancelPlan: PersonInput,
   },
   {
@@ -503,8 +514,8 @@ const billingTools = bindTools(
     },
     openPortal: {
       at: personCell,
-      run: (_acting, _input, send) =>
-        send(account, { type: "openPortal" as const }, senderOf("Person")) |> Effect.map(%, (r) => accountView(r.after as Account)),
+      run: (_acting, input, send) =>
+        send(account, { type: "openPortal" as const, plan: input.plan ?? "Free" }, senderOf("Person")) |> Effect.map(%, (r) => accountView(r.after as Account)),
     },
     cancelPlan: {
       at: personCell,
@@ -655,6 +666,7 @@ type StripeMsg = typeof StripeFields.Type
 const OrderFields = Schema.Struct({
   eventId: Schema.String,
   order: Schema.String,
+  made: Schema.optional(Schema.Int),
   payment: Schema.optional(Schema.String),
   registrant: Schema.optional(Registrant),
 })
@@ -697,7 +709,7 @@ const orderListener = (
 })
 
 const paidBy = (m: OrderMsg): Event | undefined =>
-  m.payment === undefined || m.payment === "" ? undefined : { type: "orderPaid", eventId: m.eventId, order: m.order, payment: m.payment }
+  m.payment === undefined || m.payment === "" ? undefined : { type: "orderPaid", eventId: m.eventId, order: m.order, payment: m.payment, made: m.made ?? 0 }
 
 const endedBy = (m: OrderMsg): Event => ({ type: "orderEnded", eventId: m.eventId, order: m.order })
 
@@ -706,7 +718,16 @@ const subscribedBy = (m: StripeMsg): Event | undefined =>
     ? undefined
     : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }
 
+const PointInvoice = Schema.Struct({
+  payment: Schema.NonEmptyString, sub: Schema.NonEmptyString, plan: PriceSchemas.PaidPlan,
+  cents: Schema.Int, starts: Schema.Int, ends: Schema.Int, made: Schema.Int,
+})
+
 const billingListens = [
+  { type: "billing.pointInvoice", decode: PointInvoice,
+    event: (m: typeof PointInvoice.Type) => [{ event: { type: "creditInvoice" as const, ...m }, detail: undefined }],
+    sender: fromStripe,
+  } satisfies Listener<Event, Sender<Party>, undefined, typeof PointInvoice.Type>,
   { type: "billing.adjustCredits", decode: Reversed,
     event: (m: Reversed) => [{ event: { type: "adjustCredits" as const, ...m }, detail: undefined }],
     sender: fromStripe,
@@ -721,7 +742,7 @@ const billingListens = [
     return [subscribedBy(m), plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub, plan, ending: m.ending ?? false, made: m.made }]
   }),
   stripeListener("invoice.paid", (m) =>
-    [m.plan === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, ends: m.ends, made: m.made }]),
+    [m.plan === undefined || m.starts === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }]),
   stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub, made: m.made }]),
   orderListener("checkout.session.completed", paidBy),
   orderListener("checkout.session.expired", endedBy),
@@ -756,7 +777,8 @@ interface StripeSubscription {
   readonly items?: { readonly data?: ReadonlyArray<{ readonly current_period_start?: number; readonly current_period_end?: number; readonly price?: { readonly product?: string } }> }
 }
 interface StripeInvoiceLine {
-  readonly period?: { readonly end?: number }
+  readonly period?: { readonly start?: number; readonly end?: number }
+  readonly amount?: number
   readonly pricing?: { readonly price_details?: { readonly product?: string } }
   readonly parent?: { readonly subscription_item_details?: { readonly proration?: boolean } }
 }
@@ -806,10 +828,12 @@ function subscriptionBody(eventId: string, made: number, o: StripeSubscription):
 
 function invoiceBody(eventId: string, made: number, o: StripeInvoice): { readonly person?: string; readonly msg?: StripeMsg } {
   const of = o.parent?.subscription_details
-  if (of?.subscription === undefined || o.billing_reason !== "subscription_cycle") return {}
+  const reset = o.status === "paid" && o.billing_reason === "subscription_update"
+  if (of?.subscription === undefined || (!reset && o.billing_reason !== "subscription_cycle")) return {}
   const lines = o.lines?.data ?? []
-  const line = lines.find((each) => each.parent?.subscription_item_details?.proration !== true) ?? lines[0]
-  return { person: of.metadata?.person, msg: { eventId, sub: of.subscription, plan: planOf(line?.pricing?.price_details?.product), ends: seconds(line?.period?.end), made } }
+  const line = reset ? lines.find((each) => (each.amount ?? 0) > 0 && planOf(each.pricing?.price_details?.product) !== undefined)
+    : lines.find((each) => each.parent?.subscription_item_details?.proration !== true) ?? lines[0]
+  return { person: of.metadata?.person, msg: { eventId, sub: of.subscription, plan: planOf(line?.pricing?.price_details?.product), starts: seconds(line?.period?.start), ends: seconds(line?.period?.end), made } }
 }
 
 function registrantFrom(details: StripePayment["customer_details"]): Registrant {
@@ -820,11 +844,11 @@ function registrantFrom(details: StripePayment["customer_details"]): Registrant 
   }
 }
 
-function checkoutBody(eventId: string, o: StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
+function checkoutBody(eventId: string, made: number, o: StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
   const order = o.metadata?.order
   if (o.mode !== "payment" || order === undefined) return {}
   const payment = o.payment_status === "paid" ? o.payment_intent ?? undefined : undefined
-  return { person: o.metadata?.person, msg: { eventId, order, payment, registrant: registrantFrom(o.customer_details) } }
+  return { person: o.metadata?.person, msg: { eventId, order, made, payment, registrant: registrantFrom(o.customer_details) } }
 }
 
 function renewalBody(eventId: string, o: StripeSubscription & StripePayment): { readonly person?: string; readonly msg?: OrderMsg } {
@@ -839,7 +863,7 @@ function stripeBody(event: StripeEvent): { readonly person?: string; readonly ms
   const made = seconds(event.created) ?? 0
   if (event.type.startsWith("customer.subscription.")) return subscriptionBody(event.id, made, object)
   if (event.type.startsWith("invoice.")) return invoiceBody(event.id, made, object)
-  if (event.type.startsWith("checkout.session.")) return checkoutBody(event.id, object)
+  if (event.type.startsWith("checkout.session.")) return checkoutBody(event.id, made, object)
   if (event.type.startsWith("payment_intent.")) return renewalBody(event.id, object)
   return {}
 }
@@ -888,10 +912,18 @@ const stripeWebhook = {
         typeof paid.id === "string" && Number.isSafeInteger(paid.amount_paid) && (paid.amount_paid ?? 0) > 0 && (paid.amount_paid ?? 0) <= Math.floor(Number.MAX_SAFE_INTEGER / 30000)) {
       const person = ids.parse("PersonId", paid.parent?.subscription_details?.metadata?.person)
       if (person !== undefined) {
+        const line = paid.lines?.data?.find((row) => (row.amount ?? 0) > 0 && planOf(row.pricing?.price_details?.product) !== undefined)
+        const plan = planOf(line?.pricing?.price_details?.product)
+        const sub = paid.parent?.subscription_details?.subscription
+        if (!plan || !sub || !parsed.created) return []
         const normal = stripeBody(parsed)
+        const cell = { kind: "person", person } as CellRef
+        const receipt = { payment: paid.id, cents: paid.amount_paid }
+        const body = { ...receipt, plan, sub, starts: seconds(line?.period?.start), ends: seconds(line?.period?.end), made: seconds(parsed.created) }
+        if (listedPlan(plan) && !Schema.is(PointInvoice)(body)) return []
         return [
-          { cell: { kind: "person", person } as CellRef, type: "billing.creditsPaid", body: { payment: paid.id, cents: paid.amount_paid } },
-          ...(normal.msg === undefined ? [] : [{ cell: { kind: "person", person } as CellRef, type: `stripe.${parsed.type}`, body: normal.msg }]),
+          listedPlan(plan) ? { cell, type: "billing.pointInvoice", body } : { cell, type: "billing.creditsPaid", body: receipt },
+          ...(normal.msg === undefined ? [] : [{ cell, type: "stripe.invoice.paid", body: normal.msg }]),
         ]
       }
     }

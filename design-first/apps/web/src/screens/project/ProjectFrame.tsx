@@ -117,7 +117,7 @@ function Workspace({ runtime, viewer, opened, pane, sharing }: Omit<FrameProps, 
   const place: Place = useMemo(() => ({ runtime, toast: (input) => toast({ ...input, local: true }), nameOf: namerOf(viewer.id, people), org, project }), [runtime, toast, viewer.id, people, org, project])
   const { nameOf } = place
   const unloaded = chat.kind === "failed" ? <LoadFailed why={chat.error} retry={chat.retry} subject="The conversation" />
-    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your credit balance" />
+    : account.kind === "failed" ? <LoadFailed why={account.error} retry={account.retry} subject="Your points balance" />
     : null
   const waiting = state?.waiting ?? false
   const undoTo = shown?.view.undo
