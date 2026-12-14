@@ -45,7 +45,8 @@ import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
 import { encodeManifest, tenantInvoker } from "../src/revision.platform.ts"
-import { checksInstallation, discussionProject, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
+import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
+import { checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
 import { stubCredentials } from "./stub.vibe"
 
@@ -602,27 +603,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "r2"]) {
     const { endpoints, org, project, thread, accountId, token, cells, tools, remote, access: authorize, script } = try applicationSession()
     const namespace = ids.make("RunId")
-    const { requirements, schema, server, client, resources, migration, check: journey } = discussionProject
-    const backend = { path: "server/index.mjs", content: server }
+    const { requirements } = discussionProject
+    const creation = try Effect.sync(() => discussionCreation())
     const replies = [
-      { kind: "tool_use", name: "plan", input: { server: true, requirements: "Server" } },
-      { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks: discussionProject.apiChecks } },
-      { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [
-        { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" },
-      ] } },
-      { kind: "tool_use", name: "write", input: { files: [
-        backend, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
-        { path: "server/migrations/0001_jobs.sql", content: migration },
-      ], next: "Wire the UI and check approvals." } },
-      { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
-        { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client },
-      ] } },
+      ...creation,
       { kind: "tool_use", name: "inspect", input: { paths: ["server/index.mjs", "server/schema.mjs"] } },
       { kind: "tool_use", name: "write", input: { next: "Submit the server change.", files: [], edits: [
-        { path: backend.path, before: "return", after: "throw" },
+        { path: "server/index.mjs", before: "return", after: "throw" },
       ] } },
       { kind: "tool_use", name: "write", input: { next: "Submit the server change.", files: [], edits: [
-        { path: backend.path, before: 'Number(url.searchParams.get("limit"))', after: 'Math.min(10, Number(url.searchParams.get("limit")))' },
+        { path: "server/index.mjs", before: 'Number(url.searchParams.get("limit"))', after: 'Math.min(10, Number(url.searchParams.get("limit")))' },
       ] } },
       { kind: "tool_use", name: "build", input: { summary: "Limit the feed to ten posts.", requirements, files: [] } },
       { kind: "tool_use", name: "build", input: { summary: "Migrate the job history.", requirements, files: [
@@ -654,7 +644,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       const sha = snapshot.buildState.sha
       if (!sha) return try Effect.die(snapshot.buildState.error ?? "No checked-in app")
       try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(),
-        change === "migrate" ? ["server/migrations/0002_normalize.sql", "server/migrations/0003_import.sql"] : edit ? [backend.path] :
+        change === "migrate" ? ["server/migrations/0002_normalize.sql", "server/migrations/0003_import.sql"] : edit ? ["server/index.mjs"] :
         ["server/check.mjs", "server/index.mjs", "server/migrations/0001_jobs.sql", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
       const readToken = try authorize("read")
       const bundle = try promise(async () => readManifest(await packageCommit(remote, branch, sha, readToken, packCommand), sha))

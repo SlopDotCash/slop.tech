@@ -126,6 +126,11 @@ vendored Vibestack version. An unsupported version stops verification.
 Restore the frozen lockfile without install scripts. If it needs the
 workspace hook that maps vendored Eliza packages to the project's
 Vibestack release, run only the reviewed hook with its pinned digest.
+New applications pin the integrity of the Vibestack download in their
+lockfile. For an older application missing that integrity, the installer
+may supply only the digest of the identical, verified release archive.
+Never overwrite an existing integrity, change a dependency or run the
+project with a modified checkout. Restore the original bytes even on error.
 For projects that pin the 0.4.7 fix for sealed record fields, install the
 same reviewed release variant in the isolated verifier. Require the
 patch digest from the frozen lockfile to match its reviewed bytes.

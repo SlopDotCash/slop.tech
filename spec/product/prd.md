@@ -469,6 +469,14 @@ Spec: [checks](../checks/). Prototype: `#build`.
   The agent looks up the failing module at the checked revision.
   Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
+  To exercise this from an empty project, run
+  `pnpm cli app-check --case discussion --json` on an isolated builder.
+  Approve a plan with nine API outcomes and start with a partial response.
+  The first full commit must fail Types. Route its real diagnostic through
+  Checks and Chat. Without another user message, check the repaired child
+  commit against the same plan, including the browser and private Worker.
+  Report both commits and identify the scripted model replies. This run
+  uses disposable services and never publishes.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an
