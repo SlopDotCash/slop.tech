@@ -1491,7 +1491,7 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
       metadata: metadata(input.metadata), is_default: false, login_page: { enabled: boolOf(metadata(input.login_page).enabled) === true },
     }))
   })
-  if (route === "POST billing_portal/sessions") {
+  if (route === "POST billing_portal/sessions") return try w.idempotent(request, raw, () => effect {
     const customerId = text(input.customer)
     if (customerId === undefined) return try w.invalid("Missing required param: customer.", "customer", "parameter_missing")
     if (w.find(customerId, "customer") === undefined) return try w.missing("customer", customerId, "customer")
@@ -1502,7 +1502,7 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     }
     const sessionId = w.idOf("bps")
     return try reply(w.keep({ id: sessionId, object: "billing_portal.session", flow, configuration: text(input.configuration) ?? "bpc_twin_default", created: try w.now(), customer: customerId, livemode: false, locale: null, on_behalf_of: null, return_url: text(input.return_url) ?? null, url: `${base}/stripe/__twin/portal/${sessionId}` }))
-  }
+  })
   return undefined
 }
 

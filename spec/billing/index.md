@@ -390,8 +390,12 @@ An unlock within an active term cannot start a term or extend it. A
 delayed release also excludes any grants that have already expired.
 
 Only an Owner or Billing member who confirms with a passkey can open
-Stripe's hosted payment-method page for this workspace. Opening the
-page leaves the local wallet, plan, payment method and grants unchanged.
+Stripe's hosted payment-method page for this workspace. Each approval
+has one payment settings request ID. Retries within fifteen minutes
+reuse that ID and Stripe session, even when the caller's own request
+key includes their account identity. After that, a fresh approval is
+required. Opening the page leaves the local wallet, plan, payment method
+and grants unchanged.
 
 An Owner or Billing member can include a staff-issued code on the first
 quote. A discount of 1–100 percent applies for the approved number of
