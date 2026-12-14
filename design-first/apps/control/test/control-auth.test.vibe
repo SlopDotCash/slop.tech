@@ -1556,7 +1556,7 @@ it.live(`Keep my work mine & Delete my account: duplicating makes a private copy
       try env.status("identity_acceptInvite", bob, { org: ours, key: bob }),
     ]
 
-    const checkout = try env.status("billing_startCheckout", ada, { person: ada, plan: "Builder" })
+    const checkout = try env.status("billing_startCheckout", ada, { person: ada, plan: "Pro100" })
     const url = (try env.accountOf(ada))?.checkout ?? ""
     const paid = try env.stack.http.post(url, undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
@@ -1726,7 +1726,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
     const beaMailedOnce = try sharedMails(env.mail(bea))
     const beaOnFree = [try env.status("design_readDocument", bea, at), try env.status("design_comment", bea, comment), try env.status("chat_send", bea, send)]
     const namedOnFree = [try granteesAs(ada), (try granteesAs(bea))[0], (try granteesAs(dan))[0]]
-    try env.status("billing_startCheckout", bea, { person: bea, plan: "Builder" })
+    try env.status("billing_startCheckout", bea, { person: bea, plan: "Pro100" })
     const paid = try env.stack.http.post((try env.accountOf(bea))?.checkout ?? "", undefined, { raw: "card=4242424242424242", headers: { "content-type": "application/x-www-form-urlencoded" } })
     try env.stack.cells.settle()
     const beaOnAPlan = [paid.status < 400, (try env.accountOf(bea))?.plan, try env.status("chat_send", bea, send)]
@@ -2003,7 +2003,7 @@ it.live(`Share the design & Take down what breaks the rules (spec/builds/index.m
         403,
         403,
       ])
-      assert.deepStrictEqual(beaOnAPlan, [true, "Builder", 200])
+      assert.deepStrictEqual(beaOnAPlan, [true, "Pro100", 200])
       assert.deepStrictEqual([teamMade, teamInvited, notYetIn], [200, 200, [403, [200, []]]])
       assert.deepStrictEqual([joined, calIn, adaSeesHerTeamShare], [[200, 200], [200, 200, 403, [200, [[project, adaName, "CanView"]]]], [200, [[project, adaName, "Owner"]]]])
       assert.deepStrictEqual(named, [200, [

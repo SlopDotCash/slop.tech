@@ -117,7 +117,7 @@ const buildMeter = async (w, before) => {
   const attempts = actual.steps.length + (actual.steps.filter((step) => step.stage === 1).length > 1 ? 1 : 0);
   const charged = attempts * 200000 + actual.secs * 36;
   if (actual.chargedUnits !== charged || actual.balance !== before - charged || actual.reserved !== 0) throw new Error("Build did not charge generation, repair and compute exactly once and release the unused reservation");
-  await w.text('.calls', `${Math.floor(actual.balance / 20000) / 100} credits left`);
+  await w.text('.calls', `${Math.floor(actual.balance / 6000) / 100} points left`);
 };
 
 const JOURNEYS = [
@@ -125,7 +125,7 @@ const JOURNEYS = [
     w.at("signed out on Home");
     await w.account("Sign out");
     await w.route("home");
-    await w.see("What do you want to make?", "10 free credits a month. No card.");
+    await w.see("What do you want to make?", "Free trial. No card.");
     await w.press("Start");
     await w.route("home");
     await w.fill("#home-prompt", "A booking page for my hair salon, Linden Lane");
@@ -143,12 +143,12 @@ const JOURNEYS = [
     await w.wait(4);
     await w.text(".canvas .proto h1", "Fresh cut, no waiting");
     await w.count(".strip-item", 3);
-    await w.see("9.9 credits left");
+    await w.see("33 points left");
     await w.count('.pbar [data-act="app-create"]', 0);
     await w.expect('.pbar [data-go="pricing"]', "on Free the project bar does not offer See plans");
     w.at("the prompt is in the chat and is not asked for again");
     await w.side("chat");
-    await w.see("A booking page for my hair salon, Linden Lane", "Made the home screen, the booking screen and the done screen, with the stories 'Book an appointment' and 'See what's on offer'.", "0.1 credits used");
+    await w.see("A booking page for my hair salon, Linden Lane", "Made the home screen, the booking screen and the done screen, with the stories 'Book an appointment' and 'See what's on offer'.", "0.3333333 points used");
     await w.value("#chat-input", "");
     w.at("the stories came with the screens, as one version");
     await w.tab("stories");
@@ -162,7 +162,7 @@ const JOURNEYS = [
 
   ["Comment on elements and send", "project/design", async (w) => {
     w.at("comment on the Book button");
-    await w.see("37.5 credits left", "To comment on a part or change it, switch to Comment");
+    await w.see("125 points left", "To comment on a part or change it, switch to Comment");
     await commentMode(w);
     await w.see("Pick any part of the design to comment on it or change it");
     await w.tap(el("book"));
@@ -189,13 +189,13 @@ const JOURNEYS = [
     await w.side("chat");
     await w.count(".chat-chips > li", 2);
     await w.text(".chat-chips > li:nth-child(2) .chip-n", "2");
-    await w.see("37.5 credits left");
+    await w.see("125 points left");
     w.at("one Send carries both");
     await w.press("Send");
     await w.count(".chat-chips > li", 0);
     await w.count(".msg.ask:last-of-type .chip, .msg-chips .chip", 2);
     await w.wait(6);
-    await w.see("Made the Book a table button stand out. Changed the heading \"Dinner by the harbour\" to say \"Dinner on the quay\".", "37.4 credits left", "Show changes");
+    await w.see("Made the Book a table button stand out. Changed the heading \"Dinner by the harbour\" to say \"Dinner on the quay\".", "124.66 points left", "Show changes");
     w.at("both comments are done, in one version, and the changes are lit");
     await w.side("canvas");
     await w.count(".canvas .proto .x-note", 0);
@@ -218,7 +218,7 @@ const JOURNEYS = [
     await w.settle();
     await w.toast('Changed "Dinner by the harbour" to "Supper by the sea"');
     await w.text(el("h-title"), "Supper by the sea");
-    await w.see("37.5 credits left");
+    await w.see("125 points left");
     w.at("delete the Sign up button");
     await w.tap(el("signup"));
     await w.see("Become a regular", "Step 1: Create an account", "Also removes the step 'Create an account'", "Nothing leads to the Sign up screen now");
@@ -235,7 +235,7 @@ const JOURNEYS = [
     await w.see("Create an account");
     await w.tab("design");
     await w.count(el("signup"), 1);
-    await w.see("37.5 credits left");
+    await w.see("125 points left");
     w.at("the top bar holds the Sign up button's step");
     await w.tap(el("h-bar"), [0.45, 0.5]);
     await w.see("Holds step 1: Create an account");
@@ -250,7 +250,7 @@ const JOURNEYS = [
     await w.press("Send");
     await w.wait(4);
     await w.count(".chat-chips > li", 0);
-    await w.see("Sign up was removed, so its comment changed nothing.", "0.1 credits used", "37.4 credits left");
+    await w.see("Sign up was removed, so its comment changed nothing.", "0.3333333 points used", "124.66 points left");
   }],
 
   ["Edit a story and the design follows", "project/stories", async (w) => {
@@ -264,11 +264,11 @@ const JOURNEYS = [
     await w.settle();
     await w.fill("#st-step-n1", "Pick a time");
     await w.expect(".st-editor .btn.primary[data-update]", "Save and update design is not the primary for a new step");
-    await w.press("Save and update design · Est. 0.1 credits");
+    await w.press("Save and update design · Est. 0.3333333 points");
     await w.see("Updating the design", "Pick a time");
     await w.wait(4);
     await w.gone("Updating the design");
-    await w.see("37.4 credits left");
+    await w.see("124.66 points left");
     w.at("the booking screen gains a time picker linked to the step");
     await w.tap('.st-step:has-text("Pick a time")');
     await w.route("project/design");
@@ -289,12 +289,12 @@ const JOURNEYS = [
     await w.fill("#st-step-n1", "Read about the chef");
     await w.press("Save only");
     await w.toast("Saved 'See the menu'");
-    await w.see("Design not updated yet", "Not in the design yet", "37.4 credits left");
-    await w.press("Update design · Est. 0.1 credits");
+    await w.see("Design not updated yet", "Not in the design yet", "124.66 points left");
+    await w.press("Update design · Est. 0.3333333 points");
     await w.see("Updating the design");
     await w.wait(4);
     await w.gone("Design not updated yet", "Not in the design yet");
-    await w.see("Read about the chef", "37.3 credits left");
+    await w.see("Read about the chef", "124.33 points left");
     if (await w.wide()) await w.text(".st-peek p", "About the chef");
   }],
 
@@ -337,7 +337,7 @@ const JOURNEYS = [
     await w.toast('Took back the restore of "Added a choice of how many people');
     await w.text(el("book"), "Book a table");
     await w.count(el("signup"), 0);
-    await w.see("37.5 credits left");
+    await w.see("125 points left");
   }],
 
   ["Keep my projects in order", "projects", async (w) => {
@@ -431,7 +431,7 @@ const JOURNEYS = [
     await w.press("Send");
     await w.wait(5);
     await w.count(".chat-chips > li", 0);
-    await w.see('Changed the Confirm booking button to say "Reserve".', "37.4 credits left");
+    await w.see('Changed the Confirm booking button to say "Reserve".', "124.66 points left");
     await w.side("canvas");
     await w.tap('.strip-item[data-id="booking"]');
     await w.text(el("b-confirm"), "Reserve");
@@ -441,15 +441,15 @@ const JOURNEYS = [
     w.at("a new person on Free");
     await w.demo("new-person");
     await w.route("projects");
-    await w.see("10 credits left", "What do you want to make?");
+    await w.see("33.33 points left", "What do you want to make?");
     await w.fill("#start-prompt", "A booking page for my yoga studio");
     await w.press("Start");
     await w.route("project/design");
     await w.wait(4);
-    await w.see("9.9 credits left");
+    await w.see("33 points left");
     w.at("the last message");
     await w.demo("last-call");
-    await w.see("0.1 credits left");
+    await w.see("0.33 points left");
     await w.side("chat");
     await w.tap('[data-act="menu"][data-id="size-chat"]');
     await w.see("On paid plans");
@@ -457,18 +457,18 @@ const JOURNEYS = [
     await w.page.keyboard.press("Escape");
     await say(w, "Make it dark");
     await w.wait(4);
-    await w.see("Changed the colours to dark on every screen.", "0 credits left");
+    await w.see("Changed the colours to dark on every screen.", "0 points left");
     w.at("one calm prompt, and everything stays open");
-    await w.see("You have no credits left", "Everything you made stays open and shareable, and editing text is still free.", "See plans");
+    await w.see("You have no points left", "Everything you made stays open and shareable, and editing text is still free.", "See plans");
     await w.count(".out-of-calls", 1);
-    await w.expect('.chat-compose button[type="submit"][disabled]', "Send is still on with no credits left");
+    await w.expect('.chat-compose button[type="submit"][disabled]', "Send is still on with no points left");
     await w.gone("messages left at this size");
     await w.tab("stories");
     await w.see("Book a class");
     await w.press("Edit Book a class");
     await w.press("Add a step");
     await w.expect('.st-editor [data-update][disabled]', "Save and update design is not switched off with no credits");
-    await w.see("Needs Est. 0.1 credits. You have 0.");
+    await w.see("Needs Est. 0.3333333 points. You have 0.");
     await w.press("Cancel");
     await projectMenu(w, "Download a copy");
     await w.toast("Downloaded a copy of Yoga Studio");
@@ -476,30 +476,31 @@ const JOURNEYS = [
     await w.side("chat");
     await w.press("See plans");
     await w.route("pricing");
-    await w.see("37.5 credits a month", "Your plan", "0 credits left", "Back to Yoga Studio", "What each message uses");
+    await w.see("100 points a month", "Your plan", "0 points left", "Back to Yoga Studio", "What each message uses");
     await w.gone("messages a month");
-    await w.see("1.5 credits per dollar", "actual buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Generation with your own key has no Slop charge");
-    await w.press("Choose $25");
-    await w.route("checkout?for=plan&plan=builder");
-    await w.see("$25", "a month", "37.5 credits each month, Normal and High, app builds, publishing and your own domain.", "This page stands in for Stripe's.");
+    await w.see("One point covers $0.30 in usage", "actual buyer cost × 2.5", "provider cost × 1.80", "every operating system", "External GitHub Actions have no Slop charge", "Generation with your own key has no Slop charge");
+    await w.press("Choose Pro");
+    await w.route("checkout?for=plan&plan=pro-100-month");
+    await w.see("$25", "a month", "100 points released monthly. All builders included.", "This page stands in for Stripe's.");
     await w.press("Pay $25");
-    w.at("back in the project with 37.5 credits and Normal and High");
+    await w.press("Add passkey and approve");
+    w.at("back in the project with 100 points and Normal and High");
     await w.route("project/stories");
-    await w.toast("You're on the $25 plan, with 37.5 credits");
-    await w.see("Yoga Studio", "37.5 credits left");
+    await w.toast("You're on Pro ($25/month), with 100 points");
+    await w.see("Yoga Studio", "100 points left");
     await w.side("chat");
-    await w.gone("You have no credits left");
+    await w.gone("You have no points left");
     await w.tap('[data-act="menu"][data-id="size-chat"]');
     await w.gone("On paid plans");
     await w.count(".size-menu [data-value]:not([disabled])", 2);
-    await w.see("Est. 0.1 credits", "Est. 0.3 credits");
+    await w.see("Est. 0.3333333 points", "Est. 1 points");
     await w.gone("messages left");
     await w.tap('.size-menu [data-value="high"]');
-    await w.see("Send · Est. 0.3 credits");
+    await w.see("Send · Est. 1 points");
     w.at("Plan and billing: the receipt is its date, what it was for and the amount");
     await w.account("Plan and billing");
     await w.route("billing");
-    await w.see("Today", "Monthly plan", "$25");
+    await w.see("Today", "Monthly workspace plan", "$25");
     await w.gone("Download a copy");
   }],
 
@@ -508,10 +509,10 @@ const JOURNEYS = [
     await w.side("canvas");
     await w.see("Make it a real app", "Your design becomes a working app at its own address", "harbour-table--preview.slop.tech");
     const promised = /in about (\d+ minutes?)/.exec(await w.page.locator(".ap-lede").innerText())[1];
-    await w.gone("You have 37.5 credits.");
+    await w.gone("You have 125 points.");
     await w.count('.pbar [data-act="app-create"]', 0);
     const quote = await w.visible('[data-act="app-create"]').innerText();
-    await w.text('[data-act="app-create"]', /^Create app · Est\. [\d.]+ credits$/);
+    await w.text('[data-act="app-create"]', /^Create app · Est\. [\d.]+ points$/);
     await w.press(quote);
     w.at("confirm the address");
     await w.value("#app-name", "harbour-table");
@@ -529,7 +530,7 @@ const JOURNEYS = [
     await w.route("project/app");
     await w.see("Creating your app", "Planning", "Building", "Checking", "Preview ready");
     await w.text('[data-tick="build-eta"]', `About ${promised} left`);
-    await w.text('.calls', `${Number((37.5 - Number(/([\d.]+) credits$/.exec(quote)[1])).toFixed(2))} credits left`);
+    await w.text('.calls', `${Math.floor((125 - Number(/([\d.]+) points$/.exec(quote)[1])) * 100) / 100} points left`);
     await w.gone("Helpers working", "Time so far");
     await w.side("chat");
     await w.gone("messages left");
@@ -649,12 +650,12 @@ const JOURNEYS = [
     await w.demo("fail-send");
     await say(w, "Show what people say about us");
     await w.wait(4);
-    await w.see("couldn't reach the design helper", "ready to send again", "0.1 credits used", "37.4 credits left");
+    await w.see("couldn't reach the design helper", "ready to send again", "0.3333333 points used", "124.66 points left");
     await w.count(".msg.failed .btn", 0);
     await w.value("#chat-input", "Show what people say about us");
     await w.press("Send");
     await w.wait(4);
-    await w.see("Added what people say to the home screen and the story 'Trust the place'.", "37.3 credits left");
+    await w.see("Added what people say to the home screen and the story 'Trust the place'.", "124.33 points left");
     await w.side("canvas");
     await w.expect('.strip-item:first-child[aria-current="true"]', "the canvas did not show the changed screen");
     await w.count(".canvas .proto .x-flash", 1);
@@ -663,7 +664,7 @@ const JOURNEYS = [
     await w.expect('.pbar [data-act="app-update"] .dot', "the primary button is not Update app with a dot");
     await w.tab("app");
     await w.see("The design has changed since.");
-    await w.text('.ap-track [data-act="app-update"]', /^Update app · Est\. [\d.]+ credits$/);
+    await w.text('.ap-track [data-act="app-update"]', /^Update app · Est\. [\d.]+ points$/);
     await w.tap('.ap-track [data-act="app-update"]');
     w.at("the build names only what changed");
     await w.see("Updating your app");
@@ -790,7 +791,7 @@ const JOURNEYS = [
     await w.see("Check your email", "tom@harbourtable.example");
     await w.demo("email");
     await w.route("projects");
-    await w.see("10 credits left");
+    await w.see("33.33 points left");
     await w.tap('.ptabs a[href="#projects/shared"]');
     await w.text(card("Linden Hair"), /Mara Lind · Can view/);
     await w.tap(card("Linden Hair"));
@@ -847,17 +848,17 @@ const JOURNEYS = [
     w.at("reserve two messages without charging either estimate");
     await say(w, "Make it dark");
     await say(w, "Show what people say about us");
-    await w.see("37.3 credits left", "Runs after the current change");
+    await w.see("124.33 points left", "Runs after the current change");
     await w.press("Cancel");
-    await w.toast("Taken back. 0 credits used.");
-    await w.see("37.4 credits left");
+    await w.toast("Taken back. 0 points used.");
+    await w.see("124.66 points left");
     w.at("stopping the active message charges only its provider receipt");
     await w.press("Stop");
-    await w.toast("Stopped. 0.05 credits used; unused credits released.");
-    await w.see("37.45 credits left", "Generation stopped. Your message is kept.");
+    await w.toast("Stopped. 0.1666667 points used; unused points released.");
+    await w.see("124.83 points left", "Generation stopped. Your message is kept.");
     await w.reload();
     await w.side("chat");
-    await w.see("37.45 credits left", "0.05 credits used");
+    await w.see("124.83 points left", "0.1666667 points used");
     await w.value("#chat-input", "Show what people say about us");
   }],
 
@@ -867,10 +868,10 @@ const JOURNEYS = [
     await w.count('.size-menu [role="menuitemradio"]', 2);
     await w.tap('.size-menu [data-value="high"]');
     await w.fill("#chat-input", "Make it dark");
-    await w.press("Send · Est. 0.3 credits");
-    await w.see("37.2 credits left");
+    await w.press("Send · Est. 1 points");
+    await w.see("124 points left");
     await w.wait(4);
-    await w.see("37.4 credits left", "0.1 credits used");
+    await w.see("124.66 points left", "0.3333333 points used");
     await w.account("Plan and billing");
     await w.see("Builder", "37.5", "37.4", "$25");
   }],
@@ -883,15 +884,15 @@ const JOURNEYS = [
     const charged = await w.page.evaluate(() => VC.project().build.chargedUnits);
     if (charged !== 800720) throw new Error("First build interval must charge four generation attempts and 20 seconds of compute");
     await w.press("Stop");
-    await w.see("Work already done uses credits.");
+    await w.see("Work already done uses points.");
     await w.press("Stop", w.dialog());
-    await w.toast("Stopped. 0.40036 credits used; unused credits released.");
-    await w.see("37.09 credits left");
+    await w.toast("Stopped. 1.3345333 points used; unused points released.");
+    await w.see("123.66 points left");
     await w.tap('[data-act="app-create"]');
     await w.tap('.dialog button[type="submit"]');
     await w.demo("fail-build");
     await w.demo("finish-build");
-    await w.see("Something went wrong.", "Usage before the failure was charged", "unused credits released");
+    await w.see("Something went wrong.", "Usage before the failure was charged", "unused points released");
     const receipt = await w.page.evaluate(() => ({ ...VC.project().build, balance: VC.state.me.plan.units, held: VC.model.creditsHeld() }));
     if (receipt.held !== 0 || receipt.chargedUnits !== receipt.buyerCostMicro * 5 + Math.ceil(receipt.computeCostMicro * 3.6) || receipt.balance !== 75000000 - charged - receipt.chargedUnits) throw new Error("Failed build usage or reservation is incorrect");
     await w.wait(3);
@@ -908,7 +909,7 @@ const JOURNEYS = [
     await w.wait(1);
     await w.demo("no-calls");
     await w.wait(1);
-    await w.see("Paid work stopped at the credit balance or build estimate.", "0 credits left");
+    await w.see("Paid work stopped at the point balance or build estimate.", "0 points left");
     if (await w.page.evaluate(() => VC.state.me.plan.units) !== 0) throw new Error("Build overdrew an empty wallet");
     await w.page.evaluate(() => { VC.state.me.plan.units = 75000000; VC.render(); });
     await w.press("Try again");
@@ -916,27 +917,35 @@ const JOURNEYS = [
     await w.page.evaluate(() => { VC.project().build.units = VC.project().build.chargedUnits; });
     const balance = await w.page.evaluate(() => VC.state.me.plan.units);
     await w.wait(1);
-    await w.see("Paid work stopped at the credit balance or build estimate.");
+    await w.see("Paid work stopped at the point balance or build estimate.");
     if (await w.page.evaluate(() => VC.state.me.plan.units) !== balance) throw new Error("Build exceeded its reserved estimate");
   }],
 
-  ["Paid upgrades grant the bonus on proration and preserve the wallet", "billing", async (w) => {
+  // spec/product/prd.md, "Plans and payments"
+  ["Approve a workspace upgrade and schedule a smaller plan", "billing", async (w) => {
     await w.press("Change plan");
-    await w.press("Move to $100");
-    await w.see("58.59 credits added", "$39.06", "Your remaining credits stay available.");
-    await w.press("Move to $100");
+    await w.page.locator("#plan-points").selectOption("200");
+    await w.press("Choose Pro");
+    const quote = await w.page.evaluate(() => structuredClone(VC.state.ui.account.quote));
+    const balance = await w.page.evaluate(() => VC.state.me.plan.units);
+    await w.press("Move to $50");
+    await w.press("Not now");
+    if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Dismissed approval changed the plan");
+    await w.press("Move to $50");
+    await w.press("Add passkey and approve");
     await w.route("billing");
-    await w.see("96.09", "150 credits", "Plan upgrade proration", "$39.06");
+    const changed = await w.page.evaluate(() => ({ id: VC.state.me.plan.id, balance: VC.state.me.plan.units, lot: VC.state.me.plan.lots[0], receipt: VC.state.me.plan.receipts[0] }));
+    if (changed.id !== "pro-200-month" || changed.balance !== balance || changed.lot.units !== quote.units || changed.receipt.cents !== quote.cents) throw new Error("Approval did not preserve the quote and prior balance");
     await w.reload();
-    await w.see("96.09", "Plan upgrade proration");
     await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("100");
+    await w.press("Choose Pro");
     await w.press("Move to $25");
-    await w.see("$25 and 37.5 credits a month");
-    await w.press("Move to $25");
+    await w.press("Approve with passkey");
     await w.route("billing");
-    await w.see("96.09", "Changing to");
+    if (await w.page.evaluate(() => VC.state.me.plan.next) !== "pro-100-month") throw new Error("Smaller offer did not wait for renewal");
     await w.press("Keep my plan");
-    await w.gone("Changing to");
+    if (await w.page.evaluate(() => VC.state.me.plan.next) !== null) throw new Error("Keep plan did not clear the scheduled change");
   }],
 
   ["Old call sessions migrate once without changing the design", "project/design", async (w) => {
@@ -950,31 +959,85 @@ const JOURNEYS = [
       state.ui.size = "large";
     });
     await w.reload();
-    await w.see("26.5 credits left", "Harbour Table");
+    await w.see("88.33 points left", "Harbour Table");
     await w.side("chat");
-    await w.see("High", "0.1 credits used");
+    await w.see("High", "0.3333333 points used");
     await w.reload();
     await w.side("chat");
-    await w.see("26.5 credits left", "High");
+    await w.see("88.33 points left", "High");
     const stored = await w.page.evaluate(() => ({ id: VC.state.me.plan.id, next: VC.state.me.plan.next, units: VC.state.me.plan.units }));
     if (stored.id !== "builder" || stored.next !== "builder" || stored.units !== 53000000) throw new Error("Legacy credits or plan IDs did not migrate exactly once");
   }],
 
 
-  ["Top up credits without changing the subscription", "billing", async (w) => {
-    await w.press("Add credits");
+  // spec/product/prd.md, "Plans and payments"
+  ["Top up points without changing the subscription", "billing", async (w) => {
+    await w.press("Add 50 points · $15");
     await w.route("checkout?for=credits");
-    await w.see("30 credits for $20", "one time", "Purchased credits carry over.");
+    await w.see("50 points", "one time", "Valid for 12 months");
     await w.demo("pay-decline");
-    await w.press("Pay $20");
+    await w.press("Pay $15");
     await w.see("Your card was declined");
-    if (await w.page.evaluate(() => VC.state.me.plan.units) !== 75000000) throw new Error("Declined payment granted credits");
-    await w.press("Pay $20");
+    if (await w.page.evaluate(() => VC.state.me.plan.units !== 75000000 || (VC.state.me.plan.lots || []).length > 0)) throw new Error("Declined payment granted points");
+    await w.press("Pay $15");
     await w.route("billing");
-    await w.toast("Added 30 credits");
-    await w.see("67.5", "Builder", "Credit top-up", "$20", "Next renewal: 37.5 credits");
+    await w.toast("Added 50 points");
+    await w.see("175", "Builder", "50-point top-up", "$15");
     await w.reload();
-    await w.see("67.5", "Credit top-up");
+    const plan = await w.page.evaluate(() => VC.state.me.plan);
+    if (plan.id !== "builder" || plan.units !== 75000000 || plan.lots[0].units !== 30000000) throw new Error("Top-up changed the existing subscription or balance");
+  }],
+
+  // spec/product/prd.md, "Plans and payments"; spec/product/prd.md, "Identity"
+  ["Annual workspace approval, monthly releases, suspension and resume", "billing", async (w) => {
+    await w.demo("new-person");
+    await w.account("Plan and billing");
+    await w.press("Change plan");
+    await w.page.locator("#plan-cadence").selectOption("year");
+    await w.press("Choose Business");
+    await w.press("Pay $500");
+    await w.press("Not now");
+    if (await w.page.evaluate(() => VC.state.me.plan.id) !== "free") throw new Error("Dismissed approval charged the account");
+    await w.press("Pay $500");
+    await w.press("Add passkey and approve");
+    await w.account("Plan and billing");
+    const initial = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (initial.id !== "business-100-year" || initial.receipts[0].cents !== 50000 || initial.lots.length !== 12 || initial.lots.some((lot) => lot.units !== 60000000) || new Set(initial.lots.map((lot) => lot.expiresAt)).size !== 1) throw new Error("Annual plan did not buy twelve monthly allocations");
+    const released = await w.page.evaluate(() => VC.model.creditsLeft());
+    await w.demo("next-cycle");
+    if (Math.abs(await w.page.evaluate(() => VC.model.creditsLeft()) - released - 100) > 0.01) throw new Error("Next monthly release is missing");
+    await w.press("Add 50 points · $30");
+    await w.press("Pay $30");
+    await w.press("Cancel plan");
+    await w.press("Cancel plan");
+    for (let i = 0; i < 11; i += 1) await w.demo("next-cycle");
+    const stopped = await w.page.evaluate(() => ({ id: VC.state.me.plan.id, points: VC.model.creditsLeft(), lots: VC.model.pointLots() }));
+    if (stopped.id !== "free" || stopped.points !== 33.33 || stopped.lots.length !== 13) throw new Error("Unexpired paid points were lost or remain spendable after cancellation");
+    await w.press("Resume a plan");
+    await w.page.locator("#plan-cadence").selectOption("month");
+    await w.press("Choose Pro");
+    await w.press("Pay $25");
+    await w.press("Approve with passkey");
+    await w.account("Plan and billing");
+    const resumed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (resumed.lots[0].expiresAt !== initial.lots[0].expiresAt || resumed.id !== "pro-100-month") throw new Error("Resubscription changed original expiry");
+    await w.demo("next-cycle");
+    const remaining = await w.page.evaluate(() => VC.model.pointLots());
+    if (remaining.some((lot) => lot.expiresAt === initial.lots[0].expiresAt)) throw new Error("Expired annual points remained available");
+  }],
+
+  // spec/product/prd.md, "Identity"; spec/product/prd.md, "Plans and payments"
+  ["Chosen offer survives cancelled passkey sign-in", "pricing", async (w) => {
+    await w.account("Settings");
+    await w.press("Add a passkey");
+    await w.page.evaluate(() => { VC.model.signOut(); VC.go("pricing"); VC.render(); });
+    await w.press("Choose Business");
+    await w.demo("cancel-passkey");
+    await w.press("Sign in with a passkey");
+    if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-100-month")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
+    await w.press("Sign in with a passkey");
+    await w.route("portal?plan=business-100-month");
+    if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Signing in changed the plan before approval");
   }],
 
 ];

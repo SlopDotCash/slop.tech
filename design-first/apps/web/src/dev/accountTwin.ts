@@ -1,7 +1,7 @@
 // spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose what I see"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Work as a team"
 import { ids, type RecordRow, spaceOf } from "@vc/kit"
-import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUsage, settleUsage, canSettleUsage, grantCredits, type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, monthEnd, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
-import { priceOf, weightOf, allowed, type PaidPlan, creditCents, type Work } from "../../gen/billing__prices.ts"
+import { topUp, canTopUp, orderOpened, orderPaid, authorizeUsage, canAuthorizeUsage, settleUsage, canSettleUsage, canTickPoints, tickPoints, afterMonths, creditInvoice, type Account, type Party, canCancelPlan, canChanged, canCommit, canLapsed, canOpenPortal, canRelease, canReserve, canStartCheckout, canSubscribed, changed, commit, initial as noAccount, lapsed, left, monthEnd, newPeriod, opened, openPortal, portalOpened, release, reserve, startCheckout, subscribed } from "../../gen/billing.ts"
+import { plans, annualPlan, pointCents, priceOf, weightOf, allowed, type PaidPlan, creditCents, type Work } from "../../gen/billing__prices.ts"
 import type { Why } from "../../gen/chat.ts"
 import type { Size } from "../../gen/models__sizes.ts"
 import { initial as noOrg, type Phase, type Role } from "../../gen/identity.ts"
@@ -79,7 +79,12 @@ const nameOf = (email: string) => {
 export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: TwinClock) {
   const accountOf = (id: string) => {
     const current = kept.accounts[id]
-    if (current) return current
+    if (current) {
+      const at = now()
+      if (!canTickPoints(current, at, "Platform")) return current
+      kept.accounts[id] = tickPoints(current, at, "Platform")
+      return kept.accounts[id]
+    }
     const starts = now()
     kept.accounts[id] = newPeriod(noAccount, starts, monthEnd(starts, starts), "Platform")
     return kept.accounts[id]
@@ -87,7 +92,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
 
   const billingSub = (id: string) => `person:${id}/billing/`
 
-  const viewOf = (a: Account) => ({ account: a, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 })
+  const viewOf = (a: Account) => ({ account: a, points: pointCents(left(a)) / 100, credits: creditCents(left(a)) / 100, allowance: creditCents(a.granted) / 100 })
 
   const setAccount = (id: string, a: Account) => {
     kept.accounts[id] = a
@@ -99,7 +104,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     void Promise.resolve().then(job)
   }
 
-  const isPaidPlan = (plan: string): plan is PaidPlan => plan === "Builder" || plan === "P20" || plan === "P100" || plan === "P200"
+  const isPaidPlan = (plan: string): plan is PaidPlan => plans.some((offered) => offered !== "Free" && offered === plan)
 
   const billingTool = (tool: string, input: Record<string, unknown>, who: Person): Done | undefined => {
     if (text(input.person) !== who.id) return undefined
@@ -129,9 +134,10 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       })
       return { value: viewOf(a), seq: next() }
     }
-    if (tool === "billing_openPortal" && canOpenPortal(a, "Person")) {
-      setAccount(who.id, openPortal(a, "Person"))
-      later(() => setAccount(who.id, portalOpened(accountOf(who.id), `http://slop.localhost/__stripe/portal/${ids.make("IdemKey").slice(-12)}`, "Platform")))
+    const target = isPaidPlan(plan) ? plan : "Free"
+    if (tool === "billing_openPortal" && canOpenPortal(a, target, "Person")) {
+      setAccount(who.id, openPortal(a, target, "Person"))
+      later(() => setAccount(who.id, portalOpened(accountOf(who.id), `http://slop.localhost/__stripe/portal/${ids.make("IdemKey").slice(-12)}`, target, "Platform")))
       return { value: viewOf(accountOf(who.id)), seq: next() }
     }
     return undefined
@@ -142,7 +148,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     if (payer !== undefined) {
       const account = accountOf(payer)
       const order = account.orders.find((order) => order.checkout === url)
-      if (order !== undefined) setAccount(payer, orderPaid(account, `evt_${order.id}`, order.id, `pi_${order.id}`, "Stripe"))
+      if (order !== undefined) setAccount(payer, orderPaid(account, `evt_${order.id}`, order.id, `pi_${order.id}`, now(), "Stripe"))
       return "/billing"
     }
     const id = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.checkout === url)
@@ -152,8 +158,8 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const sub = `sub_${ids.make("IdemKey").slice(-12)}`
       const customer = `cus_${id.slice(-12)}`
       const starts = now()
-      const ends = monthEnd(starts, starts)
-      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, grantCredits(subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"), `invoice_${eventId}`, priceOf(a.asked), "Stripe"))
+      const ends = afterMonths(starts, annualPlan(a.asked) ? 12 : 1)
+      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, creditInvoice(subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"), `invoice_${eventId}`, sub, a.asked, priceOf(a.asked), starts, ends, starts, "Stripe"))
       return `${a.back === "" ? "/plan" : a.back}?checkout=done`
     }
     const held = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.portal === url)

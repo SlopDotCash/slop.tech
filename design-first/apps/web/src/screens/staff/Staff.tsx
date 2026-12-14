@@ -4,7 +4,7 @@ import { ids, isAppName, type OrgId, ownerOfSpace, type PersonId, type ProjectId
 import type { Effect } from "effect"
 import { type FormEvent, type ReactNode, useState } from "react"
 import { roomCentsAMonth } from "../../../gen/billing.ts"
-import type { Plan, weightOf } from "../../../gen/billing__prices.ts"
+import { plans, pointCents, pointUnits, type Plan, type weightOf } from "../../../gen/billing__prices.ts"
 import type { Stage, StepState, Why } from "../../../gen/builds.ts"
 import type { Phase } from "../../../gen/chat.ts"
 import { type AccountAct, accountAct, domainSaid, hostedAct, linkAct, type MarginTone, type PartAct, recordOpens, type ReserveSaid, reserveSaid, sendsOf, toneOf } from "../../../gen/web.effect.vibe"
@@ -71,7 +71,7 @@ const lineOf = (frame: HelperLog["exec"][number]) => (frame.type === "start" ? `
 
 const whySaid: Readonly<Record<Why, string>> = {
   NoReason: "",
-  OutOfCalls: "Out of credits",
+  OutOfCalls: "Out of points",
   NotOnPlan: "Not on their plan",
   Closed: "The project was closed",
   Unplanned: "The plan could not be made",
@@ -103,7 +103,7 @@ const linkParts: ReadonlyArray<readonly [LinkPart, string]> = [["Design", "Share
 
 const reportedSaid: Readonly<Record<ReportRow["part"], string>> = { Design: "The design", AppPreview: "The preview", PublishedApp: "The published app" }
 
-const isPlan = (plan: string): plan is Plan => plan === "Free" || plan === "Builder" || plan === "P20" || plan === "P100" || plan === "P200"
+const isPlan = (plan: string): plan is Plan => plans.some((p) => p === plan) || plan === "Builder" || plan === "P20" || plan === "P100" || plan === "P200"
 
 const planSaid = (plan: string) => (isPlan(plan) ? (plan === "Free" ? "Free" : `${priceText(plan)} plan`) : plan)
 
@@ -414,7 +414,7 @@ function PersonOf({ runtime, act, person, opening }: { readonly runtime: AppRunt
       <Block title="Plan">
         {account.kind === "failed" ? <Unloaded why={account.error} retry={account.retry} subject="The plan" /> : account.kind === "waiting" ? <Waiting /> : (
           <>
-            <p>{`${planSaid(account.value.account.plan)}. ${(account.value.allowance - account.value.credits).toLocaleString("en-US")} of ${account.value.allowance.toLocaleString("en-US")} credits used.`}</p>
+            <p>{`${planSaid(account.value.account.plan)}. ${(pointCents(account.value.account.used) / 100).toLocaleString("en-US")} points used.`}</p>
             {account.value.account.orders.filter((order) => order.stage === "Unrefunded").map((order) => (
               <Alert key={order.id} variant="warn">{`Stripe refused to refund $${(order.amount / 100).toFixed(2)} paid for ${order.name}. Refund payment ${order.payment} in Stripe's dashboard.`}</Alert>
             ))}
@@ -562,7 +562,7 @@ function ProjectOf({ runtime, act, org, project, opening }: { readonly runtime: 
       <Block title="Sends">
         {sends.length === 0 ? <p className="text-sm text-muted-foreground">No sends yet.</p> : (
           <Table aria-label="Sends of this project">
-            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Credits used</TableHead><TableHead>Model requests</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead>Send</TableHead><TableHead>Who</TableHead><TableHead>Size</TableHead><TableHead>Outcome</TableHead><TableHead>Points used</TableHead><TableHead>Model requests</TableHead></TableRow></TableHeader>
             <TableBody>
               {sends.map((turn) => {
                 const [word, tone] = phaseSaid[turn.phase]
@@ -621,7 +621,7 @@ function CallRecordOf({ runtime, row }: { readonly runtime: AppRuntime; readonly
       <span className="flex flex-wrap items-center gap-3 text-sm">
         <span className="grow font-mono text-xs">{row.call}</span>
         <span>{row.size}</span>
-        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out · ${usage.buyerCostMicro === undefined ? "Cost pending" : `${(usage.buyerCostMicro * 2.5 / 1000000).toFixed(6)} credits`}`}</span>
+        <span className="tabular-nums">{usage === undefined ? "No usage" : `${usage.input.toLocaleString("en-US")} in, ${usage.output.toLocaleString("en-US")} out · ${usage.buyerCostMicro === undefined ? "Cost pending" : `${(usage.buyerCostMicro * 5 / pointUnits).toFixed(6)} points`}`}</span>
         <Badge variant={row.phase === "Answered" ? "success" : row.phase === "Failed" ? "danger" : "neutral"}>{row.phase}</Badge>
         <span className="text-muted-foreground">{when(row.openedAt)}</span>
         {record === undefined ? <Button size="sm" variant="outline" onClick={() => void open()}>{`Open ${row.call}`}</Button> : null}
@@ -697,7 +697,7 @@ function SendOf({ runtime, org, project, turn, opening }: { readonly runtime: Ap
   return (
     <p className="flex flex-wrap items-center gap-2 text-sm">
       <Badge variant={tone}>{word}</Badge>
-      <span>{`${send.value.modelSize}, credits used: ${usedSaid(send.value)}. Sent by`}</span>
+      <span>{`${send.value.modelSize}, points used: ${usedSaid(send.value)}. Sent by`}</span>
       {sender === undefined ? <span>someone</span> : <Link to={to.staffPerson(sender)}>{sender === ownerOfSpace(org) ? "the owner" : "a teammate"}</Link>}
     </p>
   )

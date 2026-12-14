@@ -104,11 +104,11 @@
   const costOf = (t) => t.kind === "send" ? t.units / 50000 : ((t.buyerCostMicro ?? t.steps.filter((step) => step.state === "done").length * 40000) + (t.computeCostMicro ?? t.secs * 10)) / 10000;
 
   /* Money: what a person paid this month against what their calls and their apps cost. */
-  const used = (who) => (who.plan.spentUnits || 0) / m.CREDIT_UNITS;
+  const used = (who) => (who.plan.spentUnits || 0) / m.POINT_UNITS;
   const renews = (who) => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= who.plan.day ? 1 : 0), who.plan.day).toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
   const owned = (who) => projects().filter((p) => p.owner === who.id && p.deletedDays == null);
   const books = (who) => {
-    const revenue = who.plan.receipts.filter((receipt) => ["Monthly plan", "Plan upgrade proration", "Credit top-up"].includes(receipt.what)).reduce((total, receipt) => total + receipt.cents, 0);
+    const revenue = who.plan.receipts.filter((receipt) => ["Monthly plan", "Plan upgrade proration", "Credit top-up", "Monthly workspace plan", "Annual workspace plan", "Workspace plan renewal", "50-point top-up"].includes(receipt.what)).reduce((total, receipt) => total + receipt.cents, 0);
     const model = traces().filter((trace) => trace.by === who.id).reduce((total, trace) => total + costOf(trace), 0);
     const hosting = owned(who).reduce((n, p) => n + (p.app ? HOSTING.preview : 0) + (p.app && p.app.published ? HOSTING.published : 0), 0);
     return { revenue, model, hosting, margin: revenue - model - hosting };
@@ -138,8 +138,8 @@
   const rows = (list, empty) => (list.length ? `<div class="card flush list">${list.join("")}</div>` : none(empty));
   const tile = (name, value, sub = "") => `<div class="card stack tight"><span class="small quiet">${esc(name)}</span><span class="big">${value}</span>${sub ? `<span class="small quiet">${sub}</span>` : ""}</div>`;
   const callsOf = (who) => {
-    const total = m.planOf(who).credits;
-    return `<span class="staff-calls">${ui.meter(used(who), total, "", "Credits used", `${num(used(who))} of ${num(total)}`)}<span class="small num nowrap">${num(used(who))} <span class="quiet">of ${num(total)}</span></span></span>`;
+    const total = (m.planOf(who).credits / 0.3);
+    return `<span class="staff-calls">${ui.meter(used(who), total, "", "Points used", `${num(used(who))} of ${num(total)}`)}<span class="small num nowrap">${num(used(who))} <span class="quiet">of ${num(total)}</span></span></span>`;
   };
   const personRow = (who) => `<a class="staff-row is-person" href="#staff/person?id=${who.id}" data-go="staff/person?id=${who.id}">${ui.avatar(who.name)}
       <span class="stack tight"><span class="clip">${esc(who.name)}</span><span class="tiny quiet clip">${esc(who.email)}</span></span>
@@ -195,7 +195,7 @@
       ${off ? `<div class="well row top staff-step" role="status">${ui.dot("wait", "Suspended")}<span class="grow">Suspended: ${esc(off.why)}</span></div>` : ""}
       <div class="grid four">
         ${tile("Plan", esc(m.planOf(who).name.replace(" a month", "")), m.planOf(who).price ? `${who.plan.next ? `until ${renews(who)}, then ${esc(m.PLANS.find((p) => p.id === who.plan.next).name)}` : `renews on ${renews(who)}`}` : "")}
-        ${tile("Credits used", num(used(who)), `of ${num(m.planOf(who).credits)} this month`)}
+        ${tile("Points used", num(used(who)), `of ${num((m.planOf(who).credits / 0.3))} this month`)}
         ${tile("Cost", small(b.model + b.hosting), `${small(b.model)} model, ${small(b.hosting)} hosting`)}
         ${tile("Margin", money(b.margin), `of ${money(b.revenue)} paid`)}
       </div>
@@ -240,7 +240,7 @@
     const about = VC.state.reports.filter((rp) => rp.project === p.id && rp.state !== "closed");
     const records = traces().filter((t) => t.project === p.id);
     const mode = (part) => (part.mode === "link" ? "Anyone with the link" : "Only people invited");
-    return `<header class="row wrap loose staff-head"><div class="stack tight grow"><h1>${esc(p.name)}</h1><span class="quiet">${personLink(p.owner)} · ${esc(m.planOf(who).name)} · ${num(used(who))} of ${num(m.planOf(who).credits)} credits used${p.deletedDays != null ? ` · deleted ${ui.ago(p.deletedDays * 1440)}` : ""}</span></div>
+    return `<header class="row wrap loose staff-head"><div class="stack tight grow"><h1>${esc(p.name)}</h1><span class="quiet">${personLink(p.owner)} · ${esc(m.planOf(who).name)} · ${num(used(who))} of ${num((m.planOf(who).credits / 0.3))} points used${p.deletedDays != null ? ` · deleted ${ui.ago(p.deletedDays * 1440)}` : ""}</span></div>
         ${about.some((rp) => rp.state === "open") ? ui.btn(ui.plural(about.filter((rp) => rp.state === "open").length, "open report"), null, { go: "staff/reports", dot: "Reported" }) : ""}</header>
       <section class="stack">${label("Shared and published")}<div class="card flush list">
         ${sharedRow("Design", p.share.design.on, m.shareLink(p, "design").replace("https://", ""), p.share.design.on ? mode(p.share.design) : "Private")}
@@ -299,7 +299,7 @@
     const mark = (x) => (x.state === "done" ? ui.dot("ok", "Done") : t.state === "failed" ? (x === stuck ? ui.dot("fail", "Failed") : ui.dot("off", "Not reached")) : x.state === "waiting" ? ui.dot("off", "Waiting") : ui.dot(x.state === "fixing" ? "wait" : "run", x.state === "fixing" ? "Fixing a problem" : "Working"));
     const calls = t.buyerCostMicro != null ? t.buyerCostMicro / 40000 : t.steps.filter((step) => step.state !== "waiting").length;
     const reached = (stage) => t.state !== "running" || t.steps.some((x) => x.stage === stage && x.state !== "waiting");
-    const end = t.state === "stopped" ? [[secs, "billing", `${m.creditWords(t.units)} used; unused credits released`]] : t.state === "failed"
+    const end = t.state === "stopped" ? [[secs, "billing", `${m.creditWords(t.units)} used; unused points released`]] : t.state === "failed"
       ? [[secs * 0.82, "checks", `${stuck ? stuck.text : "A check"}: failed, repair 1 of 3`], [secs * 0.9, "checks", "Failed again, repair 2 of 3"], [secs * 0.97, "checks", "Failed again, repair 3 of 3"], [secs, "builds", "Ended with Something went wrong. Actual usage charged, the preview and the published app left as they were, staff told"]]
       : t.state === "running" ? [[secs, "swarm", `${ui.plural(t.helpers, "helper")} working`]]
       : [[secs * 0.96, "containers", `Preview is up at ${m.addresses(p).preview}`], [secs * 0.98, "billing", `${ui.credits(t.units / 2000000)} used`], [secs, "records", "Record stored"]];
@@ -358,7 +358,7 @@
     const head = (name, extra) => `<thead><tr><th>${name}</th><th class="${extra === "People" ? "r " : ""}staff-wide">${extra}</th><th class="r">Revenue</th><th class="r staff-wide">Model</th><th class="r staff-wide">Hosting</th><th class="r">Margin</th><th class="staff-wide"><span class="sr">Cost against revenue</span></th></tr></thead>`;
     return `<div class="grid four">
         ${tile("Revenue this month", money(all.revenue))}
-        ${tile("Generation and compute", small(all.model), `${num(people().reduce((n, who) => n + used(who), 0))} credits`)}
+        ${tile("Generation and compute", small(all.model), `${num(people().reduce((n, who) => n + used(who), 0))} points`)}
         ${tile("Hosting cost", small(all.hosting))}
         ${tile("Margin", money(all.margin), all.revenue ? `${Math.round((all.margin / all.revenue) * 100)}% of revenue` : "")}
       </div>

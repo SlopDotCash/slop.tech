@@ -187,7 +187,7 @@ function Failure({ place, build, built, canEdit, onRetry }: { readonly place: Pl
 }
 
 const refusedSaid: Readonly<Record<string, string>> = {
-  OutOfCalls: "The build did not start: there are not enough credits left.",
+  OutOfCalls: "The build did not start: there are not enough points left.",
   NotOnPlan: "The build did not start: app builds come with the paid plans.",
   Closed: "The build did not start: this account is closed.",
 }
@@ -338,7 +338,7 @@ function Facts({ facts }: { readonly facts: ReadonlyArray<readonly [string, stri
 
 const stageWords: Readonly<Record<Stage, string>> = { NotStarted: "not started", Planning: "planning", Building: "building", Checking: "checking", PreviewReady: "preview ready", Failed: "failed", Stopped: "stopped", Refused: "refused" }
 
-const whyWords: Readonly<Record<Why, string>> = { NoReason: "", OutOfCalls: "not enough credits", NotOnPlan: "not on the plan", Closed: "the account is closed", Unplanned: "no plan was made", Broken: "a step kept failing", Halted: "stopped by slop.tech" }
+const whyWords: Readonly<Record<Why, string>> = { NoReason: "", OutOfCalls: "not enough points", NotOnPlan: "not on the plan", Closed: "the account is closed", Unplanned: "no plan was made", Broken: "a step kept failing", Halted: "stopped by slop.tech" }
 
 const stepWords: Readonly<Record<StepState, string>> = { Waiting: "waiting", Working: "working", Repairing: "being repaired", Done: "done" }
 

@@ -785,7 +785,7 @@ and no visit to Stripe: it asks once in its dialog, says what stays, and its
 confirmation cancels the plan at the end of the paid month. Choosing a paid
 plan with none yet opens the Checkout the platform opened for it; back from
 Stripe, the person returns to the project they came from or to Plan and
-billing. New credits appear only after confirmed payment. Pricing reached
+billing. New points appear only after confirmed payment. The Pricing page offers the eleven point levels on Pro and Business, payable monthly or yearly. Billing lists every released, unspent allocation and expiry, locked points, the next annual release and the price of a 50-point top-up. Pricing reached
 from a project offers a way back to it by name. A signed-out person choosing a paid plan
 signs in and comes back to Pricing with that plan ready to go on to its
 Checkout. If Stripe's page has not opened after half a minute, the person is
@@ -799,10 +799,10 @@ billing say so and offer to try again. The account's rules are in
 import billing as B from "../billing"
 import prices as Pr from "../billing/prices"
 
-pure def creditsLeft(account: B::Account): int = Pr::creditCents(B::left(account))
+pure def creditsLeft(account: B::Account): int = Pr::pointCents(B::left(account))
 
 pure def lawCallsLeftAreWithinThePlan(account: B::Account): bool =
-  (account.used >= 0 and account.held >= 0) implies (0 <= creditsLeft(account) and creditsLeft(account) <= Pr::creditCents(account.granted))
+  (account.used >= 0 and account.held >= 0) implies (0 <= creditsLeft(account) and creditsLeft(account) <= Pr::pointCents(account.granted))
 
 pure val accountValues = Set(
   B::initial,
@@ -822,18 +822,18 @@ pure val accountValues = Set(
 
 ### The next renewal shows the next plan’s included credits only while it renews
 
-A past-due payment or ending plan replaces the renewal estimate with an
+Amounts are shown in points. The renewal estimate is one monthly allocation even for an annual invoice. A past-due payment or ending plan replaces the renewal estimate with an
 alert. The estimate does not add to the available balance.
 
 ```quint
 pure def renewalCreditCents(account: B::Account): int =
   if (account.periodEnds > 0 and not(account.ending) and not(account.pastDue) and Pr::isPaid(account.next))
-    Pr::includedCreditCents(account.next)
+    Pr::pointCents(Pr::allowanceOf(account.next))
   else 0
 
 pure def lawTheCallsBackAreWhatTheNextMonthGives(account: B::Account): bool =
   renewalCreditCents(account) > 0 implies
-    renewalCreditCents(account) == Pr::creditCents(Pr::purchased(Pr::priceOf(account.next)))
+    renewalCreditCents(account) == Pr::pointCents(Pr::allowanceOf(account.next))
 ```
 
 ### A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal
@@ -865,7 +865,7 @@ pure def lawCheckoutOnlyWhereBillingStartsOne(account: B::Account, plan: Pr::Pla
   choiceOn(account, true, plan) == Checkout implies B::canStartCheckout(account, plan, "", B::Person)
 
 pure def lawThePortalOnlyForACustomer(account: B::Account, plan: Pr::Plan): bool =
-  choiceOn(account, true, plan) == Portal implies B::canOpenPortal(account, B::Person)
+  choiceOn(account, true, plan) == Portal implies B::canOpenPortal(account, plan, B::Person)
 
 pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bool =
   checkoutFor(account, plan) != "" implies account.asked == plan
@@ -873,7 +873,7 @@ pure def lawACheckoutIsForThePlanChosen(account: B::Account, plan: Pr::Plan): bo
 pure def lawFreeEndsThePlanAsPlanAndBillingDoes(account: B::Account, plan: Pr::Plan): bool =
   choiceOn(account, true, plan) == EndPlan implies billingOffers(account).contains(CancelPlan)
 
-pure val planValues = Set(Pr::Free, Pr::P20, Pr::Builder, Pr::P100, Pr::P200)
+pure val planValues = Set(Pr::Free, Pr::P20, Pr::Builder, Pr::P100, Pr::P200, Pr::Pro100, Pr::Business400Annual)
 ```
 
 ### Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves
@@ -897,7 +897,7 @@ pure def billingOffers(account: B::Account): Set[BillingAction] =
   Set(SeePlans, CardAndReceipts, CancelPlan, KeepPlan).filter(offer => offered(account, offer))
 
 pure def lawEveryPortalActionHasThePortal(account: B::Account): bool =
-  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(KeepPlan)) implies B::canOpenPortal(account, B::Person)
+  (billingOffers(account).contains(CardAndReceipts) or billingOffers(account).contains(KeepPlan)) implies B::canOpenPortal(account, Pr::Free, B::Person)
 
 pure def lawCancelPlanIsOneBillingTakes(account: B::Account): bool =
   billingOffers(account).contains(CancelPlan) implies B::canCancelPlan(account, B::Person)
@@ -929,7 +929,7 @@ keeps the focus after a send. Until the design and the conversation have
 loaded, the chat shows that they are loading, never the first project's
 question. The size picker offers the sizes the plan sends at, each with its hint
 and what one message at it uses; on Free the others say "On paid plans".
-Send labels estimated credits; actual cost settles even when work fails. With too few credits left
+Send labels estimated points. actual cost settles even when work fails. With too few credits left
 for the size, one calm prompt that says when the credits renew and offers See
 plans takes Send's place. The prompt a project was made from is its first
 message. On Stories, Save and update design and Update design are sends at
@@ -1068,7 +1068,7 @@ pure def lawTheSizeSentIsOneThePlanAllows(plan: Pr::Plan, chosen: Sz::Size): boo
 
 ### Send is offered only when billing would hold what it uses, and otherwise the composer says why
 
-Reserved credits are unavailable until settlement. Pending receipts block new paid operations. The picker shows current trusted-market estimates in credits per million input and output tokens, or explicitly labels the catalog ceiling when the market is unavailable. No fixed per-send price is shown. The server re-quotes each attempt and refuses a quote exceeding the available balance.
+Reserved credits are unavailable until settlement. Pending receipts block new paid operations. The picker shows current market estimates in points per million input and output tokens, or explicitly labels the catalog ceiling when the market is unavailable. No fixed per-send price is shown. The server re-quotes each attempt and refuses a quote exceeding the available balance.
 
 ```quint
 type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClosed
@@ -1076,7 +1076,7 @@ type Offer = SendIt | CallsInUse | TooFewAtThisSize | NoCallsLeft | AccountClose
 pure def offerOf(account: B::Account, chosenSize: Sz::Size): Offer =
   if (account.closed) AccountClosed
   else if (B::grants(account, Pr::Send, chosenSize)) SendIt
-  else if (Pr::sizeAllowed(account.plan, chosenSize) and (account.granted - account.used > 0 or account.usages.some(u => u.pending))) CallsInUse
+  else if (Pr::sizeAllowed(account.plan, chosenSize) and (B::left(account) + account.held > 0 or account.usages.some(u => u.pending))) CallsInUse
   else if (Sz::sizes.some(z => B::grants(account, Pr::Send, z))) TooFewAtThisSize
   else NoCallsLeft
 

@@ -73,7 +73,7 @@
     const size = m.sizeNow();
     const busy = m.sending(p);
     const can = m.canAfford(size.units);
-    const held = !can && s.me.plan.units >= size.units;
+    const held = !can && (m.creditsLeft() + m.creditsHeld()) * m.POINT_UNITS >= size.units;
     const chips = m.queue(p).length;
     return `<div class="chat-compose">${can || held ? "" : VC.parts.outOfCredits(s)}
       <div class="composer">${queued(s, p)}
@@ -83,7 +83,7 @@
           <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.id === "normal" ? "Send" : `Send · ${m.costWords(size.units)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      ${held ? `<p class="tiny quiet chat-note">Your remaining credits are reserved for work in progress</p>` : ""}
+      ${held ? `<p class="tiny quiet chat-note">Your remaining points are reserved for work in progress</p>` : ""}
     </div>`;
   };
 
@@ -96,7 +96,7 @@
     if (out.error === "paused") VC.toast(m.blocked());
     if (out.error !== "credits") s.ui.focus = "chat-input";
   });
-  VC.on("chat-stop", () => { const item = m.stopSend(VC.project().id); if (item) VC.toast(`Stopped. ${m.creditWords(item.chargedUnits)} used; unused credits released.`); });
+  VC.on("chat-stop", () => { const item = m.stopSend(VC.project().id); if (item) VC.toast(`Stopped. ${m.creditWords(item.chargedUnits)} used; unused points released.`); });
   VC.on("chat-cancel", (el) => { const item = m.stopSend(VC.project().id, el.dataset.id); if (item) VC.toast(`Taken back. ${m.creditWords(item.chargedUnits)} used.`); });
   VC.on("chat-suggest", (el) => { VC.project().draft = el.dataset.text; VC.state.ui.focus = "chat-input"; });
   VC.on("chat-open-screen", (el) => {

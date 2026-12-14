@@ -31,7 +31,7 @@
     render: (s) => `<div class="page home">
         <section class="home-hero">
           <h1 class="display">What do you want to make?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free credits a month. No card.</span>' })}
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">Free trial. No card.</span>' })}
         </section>
         <ul class="home-examples" aria-label="Examples to start from">
           ${EXAMPLES.map((x, i) => `<li><button type="button" class="plain home-example" data-act="home-example" data-n="${i}">${ui.thumb(null, null, x.doc)}<span>${esc(x.prompt)}</span></button></li>`).join("")}
@@ -51,17 +51,17 @@
   /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
   const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation with your own key"];
   const ANSWERS = [
-    ["How are credits priced?", "$1 is one credit of face value. Subscriptions, paid proration and top-ups grant 1.5 credits per dollar. Builder is $25 with 37.5 included credits. Free includes 10 credits a month."],
-    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use credits."],
+    ["How are points priced?", "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 points per workspace each month. All builders are included. Annual billing costs ten monthly prices, paid now, for twelve monthly releases. The existing Free trial allowance is unchanged."],
+    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use points."],
     ["What does compute cost?", "Slop Boat and native compute use provider cost × 1.80, on every operating system. External GitHub Actions have no Slop charge."],
-    ["What if credits run out?", "Paid work stops. Existing designs and artifacts remain available."],
-    ["Do credits carry over?", "Purchased credits carry over. Missing provider costs stay pending until reconciled."],
+    ["What if points run out?", "Paid work stops. Existing designs and artifacts remain available."],
+    ["Do points carry over?", "Monthly points expire two billing cycles after issue. Annual points expire one month after the annual term. Top-ups last twelve months. Unexpired paid points are suspended when your plan ends and resume when you subscribe again. Prior paid balances are honored."],
   ];
   const uses = () => {
     const free = m.PLANS[0];
     const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
     const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
-    const per = (z) => count(z.units / 2000000, "estimated credits; actual usage billed");
+    const per = (z) => count(Number((z.units / m.POINT_UNITS).toFixed(2)), "estimated points; actual usage billed");
     return `<ul class="list price-list">
         ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
         ${row("Create app", "Turns your design into a real app. Generation and compute are metered.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
@@ -83,7 +83,7 @@
             ${uses()}
           </section>
           <section class="stack" aria-labelledby="price-free">
-            <h2 id="price-free">Never uses credits</h2>
+            <h2 id="price-free">Never uses points</h2>
             <ul class="stack price-never">${NEVER.map((x) => `<li class="row top"><span class="tone-ok">${ui.icon("check", 16)}</span><span>${esc(x)}</span></li>`).join("")}</ul>
           </section>
         </div>
@@ -103,7 +103,7 @@
     ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],
     ["How to delete it", "Delete a project and its records go when its 30 days in Deleted end. Delete your account, in Settings, and all of them go.",
       s.signedIn ? `<p class="row wrap">${ui.btn("Projects", null, { go: "projects", size: "sm" })}${ui.btn("Settings", null, { go: "settings", size: "sm" })}</p>` : ""],
-    ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with Google, Apple or a link by email."],
+    ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with a passkey, Google, Apple or a link by email."],
   ];
   VC.screen("privacy", {
     shell: "public", title: "Privacy",
@@ -147,7 +147,7 @@
     if (inv && works(inv) && inv.email === email) openInvite(inv);
     else if (inv) VC.go(`signin?invite=${inviteId}`);
     else if (first) VC.go("project/design");
-    else VC.go(want && want.price > m.planOf().price ? m.planRoute(want.id) : "projects");
+    else VC.go(want && want.id !== m.planOf().id ? m.planRoute(want.id) : "projects");
   };
   const sendLink = (email, invite) => {
     const v = view();
@@ -170,6 +170,8 @@
     const keys = m.passkeys();
     return card(`${head}
       <div class="stack">
+        ${!keys.length ? ui.btn("Sign in with a passkey", "signin-passkey", { size: "lg", icon: "key" }) : ""}
+        ${v.problem ? `<p class="small tone-fail" role="alert">${esc(v.problem)}</p>` : ""}
         ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
         <a class="btn lg${keys.length ? "" : " primary"}" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
         <a class="btn lg" href="#${esc(here(r, { with: "apple" }))}" data-go="${esc(here(r, { with: "apple" }))}">${mark("apple")}<span>Continue with Apple</span></a>
@@ -233,7 +235,8 @@
       return doors(s, r, inv);
     },
   });
-  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (who) arrive(who.email, who.name, VC.route().params.invite); });
+  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (view().cancelPasskey) { view().cancelPasskey = false; view().problem = "Passkey sign-in was cancelled. Try again or use another sign-in method."; return; } if (who) arrive(who.email, who.name, VC.route().params.invite); else view().problem = "No passkey is saved in this prototype. Sign in by email or a provider, then add one in Settings."; });
+  VC.demo("cancel-passkey", () => "Cancel the next passkey sign-in", (s, at) => !s.signedIn && at === "signin", () => { view().cancelPasskey = true; });
   VC.on("signin-as", (el) => arrive(el.dataset.email, el.dataset.name, VC.route().params.invite));
   VC.on("signin-email", () => {
     const v = view();

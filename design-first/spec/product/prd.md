@@ -222,10 +222,10 @@ the prototype by `node prototype/journeys.mjs`, at desktop and phone widths.
 | 5 | **Undo, redo and version history** | Press Undo: the last change leaves the design and the stories together → press Redo: it returns → open Version history from the project name → read the changes in plain words → restore "Changed the booking screen" → the restore is itself a version, and Undo takes it back | `#project/design`, `#project/history` | [Revisions and undo](#revisions-and-undo) |
 | 6 | **Keep my projects in order** | On Projects press New project and say what to make; the name comes from it → from a card's menu Rename it, Duplicate it, Delete it → open Deleted, press Restore, and it is back with its versions | `#projects`, `#projects/deleted` | [Projects](#projects) |
 | 7 | **Share the design with a stakeholder who comments** | Press Share → under Design choose "Anyone with the link" and copy the link that appears → the stakeholder opens it with no account, clicks through, gives a name and comments on an element → the owner finds the comment as a chip in the composer and presses Send | `#project/design?dialog=share`, `#shared/design`, `#project/design` | [Sharing and teams](#sharing-and-teams), [Design canvas and comments](#design-canvas-and-comments) |
-| 8 | **Run out of trial credits and choose a plan** | Spend the ten-credit trial → the composer offers See plans; everything stays open, shareable and downloadable → choose Builder for $25 → pay on Stripe's page → return with 37.5 purchased credits and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
-| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · Est. 25 credits" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
+| 8 | **Run out of trial credits and choose a plan** | Spend the ten-credit trial → the composer offers See plans; everything stays open, shareable and downloadable → choose Pro for $25 → pay on Stripe's page → return with 100 points and both tiers | `#project/design`, `#pricing`, `#checkout`, `#billing` | [Plans and payments](#plans-and-payments) |
+| 9 | **Create the app and watch it build** | Open App and read what Create app does → press "Create app · Est. 83.33 points" and confirm the app's address → Planning, Building and Checking pass, with lines such as "Building the booking screen" and the same rough time left the App tab gave before → leave the project: its card on Projects reads Building, then Preview ready → an email says the preview is ready and opens App, which shows the preview at its address | `#project/app`, `#projects` | [App builds and progress](#app-builds-and-progress) |
 | 10 | **Preview, publish and go back** | Open the preview at its address → in Share, under App preview, invite a stakeholder, who opens it → sign in and save on the preview → press Publish: the app is live at its own address and starts empty → later press "Go back to the previous version", and the earlier version is live again | `#project/app`, `#project/app?dialog=share`, `#shared/app` | [Preview, publish and domains](#preview-publish-and-domains), [Sharing and teams](#sharing-and-teams) |
-| 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · Est. 5 credits" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
+| 11 | **Update the app after a design change** | Change the design by chat → the primary button turns to Update app, with a dot → press "Update app · Est. 16.67 points" → the build names only what changed → the preview is new and Publish shows a dot → press Publish | `#project/design`, `#project/app` | [App builds and progress](#app-builds-and-progress), [Preview, publish and domains](#preview-publish-and-domains) |
 | 12 | **Connect or buy a domain** | On App open Domain → search a name, see its price per year, pay on Stripe's page → the domain reads Setting up, then Active, and the published app answers on it; or choose "Use one I own", add the one record shown, and wait for Active | `#project/app/domain`, `#checkout` | [Preview, publish and domains](#preview-publish-and-domains), [Plans and payments](#plans-and-payments) |
 | 13 | **Work with a team** | Open People from the account menu → make a team and add people by email → in a project's Share dialog add the team as "Can view" → each member finds the project under "Shared with me" → a member invited as "Can edit" who has no paid plan views and comments, and sees what a plan adds | `#people`, `#project/design?dialog=share`, `#projects/shared` | [Sharing and teams](#sharing-and-teams), [Identity](#identity) |
 | 14 | **Turn on Advanced mode** | In Settings switch on Advanced mode → Stories shows each story's rules, each rule's state and its formal model → App shows technical build detail and "Download app code" → switch it off and all of it is gone | `#settings`, `#project/stories`, `#project/app` | [Advanced mode](#advanced-mode) |
@@ -487,12 +487,12 @@ Spec area: `billing`. Prototype: `#pricing`, `#billing`, `#checkout`,
 
 1. The existing personal organization billing wallet pays for its operations; project membership does not permit spending another person's wallet.
 2. Free retains its equivalent 10-credit trial allowance and Normal access.
-3. Builder costs $25 and grants 37.5 credits. The $100 and $200 subscriptions grant 150 and 300 credits. Paid plans include Normal and High, app builds, publishing and domains.
-4. A credit has $1 face value. Confirmed subscription, proration and top-up dollars grant 1.5 credits per dollar; unpaid status changes grant none.
+3. Pro starts at $25 and Business at $50 for 100 points per month. Annual terms charge ten monthly prices for twelve monthly releases. Paid plans include Normal and High, app builds, publishing and domains.
+4. One point spends 0.30 internal credits, or 600,000 half-microcredit units. Only confirmed payments release points. Prorated charges and partial refunds scale the original allocation.
 5. Surplus settles each attempted generation at 2.5 times actual `usage.buyer_cost_micro`. Half-microcredit precision carries sub-cent remainders. Market estimates never determine settlement.
 6. Reserve before work; refuse work on insufficient credits or unresolved receipts. Boat quotes cost times 1.80, with finite leases and cumulative receipts.
 7. Direct edits, Undo, Redo, viewing, commenting and external GitHub Actions have no Slop usage charge. A user-supplied provider key has no Slop generation charge. Failed, stopped and retried provider attempts still settle their actual cost.
-8. Purchased credits carry over, including reservations crossing period boundaries. Legacy balances migrate once at their remaining proportion of the old paid face value.
+8. Paid points retain their original expiry even across a cancellation and resubscription. A reservation continues to cover its operation across a release or expiry. Legacy balances migrate once at their remaining proportion of the old paid face value.
 9. At zero credits paid work stops; saved work remains readable, shareable and downloadable. Top-ups use confirmed Stripe payments.
 10. The first subscription is paid on Stripe's hosted Checkout. Changing the
     plan, the card and reading receipts happen in Stripe's Customer Portal,
@@ -789,14 +789,21 @@ is outside the customer product and no customer menu leads to it.
 
 Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
 
-| Plan | Monthly price | Included credits | Generation choices |
-|---|---|---|---|
-| Free | $0 | 10 trial equivalent | Normal |
-| Builder | $25 | 37.5 | Normal, High |
-| Pro | $100 | 150 | Normal, High |
-| Max | $200 | 300 | Normal, High |
+| Monthly points | Pro monthly | Business monthly |
+|---:|---:|---:|
+| 100 | $25 | $50 |
+| 200 | $50 | $100 |
+| 400 | $100 | $200 |
+| 800 | $200 | $400 |
+| 1,200 | $294 | $588 |
+| 2,000 | $480 | $960 |
+| 3,000 | $705 | $1,410 |
+| 4,000 | $920 | $1,840 |
+| 5,000 | $1,125 | $2,250 |
+| 7,500 | $1,688 | $3,300 |
+| 10,000 | $2,250 | $4,300 |
 
-Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
+Free retains ten internal credits of monthly usage, displayed as 33.33 points. Annual invoices cost ten times the monthly price and release points monthly. The monthly allocation lasts two months from issue. All annual allocations expire one month after the term. Top-ups buy 50 points for $15 on Pro and $30 on Business and expire after twelve months. Paid points lock at cancellation's effective date and unlock when a plan resumes if still unexpired. Existing cash balances, grandfathered subscriptions and previously opened $25 top-ups retain the original permanent 1.5 credits per dollar.
 
 | Choice | Model | Gateway id |
 |---|---|---|
@@ -1002,7 +1009,7 @@ change.
 | Who holds a plan: each person, or a team as one shared pool? | Each person. A team carries no bill. |
 | Does the trial value change? | No: ten credits a month, equivalent to the prior ten-call trial. |
 | May Free build an app? | No. Free covers design, stories, sharing and the prototype. |
-| How many credits do payments grant? | 1.5 per dollar received, including proration and top-ups; Builder grants 37.5 for $25. |
+| How many points does a payment grant? | The selected plan releases its monthly allocation and each top-up adds 50 points. |
 | What does generation cost? | 2.5 times actual Surplus buyer microdollars; no fixed per-tier debit. |
 | What do builds use? | Each generation receipt at 2.5x and compute receipt at 1.80x; buttons show estimates. |
 | What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
@@ -1014,7 +1021,7 @@ Not settled by the owner; chosen so the requirements are complete.
 | Question | Default |
 |---|---|
 | Which tiers are offered? | Surplus Normal and Surplus High. |
-| Do unused credits carry over? | Purchased credits do; unused trial credits expire when the trial refreshes. |
+| Do unused points carry over? | Through their expiry dates. Unused trial points expire when the trial refreshes. |
 | Does a reply that only asks a question use credits? | Yes, according to its actual provider receipt. |
 | Does a stopped build use credits? | All provider and machine usage already incurred is paid. |
 | Is GitHub sign-in, which the code has today, kept? | No: Google, Apple and an emailed link. |
@@ -1055,7 +1062,7 @@ Read from surplusintelligence.ai's documents and public catalog on
 | Account | Needed for | Until then |
 |---|---|---|
 | surplusintelligence.ai: an account, a chat key and a build key with ceilings, a funded balance with automatic top-up, the reseller agreement | Every real model call | Sends and builds run against the model twin; nothing about the real gateway is verified |
-| Stripe: live and test keys, the webhook secret, three products with monthly prices of $25, $100 and $200, a configured Customer Portal | Plans and domain payments | Billing is built and tested against the Stripe twin only |
+| Stripe: live and test keys, the webhook secret, permission to create or read the selected plan’s product, recurring price and scoped Customer Portal configuration | Plans and domain payments | Billing is built and tested against the Stripe twin only |
 | Cloudflare: Workers for Platforms and Cloudflare for SaaS on the account, an API token, the slop.tech zone with its wildcard addresses | Previews, published apps, connected domains, deploying the product itself | Hosting is verified offline only |
 | Cloudflare R2 with an S3 endpoint in `VC_ENDPOINTS.r2`, the existing bucket in `R2_CACHE_BUCKET` and bucket credentials in `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` | Keeping build results, app bundles and source downloads | Before upgrading, set the previous bucket name explicitly (formerly `vibecloud-cache` by default). The previous `R2_TOKEN` alone cannot sign S3 requests. |
 | A domain registrar reseller account with an API and confirmed resale terms | Buying a domain | Connecting a domain ships; buying stops at its tested twin |

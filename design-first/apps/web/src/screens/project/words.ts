@@ -1,7 +1,7 @@
 // spec/web/index.md, "Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused"; spec/web/index.md, "A delete says which steps and stories went with it"; spec/web/index.md, "A screen is reached when a chain of clicks from the first screen leads to it, and Stories flags a story with a part on a screen nothing leads to"; spec/design/index.md, "Story: Undo, redo and restore"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { creditUnits } from "../../../gen/billing__prices.ts"
+import { pointUnits } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
 import { creditsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
@@ -97,26 +97,26 @@ export const sizeHints: Readonly<Record<Size, string>> = {
   High: "GPT-6.3 Astra for difficult work.",
 }
 
-export const usesSaid = (units: number): string => `Est. ${(units / creditUnits).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${units === creditUnits ? "credit" : "credits"}`
+export const usesSaid = (units: number): string => `Est. ${(units / pointUnits).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${units === pointUnits ? "point" : "points"}`
 
-export const leftSaid = (cents: number): string => `${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} credits left`
+export const leftSaid = (cents: number): string => `${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })} points left`
 
 export function offerSaid(offer: Offer, account: Account, _size: Size): string | undefined {
   switch (offer) {
     case "SendIt":
       return undefined
     case "CallsInUse":
-      return "Your remaining credits are in use right now"
+      return "Your remaining points are in use right now"
     case "AccountClosed":
       return "Your account is closed, so nothing can be sent"
     case "TooFewAtThisSize":
     case "NoCallsLeft":
-      return `${capital(leftSaid(creditsLeft(account)))}. Each request needs enough credit for its current provider quote.`
+      return `${capital(leftSaid(creditsLeft(account)))}. Each request needs enough points for its current provider quote.`
   }
 }
 
 export const whySaid: Readonly<Record<Exclude<Why, "NoReason">, string>> = {
-  OutOfCalls: "You don't have enough credits left for this, so nothing was started.",
+  OutOfCalls: "You don't have enough points left for this, so nothing was started.",
   NotOnPlan: "That size is on paid plans, so nothing was started.",
   Closed: "Your account is closed, so nothing was started.",
   Unreachable: "slop.tech couldn't reach the design helper, so nothing changed. Any provider usage still counts.",
