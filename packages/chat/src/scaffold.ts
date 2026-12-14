@@ -235,7 +235,7 @@ export function updateBuildStep(
 export const serverCheckGuide = [
   "In server/check.mjs, site exposes only site.page and site.open(). Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
-  "After a write, verify the saved values or uploaded bytes with a fresh GET. Exercise the real controls on site.page, reload the page and check the visible result again.",
+  "After a write, verify the saved values or uploaded bytes with a fresh GET. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
   "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
 ].join(" ")
 

@@ -398,6 +398,8 @@ const journeyGuidance = {
   syntax: "The app check could not parse code or data. Check the module syntax and the response format before reading JSON.",
   name: "The app check used an undefined name. Check its imports and the parameters passed to the check.",
   type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
+  readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
+  wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
 
 interface FailureGuidance {

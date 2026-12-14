@@ -211,7 +211,7 @@ export const ServerProbe = Schema.Union([Schema.Struct({
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 }), Schema.Struct({
-  check: Schema.Literals(["import", "syntax", "name", "type"]),
+  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "wait"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([

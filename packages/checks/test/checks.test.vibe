@@ -606,12 +606,20 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         const message = notices.find((entry) => entry.message.includes(brokenCheck))?.message ?? ""
         try check(message.includes("request(path, init)") && message.includes("server/check.mjs at line 3, column 21"), "identify the broken journey call")
         try check(!message.includes("private-token"), "a journey error cannot expose its stack")
-        const stale = try fail(failures.length + 2, "missingDependency", 5)
+        const incomplete = try fail(failures.length + 2, "serverJourney", 9, undefined, "readback")
+        try cells.settle()
+        const readback = notices.find(entry => entry.message.includes(incomplete))?.message ?? ""
+        try check(readback.includes("never read it back") && !readback.includes("private-token"), "a missing browser read explains what to verify after reload")
+        const timedOut = try fail(failures.length + 3, "serverJourney", 9, undefined, "wait")
+        try cells.settle()
+        const location = notices.find(entry => entry.message.includes(timedOut))?.message ?? ""
+        try check(location.includes("browser timed out") && location.includes("line 3, column 21") && !location.includes("private-token"), "locate the stalled journey step")
+        const stale = try fail(failures.length + 4, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 3)
+        try push(failures.length + 5)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

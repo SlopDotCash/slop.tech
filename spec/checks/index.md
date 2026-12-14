@@ -231,6 +231,13 @@ When the plan names successful write outcomes, a browser write must
 match one of them by method, route and status. A read-only app must
 match a planned successful read when one is specified. A direct probe
 can cover the same outcome without replacing the browser interaction.
+For a plan with both writes and reads, the browser must start a new
+planned read after a successful planned write from the page. A read
+from the test runner, an unrelated route, or a response already in
+flight cannot establish that the interface can retrieve saved work.
+Tell the agent when the browser never read the saved change. When the
+browser instead timed out on a specific step, identify that line in
+the journey without copying the selector, page content or URL.
 The generated server journey checks the API through HTTP. It can open a
 second page and inspect the rendered app after a reload. It has no direct
 access to Worker bindings. Verify saved content with a fresh read, then

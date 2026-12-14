@@ -268,6 +268,12 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!badMethod.includes("token=private"));
+    const stalled = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.getByText("private-selector").waitFor({timeout:150})
+    }`);
+    assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!stalled.includes("private-selector"));
     const requirements = join(cwd, "slop.project.json");
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
@@ -290,6 +296,16 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         const status = await site.page.evaluate(async () => (await fetch("/api/activity", {method:"POST", body:"Visited"})).status)
         assert.equal(status, 200)
       }`, "serverInteraction");
+    const stale = failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        await site.page.evaluate(async () => {
+          await fetch("/api/posts")
+          await fetch("/api/posts", {method:"POST", body:"Written"})
+          await fetch("/api/activity")
+        })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+      }`);
+    assert.ok(stale.includes('SLOP_SERVER:serverJourney {"check":"readback"}'));
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
