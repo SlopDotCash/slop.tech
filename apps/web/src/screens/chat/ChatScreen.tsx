@@ -67,6 +67,7 @@ import {
   type PreviewPoint,
   previewLocation,
   resolveChecks,
+  pushedPreview,
   resolvePreview,
   sendActionFor,
   workerTask,
@@ -804,7 +805,8 @@ function useThreadWorkspace(where: Where) {
   const checksLive = currentChecks(active, valueOf(checkFrame), source, followBranch)
   const revision = followBranch ? checksLive?.sha : active.buildState?.sha ?? source?.sha
   const branchChanged = followBranch && revision !== active.buildState?.sha
-  const needHosting = canBuild && !branchChanged && Boolean(projectId) && (design || active.state === "review")
+  const pushed = branchChanged && projectActive && checksLive?.result === "Passed" ? checksLive.sha : undefined
+  const needHosting = canBuild && Boolean(projectId) && (branchChanged ? !!pushed : design || active.state === "review")
   const hostingFrame = useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing")
   const hostingLive = valueOf(hostingFrame)
   const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
@@ -852,6 +854,7 @@ function useThreadWorkspace(where: Where) {
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, checkFrame, revision, branchChanged, preview, hostingLive, handoffLive, buildSteps, activeTitle,
+    pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
 }
@@ -928,6 +931,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
           {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
           {branchChanged && revision ? (
             <>
+              {workspace.pushedUrl ? <Button asChild><a href={workspace.pushedUrl} target="_blank" rel="noopener noreferrer">Open preview</a></Button> : null}
               <ThreadRecovery where={where} project={projectId} active={active} head={revision} />
               <Button asChild variant="outline"><Link to={href("/:org/:project/settings/:section?", { org: where.org, project: projectId, section: "history" }, { revision })}>Export this revision</Link></Button>
             </>

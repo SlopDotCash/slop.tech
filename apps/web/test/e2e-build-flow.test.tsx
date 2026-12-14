@@ -410,10 +410,10 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const sha = "a".repeat(40)
   const previewFor = (revision: string) => `https://tenant-stage.slop.tech/_slop/preview/${"f".repeat(64)}/${revision}/`
   const previewUrl = previewFor(sha)
-  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId) => {
+  const hosting = (state: string, url = previewUrl, revision = sha, owner = threadId, number = thread) => {
     srv.publish(hostingSub, { pushed: 1, production: 0, paused: false, stopped: false }, [{
       kind: "hosting_detail",
-      previews: [{ thread, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
+      previews: [{ thread: number, threadId: owner, sha: revision, scriptName: "prev-todo-t1", previewUrl: url, state, updatedAt: Date.now() }],
     }])
   }
   const containerSub = `container:${srv.orgId}/${projectId}/${srv.containerId}/containers/${srv.containerId}`
@@ -861,6 +861,21 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   act(() => checked(next, {}, false, "Passed", restored))
   await page.shows("Git push passed checks")
   noPreview()
+  const livePush = () => hosting("Live", previewFor(next), next, restored, threadNumberOf(restored))
+  const pushed = () => document.querySelector<HTMLAnchorElement>('a[href*="/_slop/preview/"]')?.href
+  act(livePush)
+  await waitForUi(() => assert.strictEqual(pushed(), previewFor(next)))
+  noCurrentPreview()
+  act(() => hosting("Live", previewFor(previous), next, restored, threadNumberOf(restored)))
+  await waitForUi(noPreview)
+  act(livePush)
+  await waitForUi(() => assert.strictEqual(pushed(), previewFor(next)))
+  act(() => result(failed, "Failed"))
+  await page.shows("Lockfile mismatch")
+  noPreview()
+  act(() => checked(next, {}, false, "Passed", restored))
+  await page.shows("Git push passed checks")
+  noCurrentPreview()
   await reviewUndo("thread/" + restored, next, true)
   const exportLink = document.querySelector<HTMLAnchorElement>(`a[href$="/settings/history?revision=${next}"]`) ?? assert.fail("Missing export link")
   act(() => exportLink.click())

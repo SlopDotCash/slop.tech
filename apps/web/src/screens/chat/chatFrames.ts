@@ -359,15 +359,26 @@ export type ResolvedPreview =
       readonly previous?: { readonly url: string; readonly sha: string }
     }
 
+function currentPreview(active: Thread, hosting: HostingCellFrame | undefined) {
+  const thread = threadNumberOf(active.id)
+  const entries = hosting?.previews.filter((p) => p.thread === thread)
+  return entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+}
+
+export function pushedPreview(active: Thread, sha: string, hosting: HostingCellFrame | undefined) {
+  if (!hosting || hosting.paused || hosting.stopped || active.paused || active.stopped) return undefined
+  const current = currentPreview(active, hosting)
+  return current?.state === "Live" && current.sha === sha
+    ? normalizePreviewUrl(current.previewUrl, sha, window.location.hostname) : undefined
+}
+
 export const resolvePreview = (
   active: Thread,
   checks: ChecksCellFrame | undefined,
   hosting: HostingCellFrame | undefined,
 ): ResolvedPreview => {
   if (active.paused || active.merged || hosting?.paused || hosting?.stopped) return { state: "None" }
-  const thread = threadNumberOf(active.id)
-  const entries = hosting?.previews.filter((p) => p.thread === thread)
-  const current = entries?.length === 1 && entries[0]?.threadId === active.id ? entries[0] : undefined
+  const current = currentPreview(active, hosting)
   const prior = current?.sha && (current.state === "Building" || current.state === "Failed") &&
     (!active.buildState?.sha || active.buildState.sha === current.sha) ? current.lastGood : undefined
   const previousUrl = prior && normalizePreviewUrl(prior.previewUrl, prior.sha, window.location.hostname)
