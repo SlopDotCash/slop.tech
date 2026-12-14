@@ -15,7 +15,7 @@ async function join(send, username) {
 export default async function check(request, { page }) {
   assert.equal((await request("/api/posts", json({ content: "Before sign-in" }))).status, 401)
   const writer = (path, init) => page.evaluate(async ([address, options]) => {
-    const response = await fetch(address, options)
+    const response = await globalThis.fetch(address, options)
     if (!response.ok) throw new Error("Member request failed")
     return response.json()
   }, [path, init])
@@ -35,7 +35,8 @@ export default async function check(request, { page }) {
   const events = await session("/api/events", { headers: { accept: "text/event-stream" } })
   assert.equal(events.status, 200)
   const watch = events.body.getReader()
-  const frame = async () => new TextDecoder().decode((await watch.read()).value)
+  const decoder = new globalThis.TextDecoder()
+  const frame = async () => decoder.decode((await watch.read()).value, { stream: true })
   const reply = "Reply from a different account"
   try {
     assert.match(await frame(), /: connected/)

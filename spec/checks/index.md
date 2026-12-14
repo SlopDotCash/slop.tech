@@ -199,6 +199,9 @@ This exercise covers the editor, the application and disposable services.
 It cannot establish unaided model generation, provider authorization,
 live delivery or payments. Keep application-specific data out of the
 hosted generator. Never update the original checkout or publish the run.
+If the selected repository lacks the approved commit, stop before install.
+For a failed workflow report the check stage, failure category and any
+safe API observation. Keep file contents and subprocess output private.
 
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent

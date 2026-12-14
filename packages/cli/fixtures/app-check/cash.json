@@ -1,6 +1,6 @@
 {
   "source": "d93303ad6bb5e6de4ab9f6e7e7e92c2c61cfaba3",
-  "tree": "a39b23c385b5d37d8deac4af0a3024ad1f66d299",
+  "tree": "4d141dc0bb9f8c55b3a2e6a1dd091313c6b6bdd9",
   "plan": {
     "requirements": "## Discover projects\n### Browse as a contributor or maintainer\nShow projects and people. Switching to the maintainer view survives a reload.\n## Account\n### Start a wallet login\nIssue a distinct expiring challenge for each login attempt. Settings require a signed-in user. Guests can open the login page.\n## Launch\nConnect identity, notifications and review services before publishing. Live GitHub sign-in, wallet authorization, rewards and settlement stay outside this disposable run.",
     "apiChecks": [
