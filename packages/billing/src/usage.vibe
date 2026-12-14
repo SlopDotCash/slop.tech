@@ -1,6 +1,7 @@
-// spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"
+// spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"; spec/billing/index.md, "Story: Know what everything costs"
 // spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
-import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey } from "@vc/kit"
+import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver } from "@vc/kit"
+import { BusinessReport, type InvoiceSummary } from "./plan.ts"
 import { billableSeconds, freePlan, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
 
@@ -143,13 +144,39 @@ export effect function usageRows(key: InstanceKey) {
         select id, 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
         from row where area = 'billing' and kind = 'machineUsage'
         union all
+        select json_extract(id, '$[1]'), 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
+        from row where area = 'billing' and kind = 'runtimeUsage'
+        union all
         select json_extract(id, '$[0]'), 0, 0, 0, 0, 1 from row where area = 'billing' and kind in ('freePrompt','paidPrompt')
       ) group by project order by project`)
     return try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportUsage))(rows))
   }
   if (key !== "") return []
   const rows = (try CellStore).rows<{ readonly body: string }>(
-    "select body from row where area='billing' and kind='usageReceipt' order by rowid desc limit 100",
+    "select body from row where area='billing' and kind='usageReceipt' order by json_extract(body, '$.at') desc, rowid desc limit 100",
   )
   return try orDie(Effect.forEach(rows, ({ body }) => storedReceipt(body)))
+}
+
+export effect function monthlyReport(store: Pick<SqlDriver, "rows">, invoices: ReadonlyArray<InvoiceSummary>, month: string, asOf: number) {
+  const date = new Date(month + "-01T00:00:00.000Z")
+  const start = date.getTime()
+  if (start > asOf) throw { kind: "NotAnInput" as const, issues: "Choose the current month or an earlier month." }
+  const end = Math.min(asOf + 1, date.setUTCMonth(date.getUTCMonth() + 1))
+  const usage = store.rows(
+    `select json_extract(body, '$.project') as project, json_extract(body, '$.meter') as meter,
+       count(*) as receipts, sum(json_extract(body, '$.charged')) as charged
+     from row where area='billing' and kind='usageReceipt'
+       and json_extract(body, '$.at') >= ? and json_extract(body, '$.at') < ?
+     group by project, meter
+     union all
+     select json_extract(id, '$[1]') as project, json_extract(id, '$[2]') as meter,
+       json_extract(body, '$.receipts') as receipts, json_extract(body, '$.charged') as charged
+     from row where area='billing' and kind='runtimeUsage' and json_extract(id, '$[0]') = ?
+     order by project, meter`, start, end, month,
+  )
+  return try orDie(Schema.decodeUnknownEffect(BusinessReport)({
+    available: true, month, asOf, usage,
+    invoices: invoices.filter((invoice) => invoice.periodStart >= start && invoice.periodStart < end),
+  }))
 }

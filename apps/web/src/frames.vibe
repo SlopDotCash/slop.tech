@@ -2,11 +2,12 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+import { type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
-import { watchCells } from "./transport.vibe"
+import { launchTool, watchCells } from "./transport.vibe"
 
 export schema OrgFrame {
   readonly name: string
@@ -54,6 +55,29 @@ export function quoteExpiredAt(expiresAt: number) {
   })
 }
 
+export function reportingMonth(through: number) {
+  return Stream.switchMap(accessChecks, () => Stream.unfold(0, (wake) => effect {
+    const remaining = wake - (try Clock.currentTimeMillis)
+    if (remaining > 0) try Effect.sleep(Duration.millis(remaining))
+    const now = try Clock.currentTimeMillis
+    const date = new Date(now)
+    const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+    return [now < through ? date.toISOString().slice(0, 7) : null, Math.min(through, next)] as const
+  })) |> Stream.takeUntil(%, (month) => month === null)
+}
+
+export function spendingReport(person: PersonId, org: OrgId, month: string, request: IdemKey) {
+  return Stream.switchMap(accessChecks, (available) => {
+    const checking = Stream.make(null)
+    if (!available) return checking
+    return Stream.concat(checking, Stream.fromEffect(effect {
+      const reply = try launchTool(person, "billing_readInvoices", { org, reportMonth: month }, request)
+      const report = reply.kind === "done" ? reply.value : undefined
+      return Schema.is(BusinessReport)(report) && report.month === month ? report : "failed" as const
+    }))
+  })
+}
+
 export schema MeterFrame {
   readonly receipts?: ReadonlyArray<UsageReceiptSchema>
   readonly sequence?: number
@@ -80,6 +104,7 @@ export schema MeterFrame {
   readonly invoices?: ReadonlyArray<InvoiceSummary>
   readonly refunds?: WalletRefund
   readonly builderPlan?: BuilderPlanSchema
+  readonly businessReports?: BusinessReports
   readonly registration?: DomainRegistration
   readonly month: string
   readonly trialDaysLeft?: number
@@ -285,7 +310,7 @@ const str = (value: unknown, fallback = ""): string => (typeof value === "string
 
 const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
 
-const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long" }).format(new Date())
+const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(new Date())
 
 const ORDERED_CHECK_STAGES: ReadonlyArray<readonly [string, string]> = [
   ["Restore", "Set up"],
@@ -462,9 +487,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
     const receipts = rows?.filter(Schema.is(UsageReceiptSchema))
     const invoices = rows?.filter(Schema.is(InvoiceSummary))
-    const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan")
+    const businessReports = rows?.find(Schema.is(BusinessReports))
+    const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan") ?? (raw.builderPlan === undefined ? [] : [raw.builderPlan])
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, sequence }
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, businessReports, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -500,7 +526,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
         receipts, invoices,
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
-        builderPlan, sequence,
+        builderPlan, businessReports, sequence,
         ...(registration === undefined ? {} : { registration }),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),

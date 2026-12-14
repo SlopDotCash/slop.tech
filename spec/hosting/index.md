@@ -1525,12 +1525,12 @@ pure val emitHostingRequestApprovals: W::Wire = {
 
 pure val acceptBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingStopHostingProd: W::Wire = {
@@ -1540,7 +1540,7 @@ pure val acceptBillingStopHostingProd: W::Wire = {
 }
 pure val acceptBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Accept, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsMirrorHosting: W::Wire = {

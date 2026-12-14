@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { Alert, Badge, Button, Card, CardTitle, Select, SelectOption } from "@repo/ui"
-import { ExportReceipt, ids, SourceSelection, type IdemKey, type ProjectId, type SourceComparison, type SourceHistory, type SourceRecovery, type SourceRequest, type ThreadId } from "@vc/kit"
+import { ExportReceipt, ids, SourceRevisionSchema, SourceSelection, type IdemKey, type ProjectId, type SourceComparison, type SourceHistory, type SourceRecovery, type SourceRequest, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { Icon } from "../../Icon.tsx"
@@ -113,7 +113,11 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
 export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceProps) {
   const [history, setHistory] = useState<typeof SourceHistory.Type>()
   const [comparison, setComparison] = useState<Comparison>()
-  const [selected, setSelected] = useState<string>()
+  const [selected, setSelected] = useState(() => {
+    if (!canBuild || thread || where.route.place !== "settings" || where.route.params.section !== "history") return
+    const revision = where.route.query.get("revision")
+    return Schema.is(SourceRevisionSchema.fields.sha)(revision) && !/^0+$/.test(revision) ? revision : undefined
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const load = async (request: SourceRequest) => {

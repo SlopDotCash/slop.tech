@@ -70,7 +70,9 @@ export const defaultPolicy: Policies = {
 
 schema Now { now: number }
 
-effect function postClock(url: string, namespace: string, body: { readonly advance: number } | { readonly at: number }) {
+type ClockAdjustment = { readonly advance: number } | { readonly at: number } | { readonly freeze: number }
+
+effect function postClock(url: string, namespace: string, body: ClockAdjustment) {
   const response = try Effect.tryPromise(() => sendHttp("POST", url, { namespace, body }))
   return try Schema.decodeUnknownEffect(Now)(response.json)
 }
@@ -300,7 +302,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     try settle()
   }
 
-  effect function moveClock(change: { readonly advance: number } | { readonly at: number }) {
+  effect function moveClock(change: ClockAdjustment) {
     const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
     const moved = try orDie(postClock(controlUrl, namespace, change))
     try syncAlarms(moved.now)
@@ -417,6 +419,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     crash,
     advance: (ms: number) => moveClock({ advance: ms }),
     setClock: (at: number) => moveClock({ at }),
+    freezeClock: (at: number) => moveClock({ freeze: at }),
     settle,
     transport,
     close,

@@ -158,13 +158,13 @@ effect function applyDomainPayment(db: SqlDriver, key: InstanceKey, leg: typeof 
     throw { kind: "NotAnInput" as const, issues: "The refundable amount changed. Check the price again." }
   }
   db.run("update billing_checkout_payment set credits=?, available=? where wallet=? and payment_intent=?", credits, available, key, leg.paymentIntent)
-  if (release) trackBonus(db, key, "cashBonusSpent", available - source.available - leg.amount)
+  if (release) trackCash(db, key, "cashBonusSpent", available - source.available - leg.amount)
 }
 
-function trackBonus(db: SqlDriver, key: InstanceKey, kind: "cashBonusSpent" | "domainBonusSpent", amount: number) {
+export function trackCash(db: SqlDriver, id: string, kind: "cashBonusSpent" | "domainBonusSpent" | "pointPackCents" | "pointPackCorrection", amount: number) {
   if (amount === 0) return
   db.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
-    on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, kind, key, String(amount))
+    on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, kind, id, String(amount))
 }
 
 effect function reconcileCheckout(db: SqlDriver, notice: Adjustment) {
@@ -286,7 +286,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     }
     if (event.type === "newMonth") {
       const store = try CellStore
-      store.run("delete from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent') and id = ?", key)
+      store.run("delete from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent','pointPackCents') and id = ?", key)
     }
     const prior = try orDie(decodeWallet(before))
     if (event.type === "reservePrompt") {
@@ -295,7 +295,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     }
     if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
     if (event.type === "settleUsage") try recordUsage(context.cell, key, event, detail, prior, accepted, now)
-    if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail, prior, accepted)
+    if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail, prior, accepted, now)
     if (event.type === "charge" && detail !== undefined) {
       const parsed = Schema.decodeUnknownOption(DomainReading)(detail)
       if (Option.isNone(parsed) || key !== "" || context.cell.kind !== "org" || context.cell.org !== parsed.value.source.org ||
@@ -338,8 +338,8 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
           for (const leg of held.legs) try applyDomainPayment(db, key, leg, true)
         } else {
           const bonus = held.holdCredits - held.registrationCents
-          trackBonus(db, key, "domainBonusSpent", bonus)
-          trackBonus(db, key, "cashBonusSpent", bonus)
+          trackCash(db, key, "domainBonusSpent", bonus)
+          trackCash(db, key, "cashBonusSpent", bonus)
         }
         db.run("delete from row where area='billing' and kind='domainReservation' and id=?", key)
         return skip
@@ -380,7 +380,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (remaining === 0) break
     }
     if (!isRefund(event)) {
-      trackBonus(db, key, "cashBonusSpent", spent - remaining - cash)
+      trackCash(db, key, "cashBonusSpent", spent - remaining - cash)
       return preview
     }
     if (cash + remaining === 0) return skip
@@ -430,21 +430,23 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
   },
 }
 
-const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int, domainBonusSpent: Schema.optional(Schema.Int) }))
+const isCashBasis = Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), cashBonusSpent: Schema.Int, domainBonusSpent: Schema.optional(Schema.Int), pointPackCents: Schema.optional(Schema.Int) }))
 
 export function cashBasisWallet(wallet: Wallet, rows: ReadonlyArray<unknown> = []) {
   const bonus = rows.find(isCashBasis)
-  return { ...wallet, cashSpent: wallet.cashSpent - (bonus?.cashBonusSpent ?? 0), spent: wallet.spent - (bonus?.domainBonusSpent ?? 0) }
+  return { ...wallet, pointPackCents: bonus?.pointPackCents ?? 0,
+    cashSpent: wallet.cashSpent - (bonus?.cashBonusSpent ?? 0), spent: wallet.spent - (bonus?.domainBonusSpent ?? 0) }
 }
 
 export effect function readWalletBonus(key: InstanceKey) {
   const db = try CellStore
   const discounts = db.rows<{ kind: string; amount: number }>(
-    "select kind, cast(body as integer) as amount from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent') and id = ?", key,
+    "select kind, cast(body as integer) as amount from row where area = 'billing' and kind in ('cashBonusSpent','domainBonusSpent','pointPackCents') and id = ?", key,
   )
+  const pointPackCents = discounts.find((row) => row.kind === "pointPackCents")?.amount
   const domainBonusSpent = discounts.find((row) => row.kind === "domainBonusSpent")?.amount
   return { kind: "walletRefunds" as const, cashBonusSpent: discounts.find((row) => row.kind === "cashBonusSpent")?.amount ?? 0,
-    ...(domainBonusSpent ? { domainBonusSpent } : {}) }
+    ...(pointPackCents ? { pointPackCents } : {}), ...(domainBonusSpent ? { domainBonusSpent } : {}) }
 }
 
 export effect function walletRefundRows(key: InstanceKey) {

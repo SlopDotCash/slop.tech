@@ -24,10 +24,10 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
     checking: "Checking generation access…",
     unavailable: "Could not verify generation access.",
     trial: `Free includes ${freePromptLimit} prompts and ${freeBuildSeconds / hourSeconds} hours of machine builds.`,
-    promptLimit: `All ${freePromptLimit} free prompts used. Choose Builder for new prompts.`,
-    included: "Surplus generation uses your shared credits.",
+    promptLimit: `All ${freePromptLimit} free prompts used. Choose a paid plan for new prompts.`,
+    included: "Surplus generation uses your shared points.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
-    subscriptionRequired: "A Builder subscription is required to generate apps.",
+    subscriptionRequired: "A paid subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
   }
   const covered = status === "trial" || status === "included"

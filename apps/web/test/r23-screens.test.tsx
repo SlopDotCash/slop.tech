@@ -915,13 +915,13 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   await page.shows("Could not verify generation access.")
   access.reply.org = org
   clickByText("Check again")
-  await page.shows("Surplus generation uses your shared credits.")
+  await page.shows("Surplus generation uses your shared points.")
   access.reply.through = Date.now() - 1
   refresh()
   await page.shows("Could not verify generation access.")
   access.reply.through = Date.now() + 60_000
   clickByText("Check again")
-  await page.shows("Surplus generation uses your shared credits.")
+  await page.shows("Surplus generation uses your shared points.")
   access.status = 503
   refresh()
   await page.shows("Could not verify generation access.")
@@ -930,7 +930,7 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   access.reply.kind = "subscriptionRequired"
   delete access.reply.through
   clickByText("Check again")
-  await page.shows("A Builder subscription is required")
+  await page.shows("A paid subscription is required")
   const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
   assert.include(row("studio-a").closest("li")?.textContent ?? "", "openid, mcp")
   assert.include(row("studio-b").closest("li")?.textContent ?? "", "No workspace access")

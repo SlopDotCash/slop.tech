@@ -677,9 +677,16 @@ effect function snapshotRequest(cell: Project, binding: typeof Snapshot.Type) {
 
 effect function exportOptions(cell: Project, input: typeof Selection.Type, viewer: Acting) {
   const cells = try Cells
-  if (input.scope !== "complete") {
-    const host = try cells.read(cell, "hosting", "" as InstanceKey, edgeViewer)
-    const live = host?.rows?.find(Schema.is(Production))?.release.production.sha
+  const complete = input.scope === "complete"
+  const result = try cells.command(cell, {
+    kind: "tool", tool: "hosting_readHosting", acting: viewer, idem: ids.make("IdemKey"),
+    input: { org: cell.org, project: cell.project, inventory: complete },
+  })
+  if (result.kind !== "done") throw "Could not read the project's live revision. Prepare a new copy."
+  const hosted = result.value
+  const published = Schema.is(Production)(hosted) ? hosted.release : undefined
+  const live = published?.production.sha
+  if (!complete) {
     return {
       kind: "export", selected: input.selected ?? live, scope: "source" as const,
       resources: { scope: "source", production: live, databases: "excluded", fileStore: "excluded", service: "excluded" },
@@ -690,15 +697,8 @@ effect function exportOptions(cell: Project, input: typeof Selection.Type, viewe
       ].join("\n\n") },
     }
   }
-  const result = try cells.command(cell, {
-    kind: "tool", tool: "hosting_readHosting", acting: viewer, idem: ids.make("IdemKey"),
-    input: { org: cell.org, project: cell.project, inventory: true },
-  })
-  const hosted = result.kind === "done" ? result.value : undefined
   const inventory = Schema.decodeUnknownOption(Inventory)(hosted)
   if (Option.isNone(inventory)) throw "The production resource inventory is unavailable. Export source instead."
-  const published = Schema.is(Production)(hosted) ? hosted.release : undefined
-  const live = published?.production.sha
   const { app, inventory: additional } = inventory.value
   if (app.production > 0 && !live) throw "Could not verify the live release."
   const resources = [{ ...app, key: "" }, ...additional]
@@ -837,7 +837,8 @@ export effect function githubSetup(raw: unknown, evidence: Evidence, callback?: 
   const client = config.secrets.GITHUB_APP_CLIENT_ID
   const secret = config.secrets.GITHUB_APP_CLIENT_SECRET
   const origin = config.secrets.VC_ORIGIN
-  if (!client || !secret || !origin || !URL.canParse(origin)) throw appSetup
+  if (!client?.trim() || !secret?.trim()) throw "GitHub App authorization is unavailable. Configure the App OAuth client ID and client secret."
+  if (!origin || !URL.canParse(origin)) throw "GitHub App authorization needs a valid Slop callback origin."
   const redirect = new URL("/api/v1/github/callback", origin).href
   if (!callback) {
     const input = Schema.decodeUnknownOption(Repo)(raw, { onExcessProperty: "error" })

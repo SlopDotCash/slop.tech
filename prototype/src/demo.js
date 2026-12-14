@@ -30,6 +30,7 @@
   };
 
   const ITEMS = [
+    ["workspace-cycle", () => "Advance a billing cycle", (s) => !!s.billing.workspace],
     ["phone", () => "Phone view", () => true],
     ["push", () => "Simulate the push", () => true],
     ["limit", () => "Simulate a limit", () => true],

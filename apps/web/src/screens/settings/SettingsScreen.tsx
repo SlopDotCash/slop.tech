@@ -37,7 +37,7 @@ import { useState } from "react"
 import { type Watch, watched } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { credits } from "../../money.ts"
+import { points } from "../../money.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { may } from "../../shell/may.ts"
@@ -305,7 +305,7 @@ function MachinesSection({
         </Card>
         <Card className="gap-1 p-4">
           <span className="text-xs text-muted-foreground">Cleaned-up savings</span>
-          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : credits(totalSaved)}</strong>
+          <strong className="text-2xl tabular-nums">{totalSaved === undefined ? "—" : points(totalSaved)}</strong>
         </Card>
       </div>
       <Card className="p-0">
@@ -331,7 +331,7 @@ function MachinesSection({
                     </div>
                   </TableCell>
                   <TableCell><Badge variant={box.state === "busy" ? "info" : "success"} dot>{box.state}</Badge></TableCell>
-                  <TableCell className="text-right tabular-nums">{credits(box.rateCentsPerHour)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{points(box.rateCentsPerHour)}</TableCell>
                   <TableCell className="text-right">
                     {canBuild && box.role !== "Warm spare" && box.state === "ready" ? (
                       <div className="flex justify-end gap-1">
@@ -367,7 +367,7 @@ function MachinesSection({
             {sweeps.map((entry) => (
               <div key={entry.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                 <span>{entry.what}</span>
-                <span className="text-ok tabular-nums">{credits(entry.savedCents)}</span>
+                <span className="text-ok tabular-nums">{points(entry.savedCents)}</span>
               </div>
             ))}
           </Card>
@@ -538,8 +538,8 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                 <div>
                   <h3 className="font-medium">Builds and checks</h3>
                   <p className="text-sm text-muted-foreground">{live?.githubCI
-                    ? "GitHub Actions runs checks for new commits. GitHub may bill for runner time. Slop charges 0 credits for these runs."
-                    : "Slop runs checks and builds using workspace credits. Paid work pauses when you run out or reach a cap."}</p>
+                    ? "GitHub Actions runs checks for new commits. GitHub may bill for runner time. Slop charges 0 points for these runs."
+                    : "Slop runs checks and builds using workspace points. Paid work pauses when you run out or reach a cap."}</p>
                 </div>
                 {githubSync ? (
                   <>
@@ -566,7 +566,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                             }, "GitHub Actions selected for new revisions")}>Verify and use GitHub Actions</Button>
                           </div>
                         </details>
-                        {live?.githubCI ? <Button className="self-start" variant="outline" disabled={!active || busy} onClick={() => void runTool("projects_chooseRunner", { githubCI: false }, "New runs will use workspace credits")}>Use Slop runners and spend credits</Button> : null}
+                        {live?.githubCI ? <Button className="self-start" variant="outline" disabled={!active || busy} onClick={() => void runTool("projects_chooseRunner", { githubCI: false }, "New runs will use workspace points")}>Use Slop runners and spend points</Button> : null}
                       </>
                     ) : <p className="text-sm text-muted-foreground">An Owner or Admin can change runners.</p>}
                   </>
@@ -582,7 +582,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                 </details>
               ) : null}
               <span className="text-xs text-muted-foreground">{githubSync
-                ? "Moving back syncs accessible branches and tags. If access was revoked, Slop retains the last synchronized copy. Future internal checks use credits."
+                ? "Moving back syncs accessible branches and tags. If access was revoked, Slop retains the last synchronized copy. Future internal checks use points."
                 : "New repositories are private with main as the default branch. Choose repository access on GitHub, then authorize the App."}</span>
             </Card>
           ) : null}

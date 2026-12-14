@@ -8,7 +8,7 @@ export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
     ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
-  return decodeState({ domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
+  return decodeState({ domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, subscriptionIssued: -1, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
 }
 
 export const MachineReading = Schema.Struct({
@@ -94,7 +94,7 @@ export effect function deviceCharge(reading: Schema.Schema.Type<typeof DeviceRea
   }
 }
 
-export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown, prior: Wallet, accepted: Wallet) {
+export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown, prior: Wallet, accepted: Wallet, at: number) {
   const origin = Schema.decodeUnknownOption(MachineSource)(detail)
   if (Option.isNone(origin)) throw { kind: "Rejected" as const, event: event.type }
   const source = parseCellName(origin.value.source)
@@ -103,11 +103,14 @@ export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, even
     throw { kind: "Rejected" as const, event: event.type }
   }
   const store = try CellStore
-  store.run(`insert into row (area, kind, id, body) values ('billing', 'machineUsage', ?, ?)
+  const month = new Date(at).toISOString().slice(0, 7)
+  const meter = event.type === "chargeDevice" ? "device" : "machine"
+  store.run(`insert into row (area, kind, id, body) values ('billing', 'runtimeUsage', ?, ?)
     on conflict (area, kind, id) do update set body = json_object(
+      'receipts', json_extract(body, '$.receipts') + 1,
       'seconds', json_extract(body, '$.seconds') + json_extract(excluded.body, '$.seconds'),
       'charged', json_extract(body, '$.charged') + json_extract(excluded.body, '$.charged'))`,
-    source.project, JSON.stringify({ seconds: event.seconds, charged: accepted.spent - prior.spent }))
+    JSON.stringify([month, source.project, meter]), JSON.stringify({ receipts: 1, seconds: event.seconds, charged: accepted.spent - prior.spent }))
   const browser = event.type === "chargeDevice" ? event.browser : undefined
   const carry = browser === undefined ? machineCarry(event.carry, billableSeconds(prior, event.seconds)) : deviceCarry(browser, event.carry, event.seconds)
   if (carry === event.carry && browser !== undefined) return

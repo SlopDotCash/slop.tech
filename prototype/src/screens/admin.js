@@ -138,6 +138,7 @@
     if (!workspace) return t.plan;
     const { term, trial, planDeclined } = workspace.billing;
     if (planDeclined) return "No plan";
+    if (workspace.billing.workspace) return workspace.billing.workspace.active ? workspace.billing.workspace.offer.plan : "No plan";
     if (term) return term.receipts.length ? "Builder" : "No plan";
     return trial?.daysLeft > 0 && VC.wallet(workspace).trialLeft > 0 ? "Trial" : "No plan";
   };
@@ -247,7 +248,8 @@
   const BODY = {
     organizations,
     logs,
-    keys: (s) => `<section class="card stack"><h2>Builder discounts</h2>
+    keys: (s) => `<section class="card stack"><h2>Workspace discounts</h2>
+      <p class="small">Apply a code to a first subscription. Leave Months blank for monthly or annual plans with no time limit. A fixed duration applies to monthly plans only. Buyers receive every point in their plan. Top-ups stay at full price.</p>
       <form class="row wrap" data-submit="issue-builder-code">
         <label class="field grow">Invite code<input class="input" id="invite-code" required pattern="[A-Za-z0-9]{3,32}" data-model="ui.inviteCode" value="${esc(s.ui.inviteCode || "")}"></label>
         <label class="field">Percent off<input class="input" type="number" min="1" max="100" required id="invite-percent" data-model="ui.invitePercent" value="${esc(s.ui.invitePercent || "")}"></label>
@@ -321,7 +323,7 @@
     const codes = s.builderCodes ??= [];
     if (!/^[A-Z0-9]{3,32}$/.test(code) || codes.some((item) => item.code === code) ||
         !Number.isSafeInteger(percent) || percent < 1 || percent > 100 || !Number.isSafeInteger(months) || months < 0) return VC.toast("Check the code and discount.");
-    codes.unshift({ code, percent, months, redeemed: 0 });
+    codes.unshift({ code, percent, months, promotion: crypto.randomUUID(), redeemed: 0 });
     (s.discountEvents ??= []).unshift({ eventKind: "discount_issue", ...VC.activityStamp() });
     s.ui.inviteCode = s.ui.invitePercent = s.ui.inviteMonths = "";
   });

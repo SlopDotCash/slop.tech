@@ -140,15 +140,14 @@
       const atts = s.ui.promptAttachments || [];
       return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets 5 trial credits for extra usage. Free ends after 30 days or when those credits run out. No card required.</p></div>` : ""}
+        ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
         ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
       </div>`;
     },
   });
 
-  /* A new organization on the trial: no projects yet, 5 trial credits for 30 days and no card. */
-  const TRIAL = { cents: 500, days: 30 };
+  const TRIAL = { cents: Studio.trialGrant, days: Studio.trialLength };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
     const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", ...VC.activityStamp() });
@@ -157,7 +156,7 @@
       team: [{ name: me.name, email: me.email, role: "Owner", seat: crypto.randomUUID(), lastMin: 0 }],
       audit: trial ? [...(k ? [entry(`Applied the deal key ${k.code} at sign-up: ${VC.keyTerms({ ...s, billing: b }, k)}`)] : []), entry("Started the trial")] : [],
       billing: { ...b, spentCents: 0, live: {}, liveSecs: {}, capCents: trial ? 5000 : 0, card: null, trial: trial ? { daysLeft: TRIAL.days, creditCents: TRIAL.cents } : null, autoTopUp: { ...b.autoTopUp, on: false }, stop: null, ledger: [],
-        planCents: 0, planIncludedCents: 0, term: null, checkout: null, planDeclined: false, trialCredit: 0, trialDaysLeft: 0, rosterRevision: 0,
+        planCents: 0, planIncludedCents: 0, term: null, checkout: null, workspace: null, workspaceCheckout: null, planDeclined: false, trialCredit: 0, trialDaysLeft: 0, rosterRevision: 0,
         keyOff: { provider: 0, markup: 0 }, key: k,
         lines: b.lines.map((l) => ({ ...l, costCents: 0, markupCents: 0, roundingCents: 0, amount: 0, qty: l.own ? "" : `0 ${l.unit}` })), readings: [], earlier: [], daily: b.daily.map(() => 0), invoices: [], fixed: [] },
     };

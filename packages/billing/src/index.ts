@@ -25,6 +25,7 @@ export {
   smallHourlyMillicents,
 } from "../gen/billing__prices.ts";
 export { cashBasisWallet, readWalletBonus } from "./refunds.vibe";
+export { readPackCorrection } from "./builder-plans.vibe";
 export { type UsageReceipt, UsageReceiptSchema, SupportUsage, supportUsageKey } from "./usage.vibe";
 export { budgetFor, canQuoteDomain, canReserveDomain, freeBuildSeconds, freePromptLimit, includedPerBuilder, initial, minimumTopUp, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {
@@ -32,6 +33,7 @@ export {
   StripeBilling,
   WalletCheckoutIntent,
   WalletCheckoutPayment,
+  staffMargin,
   accrueDailyMillicents,
   alertLevel,
   autoTopUpAmount,
@@ -64,6 +66,7 @@ export {
   type Role,
 } from "./billing.vibe";
 export { stripeLivemode, stripePlanMode } from "./providers.vibe";
-export { BuilderDiscount, BuilderPlanSchema, DiscountTerms, Invite, InviteAction, InviteCode, InvitePage, InvoiceSummary, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
+export { BuilderDiscount, BuilderPlanSchema, BusinessReport, BusinessReports, DiscountTerms, Invite, InviteAction, InviteCode, InvitePage, InvoiceSummary, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
 export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";
+export { WorkspaceOffer, offerPrice, pointUnits, workspaceTiers } from "./offers.ts";
