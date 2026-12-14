@@ -16,7 +16,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp, gatewayCredentials } from "./git.vibe"
-import { ListsService, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, suspensionOf, type ListSubscription } from "./lists.vibe"
+import { ListsService, ThreadBuild, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool, githubSetup } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
@@ -230,17 +230,12 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
     if (orgId === undefined || projectId === undefined || threadId === "") return
     const value = isRecord(reply.value) ? reply.value : undefined
     const state = isRecord(value?.state) ? value.state : undefined
-    const buildState = isRecord(value?.buildState) ? value.buildState : undefined
+    const buildState = Option.getOrUndefined(Schema.decodeUnknownOption(ThreadBuild)(value?.buildState))
     const title = typeof value?.title === "string" && value.title.trim() !== "" ? value.title : threadId
     const stage = typeof state?.stage === "string" ? state.stage : "Working"
     const need = typeof state?.need === "string" ? state.need : "NoNeed"
     const mode = typeof state?.mode === "string" ? state.mode : "Build"
     const agents = typeof state?.agents === "number" ? state.agents : (stage === "Working" ? 1 : 0)
-    const data: Record<string, unknown> = {
-      ...(typeof buildState?.phase === "string" ? { phase: buildState.phase } : {}),
-      ...(typeof buildState?.previewUrl === "string" ? { previewUrl: buildState.previewUrl } : {}),
-      ...(typeof buildState?.currentStep === "string" ? { currentStep: buildState.currentStep } : {}),
-    }
     const write = Effect.tryPromise(() => projectThreadState(lists.value.store, {
       orgId,
       projectId,
@@ -257,7 +252,7 @@ effect function projectToolOutcome(name: string, validated: unknown, reply: Extr
       requestedBy: actor,
       eventKind: name,
       summary: `${chat} · ${title}`,
-      data,
+      data: buildState,
     }))
     return Effect.retry(write, { times: 1 }) catch () => true
   }

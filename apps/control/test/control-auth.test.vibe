@@ -1094,11 +1094,14 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.lengthOf((await readLogs({ org: firstOrg, category: "project" })).items, 0)
       const build = { kind: "threads" as const, op: "upsert" as const, orgId: otherStudio, projectId: apps[0].id,
         threadId: "test-build", title: "Private title", stage: "Working", need: "NoNeed", mode: "Build" }
-      for (const [seq, phase] of ["checking", "failed", "failed", "checking", "previewing"].entries()) {
-        await lists.project({ ...build, seq, updatedAt: now - 10 + seq, data: { phase, currentStep: "Private command" } })
+      for (const [seq, phase] of ["checking", "failed", "failed", "checking", "failed", "checking", "previewing"].entries()) {
+        await lists.project({ ...build, seq, updatedAt: now - 10 + seq,
+          data: { phase, currentStep: "Private command", ...(seq === 1 ? { setupFailure: "capacity" } : {}) } })
       }
       const timeline = (await readLogs({ category: "build", project: apps[0].id })).items
+      assert.strictEqual(new Set(timeline.map((event) => event.summary)).size, 3)
       assert.deepStrictEqual(timeline.map(({ at, org, projectName }) => ({ at, org, projectName })), [
+        { at: now - 4, org: secondOrg, projectName: apps[0].name },
         { at: now - 6, org: secondOrg, projectName: apps[0].name }, { at: now - 9, org: secondOrg, projectName: apps[0].name },
       ])
       const slice = { org: secondOrg, project: apps[0].id, category: "chat", from: now, through: now }

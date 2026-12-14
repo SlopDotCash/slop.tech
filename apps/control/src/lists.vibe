@@ -8,7 +8,7 @@ import { cashBasisWallet, readWalletBonus } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
-import { BuildOwnerSchema, CellStore, Clock, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Clock, RevisionSetupFailure, type StaffLogCategory, StaffLogPage, type StaffLogQuery, cellName, chatActivities, ids, releaseActivities, suspensionActivity } from "@vc/kit"
 import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -310,7 +310,9 @@ const schemaStatements: ReadonlyArray<string> = [
      BEGIN
        INSERT INTO staff_events (event_id, org_id, project_id, event_kind, occurred_at)
        VALUES (json_array(NEW.org_id, NEW.project_id, NEW.thread_id, NEW.seq, json_extract(NEW.data_json, '$.phase')),
-         NEW.org_id, NEW.project_id, 'build_' || json_extract(NEW.data_json, '$.phase'), NEW.updated_at)
+         NEW.org_id, NEW.project_id, CASE json_extract(NEW.data_json, '$.phase')
+           WHEN 'failed' THEN COALESCE('setup_' || json_extract(NEW.data_json, '$.setupFailure'), 'build_failed')
+           ELSE 'build_previewing' END, NEW.updated_at)
        ON CONFLICT (event_id) DO NOTHING;
      END`),
   "CREATE INDEX IF NOT EXISTS lists_thread_starters ON lists_activity (org_id, project_id, json_extract(data_json, '$.thread'), occurred_at) WHERE event_kind = 'chat_startThread'",
@@ -724,6 +726,18 @@ async function queryListRows(
 }
 
 type ActivityLabel = { readonly category: typeof StaffLogCategory.Type; readonly summary: string }
+const setupLabels: Readonly<Record<RevisionSetupFailure, string>> = {
+  access: "Build lost workspace access",
+  capacity: "No build capacity available",
+  provision: "Build machine unavailable",
+  startupTimeout: "Build machine startup timed out",
+  bootstrap: "Build tools failed to install",
+  checkout: "Could not check out the revision",
+  network: "Network request blocked during setup",
+  verification: "Verifier disconnected",
+  upload: "Preview upload failed",
+  report: "Verification report missing",
+}
 const activityLabels: ReadonlyMap<string, ActivityLabel> = new Map<string, ActivityLabel>([
   ["identity_openSupportView", { category: "support", summary: "Opened a read-only support view" }],
   ["identity_suspend", { category: "access", summary: suspensionActivity.identity_suspend.summary }],
@@ -733,6 +747,7 @@ const activityLabels: ReadonlyMap<string, ActivityLabel> = new Map<string, Activ
   ["projects_create", { category: "project", summary: "Created a project" }],
   ["build_failed", { category: "build", summary: "Build failed" }],
   ["build_previewing", { category: "build", summary: "Checks passed" }],
+  ...Object.entries(setupLabels).map(([cause, summary]) => [`setup_${cause}`, { category: "build", summary }] as const),
   ["approvals_answer", { category: "approval", summary: "Answered a request" }],
   ["approvals_approve", { category: "approval", summary: "Approved a request" }],
   ["approvals_presentPasskey", { category: "approval", summary: "Approved a request" }],
@@ -895,7 +910,7 @@ export schema ProjectMeta { name: string; prompt?: string }
 schema ProjectTimer { deleted: number }
 schema ThreadMetadata { title?: string; starter?: string; workerGoal?: string }
 schema ThreadStatus { stage: string; need: string; mode: string; agents: number }
-schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: string }
+export schema ThreadBuild { phase?: string; previewUrl?: string; currentStep?: string; setupFailure?: RevisionSetupFailure }
 
 export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): Frame {
   if (frame.seq === 0 || parseProject(frame.state)?.phase !== "Deleted") return frame

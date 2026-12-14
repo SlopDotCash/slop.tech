@@ -1147,8 +1147,8 @@ in one log, newest first, and filter by organization, project, category or
 UTC time range. Keep events with the same timestamp in stable order across
 pages. Include support visits, access changes, discount actions and build
 outcomes. Record when a build fails or checks pass, even when a preview
-is still being prepared. Identify organizations and projects by their
-directory entries.
+is still being prepared. For a setup failure, name the step that stopped.
+Identify organizations and projects by their directory entries.
 Use fixed event labels. Omit message contents, commands, credentials, codes,
 member details and provider responses. Honor the same retention and purge
 boundaries as Activity. Check staff access again for every page.
