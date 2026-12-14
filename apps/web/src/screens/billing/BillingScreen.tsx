@@ -43,7 +43,7 @@ import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { browserRedirect } from "../../shell/browser.ts"
 import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
-import type { Where } from "../../shell/where.ts"
+import { workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 
 interface PaymentRequest<Action> {
@@ -139,7 +139,7 @@ function ChangeCap({ where, meter }: { readonly where: Where; readonly meter: Me
     }}>
       <DialogTrigger asChild><Button size="sm" variant="outline">Cap {points(capCents)}</Button></DialogTrigger>
       <DialogContent>
-        <DialogTitle>{where.orgFrame?.name ?? "Organization"} spend cap</DialogTitle>
+        <DialogTitle>{workspaceName(where)} spend cap</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void saveCap() }}>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="cap-amount">Monthly cap (points)</Label>
@@ -711,7 +711,7 @@ function StopRenewal({ where, renewal, offer, amount, onSubmitted }: {
     }}>
       <DialogTrigger asChild><Button size="sm" variant="ghost" className="self-start">Turn off renewal</Button></DialogTrigger>
       <DialogContent>
-        <DialogTitle>Turn off renewal for {where.orgFrame?.name ?? "this workspace"}?</DialogTitle>
+        <DialogTitle>Turn off renewal for {workspaceName(where)}?</DialogTitle>
         <p className="text-sm">
           {offer ? <>This stops the {usd(amount)} {offer.cadence === "year" ? "annual" : "monthly"} {offer.plan} workspace renewal. Paid access lasts until {new Date(periodEnd).toLocaleString()}. Unexpired subscription and pack points are then suspended until you resubscribe to a paid plan before their expiry dates.</> : <>This stops the {usd(amount)} monthly renewal for {renewing} {renewing === 1 ? "builder" : "builders"}. Paid access and remaining included points last until {new Date(periodEnd).toLocaleString()}.</>}
         </p>

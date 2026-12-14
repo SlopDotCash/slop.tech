@@ -40,7 +40,7 @@ import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
 import { may, type Role } from "../../shell/may.ts"
 import { orgStatus, useFrame, valueOf } from "../../shell/watches.ts"
-import { to, type Where } from "../../shell/where.ts"
+import { to, workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { builderApproval } from "../public/catalog.ts"
@@ -300,7 +300,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
   const activeTab = canAudit && where.route.params.section === "activity" ? "activity" : "members"
   const status = useFrame(where.runtime, canManage ? orgStatus(where.org) : undefined, "missing")
   const org = valueOf(status)
-  const orgName = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || where.org
+  const orgName = workspaceName(where)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState("")
   const [inviteRole, setInviteRole] = useState<Role>("Developer")

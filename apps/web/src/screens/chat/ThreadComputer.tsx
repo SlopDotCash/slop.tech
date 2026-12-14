@@ -9,7 +9,7 @@ import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { replyFailureMessage, toolErrorMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
-import type { Where } from "../../shell/where.ts"
+import { workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { trustedAgentOrigin } from "../public/agentLinks.ts"
 import { browserOrigin } from "../public/code.ts"
@@ -239,7 +239,7 @@ export function ThreadComputer({ title, ...props }: PairingProps & { readonly ti
       <DialogContent>
         <DialogTitle>Connect computer</DialogTitle>
         <DialogDescription className="wrap-anywhere">
-          {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
+          {target.org === where.org ? workspaceName(where) : target.org} / {where.project?.name ?? target.project} / {title}<br />
           {where.viewer.email}
         </DialogDescription>
         {open ? <PairingControls {...props} /> : null}
