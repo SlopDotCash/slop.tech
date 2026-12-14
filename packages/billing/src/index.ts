@@ -27,12 +27,10 @@ export {
 export { cashBasisWallet, readWalletBonus } from "./refunds.vibe";
 export { readPackCorrection } from "./builder-plans.vibe";
 export { type UsageReceipt, UsageReceiptSchema, SupportUsage, supportUsageKey } from "./usage.vibe";
-export { budgetFor, canQuoteDomain, canReserveDomain, freeBuildSeconds, freePromptLimit, includedPerBuilder, initial, minimumTopUp, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
+export { budgetFor, canQuoteDomain, canReserveDomain, freeBuildSeconds, freePromptLimit, includedPerBuilder, initial, minimumTopUp, paidBalance, planFee, planPrice, providerCostOf, trialGrant, trialLength, type Wallet } from "../gen/billing.ts";
 export {
   Schemas,
   StripeBilling,
-  WalletCheckoutIntent,
-  WalletCheckoutPayment,
   staffMargin,
   accrueDailyMillicents,
   alertLevel,
@@ -65,8 +63,8 @@ export {
   type OrgMargin,
   type Role,
 } from "./billing.vibe";
-export { stripeLivemode, stripePlanMode } from "./providers.vibe";
-export { BuilderDiscount, BuilderPlanSchema, BusinessReport, BusinessReports, DiscountTerms, Invite, InviteAction, InviteCode, InvitePage, InvoiceSummary, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
-export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
+export { stripeLivemode, stripePlanMode, WalletCheckoutPayment } from "./providers.vibe";
+export { BuilderDiscount, BuilderPlanSchema, BusinessReport, BusinessReports, DiscountTerms, Invite, InviteAction, InviteCode, InvitePage, InvoiceSummary, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants, WalletCheckoutIntent, type WalletPurchase } from "./plan.ts";
+export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, liveRegistrationUsed, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";
 export { WorkspaceOffer, offerPrice, pointUnits, workspaceTiers } from "./offers.ts";

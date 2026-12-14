@@ -7,7 +7,7 @@
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
-import { BuilderGrants, BuilderPlanSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, cashBasisWallet, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
+import { BuilderGrants, BuilderPlanSchema, DomainOrderSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, canQuoteDomain, cashBasisWallet, liveRegistrationLimitCents, liveRegistrationUsed, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, StaffLogQuery, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
@@ -132,7 +132,7 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
   return entries
 }
 
-schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
+const DomainRegistrar = Schema.Struct({ kind: Schema.Literal("domainRegistrar"), sandbox: Schema.Boolean })
 
 effect function planCheckoutAvailable() {
   const config = try Effect.serviceOption(ProviderInputs)
@@ -165,29 +165,42 @@ effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown) {
   return { status: 200, reply: { kind: "done", value: portal.value, seq: 0 } satisfies Reply }
 }
 
+const reviewPurchase = "Refresh Billing and choose domain funds or a point pack before continuing to Stripe."
+
 effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey) {
   const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
   const config = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
-    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout was not approved" }) }
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: reviewPurchase }) }
   }
   const now = try (try Clock).now
   const approvalAge = now - approved.value.approvedAt
   if (approvalAge < 0 || approvalAge >= checkoutApprovalMs) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout approval expired" }) }
   }
-  if (Option.isNone(config) || stripePlanMode(config.value.secrets, config.value.endpoints) === undefined) {
+  const live = Option.isSome(config) ? stripePlanMode(config.value.secrets, config.value.endpoints) : undefined
+  if (Option.isNone(config) || live === undefined) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
   }
   const frame = try (try Cells).read(cell, "billing", wholeOrg, viewer)
-  const wallet = try Effect.option(Schema.decodeUnknownEffect(CheckoutWallet)(frame?.state))
+  const wallet = walletOf(frame?.state)
   const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
-  if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
+  if (!wallet?.made || wallet.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
   const subscription = frame?.rows?.find(Schema.is(BuilderPlanSchema))
-  const { plan, points } = approved.value
-  if ((plan !== undefined || points !== undefined) && (!plan || !points || subscription?.offer?.plan !== plan ||
+  const { plan, points, purpose } = approved.value
+  if (purpose === "domain") {
+    const registrars = frame?.rows?.filter(Schema.is(DomainRegistrar)) ?? []
+    const pilot = registrars.length === 1 && registrars[0]?.sandbox === false
+    const used = pilot && (try sure(() => liveRegistrationUsed(frame?.rows?.filter(Schema.is(DomainOrderSchema)) ?? [])))
+    if (status.value.organizationSuspended || (viewer.role !== "Owner" && viewer.role !== "Billing") ||
+        !canQuoteDomain(wallet, viewer.role) || (live && !pilot) ||
+        used || (pilot && approved.value.amount > liveRegistrationLimitCents)) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Domain deposits are unavailable for this workspace or amount. Check registration in Ship." }) }
+    }
+  }
+  if (plan !== undefined && (subscription?.offer?.plan !== plan ||
       status.value.organizationSuspended || (subscription.paidThrough ?? subscription.endingAt ?? 0) <= now)) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The subscription changed. Review the price again." }) }
   }
@@ -196,7 +209,8 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
     const stripe = try StripeBilling
     return try stripe.createCheckoutSession({
       orgId: cell.org,
-      amount: approved.value.amount, plan, points,
+      amount: approved.value.amount,
+      ...(purpose === "domain" ? { purpose } : { plan, points }),
       idempotencyKey,
     })
   }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
@@ -514,7 +528,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Only a verified channel can deliver an external reply." }) }
   }
   const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk || pairingTools.has(name) ? { onExcessProperty: "error" } : undefined))
-  if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
+  if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: name === "billing_topUp" ? reviewPurchase : `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
   if (mode === "write" && name.startsWith("identity_") && at.key !== wholeOrg && (try Cells).membershipCeiling !== undefined) {

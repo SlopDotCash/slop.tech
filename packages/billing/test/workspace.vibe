@@ -737,7 +737,14 @@ for (const [plan, price] of [["Pro", 1500], ["Business", 3000]] satisfies Readon
         })
         return session
       }
-      try payPack({ orgId: h.org, amount: 2000 })
+      const deposit = try payPack({ orgId: h.org, amount: 2000, purpose: "domain" })
+      const restricted = try h.read()
+      try h.deliver("checkout.session.completed", deposit)
+      try h.deliver("checkout.session.completed", {
+        id: "cs_test_legacy", object: "checkout.session", mode: "payment", status: "complete", livemode: false,
+        payment_status: "paid", currency: "usd", amount_subtotal: 2000, amount_total: 2000, payment_intent: "pi_legacy",
+        metadata: { orgId: h.org, purpose: "slop-wallet-top-up", amount: "2000" },
+      })
       const legacy = try h.read()
       const offer: WorkspaceOffer = { plan, cadence: "year", points: 100 }
       const first = try h.checkout(offer, plan === "Pro" ? 25000 : 50000)
@@ -776,11 +783,12 @@ for (const [plan, price] of [["Pro", 1500], ["Business", 3000]] satisfies Readon
       try h.deliver("checkout.session.completed", pack)
       const lateReplay = try h.read()
       try Effect.try(() => {
-        assert.strictEqual(legacy.wallet.balance, 3000)
+        assert.deepStrictEqual([restricted.wallet.balance, restricted.wallet.domainCash, restricted.wallet.included, restricted.wallet.buildsPaused], [0, 3000, 0, true])
+        assert.deepStrictEqual([legacy.wallet.balance, legacy.wallet.domainCash, legacy.wallet.buildsPaused], [3000, 3000, false])
         assert.deepStrictEqual([credited.wallet.balance, credited.wallet.included], [3000, 4500])
         assert.deepStrictEqual(replayed, credited)
         assert.deepStrictEqual([beforeExpiry.wallet.balance, beforeExpiry.wallet.included], [3000, 37500])
-        assert.deepStrictEqual([expired.wallet.balance, expired.wallet.included, expired.plan.frozen], [3000, 0, 36000])
+        assert.deepStrictEqual([expired.wallet.balance, expired.wallet.domainCash, expired.wallet.included, expired.plan.frozen], [3000, 3000, 0, 36000])
         assert.deepStrictEqual(lateReplay, expired)
       })
     }

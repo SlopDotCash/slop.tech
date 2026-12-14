@@ -58,24 +58,23 @@
     const credit = Math.min(trial, b.spentCents);
     const spent = Math.max(0, b.spentCents - w.spent - Math.max(0, credit - w.trialSpent));
     let left = spent;
-    const available = w.buckets.filter((x) => x.expiresAt > now(s));
-    if (w.active && !b.planDeclined) {
-      available.sort((a, b) => a.expiresAt - b.expiresAt).forEach((bucket) => {
-        const used = Math.min(bucket.left, left);
-        bucket.left -= used;
-        left -= used;
-      });
+    const usable = w.active && !b.planDeclined;
+    const unexpired = w.buckets.filter((x) => x.expiresAt > now(s));
+    const available = unexpired.filter((x) => usable || x.kind === "prior").sort((a, b) => a.expiresAt - b.expiresAt);
+    for (const bucket of available) {
+      const used = Math.min(bucket.left, left);
+      bucket.left -= used;
+      left -= used;
     }
     w.spent = b.spentCents;
     w.trialSpent = credit;
-    const usable = w.active && !b.planDeclined;
     const current = sum(available.filter((x) => x.kind === "plan" && x.issuedAt === w.issuedAt));
     const rollover = sum(available.filter((x) => x.kind === "plan" && x.issuedAt !== w.issuedAt));
     const balance = sum(available.filter((x) => x.kind !== "plan"));
+    const legacy = sum(available.filter((x) => x.kind === "prior" && x.refundable));
     const paid = sum(available);
-    const included = usable ? current + rollover : 0;
-    const expiresAt = Math.min(...available.filter((x) => x.left > 0 && x.kind !== "prior").map((x) => x.expiresAt));
-    return { balance: usable ? balance : 0, funds: (usable ? paid : 0) + trial - credit, rows: [], trialLeft: trial - credit, credit, included, used: 0, past: 0, current: usable ? current : 0, rollover: usable ? rollover : 0, frozen: usable ? 0 : paid, expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
+    const expiresAt = Math.min(...unexpired.filter((x) => x.left > 0 && x.kind !== "prior").map((x) => x.expiresAt));
+    return { balance, legacy, funds: paid + trial - credit, rows: [], trialLeft: trial - credit, credit, included: current + rollover, used: 0, past: 0, current, rollover, frozen: sum(unexpired) - paid, expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
   };
   const expires = (w) => w.offer.cadence === "year" ? month(w.termEnd, 1) : month(w.started, w.offset + 2);
   const issue = (s, instant) => {
@@ -94,8 +93,6 @@
     (w.invoices ??= []).push({ start: instant, end: w.termEnd, plan: offer.plan, amount: w.paid });
     s.billing.planCents = offerPrice(offer);
     s.billing.planIncludedCents = offer.points * pointUnits;
-    s.billing.autoTopUp.on = false;
-    s.billing.autoTopUp.amountCents = offer.plan === "Business" ? 3000 : 1500;
     s.org.plan = offer.plan;
   };
   const quote = (s, invite) => {
@@ -154,7 +151,7 @@
           ${w?.nextOffer ? ui.btn("Keep current plan", "workspace-unschedule", { kind: "ghost" }) : ""}</div>` : '<p class="small quiet">An Owner or Billing member manages the plan.</p>'}
     </section>`;
   };
-  VC.workspaceTopUp = (s, size = "", kind = "") => canPay(s) && s.billing.workspace.active ? ui.btn("Buy 50 points", "workspace-top-up", { size, kind }) : "";
+  VC.workspaceTopUp = (s, size = "", kind = "") => canPay(s) && s.billing.workspace.active && !s.billing.planDeclined ? ui.btn("Buy 50 points", "workspace-top-up", { size, kind }) : "";
   VC.workspaceBalance = (s) => {
     const w = VC.wallet(s);
     const b = s.billing;
@@ -162,7 +159,7 @@
       ${[["Current monthly deposit", "current"], ["Rollover", "rollover"], ["Top-ups and prior paid balance", "balance"], ["Trial remaining", "trialLeft"], ["Suspended paid points", "frozen"]].map(([name, key]) => `<div class="row between"><span>${name}</span><span data-tick="workspace-${key}">${ui.credits(w[key])}</span></div>`).join("")}
       ${w.expiresAt ? `<div class="row between"><span>Next expiry</span><span>${date(w.expiresAt)}</span></div>` : ""}
       ${w.frozen ? '<p class="small">Resubscribe before expiry to reactivate suspended paid points. Expiry dates keep running.</p>' : ""}
-      <p class="small">Points with the earliest expiry are used first. Top-ups last 12 months. Prior paid balances are honored.</p>
+      <p class="small">Points with the earliest expiry are used first. Top-ups last 12 months. Earlier wallet points remain available after cancellation.</p>
       <div class="row wrap">${VC.workspaceTopUp(s, "", "primary")}${canPay(s) && b.card ? ui.btn("Replace", "open-replace-card", { kind: "ghost" }) : ""}</div>
       ${b.card ? `<span class="small quiet">${esc(b.card)}</span>` : ""}
     </section>`;
@@ -241,7 +238,9 @@
         prior -= left;
         return { kind: "topup", left, issuedAt: now(s), expiresAt: row.expiresAt };
       });
-      buckets.push({ kind: "prior", left: prior, issuedAt: now(s), expiresAt: 8640000000000000 });
+      const cash = Math.min(prior, Math.max(0, old.balance));
+      buckets.push({ kind: "prior", left: prior - cash, issuedAt: now(s), expiresAt: 8640000000000000 },
+        { kind: "prior", left: cash, refundable: true, issuedAt: now(s), expiresAt: 8640000000000000 });
       b.workspace = { buckets, spent: b.spentCents, trialSpent: old.credit, revision: 0 };
     }
     if (q.change === "upgrade") {
@@ -254,7 +253,6 @@
       b.planCents = offerPrice(q.offer);
       b.planIncludedCents = q.offer.points * pointUnits;
       w.buckets.push({ kind: "plan", left: q.credit, issuedAt: w.issuedAt, expiresAt: expires(w) });
-      b.autoTopUp.amountCents = q.offer.plan === "Business" ? 3000 : 1500;
       s.org.plan = q.offer.plan;
     } else {
       if (q.discount) s.builderCodes.find((item) => item.promotion === q.discount.promotion).redeemed++;
@@ -273,7 +271,7 @@
   VC.on("workspace-cancel", () => { if (canPay(VC.state)) VC.state.ui.dialog = "workspace-cancel"; });
   VC.dialog("workspace-cancel", {
     title: "Manage renewal",
-    render: (s) => `<div class="stack"><p>${s.billing.workspace.cancel ? "Keep automatic renewal on the current plan." : `Paid access continues through ${date(s.billing.workspace.termEnd)}. Unexpired paid points are then suspended until you resubscribe before their expiry.`}</p><div class="row end">${ui.btn("Back", "close-dialog", { kind: "ghost" })}${ui.passkey("workspace-confirm-cancel", {}, "Change subscription renewal", "", { label: s.billing.workspace.cancel ? "Keep subscription" : "Cancel renewal" })}</div></div>`,
+    render: (s) => `<div class="stack"><p>${s.billing.workspace.cancel ? "Keep automatic renewal on the current plan." : `Paid access continues through ${date(s.billing.workspace.termEnd)}. Unexpired plan and pack points are then suspended until you resubscribe before their expiry.`}</p><div class="row end">${ui.btn("Back", "close-dialog", { kind: "ghost" })}${ui.passkey("workspace-confirm-cancel", {}, "Change subscription renewal", "", { label: s.billing.workspace.cancel ? "Keep subscription" : "Cancel renewal" })}</div></div>`,
   });
   VC.on("workspace-confirm-cancel", (el) => {
     const s = VC.state;

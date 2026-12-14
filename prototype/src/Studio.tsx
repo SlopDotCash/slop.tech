@@ -16,8 +16,8 @@ import "../../apps/web/src/main.css"
 export { modelName, spine }
 export { storageNames } from "../../apps/web/src/screens/ship/frames.ts"
 export {
-  autoTopUpAmount, autoTopUpBelow, creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
-  minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
+  creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
+  liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
 } from "@vc/billing"
 export { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
 

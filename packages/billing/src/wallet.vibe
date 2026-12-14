@@ -8,7 +8,7 @@ export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
     ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
-  return decodeState({ domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, subscriptionIssued: -1, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
+  return decodeState({ domainCash: 0, domainCashHeld: 0, domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, subscriptionIssued: -1, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
 }
 
 export const MachineReading = Schema.Struct({
