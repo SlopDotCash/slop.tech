@@ -417,6 +417,10 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         const builder = { ...builderOf(org, "Developer", editor.person), owner: editor }
         const retry = (run: string, idem = ids.make("IdemKey")) => cells.transport(builder).tool(
           "checks_retryRevision", { org, project, expectedRun: run }, idem)
+        const rejected = (run: string) => effect {
+          const result = retry(run) catch (why) => why
+          try same(result.kind, "NotAnInput")
+        }
         const originalRequest = ids.make("IdemKey")
         const retried = try retry(expectedRun, originalRequest)
         if (retried.kind !== "done") return try Effect.die("A builder must be able to retry failed main checks")
@@ -424,8 +428,8 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         const container = ids.parse("ContainerId", attempt.split(":").at(-1))
         if (!container) return try Effect.die("A fresh check must use its own container")
         try same(try retry(expectedRun, originalRequest), retried)
-        try same((try retry(expectedRun)).kind, "refused")
-        try same((try retry(attempt)).kind, "refused")
+        try rejected(expectedRun)
+        try rejected(attempt)
         try pass(merged, 12, boxRef, attempt as InstanceKey)
         try pass(merged, 13)
         try push(merged)
@@ -437,7 +441,7 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         const retriedMain = try callReadChecks(cells, org, project, view)
         try same([retriedMain.run.result, retriedMain.run.billed], ["Passed", 20])
         try same(try frame(merged), replayedMain)
-        try same((try retry(attempt)).kind, "refused")
+        try rejected(attempt)
         const superseded = commit("9", true)
         const olderRun = checksRunKey(superseded.ref, superseded.sha)
         try push(superseded)
@@ -449,7 +453,7 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try handIn(published, 9)
         try cells.settle()
         const runningMain = try frame(published)
-        try same((try retry(olderRun)).kind, "refused")
+        try rejected(olderRun)
         try same((try callReadChecks(cells, org, project, published.ref)).run.result, "Running")
         try same(try callReadChecks(cells, org, project, revisionChecksKey(superseded.ref, superseded.sha)), older)
         try review(published, 7)
