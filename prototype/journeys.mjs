@@ -999,7 +999,24 @@ const JOURNEYS = [
       const showcase = page.locator('slop-studio[view="showcase"]');
       const gallery = showcase.locator("#made:focus");
       await showcase.getByRole("button", { name: "Build" }).click();
-      await showcase.locator('video[src$="/build.mp4"]').waitFor({ timeout: 4000 });
+      const clip = (stage, state) => page.waitForFunction(({ stage, state }) => {
+        const video = document.querySelector('slop-studio[view="showcase"]')?.shadowRoot?.querySelector("video");
+        if (!video?.src.endsWith("/" + stage + ".mp4")) return false;
+        if (video.error) throw new Error(stage + " video failed: " + video.error.message);
+        return state === "playing" ? !video.paused && video.currentTime > 0 : video[state];
+      }, { stage, state }, { timeout: 8000 });
+      const video = showcase.locator("video");
+      await video.scrollIntoViewIfNeeded();
+      await clip("build", "playing");
+      at("pause the walkthrough when reduced motion is enabled and keep manual steps available");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await clip("build", "paused");
+      await showcase.getByRole("button", { name: "Plan" }).click();
+      await clip("plan", "playing");
+      await video.evaluate((clip) => { clip.playbackRate = 8; });
+      await clip("plan", "ended");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await clip("design", "playing");
       for (const [id, name, query, screen, role, control] of [
         ["feed", "The Feed", "prediction market", "Markets", "button", /^Predictions/],
         ["cash", "slop.cash", "points", "How it works", "link", "Use the contributor skill"],
