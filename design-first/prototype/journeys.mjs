@@ -956,6 +956,19 @@ const JOURNEYS = [
     await w.route("billing");
     const lower = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
     if (lower.id !== "pro-200-month" || lower.next !== "business-100-month" || lower.receipts[0].cents !== quote.cents) throw new Error("An equal-price switch reduced the monthly allowance before renewal");
+    await w.demo("pay-fail");
+    await w.demo("next-cycle");
+    await w.reload();
+    const overdue = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (!overdue.payFailed || overdue.id !== lower.id || overdue.next !== lower.next || overdue.receipts.length !== lower.receipts.length || overdue.lots.length !== lower.lots.length) throw new Error("A failed renewal changed the plan, payment history or points");
+    await w.press("Update card");
+    await w.press("Use another card");
+    await w.press("Use another card");
+    await w.press("Back to slop.tech");
+    await w.route("billing");
+    await w.gone("Update card");
+    const retried = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (retried.payFailed || retried.id !== lower.next || retried.next || retried.startsAt !== lower.endsAt || retried.receipts.length !== lower.receipts.length + 1 || retried.lots.length !== lower.lots.length + 1 || retried.lots.at(-1).units !== 60000000) throw new Error("Card recovery did not settle the scheduled renewal exactly once");
   }],
 
   ["Old call sessions migrate once without changing the design", "project/design", async (w) => {
@@ -1055,8 +1068,13 @@ const JOURNEYS = [
     await w.see("3,000 points on");
     const scheduled = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
     if (scheduled.id !== yearly.id || scheduled.next !== "business-3000-month" || scheduled.receipts.length !== yearly.receipts.length || scheduled.lots.length !== yearly.lots.length) throw new Error("Shortening the billing interval charged or switched before renewal");
-    for (let i = 0; i < 12; i += 1) await w.demo("next-cycle");
+    for (let i = 0; i < 11; i += 1) await w.demo("next-cycle");
+    await w.demo("pay-fail");
+    const failed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (!failed.payFailed || failed.id !== yearly.id || failed.next !== scheduled.next || failed.receipts.length !== yearly.receipts.length || failed.lots.length !== yearly.lots.length) throw new Error("A failed payment activated a scheduled higher allowance");
+    await w.demo("pay-fail");
     const renewed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (renewed.payFailed || renewed.receipts.length !== yearly.receipts.length + 1 || renewed.lots.length !== yearly.lots.length + 1) throw new Error("The renewal retry did not settle once");
     if (renewed.id !== scheduled.next || renewed.startsAt !== yearly.endsAt || renewed.receipts[0].cents !== 141000 || renewed.lots.at(-1).units !== 1800000000) throw new Error("Monthly billing did not start with the promised points at annual renewal");
   }],
 

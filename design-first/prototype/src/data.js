@@ -169,13 +169,15 @@ VC.model = (() => {
     plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
   };
-  const nextCycle = () => {
+  const renewPlan = (failed = false) => {
     const plan = me().plan;
-    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
-    const end = periodEnd();
-    plan.now = Math.min(end, future?.releasesAt || Infinity);
-    if (plan.now < end) return;
     const next = PLANS.find((p) => p.id === (plan.next || plan.id));
+    plan.now = periodEnd();
+    plan.payFailed = failed && next.price > 0;
+    if (plan.payFailed) {
+      plan.endsAt = plan.now;
+      return;
+    }
     if (!next.price) {
       plan.frozenUnits = (plan.frozenUnits || 0) + (paid() ? plan.units : 0);
       plan.units = PLANS[0].credits * CREDIT_UNITS;
@@ -186,8 +188,20 @@ VC.model = (() => {
       plan.receipts.unshift({ when: new Date(plan.now).toLocaleDateString("en-GB"), cents: next.price * 100, what: "Workspace plan renewal" });
     }
   };
+  const nextCycle = () => {
+    const plan = me().plan;
+    if (plan.payFailed) return false;
+    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
+    if (future && future.releasesAt < periodEnd()) plan.now = future.releasesAt;
+    else renewPlan();
+    return true;
+  };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
-  const cancelPlan = () => { me().plan.next = "free"; };
+  const cancelPlan = () => {
+    const plan = me().plan;
+    plan.next = "free";
+    if (plan.payFailed) renewPlan();
+  };
   const keepPlan = () => { me().plan.next = null; };
   const advanced = () => !!(S().signedIn && me().prefs.advanced);
   const setAdvanced = (on) => { me().prefs.advanced = !!on; };
@@ -196,7 +210,12 @@ VC.model = (() => {
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", units: PLANS[0].credits * 2000000, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
   const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
-  const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
+  const swapCard = () => {
+    const plan = me().plan;
+    plan.card = CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length];
+    if (plan.payFailed) renewPlan();
+    return plan.card;
+  };
   const suspend = (id, why) => { person(id).suspended = { why }; };
   const reinstate = (id) => { person(id).suspended = null; };
   const signIn = (email) => {
@@ -1349,7 +1368,7 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
