@@ -804,8 +804,10 @@ function useThreadWorkspace(where: Where) {
   const failure = active.error ?? active.buildState?.mergeError ?? active.buildState?.developError
     ?? (active.checksFailed || checks.result === "Failed" ? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "Checks failed.") : undefined)
   const pendingReview = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure &&
-    !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" && checkFrame.kind !== "failed" &&
-    (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
+    checkFrame.kind !== "failed" && (checks.result === "Running" || (
+      !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" &&
+      (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
+    ))
   const progress = active.paused || active.stopped || active.setAside ? undefined
     : active.merging ? "Merging for release"
     : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
@@ -1039,7 +1041,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               {active.applyingCheckpoint ? (
                 <p role="status" className="text-sm text-muted-foreground">Applying edits from a paired computer. Stop leaves the original files on the computer.</p>
               ) : null}
-              {managed && !messages.length && !progress ? <p>{active.buildState?.currentStep ?? "Waiting for a worker update"}</p> : null}
+              {managed && !progress && !failure ? <p role="status">{active.buildState?.currentStep || "Waiting for a worker update"}</p> : null}
               {taskActions ? <div className="flex flex-wrap gap-2">{taskActions}{schedulingNotice}</div> : null}
               {progress ? (
                 <div className="flex items-start justify-between gap-2" aria-label="Build progress" role="status">
@@ -1052,7 +1054,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
                     </Button>
                   ) : null}
                 </div>
-              ) : active.stopped ? <p role="status" className="text-sm text-muted-foreground">Stopped</p> : null}
+              ) : active.stopped && !managed ? <p role="status" className="text-sm text-muted-foreground">Stopped</p> : null}
               {!progress && failure ? (
                 <Alert variant="destructive">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1104,7 +1106,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               sendBlocked={markInvalid || (taskOnly && (!steerable || taskFiles || !!draftFiles.retry))}
               computer={!managed && !design && thread && active.state !== "unstarted" && ids.parse("OrgId", where.org) && ids.parse("ProjectId", projectId)
                 ? <ThreadComputer key={scope} where={where} target={{ org: where.org, project: projectId, thread }} title={activeTitle}
-                    checkpointBase={checkpointBase} canPair={projectActive && !active.merged && !active.setAside} />
+                    automaticRelease={live?.autoMerge === true} checkpointBase={checkpointBase} canPair={projectActive && !active.merged && !active.setAside} />
                 : null}
               threadState={active.state}
               draft={draftFiles.text}

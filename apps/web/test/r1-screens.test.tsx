@@ -88,6 +88,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
   const watchCounts = new Map<string, number>()
   const secretsSub = "project:tidewater/harbor/hosting/"
+  const chatSub = `thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`
+  let sendChat: ((text: string) => void) | undefined
   let sendSecrets: ((text: string) => void) | undefined
   const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
   const production = { sha: "a".repeat(40), version: 1, revisionId: "release-1", status: "live", url: "https://harbor.example" }
@@ -133,7 +135,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     [`project:${chatOrg}/${chatProject}/projects/${chatProject}`]: { phase: "Active", name: "Harbor Booking" },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
-    [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: options.chatFrame ?? {
+    [chatSub]: options.chatFrame ?? {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 2, total: 3, running: true },
       threads: [
@@ -265,6 +267,14 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const next = recoveryResponses.shift()
         if (next) return next()
       }
+      if (tool === "chat_setAutoMerge" && options.chatFrame) {
+        if (headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
+        const state = { ...options.chatFrame, autoMerge: false }
+        scenes[chatSub] = state
+        const seq = (watchCounts.get(chatSub) ?? 0) + 1
+        sendChat?.(`event: frame\ndata: ${JSON.stringify({ sub: chatSub, frame: { seq, state } })}\n\n`)
+        return jsonResponse({ kind: "done", seq, value: { state } })
+      }
       if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint" || tool === "swarm_stopGoal") {
         if (tool !== "handoff_handOff" && headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
         const reply = options.chatResponse?.(tool)
@@ -363,6 +373,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const frame = { seq: count, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
           if (sub === secretsSub) sendSecrets = send
+          if (sub === chatSub) sendChat = send
         })
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
@@ -863,13 +874,17 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
   await page.shows("Deposit refund flow")
   await page.close()
 
-  const checked = mountApp(route, { ...options, chatFrame: { autoMerge: false, threads: [{
+  const checked = mountApp(route, { ...options, chatFrame: { autoMerge: true, threads: [{
     id: chatThread, title: "Deposit refund flow", state: "review", mode: "build", checksPassed: true,
     buildState: { phase: "ready", currentStep: "Ready", branch: `thread/${chatThread}`, runKey: chatRun, sha: chatSha, steps: [] },
   }] } })
   pairing = { status: "paired" }
   await computers()
+  await checked.shows("Enable local edits")
+  assert.notInclude(checked.text(), "slop handoff --target local")
+  await pairAction("Enable local edits")
   await checked.shows("slop handoff --target local")
+  assert.deepEqual(checked.server.toolCalls.filter((call) => call.tool === "chat_setAutoMerge").map((call) => call.input), [{ ...target, allowed: false }])
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [
       { path: "src/App.tsx", content: "export default function App() { return <main>Refunds</main> }" },

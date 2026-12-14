@@ -864,7 +864,9 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
 
   const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
   await page.shows("Todo Pro")
-  await page.shows("Running checks")
+  const progress = await clickButton("Checking Generate")
+  assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
+  assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
   assert.isUndefined([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Merge"))
 
   assert.isNull(document.querySelector('#chat-auto-merge, [aria-label="Composer mode"]'))
@@ -1139,6 +1141,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.isFalse(request.isConnected))
   await clickButton("Drop task")
   await clickButton("Stop goal")
+  const notice = "Closed without merging. The external worker may still be running."
+  act(() => srv.publish(taskSub, { ...running, stage: "Done", agents: 0, stopped: true }, [{
+    kind: "chat_meta", title: "Team filter", workerGoal: worker.goal,
+    turns: [{ id: "dropped", role: "system", kind: "progress", text: notice }],
+    buildState: { phase: "done", currentStep: notice, steps: [] },
+  }]))
+  await page.shows(notice)
+  unavailable()
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(actions), [
     { tool: "swarm_retryTask", input: worker },
     { tool: "swarm_rebase", input: worker },

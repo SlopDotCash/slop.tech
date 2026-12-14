@@ -359,7 +359,7 @@ export effect function callTool(fullName: string, input: unknown, idem?: IdemKey
 }
 
 type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat_steer" | "chat_addToGoal"
-  | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
+  | "chat_setMode" | "chat_setAutoMerge" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
   | "swarm_retryTask" | "swarm_steerTask" | "swarm_rebase" | "swarm_dropTask" | "swarm_stopGoal"
   | "handoff_readHandoff" | "handoff_confirmCode" | "handoff_forgetComputer"
 
