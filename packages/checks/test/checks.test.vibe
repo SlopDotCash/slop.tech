@@ -391,10 +391,11 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try push(merged)
         try cells.settle()
         try result(merged)
+        try cells.settle()
         const checked = try callReadChecks(cells, org, project, thread)
         const main = try callReadChecks(cells, org, project, "main")
-        try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result],
-          ["Passed", 10, 20, "Merge", "Failed"])
+        try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result, main.run.opened],
+          ["Passed", 10, 20, "Merge", "Failed", true])
         const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
