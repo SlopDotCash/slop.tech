@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -9,6 +10,7 @@ import { findBin } from "../workspace.ts";
 
 interface DeployFlags {
   readonly stage: string | undefined;
+  readonly "check-connections": string | undefined;
   readonly "dry-run": boolean;
   readonly verify: boolean;
   readonly destroy: boolean;
@@ -118,8 +120,53 @@ async function runAlchemy(
   });
 }
 
+const accessCheck = `
+import { readFileSync } from "node:fs"
+import { checkApplicationAccess } from "@vc/hosting"
+const { config, request } = JSON.parse(readFileSync(0, "utf8"))
+process.stdout.write(JSON.stringify(await checkApplicationAccess(config, request)))
+`;
+
+const AccessResult = Schema.fromJsonString(Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("ready") }),
+  Schema.Struct({
+    kind: Schema.Literal("missing"),
+    missing: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString, kind: Schema.NonEmptyString, entrypoint: Schema.optionalKey(Schema.String) })),
+  }),
+]));
+
+function checkConnections(ctx: CliContext, stage: string, file: string): CommandResult {
+  const invalid = { ok: false, message: "Check the setup request, SLOP_CONTROL_CONFIG and CLOUDFLARE_ACCOUNT_ID. No deployment was made." } as const;
+  try {
+    const requestPath = path.resolve(ctx.cwd, file);
+    const stat = fs.lstatSync(requestPath);
+    if (!stat.isFile() || stat.size > 64 * 1024) return invalid;
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const control = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(process.env.SLOP_CONTROL_CONFIG);
+    if (!accountId || !control.AUTH_SECRET?.trim()) return invalid;
+    const config = {
+      accountId, dispatchNamespace: `vibecloud-tenants-${stage}`,
+      connections: control.APP_CONNECTIONS, signingKey: control.AUTH_SECRET,
+    };
+    const raw = execFileSync(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", accessCheck], {
+      cwd: path.join(ctx.rootDir, "apps/control"), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"],
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR },
+      input: JSON.stringify({ config, request: fs.readFileSync(requestPath, "utf8") }),
+    });
+    const result = Schema.decodeUnknownSync(AccessResult)(raw);
+    const data = { stage, ...result };
+    if (result.kind === "missing") {
+      const names = result.missing.map(item => item.name).join(", ");
+      return { ok: false, message: `Missing or mismatched connections for ${stage} include ${names}.`, data };
+    }
+    return { ok: true, data, lines: [`The requested connections match the ${stage} configuration. No services were contacted.`] };
+  } catch {
+    return invalid;
+  }
+}
+
 export async function runDeploy(
-  { flags }: { readonly flags: DeployFlags; readonly positionals: readonly string[] },
+  { flags, positionals }: { readonly flags: DeployFlags; readonly positionals: readonly string[] },
   ctx: CliContext,
 ): Promise<CommandResult> {
   if (flags["dry-run"] && flags.destroy) {
@@ -134,6 +181,13 @@ export async function runDeploy(
 
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
+
+  if (flags["check-connections"] !== undefined) {
+    if (!flags["check-connections"] || !flags.stage || positionals.length || flags.verify || flags.url !== undefined || flags.destroy || flags["dry-run"]) {
+      return { ok: false, message: "Use --check-connections with a request file and an explicit --stage only.", exitCode: 2 };
+    }
+    return checkConnections(ctx, target.stage, flags["check-connections"]);
+  }
 
   if (flags.verify && flags.url && !flags.destroy && !flags["dry-run"]) {
     const receipt = await verifyRelease(flags.url);

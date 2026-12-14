@@ -185,6 +185,38 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     }
   });
 
+  it('deploy: check an application request in its own environment before publishing (spec/hosting/index.md, "Story: Preview every change")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-access-"));
+    try {
+      const request = path.join(dir, "request.json");
+      const scope = { org: "tidewater", project: "feed", ref: "refs/heads/thread/review" };
+      const requirements = [
+        { kind: "service", name: "INDEX", entrypoint: "Publisher" },
+        { kind: "secret_text", name: "APPLICATION_KEY" },
+      ];
+      fs.writeFileSync(request, JSON.stringify({ ...scope, sha: "5".repeat(40), requirements }));
+      const grant = {
+        ...scope, accountId: "private-account", namespace: "vibecloud-tenants-staging",
+        bindings: [
+          { name: "INDEX", type: "service", service: "private-service", entrypoint: "Publisher" },
+          { name: "APPLICATION_KEY", type: "secret_text", text: "private-credential" },
+        ],
+      };
+      vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", grant.accountId);
+      vi.stubEnv("SLOP_CONTROL_CONFIG", JSON.stringify({ AUTH_SECRET: "private-root", APP_CONNECTIONS: JSON.stringify([grant]) }));
+      const run = (stage: string, ...extra: string[]) => execCli(["deploy", "--json", "--stage", stage, "--check-connections", request, ...extra]);
+      expect((await run("staging", "--destroy")).code).toBe(2);
+      const approved = await run("staging");
+      const other = await run("production");
+      expect(approved.json).toEqual({ ok: true, command: "deploy", data: { stage: "staging", kind: "ready" } });
+      expect(other.json).toMatchObject({ ok: false, data: { stage: "production", kind: "missing", missing: requirements } });
+      expect([approved, other].map(item => item.out + item.err).join("")).not.toContain("private-");
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "none" = "links";
     const revision = "ab".repeat(20);

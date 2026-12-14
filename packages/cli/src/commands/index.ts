@@ -15,12 +15,16 @@ import { twinCommand } from "./twin.ts";
 const deployCommand = defineLazyCommand({
   name: "deploy",
   summary: "Plan, deploy, verify, or destroy Cloudflare infrastructure via Alchemy",
-  usage: "pnpm cli deploy [--stage <name>] [--dry-run] [--verify] [--destroy] [--url <url>] [--json]",
+  usage: "pnpm cli deploy [--stage <name>] [--check-connections <request.json>] [--dry-run] [--verify] [--destroy] [--url <url>] [--json]",
   flags: {
     stage: {
       kind: "string",
       short: "s",
       description: "Target stage (defaults to worktree-scoped dev_<user>_<worktree>)",
+    },
+    "check-connections": {
+      kind: "string", once: true,
+      description: "Check the setup request from Build against the operator configuration without deploying",
     },
     "dry-run": {
       kind: "boolean",

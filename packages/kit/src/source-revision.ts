@@ -144,6 +144,20 @@ export const AppRequirements = Schema.Array(Schema.Union([
   Schema.Struct({ kind: Schema.Literals(["secret_text", "plain_text", "hyperdrive", "send_email", "generated"]), name: AppBinding }),
 ])).check(Schema.isBetweenLength(1, 74))
 
+export const AppAccessRequest = Schema.Struct({
+  org: SourceRevisionSchema.fields.org,
+  project: SourceRevisionSchema.fields.project,
+  ref: SourceRevisionSchema.fields.ref,
+  sha: SourceRevisionSchema.fields.sha,
+  requirements: AppRequirements,
+})
+export type AppAccessRequest = typeof AppAccessRequest.Type
+
+export const connectionLabel = {
+  hyperdrive: "PostgreSQL", service: "Worker services", send_email: "Email",
+  secret_text: "Secrets", plain_text: "Settings", generated: "Signing keys",
+} as const
+
 export const AppConnectionPin = Schema.Struct({
   ref: SourceRevisionSchema.fields.ref,
   requirements: AppRequirements,

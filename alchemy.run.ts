@@ -19,7 +19,7 @@ import { cacheGateway } from "./apps/cache-gateway/deploy/cache-gateway.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
 await import("vibelang/register");
-const { control, verifyControl } = await import("./apps/control/deploy/control.ts");
+const { control, verifyControl, validApplicationGrants } = await import("./apps/control/deploy/control.ts");
 
 const webDist = path.resolve(import.meta.dirname, "apps/web/dist");
 
@@ -106,6 +106,9 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
+    if (controlConfig.APP_CONNECTIONS && !validApplicationGrants(Redacted.value(controlConfig.APP_CONNECTIONS))) {
+      throw new Error("Invalid application connections. Check grant scopes, distinct resources and binding names.");
+    }
     delete controlConfig.REGISTRAR_SANDBOX_TOKEN;
     delete controlConfig.REGISTRAR_TOKEN;
     delete controlConfig.REGISTRAR_CONTACT;

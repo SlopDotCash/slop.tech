@@ -179,6 +179,11 @@ after running the isolated tests and before publishing. Report all the
 missing names together with their environment. Keep that revision
 available to retry after setup. Never ask the agent to remove a service
 or change the app to work around a missing credential.
+When access is missing, Build offers a setup request for the current
+failed check only. Include the project, organization, full branch, commit,
+binding kinds, names and required service entrypoints. Do not include
+other grants, provider identifiers, secrets, request bodies or raw logs.
+Do not suggest editing the code to fix the connection.
 Keep private modules outside both the public site and the native package.
 
 To reproduce a check on a trusted checkout, run
