@@ -36,7 +36,8 @@ function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, fai
   const problem = commandIssue(outcome) ?? (summary === "invalidReport" ? "invalidReport" : undefined)
   if (problem) return { kind: "failed", seconds, failedSeconds, issue: problem }
   let issue: RevisionIssue | undefined
-  if (/Unsupported Vibestack release/.test(text)) issue = "unsupportedToolchain"
+  if (text.includes("SLOP_SERVER:serverBrowserSetup")) issue = "serverBrowserSetup"
+  else if (/Unsupported (?:vendored )?Vibestack release/.test(text)) issue = "unsupportedToolchain"
   else if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)/.test(text)) issue = "staleLockfile"
   else if (/unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(text)) issue = "unproved"
   else if (/spec\/lock\.json.*(?:stale|changed)|would update.*spec\/lock\.json/i.test(text)) issue = "staleSpec"

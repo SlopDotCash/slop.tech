@@ -358,6 +358,17 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+      { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
+    ] }));
+    failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        await request("/api/posts", { method:"POST", body:"Written" })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+        const status = await site.page.evaluate(async () => (await fetch("/api/activity", {method:"POST", body:"Visited"})).status)
+        assert.equal(status, 200)
+      }`, "serverInteraction");
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
@@ -841,7 +852,7 @@ export function stubBoatRevision(
       function respond(output: Record<string, unknown>) {
         if (!command.detached || !id) return Response.json(output);
         const processId = commands.length;
-        const generation = command.command.includes("spec.js gen");
+        const generation = command.command.includes("spec.mjs gen");
         processes.set(processId, { processId, mode: "detached", sandboxId: id, command: command.command, generation, output });
         if (generation && observations.loseGenerationStart) {
           observations.loseGenerationStart = false;

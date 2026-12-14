@@ -1256,7 +1256,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         const resumed = try status(next)
         try same(resumed.result, "Passed")
         try check(resumed.billed >= 46 * 60, "A long generation retains its duration after a restart")
-        try same(observations.commands.slice(first).filter(item => item.command.includes("spec.js gen")).length, 1)
+        try same(observations.commands.slice(first).filter(item => item.command.includes("spec.mjs gen")).length, 1)
         observations.generating = undefined
         try same([observations.created, observations.disposed], [2, 2])
         const scripts = try tenants()

@@ -114,6 +114,9 @@ aliases, verify the paths and bytes of the complete runner against its
 reviewed digest before copying it into the isolated tools directory.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
+Install Chromium for the packaged preview when the checkout includes a
+server journey. A static build without that journey needs no browser
+installation for packaging.
 Never run an arbitrary generator supplied by the project as the verifier.
 Restoring dependencies and verifying the project happen on that commit.
 Public GitHub submodules are checked out
@@ -160,6 +163,10 @@ Deliver live response bodies as a stream and close them with the reader.
 Count completed API outcomes from the browser and direct checks together.
 An already open stream cannot prove a subsequent read. For a planned
 interactive backend, exercise a successful API action from the page.
+When the plan names successful write outcomes, a browser write must
+match one of them by method, route and status. A read-only app must
+match a planned successful read when one is specified. A direct probe
+can cover the same outcome without replacing the browser interaction.
 A blank page, broken application script, failed interaction, server error
 or missing browser must stop the release. Distinguish a runner that
 cannot launch Chromium from application failures the agent can repair.
