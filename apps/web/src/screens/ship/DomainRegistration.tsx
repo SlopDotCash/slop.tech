@@ -1,6 +1,6 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
 import { Alert, Badge, Button, Card, CardTitle, Checkbox, Input, Label } from "@repo/ui"
-import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, minimumTopUp, paidBalance, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
+import { budgetFor, BuyDomainInput, canQuoteDomain, canReserveDomain, type DomainOrderSchema, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, paidBalance, QuoteDomainInput, type QuoteUnavailableReason } from "@vc/billing"
 import { type AskId, ids, type IdemKey } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { type ReactNode, useState } from "react"
@@ -169,7 +169,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const ongoing = orders.filter((order) => order.project === project.project && order.status !== "requested" && order.status !== "quoted" && order.status !== "unavailable")
   if (mode === "disabled" && !ongoing.length) return null
   const hostname = draft.trim().toLowerCase()
-  const pilotUsed = mode === "live" && orders.some((order) => !order.sandbox && order.status === "registered")
+  const pilotUsed = mode === "live" && liveRegistrationUsed(orders)
   const alreadyRegistered = mode === "sandbox" && orders.some((order) => order.sandbox && order.hostname === hostname && order.status === "registered")
   const holdPending = orders.find((order) => order.status === "reserved" || order.status === "checking" || order.status === "review")
   const awaitingPrice = searchOrder && (!current || current.status === "requested")

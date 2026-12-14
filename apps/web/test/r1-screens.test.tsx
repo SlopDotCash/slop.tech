@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/hosting/index.md, "Story: Keep secrets in their environment"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
+import { initial as initialWallet } from "@vc/billing"
 import { type Checkpoint, checkpointId, type IdemKey, type InstanceKey, type OrgId, ids, threadNumberOf, Transport } from "@vc/kit"
 import { Layer, ManagedRuntime, Option, Stream } from "effect"
 import { act } from "react"
@@ -120,6 +121,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       includedCents: 1000,
       trialCreditCents: 125,
       refunds: { kind: "walletRefunds", refundableCents: 2800 },
+      registration: { mode: "live", wallet: { ...initialWallet, made: true, balance: 4200 }, orders: [] },
       lines: [
         { line: "Machines", providerCents: 900, markupCents: 180 },
         { line: "Hosting", providerCents: 12850, markupCents: 2570 },
@@ -1268,7 +1270,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   await devPage.close()
 })
 
-it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/keys/index.md, "Story: Redeem a key")`, async () => {
+it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice, and blocks Developer role (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A top-up is at least $10"; spec/keys/index.md, "Story: Redeem a key")`, async () => {
   const page = mountApp("/tidewater/billing")
   await page.shows("550.00 points")
   await page.shows("80% alert")
@@ -1291,8 +1293,11 @@ it(`Billing screen renders caps, wallet, itemized usage, a read-only key notice,
   assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "140.00 points")
   clickByText("Add domain funds")
   const topUp = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up input"))
+  setInputValue(topUp, "25.01")
+  assert.isTrue(topUp.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   setInputValue(topUp, "25")
   await page.shows("Stripe will collect $25.00 for domain registration")
+  assert.isFalse(topUp.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   setInputValue(topUp, "12.34")
   await page.shows("Stripe will collect $12.34 for domain registration")
   setInputValue(topUp, "9.99")

@@ -262,6 +262,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   }
 
   const wallet = {
+    ...initialWallet,
     made: true, spent: 4200, cap: 20000, balance: 4200, trialCredit: 0, included: 0,
     cashSpent: 3200, markupSpent: 700, paidFor: 3, planCharged: 7500, buildsPaused: false,
     projectCap: 6543, projectSpent: 347, dormantClosed: false,
@@ -283,6 +284,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       spentCents: 4200,
       capCents: 20000,
       balanceCents: 4200,
+      registration: { mode: "sandbox", wallet, orders: [] },
       month: "December",
       includedCents: 1000,
       lines: [
@@ -444,7 +446,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
       : { thread: 1, threadId: "t1", previewUrl: "https://tidewater--harbor--t1.preview.slop.tech", state: "Live" }],
   }])
   if (options.checkoutOrg !== undefined) {
-    rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [{ kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }])
+    rowsBySub.set(`org:${options.checkoutOrg}/billing/`, [
+      { kind: "walletRefunds", organizationActive: true, refundableCents: 4200 }, { kind: "domainRegistrar", sandbox: true },
+    ])
   }
   const publish = (sub: string, nextState: unknown, rows?: ReadonlyArray<unknown>, position = ++seq) => {
     scenes[sub] = nextState
@@ -1728,6 +1732,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await page.shows("Open payment settings with passkey")
     await clickButton("Open payment settings with passkey")
     await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls.at(-1), ["https://billing.stripe.com/p/session?secret=test_workspace"]))
+    assert.notInclude(page.text(), "Add domain funds")
     await clickButton("Buy points")
     await page.shows("Pro top-ups cost $15.00 per 50 points")
     await page.shows("expire 12 months after purchase")
@@ -1741,6 +1746,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Approve with passkey")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_topUp"), [topup, { ...topup, ask: page.srv.checkoutAsk() }]))
     await clickButton("Cancel")
+    act(() => page.srv.publish(channel, { ...base, paidFor: 3, included: 3600 }, [active, { kind: "domainRegistrar", sandbox: true }]))
     await clickButton("Add domain funds")
     setInput(document.querySelector<HTMLInputElement>("input#topup-amount") ?? assert.fail("Missing prepaid wallet input"), "12.34")
     await clickButton("Continue to Stripe")
@@ -3189,7 +3195,9 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await clickButton("Save cap")
     await waitForUi(() => assert.isNull(document.querySelector("#cap-amount")))
     assert.lengthOf(checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeCap"), 1)
-    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200 }))
+    const pilot = { kind: "domainRegistrar", sandbox: false }
+    const fundedWallet = { ...initialWallet, made: true, spent: 4200, cap: 20000, balance: 4200 }
+    act(() => checkout.srv.publish(`org:${org}/billing/`, fundedWallet, [pilot, { kind: "walletRefunds", refundableCents: 4200 }]))
     await checkout.shows("140.00 points of 666.67 points")
     await clickButton("Add domain funds")
     const topUpInput = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("no top-up amount"))
@@ -3231,7 +3239,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     assert.deepStrictEqual(checkoutCalls()[3], { ...fresh, ask: checkout.srv.checkoutAsk() })
     await checkout.lands("/tidewater/billing")
     assert.strictEqual(wallet(), "140.00 points")
-    act(() => checkout.srv.publish(`org:${org}/billing/`, { spent: 4200, cap: 20000, balance: 4200, domainCash: 1851, included: 0, trialCredit: 0 }, [{ kind: "walletRefunds", refundableCents: 5434 }]))
+    act(() => checkout.srv.publish(`org:${org}/billing/`, { ...fundedWallet, domainCash: 1851 }, [pilot, { kind: "walletRefunds", refundableCents: 5434 }]))
     await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$54.34"))
     assert.strictEqual(wallet(), "140.00 points")
     assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "140.00 points")
@@ -3265,6 +3273,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
 
     act(() => checkout.srv.publish(`org:${org}/billing/`, { ...initialWallet, made: true, domainCash: 1851 }, [{ kind: "walletRefunds", refundableCents: 1234 }]))
     await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$12.34"))
+    assert.notInclude(checkout.text(), "Add domain funds")
     assert.strictEqual(document.querySelector('[aria-label="Total points remaining"]')?.textContent, "0.00 points")
     await clickButton("Request refund")
     await checkout.shows("Stripe will return $12.34")
@@ -3277,7 +3286,6 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     const update = (state: typeof funded, ...rows: ReadonlyArray<unknown>) => act(() => checkout.srv.publish(`org:${org}/billing/`, state, [
       { kind: "walletRefunds", organizationActive: true, refundableCents: state.domainHold ? 0 : state.balance }, ...rows,
     ]))
-    const pilot = { kind: "domainRegistrar", sandbox: false }
     update(funded, registrar, pilot)
     act(() => navigate(path))
     await checkout.lands(path)
@@ -3369,6 +3377,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     act(() => navigate("/tidewater/billing"))
     await checkout.shows("38.10 points of the spending cap")
     assert.notInclude(checkout.text(), "Request refund")
+    assert.notInclude(checkout.text(), "Add domain funds")
     const capCalls = () => checkout.srv.toolCalls.filter((call) => call.tool === "billing_changeCap")
     const previous = capCalls().length
     await clickButton("Cap 666.67 points")
@@ -3481,6 +3490,11 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     await waitForUi(() => assert.notInclude(checkout.text(), "Domain registered. Set up DNS separately."))
     assert.include(checkout.text(), "used its one live registration")
     assert.isNull(document.querySelector("#domain-search"))
+    act(() => navigate("/tidewater/billing"))
+    await checkout.lands("/tidewater/billing")
+    await checkout.shows("Refundable cash")
+    await checkout.shows("used its one live registration")
+    assert.notInclude(checkout.text(), "Add domain funds")
   } finally {
     redirect.mockRestore()
   }
@@ -3504,7 +3518,10 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate("/tidewater"))
   await payer.shows("Owners, Admins and Developers start them.")
   await clickButton("Add domain funds")
-  await waitForUi(() => assert.isNotNull(document.querySelector("#topup-amount")))
+  const sandboxAmount = await waitForUi(() => document.querySelector<HTMLInputElement>("#topup-amount") ?? assert.fail("missing sandbox deposit"))
+  setInput(sandboxAmount, "30")
+  await payer.shows("Stripe will simulate a $30.00 deposit")
+  assert.isFalse(sandboxAmount.form?.querySelector<HTMLButtonElement>("button[type=submit]")?.disabled)
   await clickButton("Cancel")
   assert.isNull(document.querySelector('[aria-label="New project"]'))
   act(() => {

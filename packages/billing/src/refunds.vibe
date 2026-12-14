@@ -257,8 +257,19 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (!notice || context.cell.kind !== "org" || context.cell.org !== notice.orgId || key !== "" ||
           event.amount !== notice.amount || notice.affectedAmount > notice.amount) throw { kind: "Rejected" as const, event: event.type }
       const db = try ledger()
-      if (accepted.domainHold && (try reservation(db, key))?.legs.some((leg) => leg.paymentIntent === notice.paymentIntent)) {
-        throw { kind: "Rejected" as const, event: event.type }
+      if (accepted.domainHold) {
+        const held = try reservation(db, key)
+        if (!held || held.holdCredits !== accepted.domainHold || held.legs.some(leg => leg.paymentIntent === notice.paymentIntent)) {
+          throw { kind: "Rejected" as const, event: event.type }
+        }
+        const [verified] = db.rows(`select 1 from json_each(?) as leg
+          join billing_checkout_payment as payment on payment.payment_intent = json_extract(leg.value, '$.paymentIntent')
+          where payment.wallet = ? group by payment.wallet
+          having count(distinct payment.payment_intent) = ? and sum(json_extract(leg.value, '$.amount')) = ?
+            and sum(json_extract(leg.value, '$.credits')) = ?
+            and sum(payment.domain_only * json_extract(leg.value, '$.credits')) = ?`,
+          JSON.stringify(held.legs), key, held.legs.length, held.registrationCents, accepted.domainHold, accepted.domainCashHeld)
+        if (!verified) throw { kind: "Rejected" as const, event: event.type }
       }
       const { history, availableChange, payment, domainOnly } = try reconcileCheckout(db, notice)
       if (event.availableChange !== availableChange || event.domainOnly !== domainOnly) throw { kind: "Rejected" as const, event: event.type }

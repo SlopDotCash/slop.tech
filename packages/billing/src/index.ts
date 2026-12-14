@@ -65,6 +65,6 @@ export {
 } from "./billing.vibe";
 export { stripeLivemode, stripePlanMode, WalletCheckoutPayment } from "./providers.vibe";
 export { BuilderDiscount, BuilderPlanSchema, BusinessReport, BusinessReports, DiscountTerms, Invite, InviteAction, InviteCode, InvitePage, InvoiceSummary, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants, WalletCheckoutIntent, type WalletPurchase } from "./plan.ts";
-export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
+export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, liveRegistrationUsed, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";
 export { WorkspaceOffer, offerPrice, pointUnits, workspaceTiers } from "./offers.ts";

@@ -3796,6 +3796,15 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           fixture.init(pilot.stack.cells)
           try pilot.seatMember(pilotOrg, owner, "Owner")
           try pilot.stepMachine(pilotRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
+          effect function refuseDeposit(amount: number) {
+            const key = ids.make("IdemKey")
+            const input = { ...topUp, org: pilotOrg, amount }
+            const request = try pilot.apiTool("billing_topUp", phaseToken, input, key)
+            try expectStatus(request, 403, "require approval for a deposit")
+            const token = `passkey:${askIdFrom(request.json)}:${pilot.stack.clockNow()}:${owner}`
+            try expectStatus(try pilot.apiTool("billing_topUp", token, input, key), 409, "block a deposit outside the live pilot")
+          }
+          try refuseDeposit(2501)
           const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { ...topUp, org: pilotOrg })
           const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(funding.json.value)
           const paid = try completeCheckout(checkoutUrl)
@@ -3831,6 +3840,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           const approved = `passkey:${askIdFrom(ask.json)}:${pilot.stack.clockNow()}:${owner}`
           try expectStatus(try pilot.apiTool("billing_reserveDomain", approved, second, attempt), 409, "reject a second live purchase on another project")
           try expectStatus(try pilot.apiTool("billing_quoteDomain", phaseToken, { org: pilotOrg, project: second.project, hostname: "another-pilot.net" }), 409, "refuse more live quotes")
+          try refuseDeposit(1000)
           const final = try pilot.readMachineState<Wallet>(pilotRef, "billing", "" as InstanceKey)
           try same([final?.balance, final?.domainCash, final?.domainHold, final?.domainCashHeld, final?.spent], [0, 2181, 0, 0, 1569])
         }, pilot.stack.close())

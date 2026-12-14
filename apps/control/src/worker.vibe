@@ -7,7 +7,7 @@
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
-import { BuilderGrants, BuilderPlanSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, cashBasisWallet, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
+import { BuilderGrants, BuilderPlanSchema, DomainOrderSchema, InviteAction, StripeBilling, SupportUsage, WalletCheckoutIntent, canQuoteDomain, cashBasisWallet, liveRegistrationLimitCents, liveRegistrationUsed, staffMargin, stripeBillingLayer, stripePlanMode, supportUsageKey } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, StaffLogQuery, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo } from "@vc/kit"
 import { Schemas as BillingSchemas, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
@@ -132,7 +132,7 @@ effect function manifest(tools: ReadonlyArray<BoundTool>) {
   return entries
 }
 
-schema CheckoutWallet { readonly made: boolean; readonly dormantClosed: boolean }
+const DomainRegistrar = Schema.Struct({ kind: Schema.Literal("domainRegistrar"), sandbox: Schema.Boolean })
 
 effect function planCheckoutAvailable() {
   const config = try Effect.serviceOption(ProviderInputs)
@@ -178,17 +178,27 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (approvalAge < 0 || approvalAge >= checkoutApprovalMs) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout approval expired" }) }
   }
-  if (Option.isNone(config) || stripePlanMode(config.value.secrets, config.value.endpoints) === undefined) {
+  const live = Option.isSome(config) ? stripePlanMode(config.value.secrets, config.value.endpoints) : undefined
+  if (Option.isNone(config) || live === undefined) {
     return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout is unavailable" }) }
   }
   const frame = try (try Cells).read(cell, "billing", wholeOrg, viewer)
-  const wallet = try Effect.option(Schema.decodeUnknownEffect(CheckoutWallet)(frame?.state))
+  const wallet = walletOf(frame?.state)
   const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
-  if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
+  if (!wallet?.made || wallet.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
   const subscription = frame?.rows?.find(Schema.is(BuilderPlanSchema))
   const { plan, points, purpose } = approved.value
+  if (purpose === "domain") {
+    const registrars = frame?.rows?.filter(Schema.is(DomainRegistrar)) ?? []
+    const pilot = registrars.length === 1 && registrars[0]?.sandbox === false
+    if (status.value.organizationSuspended || (viewer.role !== "Owner" && viewer.role !== "Billing") ||
+        !canQuoteDomain(wallet, viewer.role) || (live && !pilot) ||
+        (pilot && (approved.value.amount > liveRegistrationLimitCents || liveRegistrationUsed(frame?.rows?.filter(Schema.is(DomainOrderSchema)) ?? [])))) {
+      return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Domain deposits are unavailable for this workspace or amount. Check registration in Ship." }) }
+    }
+  }
   if (plan !== undefined && (subscription?.offer?.plan !== plan ||
       status.value.organizationSuspended || (subscription.paidThrough ?? subscription.endingAt ?? 0) <= now)) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The subscription changed. Review the price again." }) }

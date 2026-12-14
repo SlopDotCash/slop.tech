@@ -934,15 +934,20 @@ it or a loss removes it. Each notice identifies its original completed USD
 Checkout session. A reversal delivered before Checkout completion reduces
 the initial grant. The same refund or dispute cannot apply twice. A refund
 requested in Slop already removed those credits when it reserved the cash.
-A debit that conflicts with a pending domain hold waits for its release or
-settlement. Each reversal or restored payment changes only its original
+The wallet has already deducted any pending domain hold from available
+funds. Before applying an adjustment, verify the reservation against the
+original payments and both held totals. An adjustment to a payment funding
+the order waits for release or settlement, even if some of that payment is
+unused. Adjustments to other payments proceed immediately. If the reservation
+or its backing records are missing or inconsistent, adjustments wait for
+reconciliation. Each reversal or restored payment changes only its original
 balance. Trial and subscription credits and recorded spend stay intact.
 
 ```quint
 pure def canAdjustCheckout(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): bool =
   by == Staff and w.made and amount >= minimumTopUp and
     availableChange >= -creditGrant(amount) and availableChange <= creditGrant(amount) and
-    (if (domainOnly) w.domainCash else w.balance) + availableChange >= 0 and (w.domainHold == 0 or availableChange >= 0) and
+    (if (domainOnly) w.domainCash else w.balance) + availableChange >= 0 and
     (not(w.dormantClosed) or availableChange == 0)
 pure def adjustCheckout(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): Wallet =
   applyPayment(availableChange, w, domainOnly)
@@ -952,6 +957,7 @@ pure def lawCheckoutAdjustmentsOnlyAffectPaidCredits(w: Wallet, amount: int, ava
     paidBalance(changed) == paidBalance(w) + availableChange and
     (if (domainOnly) changed.balance == w.balance and changed.domainCash >= 0
      else changed.domainCash == w.domainCash and changed.balance >= 0) and
+    changed.domainHold == w.domainHold and changed.domainCashHeld == w.domainCashHeld and
     changed.included == w.included and changed.heldIncluded == w.heldIncluded and
     changed.trialCredit == w.trialCredit and changed.spent == w.spent
 }
@@ -984,8 +990,14 @@ to the buyer, who explicitly accepts the applicable Cloudflare registration
 agreement including section 1.3. Approval binds the offer to the same account,
 contact and terms. The registration runs for one year without automatic
 renewal. Show that confirmed registrations are nonrefundable before approval.
-After confirmation, the wallet refuses further live quotes and
-orders, including quotes obtained earlier for another project.
+Before opening Stripe for a domain deposit, check the wallet and
+registration eligibility again. Only the approved organization with
+a live registrar can deposit real money for domains. Each live deposit
+is capped at the $25 first-year limit. Simulated payments carry no value.
+After confirmation, the wallet refuses further live deposits, quotes
+and orders, including quotes obtained earlier for another project.
+An outstanding order blocks new deposits until it settles or is released.
+Losing access to registration never prevents refunds of unused cash.
 
 One order at a time can hold this wallet's money. New quotes wait while
 an order holds funds. The full amount has to fit the paid balance and

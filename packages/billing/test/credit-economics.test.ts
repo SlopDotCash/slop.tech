@@ -46,7 +46,7 @@ function ledger() {
   };
 }
 
-it("Credits preserve USD payments, caps and refundable original cash through SQLite (spec/billing/index.md, \"Story: Never be surprised by a bill\")", async () => {
+it('Credits preserve USD payments, caps and refundable original cash through SQLite (spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "A verified Stripe reversal changes only the unused credits of that Checkout payment")', async () => {
   const account = ledger();
   try {
     await account.dispatch({ type: "makeOrganization", hadTrial: true });
@@ -112,6 +112,29 @@ it("Credits preserve USD payments, caps and refundable original cash through SQL
     assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
     assert.deepEqual(await reconcile("pi_next", "dp_next", "lost", 899), [0, 250, 0, true, true]);
     assert.deepEqual(await reconcile("pi_next", "dp_next", "paused", 899), [0, 250, 0, true, true]);
+    await account.dispatch({ type: "newMonth" }, undefined, "Staff");
+    await deposit(account, "pi_legacy", 1000);
+    await deposit(account, "pi_domain", 1000, true);
+    const reserved = { ...order, orderId: ids.make("IdemKey") };
+    await account.dispatch({ type: "reserveDomain", amount: reserved.holdCredits }, reserved);
+    account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
+    const reverseLegacy = () => reconcile("pi_legacy", "ch_legacy", "refunded", 1000);
+    account.db.run("savepoint missing_history");
+    account.db.run("delete from row where area = 'billing' and kind = 'domainReservation'");
+    await assert.rejects(reverseLegacy());
+    account.db.run("rollback to missing_history");
+    account.db.run("delete from billing_checkout_payment where payment_intent = 'pi_domain'");
+    await assert.rejects(reverseLegacy());
+    account.db.run("rollback to missing_history");
+    account.db.run("release missing_history");
+    await assert.rejects(reconcile("pi_domain", "ch_domain", "refunded", 100));
+    assert.deepEqual(await reverseLegacy(), [0, 0, 0, true, true]);
+    const { domainCash, domainHold, domainCashHeld } = account.wallet();
+    assert.deepEqual({ domainCash, domainHold, domainCashHeld }, { domainCash: 1200, domainHold: 300, domainCashHeld: 300 });
+    await account.dispatch({ type: "releaseDomain" }, reserved, "Staff");
+    account.db.run("update machine set state = ?", JSON.stringify(account.wallet()));
+    assert.deepEqual(await reverseLegacy(), [0, 0, 1000, true, true]);
+    assert.equal(account.wallet().domainCash, 1500);
   } finally {
     account.db.close();
   }

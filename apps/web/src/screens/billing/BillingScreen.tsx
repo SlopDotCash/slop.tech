@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -535,18 +535,23 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
   return { busy, payment, reset, submit }
 }
 
-function WalletPayment({ where, refundCents, offer }: {
-  readonly where: Where
-  readonly refundCents?: number
-  readonly offer?: WorkspaceOffer
-}) {
+type WalletAction =
+  | { readonly refundCents: number }
+  | { readonly offer: WorkspaceOffer }
+  | { readonly domain: "live" | "sandbox" }
+
+function WalletPayment({ where, ...purchase }: { readonly where: Where } & WalletAction) {
   const { toast } = useToast()
   const [open, setOpen] = useState(false)
+  const offer = "offer" in purchase ? purchase.offer : undefined
+  const refundCents = "refundCents" in purchase ? purchase.refundCents : undefined
+  const domain = "domain" in purchase ? purchase.domain : undefined
+  const maximum = domain === "live" ? liveRegistrationLimitCents : 99_999_999
   const packPrice = offer?.plan === "Business" ? 3000 : 1500
   const [topUpDollars, setTopUpDollars] = useState(String((offer ? packPrice : minimumTopUp) / 100))
   const isRefund = refundCents !== undefined
   const cents = refundCents ?? amountCents(topUpDollars)
-  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999 && (!offer || cents % packPrice === 0)))
+  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= maximum && (!offer || cents % packPrice === 0)))
   const action: PaymentAction = isRefund ? { tool: "billing_refund", amount: cents }
     : offer ? { tool: "billing_topUp", amount: cents, plan: offer.plan, points: cents / packPrice * 50 }
     : { tool: "billing_topUp", amount: cents, purpose: "domain" }
@@ -594,8 +599,10 @@ function WalletPayment({ where, refundCents, offer }: {
                 readOnly={busy || approving}
                 onChange={(event) => setTopUpDollars(event.target.value)}
               />)}
-              {validAmount ? <p role="status">{offer ? `${points(charge / packPrice * 50 * pointUnits)} added after Stripe confirms payment.` : `Stripe will collect ${usd(charge)} for domain registration.`}</p> : null}
-              <p id="topup-range" className="text-sm text-muted-foreground">{offer ? <>One-time charge of {usd(cents)}. {offer.plan} top-ups cost {usd(packPrice)} per 50 points and expire 12 months after purchase. Unexpired subscription and pack points are suspended when the subscription ends and reactivate on paid resubscription.</> : <>Enter {usd(minimumTopUp)} to $999,999.99. These funds are for domain registration only. Unused dollars are refundable and never expire. You approve each purchase separately.</>}</p>
+              {validAmount ? <p role="status">{offer ? `${points(charge / packPrice * 50 * pointUnits)} added after Stripe confirms payment.`
+                : domain === "sandbox" ? `Stripe will simulate a ${usd(charge)} deposit. No money will be charged.`
+                : `Stripe will collect ${usd(charge)} for domain registration.`}</p> : null}
+              <p id="topup-range" className="text-sm text-muted-foreground">{offer ? <>One-time charge of {usd(cents)}. {offer.plan} top-ups cost {usd(packPrice)} per 50 points and expire 12 months after purchase. Unexpired subscription and pack points are suspended when the subscription ends and reactivate on paid resubscription.</> : <>Enter {usd(minimumTopUp)} to {usd(maximum)}. {domain === "sandbox" ? "Use these test funds for simulated registrations." : "This pilot covers one domain per organization. Unused dollars are refundable and never expire. You approve the purchase separately."}</>}</p>
             </div>
           )}
           <CardFooter>
@@ -1038,6 +1045,10 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const capBadge = capAlertOf(committed, capCents)
   const active = walletActive(meter)
   const canTopUp = active && may(role, "topUp")
+  const registration = meter.registration
+  const pilotUsed = registration?.mode === "live" && liveRegistrationUsed(registration.orders)
+  const domain = canTopUp && !where.orgFrame?.suspended && registration && registration.mode !== "disabled" &&
+    !pilotUsed && canQuoteDomain(registration.wallet, role) ? registration.mode : undefined
   const legacy = meter.builderPlan && !meter.builderPlan.offer && (meter.builderPlan.renewing > 0 || meter.builderPlan.paidThrough !== undefined || (meter.paidFor ?? 0) > 0 || (meter.builderPlan.quote !== undefined && !meter.builderPlan.quote.offer))
   const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
 
@@ -1089,9 +1100,12 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <span className="text-xs text-muted-foreground">Refundable cash</span>
               <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Refundable cash">{verifiedCash !== undefined ? usd(verifiedCash) : "—"}</strong>
             </div>
-            {canTopUp ? <WalletPayment where={where} /> : null}
+            {domain ? <WalletPayment where={where} key={domain} domain={domain} /> : null}
           </div>
-          <p className="text-sm text-muted-foreground">New deposits only pay for domain registration. Unused cash from earlier purchases is included here.</p>
+          <p className="text-sm text-muted-foreground">{pilotUsed ? "This organization has used its one live registration."
+            : domain === "sandbox" ? "Domain deposits and registrations are simulated in this sandbox."
+            : domain === "live" ? "New deposits only pay for domain registration. Unused cash from earlier purchases is included here."
+            : "Unused cash from earlier purchases is included here."}</p>
           {meter?.domainHoldCents ? (
             <p role="status" className="text-sm text-muted-foreground">
               Refunds resume when the domain order settles or the hold is released.

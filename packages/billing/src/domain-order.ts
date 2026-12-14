@@ -33,5 +33,7 @@ export const DomainOrderSchema = Schema.Struct({
 })
 
 export const liveRegistrationLimitCents = 2_500
+export const liveRegistrationUsed = (orders: ReadonlyArray<typeof DomainOrderSchema.Type>) =>
+  orders.some(order => !order.sandbox && order.status === "registered")
 export type DomainRequest = typeof Target.Type
 export type HeldRegistration = typeof Held.Type
