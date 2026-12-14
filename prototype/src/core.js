@@ -429,7 +429,7 @@ const VC = (() => {
   };
   const chooseWorkspace = (purpose) => {
     const available = memberships().filter((o) => !o.org.deleted);
-    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY[purpose].includes(role(o))));
+    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY.build.includes(role(o))));
     if (!eligible) {
       if (purpose === "open" && state.org.deleted && !available.length) go("closed");
       else {
@@ -599,6 +599,7 @@ const VC = (() => {
       <nav class="links" aria-label="Site">
         ${state.me.signedIn
           ? ui.btn("Open workspace", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
+          : name === "signin" && state.ui.signinMode !== "join" ? ""
           : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in" } })}
       </nav>
     </header>`;

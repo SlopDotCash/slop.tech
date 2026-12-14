@@ -328,12 +328,13 @@
   VC.dialog("orgs", {
     title: "Organizations",
     render: (s) => {
-      const memberships = VC.memberships();
+      const offer = s.ui.dialogArg?.offer;
+      const memberships = offer ? VC.billingWorkspaces() : VC.memberships();
       const orgs = memberships.filter((o) => !o.org.deleted).map((o) => ({
         ...o.org, here: o === s, projects: o.projects.length, spent: VC.MAY.usage.includes(VC.role(o)) && o.billing.spentCents,
       }));
       const closed = memberships.filter((o) => o.org.deleted && VC.role(o) === "Owner");
-      return `<div class="stack"><div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
+      return `<div class="stack">${offer ? `<p>Choose a workspace for ${esc(offer.plan)}.</p>` : ""}<div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
           ${ui.dot(o.here ? "ok" : "off", o.here ? "open" : "")}<span class="stack tight grow"><strong class="clip">${esc(o.name)}</strong><span class="small quiet">${esc(o.plan)}, ${ui.plural(o.projects, "project")}</span></span>${o.spent === false ? "" : ui.money(o.spent)}</button>`).join("")}
           ${closed.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } })}</div>`).join("")}</div>
         ${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}</div>`;
@@ -341,6 +342,7 @@
   });
   VC.on("org-open", (el) => {
     const s = VC.state;
+    if (s.ui.dialog === "orgs" && s.ui.dialogArg?.offer) return VC.openOffer(s.ui.dialogArg.offer, el.dataset.name);
     const o = VC.memberships().find((x) => !x.org.deleted && x.org.name === el.dataset.name);
     if (!o) return;
     s.ui.dialog = null;
@@ -380,7 +382,9 @@
   });
   VC.dialog("new-org", {
     title: "New organization",
-    render: (s) => `<form class="stack loose" data-submit="org-create"><label class="field"><span>Name</span><input class="input" id="org-new-name" data-model="ui.orgName" value="${esc(s.ui.orgName || "")}" autocomplete="off"></label>
+    render: (s) => `<form class="stack loose" data-submit="org-create">
+        ${s.ui.dialogArg?.offer ? `<p>Create a workspace to review ${esc(s.ui.dialogArg.offer.plan)} pricing.</p>` : ""}
+        <label class="field"><span>Name</span><input class="input" id="org-new-name" data-model="ui.orgName" value="${esc(s.ui.orgName || "")}" autocomplete="off"></label>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Create</button></div></form>`,
   });
   VC.on("org-create", () => {
@@ -390,6 +394,7 @@
     if (taken(s, name)) { VC.toast(`${name} is taken`); return; }
     s.orgs.push(newOrg(s, name, s.me, false));
     VC.switchOrg(name);
+    if (s.ui.dialogArg?.offer) return VC.openOffer(s.ui.dialogArg.offer, name);
     if (s.ui.dialogArg === "home-draft") VC.keepHomeDraft();
     s.ui.dialogArg = null;
     VC.toast(`${name} created. Add a card to start building`);
