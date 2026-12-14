@@ -1,8 +1,9 @@
 // spec/projects/index.md, "Story: Keep my work mine"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { Alert, Badge, Button, Card, CardTitle, Select, SelectOption } from "@repo/ui"
-import { ExportReceipt, ids, type IdemKey, type ProjectId, type SourceComparison, type SourceHistory, type SourceRecovery, type SourceRequest } from "@vc/kit"
+import { ExportReceipt, ids, SourceRevisionSchema, SourceSelection, type IdemKey, type ProjectId, type SourceComparison, type SourceHistory, type SourceRecovery, type SourceRequest, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
+import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
@@ -10,18 +11,21 @@ import { to, type Where } from "../../shell/where.ts"
 import { callTool, launchTool, readSource } from "../../transport.vibe"
 import { watchHosting } from "../ship/release.vibe"
 
+type BranchHead = Pick<SourceRecovery, "branch" | "head">
+const validSelection = Schema.is(SourceSelection)
+
 interface SourceProps {
   readonly where: Where
   readonly project: ProjectId
   readonly canBuild: boolean
-  readonly thread?: { readonly branch: string; readonly sha: string }
+  readonly thread?: BranchHead & { readonly sha: string }
 }
 
 interface Comparison {
   readonly recovery: SourceRecovery
   readonly change: typeof SourceComparison.Type
   readonly idem: IdemKey
-  readonly thread: string
+  readonly thread: ThreadId
 }
 
 type ExportScope = "source" | "complete"
@@ -109,7 +113,11 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
 export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceProps) {
   const [history, setHistory] = useState<typeof SourceHistory.Type>()
   const [comparison, setComparison] = useState<Comparison>()
-  const [selected, setSelected] = useState<string>()
+  const [selected, setSelected] = useState(() => {
+    if (!canBuild || thread || where.route.place !== "settings" || where.route.params.section !== "history") return
+    const revision = where.route.query.get("revision")
+    return Schema.is(SourceRevisionSchema.fields.sha)(revision) && !/^0+$/.test(revision) ? revision : undefined
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const load = async (request: SourceRequest) => {
@@ -118,11 +126,11 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
     setError(response.error ?? "Could not read project history. Try again.")
     return undefined
   }
-  const compare = async (page: typeof SourceHistory.Type, commit: string, action: SourceRecovery["action"]) => {
+  const compare = async ({ branch, head }: BranchHead, commit: string, action: SourceRecovery["action"]) => {
     setBusy(true)
     setComparison(undefined)
     setError(undefined)
-    const selection = { branch: page.branch, head: page.head, selected: commit, action }
+    const selection = { branch, head, selected: commit, action }
     const result = await load({ kind: "compare", ...selection })
     if (result?.kind === "compare") setComparison({ recovery: { ...selection, tree: result.tree }, change: result, idem: ids.make("IdemKey"), thread: ids.make("ThreadId") })
     setBusy(false)
@@ -132,39 +140,61 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
     setError(undefined)
     setComparison(undefined)
     const result = await load({ kind: "history", branch, start, head: start ? history?.head : undefined })
-    if (result?.kind === "history") {
-      setHistory(result)
-      if (thread) await compare(result, thread.sha, "undo")
-    }
+    if (result?.kind === "history") setHistory(result)
     setBusy(false)
   }
   const recover = async ({ recovery, idem, thread: newThread }: Comparison) => {
+    const from = window.location.href
     setBusy(true)
     setError(undefined)
-    const prompt = (recovery.action === "undo" ? "Undo " : "Restore ") + recovery.selected.slice(0, 12) + " on " + recovery.branch
+    const prompt = recovery.action === "undo" ? "Undo the selected change" : "Restore the selected version"
     const response = await attempt(where.runtime, launchTool(where.viewer.id, "chat_startThread", {
       org: where.org, project, thread: newThread, mode: "Build", prompt, recovery,
     }, idem))
     setBusy(false)
     if (response.kind === "ok" && response.value.kind === "done") {
-      navigate(to.chat(where.org, project, newThread))
+      if (window.location.href === from) navigate(to.chat(where.org, project, newThread))
     } else {
       setError("Could not confirm the recovery thread. Retry this comparison to check the same request.")
     }
+  }
+  const actions = comparison ? (
+    <div className="flex flex-wrap gap-2">
+      {canBuild ? <Button size="sm" loading={busy} onClick={() => void recover(comparison)}>
+        {comparison.recovery.action === "undo" ? "Undo in a new chat" : "Restore as a new change"}
+      </Button> : null}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => {
+        setComparison(undefined)
+        setError(undefined)
+      }}>Cancel</Button>
+    </div>
+  ) : null
+  if (thread) {
+    if (!canBuild || !validSelection({ branch: thread.branch, head: thread.head, selected: thread.sha, action: "undo" })) return null
+    return (
+      <div aria-live="polite" className="flex flex-col items-end gap-2 self-end text-sm">
+        {comparison ? (
+          <>
+            <p>Undo this change? Your live app stays the same.</p>
+            {actions}
+          </>
+        ) : (
+          <Button size="sm" variant="ghost" className="gap-1.5 px-2 text-xs text-muted-foreground" loading={busy} onClick={() => void compare(thread, thread.sha, "undo")}>
+            {busy ? null : <Icon name="undo" />}Undo
+          </Button>
+        )}
+        {error ? <Alert variant="warn">{error}</Alert> : null}
+      </div>
+    )
   }
   return (
     <>
       <Card className="min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle>{thread ? `Commit ${thread.sha.slice(0, 12)}` : "History"}</CardTitle>
-          <div className="flex flex-wrap items-center gap-2">
-            {thread && canBuild ? <Button size="sm" variant="ghost" aria-expanded={!!selected} onClick={() => setSelected(selected ? undefined : thread.sha)}>
-              {selected ? "Hide export" : "Export this revision"}
-            </Button> : null}
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => void open(thread?.branch ?? history?.branch)}>
-              {busy ? "Working…" : thread ? "Undo this change" : history ? "Refresh history" : "View history"}
-            </Button>
-          </div>
+          <CardTitle>Version History</CardTitle>
+          <Button size="sm" variant="outline" loading={busy && !comparison} disabled={busy} onClick={() => void open(history?.branch)}>
+            {history ? "Refresh history" : "View history"}
+          </Button>
         </div>
         {error ? <Alert variant="warn">{error}</Alert> : null}
         {comparison ? (
@@ -176,14 +206,9 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
             </p>
             <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{comparison.change.stats + "\n" + comparison.change.diff}</pre>
             {comparison.change.truncated ? <Alert variant="warn">Large diff. Inspect the remaining lines in a clone before continuing.</Alert> : null}
-            <div className="flex flex-wrap gap-2">
-              {canBuild ? <Button size="sm" disabled={busy} onClick={() => void recover(comparison)}>
-                {comparison.recovery.action === "undo" ? "Undo in a new thread" : "Restore as a new change"}
-              </Button> : null}
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setComparison(undefined)}>Cancel</Button>
-            </div>
+            {actions}
           </div>
-        ) : history && !thread ? (
+        ) : history ? (
           <>
             <Select aria-label="Branch" value={history.branch} disabled={busy} onValueChange={(branch) => void open(branch)}>
               {history.branches.map((branch) => <SelectOption key={branch} value={branch}>{branch}</SelectOption>)}
@@ -207,7 +232,7 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
           </>
         ) : null}
       </Card>
-      {canBuild && (!thread || selected) ? <ExportPanel key={`${where.viewer.id}/${where.org}/${project}/${selected ?? "default"}/${where.orgFrame?.role}`}
+      {canBuild ? <ExportPanel key={`${where.viewer.id}/${where.org}/${project}/${selected ?? "default"}/${where.orgFrame?.role}`}
         where={where} project={project} selected={selected} /> : null}
     </>
   )

@@ -35,7 +35,6 @@ import { type AskId, cellName, type IdemKey, ids, type InstanceKey, type OrgId, 
 import { Schema } from "effect"
 import { useState } from "react"
 import { type Watch, watched } from "../../frames.vibe"
-import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { points } from "../../money.ts"
@@ -111,7 +110,7 @@ const settingsOf = (org: OrgId, project: ProjectId): Watch<SettingsFrame> => ({
   key: project as unknown as InstanceKey,
 })
 
-const validSections = new Set(["general", "secrets", "machines", "code", "delete"])
+const validSections = new Set(["general", "secrets", "machines", "code", "history", "delete"])
 
 function SecretsSection({ where, project }: { readonly where: Where; readonly project: ProjectId }) {
   const cell = { kind: "project", org: where.org, project } as const
@@ -473,6 +472,7 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
           <TabsTrigger value="secrets">Secrets</TabsTrigger>
           <TabsTrigger value="machines">Machines</TabsTrigger>
           <TabsTrigger value="code">Code</TabsTrigger>
+          <TabsTrigger value="history">History</TabsTrigger>
           {canManage ? <TabsTrigger value="delete">Delete</TabsTrigger> : null}
         </TabsList>
 
@@ -491,13 +491,6 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
               </div>
               {canBuild ? <Button type="submit" disabled={!canRename}>Rename</Button> : null}
             </form>
-            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">Merge when checks pass</span>
-                <span className="text-xs text-muted-foreground">{githubSync ? "Review and merge changes on GitHub." : "Open a thread in review to manage auto-merge for that thread."}</span>
-              </div>
-              {active && !githubSync && canBuild ? <Button asChild variant="outline" size="sm"><Link to={to.chat(where.org, projectId)}>Open project chat</Link></Button> : null}
-            </div>
           </Card>
         </TabsContent>
 
@@ -593,6 +586,10 @@ export function SettingsScreen({ where }: { readonly where: Where }) {
                 : "New repositories are private with main as the default branch. Choose repository access on GitHub, then authorize the App."}</span>
             </Card>
           ) : null}
+        </TabsContent>
+
+        <TabsContent value="history" className="pt-2">
+          {live && !active ? <span role="status">Version history is available once the project is ready.</span> : null}
           {active && (canBuild || role === "Billing") ? (
             <SourceHistoryPanel key={where.org + "/" + projectId} where={where} project={projectId} canBuild={canBuild} />
           ) : null}

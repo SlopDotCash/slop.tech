@@ -64,6 +64,8 @@ export interface ThreadBuildState {
   readonly repairable?: boolean
   readonly requirements?: string
   readonly runKey?: string
+  readonly developError?: string
+  readonly developing?: boolean
   readonly mergeError?: string
   readonly phase: ThreadBuildPhase
   readonly currentStep: string
@@ -80,6 +82,19 @@ export interface ThreadBuildState {
 }
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
+const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
+const Proposal = Schema.Struct({ requirements: Requirements })
+const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(AppFile) })
+const Build = Schema.Struct({ ...Design.fields, listing: Schema.optional(ListingSchema) })
+const plan = { name: "plan", description: "Propose or revise the plan for approval without writing files.", input_schema: Schema.toJsonSchemaDocument(Proposal).schema }
+const design = { name: "design", description: "Update the screens and interactions for a checked preview.", input_schema: Schema.toJsonSchemaDocument(Design).schema }
+const build = { name: "build", description: "Implement the requested functionality or an approved plan and run checks.", input_schema: Schema.toJsonSchemaDocument(Build).schema }
+
+/** @throws {never} */
+export function coordinatorTools(mode: Mode, repair: boolean) {
+  return mode === "Plan" ? [plan] : repair ? [build] : [plan, design, build]
+}
+
 const GeneratedApp = Schema.fromJsonString(Schema.Struct({
   summary: Schema.optional(Schema.String),
   question: Schema.optional(Schema.String),
@@ -91,6 +106,7 @@ const GeneratedApp = Schema.fromJsonString(Schema.Struct({
 export type GeneratedAppFile = typeof AppFile.Type
 
 export type ParsedCodePlan =
+  | { readonly kind: "plan"; readonly text: string }
   | { readonly kind: "question"; readonly text: string }
   | { readonly kind: "changes"; readonly listing?: typeof ListingSchema.Type; readonly requirements?: string; readonly summary: string; readonly files: ReadonlyArray<GeneratedAppFile> }
 
@@ -172,7 +188,7 @@ export function chatSystemPrompt(mode: Mode): string {
   const brief = "Write the current product requirements in plain English using ## section headings and ### story headings. Cover people and outcomes, screens and components, states and transitions, data models, backend events and permissions, failure recovery, and acceptance checks. Link each story to its screen or service by name. Separate implemented behavior from outstanding work. Never claim a check ran or a service exists without evidence."
   if (mode === "Plan") {
     return [
-      "You are the Slop project designer. Return the entire updated PRD as Markdown, without a preface.",
+      "Use the plan tool with the entire updated PRD as Markdown, without a preface.",
       brief,
       "Choose sensible defaults for unspecified details. Ask at most one question when a decision blocks progress.",
       "Keep it brief and specific to this project.",
@@ -180,7 +196,7 @@ export function chatSystemPrompt(mode: Mode): string {
   }
   return [
     "Build the requested interactive web app in Slop's React 19, strict TypeScript and Tailwind v4 project.",
-    'Return only valid JSON: {"summary":"what changed and what remains","requirements":"updated PRD","listing":{"title":"page title","description":"search and sharing summary"},"files":[{"path":"src/App.tsx","content":"..."}]}. If blocked return {"question":"..."} without files.',
+    'Choose one tool for this turn. Use plan for planning requests, design for visual edits and build for implementation, approvals and repairs. If blocked return {"question":"..."} without files. Summarize the result briefly without file lists, hashes or counts.',
     brief,
     "Keep the PRD synchronized when a design changes. Review each story against the files before submission. Put unsupported services and incomplete work in a ## Remaining work section. Never omit a requirement because the prototype cannot implement it.",
     "For a metadata-only edit of an existing app return an empty files array and the updated listing. Keep existing source unchanged.",
@@ -217,7 +233,24 @@ export function parseGeneratedApp(rawText: string, hasApp = false): ParsedCodePl
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)
   const decoded = Schema.decodeUnknownOption(GeneratedApp)(fenced?.[1] ?? text)
   if (Option.isNone(decoded)) return undefined
-  const { files = [], summary, question, requirements, listing } = decoded.value
+  return validatedChanges(decoded.value, hasApp)
+}
+
+/** @throws {never} */
+export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean): ParsedCodePlan | undefined {
+  const strict = { onExcessProperty: "error" } as const
+  if (call.name === plan.name) {
+    const proposal = Schema.decodeUnknownOption(Proposal)(call.input, strict)
+    const text = Option.getOrUndefined(proposal)?.requirements.trim()
+    return text ? { kind: "plan", text } : undefined
+  }
+  if (call.name !== design.name && call.name !== build.name) return undefined
+  const result = Schema.decodeUnknownOption(call.name === design.name ? Design : Build)(call.input, strict)
+  if (Option.isNone(result) || !result.value.requirements.trim() || !result.value.summary.trim()) return undefined
+  return validatedChanges(result.value, hasApp)
+}
+
+function validatedChanges({ files = [], summary, question, requirements, listing }: typeof GeneratedApp.Type, hasApp: boolean): ParsedCodePlan | undefined {
   if (question?.trim()) return files.length === 0 ? { kind: "question", text: question.trim() } : undefined
   const listingOnly = hasApp && listing !== undefined && files.length === 0
   const paths = new Set<string>()

@@ -1,9 +1,10 @@
-// spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
 import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, SourceRevisionSchema, artifactsRepoName, boatCanExecute, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
-import { entryWithListing, type GeneratedAppFile } from "./scaffold.ts"
+import type { Mode } from "../gen/chat.ts"
+import { chatSystemPrompt, coordinatorTools, entryWithListing, type GeneratedAppFile } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -11,6 +12,7 @@ export interface LlmReply {
   readonly inputTokens: number
   readonly outputTokens: number
   readonly stopReason: string
+  readonly call?: { readonly name: string; readonly input: unknown }
 }
 
 export interface HarnessDispatch {
@@ -39,6 +41,7 @@ const StudioContext = Schema.Struct({
   listing: Schema.optional(ListingSchema),
 })
 type WorkspaceRead = Workspace & EditorOperation & {
+  readonly preferDevelop?: boolean
   readonly threadSha?: string
   readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
 }
@@ -53,6 +56,7 @@ type WorkspaceSeed =
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type }
 
 export interface WorkspaceExecInput extends Workspace {
+  readonly preferDevelop?: boolean
   readonly baseSha?: string | null
   readonly expectedSha?: string
   readonly createOnly?: boolean
@@ -70,19 +74,21 @@ export interface WorkspaceMergeInput extends Workspace {
   readonly sha: string
 }
 
+type MergeTarget = "main" | "develop"
+
 export type WorkspaceMergeResult =
   | { readonly merged: true; readonly sha: string }
   | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
-  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, system: string): LlmReply!{ readonly retryable: boolean; readonly message?: string }
+  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, repair: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
   executeWorkspace(input: WorkspaceExecInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
   recoverBranch(input: Workspace & EditorOperation & { readonly recovery: SourceRecovery }): WorkspaceExecResult!{ readonly retryable: boolean }
   rebaseBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceExecResult!{ readonly retryable: boolean }
-  mergeBranch(input: WorkspaceMergeInput & EditorOperation): WorkspaceMergeResult!{ readonly retryable: boolean }
+  mergeBranch(input: WorkspaceMergeInput & EditorOperation & { readonly target?: MergeTarget }): WorkspaceMergeResult!{ readonly retryable: boolean }
 }
 
 schema RefsResponse {
@@ -107,7 +113,8 @@ schema BoatSandboxReply {
   sandbox: Sandbox
 }
 type Editor = { readonly sandbox: typeof Sandbox.Type; readonly created: boolean; readonly reservation?: BuildReservation }
-type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) | (WorkspaceMergeInput & { readonly operation: "merge" | "rebase" }))
+type Publication = EditorOperation & (WorkspaceExecInput | (Workspace & { readonly recovery: SourceRecovery }) |
+  (WorkspaceMergeInput & ({ readonly operation: "merge"; readonly target: MergeTarget } | { readonly operation: "rebase" })))
 
 const Recovered = Schema.fromJsonString(Schema.Struct({
   sha: SourceRevisionSchema.fields.sha, diff: Schema.String, stats: Schema.String, truncated: Schema.Boolean,
@@ -290,7 +297,7 @@ const gitSetup = [
   'upstream() { git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $SLOP_REPO_AUTH" -c http.followRedirects=false "$@"; }',
   'threadRef="refs/heads/$SLOP_BRANCH"',
   'git check-ref-format "$threadRef"',
-  'refs="$(upstream ls-remote "$SLOP_REPO_URL" "$threadRef" refs/heads/main HEAD)"',
+  'refs="$(upstream ls-remote "$SLOP_REPO_URL" "$threadRef" refs/heads/develop refs/heads/main HEAD)"',
   'hasRef() { printf "%s\\n" "$refs" | cut -f2 | grep -Fxq "$1"; }',
 ]
 
@@ -364,13 +371,16 @@ process.stdout.write(snapshot());
 '`,
 ].join("\n")
 
-const writeFilesScript = ({ createOnly, expectedSha }: WorkspaceExecInput) => [
+const baseRefs = (preferDevelop?: boolean) => preferDevelop ? ["refs/heads/develop", "refs/heads/main", "HEAD"] : ["refs/heads/main", "HEAD"]
+
+const writeFilesScript = ({ createOnly, preferDevelop, expectedSha }: WorkspaceExecInput) => [
   ...gitSetup,
   'target="$threadRef"',
   ...(createOnly ? ['if hasRef "$target"; then echo SLOP_BASE_CHANGED >&2; exit 1; fi'] : []),
   ...(expectedSha ? ['hasRef "$target" || { echo SLOP_BASE_CHANGED >&2; exit 1; }'] : []),
-  'if hasRef "$target"; then base="$target"; elif hasRef refs/heads/main; then base=refs/heads/main; else base=HEAD; fi',
-  'if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; fi',
+  `for base in "$target" ${baseRefs(preferDevelop).join(" ")}; do`,
+  '  if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; break; fi',
+  "done",
   `${inspectStarter}
 if (baseSha !== undefined && (tracked.size ? git("rev-parse", "HEAD").trim() : null) !== baseSha) throw new Error("SLOP_BASE_CHANGED");
 const writes = new Map();
@@ -427,13 +437,18 @@ snapshot();
   ...verifyHead,
 ].join("\n")
 
-const mergeScript = [
+const mergeScript = (branch: MergeTarget) => [
   ...gitSetup,
-  "target=refs/heads/main",
-  'if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q -B main FETCH_HEAD; fi',
+  `target=refs/heads/${branch}`,
+  "for attempt in 1 2; do",
+  '  if hasRef "$target"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$target"; git checkout -q --detach FETCH_HEAD; fi',
   ...checkedThread,
-  'if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
-  ...publishHead,
+  '  if hasRef "$target"; then git merge --no-edit FETCH_HEAD; else git reset --hard FETCH_HEAD; fi',
+  '  if upstream push "$SLOP_REPO_URL" "HEAD:$target"; then break; fi',
+  '  test "$target" = refs/heads/develop && test "$attempt" = 1 || exit 1',
+  '  refs="$(upstream ls-remote "$SLOP_REPO_URL" "$target")"',
+  "done",
+  ...verifyHead,
 ].join("\n")
 
 function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
@@ -578,7 +593,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const branch = `refs/heads/${input.branch}`
     const head = input.threadSha !== undefined && !input.cache
       ? { ref: branch, sha: input.threadSha }
-      : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, "refs/heads/main", "HEAD"]))
+      : try editorRequest(workspaceHead(repo.remote, token, input.threadSha ? [branch] : [branch, ...baseRefs(input.preferDevelop)]))
     if (input.threadSha === undefined && head?.ref === branch) {
       return { kind: "blocked", message: "This branch already exists outside the chat. Start a new thread to use the current project." }
     }
@@ -625,9 +640,10 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (!(try authorized)) return blocked
     const writing = "files" in input
     const recovering = "recovery" in input
-    const rebasing = !writing && !recovering && input.operation === "rebase"
+    const rebasing = "operation" in input && input.operation === "rebase"
+    const target = "operation" in input && input.operation === "merge" && input.target === "develop" ? "develop" : "main"
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
-      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rebasing ? rebaseScript : mergeScript,
+      command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rebasing ? rebaseScript : mergeScript(target),
       timeoutSeconds: 120,
       ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
       env: {
@@ -667,6 +683,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       if (!success && !writing && (exitCode === 1 || exitCode === 128) && /CONFLICT|Automatic merge failed|refusing to merge unrelated histories/i.test(`${stdout}\n${stderr}`)) {
         return { pushed: false, conflict: true, message: rebasing
           ? "This branch and main changed the same files. Git stopped the rebase and left both branches unchanged. How should I reconcile the changes?"
+          : target === "develop" ? "A newer change conflicts with this one. Start a new chat to apply your changes to the latest version."
           : "Merge conflict detected. Rebase the thread on main and retry." }
       }
     }
@@ -676,6 +693,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
       pushed: false,
       message: writing
         ? "Could not confirm a push to the project repository. Check branch access and retry."
+        : target === "develop" ? "Could not update develop. Your work is saved. Send a new change to try again."
         : "Could not confirm a merge to main. Check the branches in the project repository.",
     }
   }
@@ -692,7 +710,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (input.branch !== `thread/${input.thread}`) return { pushed: false, message: "The workspace branch does not match the thread. Reopen the thread and retry." }
     const publication = input.owner && {
       org: input.org, project: input.project, operation: input.operationId, owner: input.owner,
-      ref: "operation" in input && input.operation === "merge" ? "refs/heads/main" : `refs/heads/${input.branch}`,
+      ref: `refs/heads/${"operation" in input && input.operation === "merge" ? input.target : input.branch}`,
       request: JSON.stringify("files" in input
         ? [input.thread, input.commitMessage, input.previousEntry, { baseSha: input.baseSha, expectedSha: input.expectedSha, createOnly: input.createOnly, context: input.context }, input.files.map(({ path, content }) => [path, content])]
         : "recovery" in input
@@ -733,8 +751,8 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   return Layer.succeed(ChatProviders, {
-    coordinate: (generation, prompt, attachments, system) => generateSurplus(generation, {
-      base: llmBase, apiKey: llmKey, maxTokens: 8192, system,
+    coordinate: (generation, prompt, attachments, mode, repair) => generateSurplus(generation, {
+      base: llmBase, apiKey: llmKey, maxTokens: 8192, system: chatSystemPrompt(mode), tools: coordinatorTools(mode, repair),
       content: attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments),
     }),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
@@ -763,7 +781,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     recoverBranch: (input) => Effect.provide(publish(input), FetchHttpClient.layer),
     rebaseBranch: (input) => Effect.provide(publish({ ...input, operation: "rebase" }), FetchHttpClient.layer),
     mergeBranch: (input) => Effect.provide(effect {
-      const result = try publish({ ...input, operation: "merge" })
+      const result = try publish({ ...input, operation: "merge", target: input.target ?? "main" })
       return result.pushed
         ? { merged: true as const, sha: result.sha }
         : { merged: false as const, conflict: result.conflict ?? false, detail: result.message }

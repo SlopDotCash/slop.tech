@@ -145,6 +145,7 @@ async function toolFor(run: Run, key: string, event: Event, by: unknown) {
     case "clearDraftAttachments": return { tool: "chat_clearAttachments", input: base };
     case "addAgent":
     case "ask":
+    case "proposePlan":
     case "autoConflictWithMain":
     case "autoMergeThread":
     case "chatStartThread":

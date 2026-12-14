@@ -1,7 +1,6 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
 import {
-  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DropdownMenu, DropdownMenuContent,
-  DropdownMenuItem, DropdownMenuTrigger, Input, Label, Spinner,
+  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, Input, Label, Spinner,
 } from "@repo/ui"
 import { CheckpointSchema, checkpointId, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -27,6 +26,7 @@ interface PairingProps {
   readonly where: Where
   readonly target: ThreadTarget
   readonly canPair: boolean
+  readonly automaticRelease: boolean
   readonly checkpointBase?: string
 }
 
@@ -62,7 +62,7 @@ function CheckpointReview({ pairing, thread, base, saving, apply }: {
   readonly apply: (id: string) => void
 }) {
   const { checkpoint } = pairing
-  if (!base) return <p className="text-sm">Use a checked Build in review with no pending work, no draft and automatic merge off.</p>
+  if (!base) return <p className="text-sm">Wait for a checked build, then send or clear any draft before reviewing local edits.</p>
   if (checkpoint === undefined) return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-muted p-3 text-sm">
       In the project’s Git clone, check out this thread separately.
@@ -79,7 +79,7 @@ function CheckpointReview({ pairing, thread, base, saving, apply }: {
   return <CheckpointFiles branch={`thread/${thread}`} revision={base} edits={checkpoint} saving={saving} apply={() => apply(checkpoint.id)} />
 }
 
-function PairingControls({ where, target, canPair, checkpointBase }: PairingProps) {
+function PairingControls({ where, target, canPair, automaticRelease, checkpointBase }: PairingProps) {
   const [revision, refresh] = useReducer((value: boolean) => !value, false)
   const [code, setCode] = useState("")
   const [change, setChange] = useState<Change>()
@@ -128,6 +128,16 @@ function PairingControls({ where, target, canPair, checkpointBase }: PairingProp
   const removing = change?.kind === "remove"
   const pending = canPair && pairing?.status === "pending" && !pairing.disconnected
   const paired = pairing?.status === "paired" && !pairing.disconnected
+  const enableLocalEdits = async () => {
+    if (saving || !paired || !canPair || !automaticRelease) return
+    setChange({ kind: "saving" })
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setAutoMerge",
+      { ...target, allowed: false }, ids.make("IdemKey")))
+    const cleared = Schema.is(Schema.Struct({ state: Schema.Struct({ autoMerge: Schema.Literal(false) }) }))
+    const confirmed = result.kind === "ok" && result.value.kind === "done" && cleared(result.value.value)
+    const fallback = "Could not enable local edits. Refresh and try again."
+    setChange(confirmed ? undefined : { kind: "failed", reason: replyFailureMessage(result, fallback) ?? fallback })
+  }
   const apply = async (id: string) => {
     if (saving || !paired || !canPair || !checkpointBase) return
     const { computerId } = pairing
@@ -172,10 +182,19 @@ function PairingControls({ where, target, canPair, checkpointBase }: PairingProp
         : "This authorization was removed. Disconnect the computer to clear its pairing."}</Alert> : null}
       {change?.kind === "queued" ? <p role="status">Checkpoint queued. Follow progress in Chat.</p>
         : paired && canPair && !removing && pairing.checkpointVersion === 1 && idle(value.state) ? (
-          <CheckpointReview pairing={pairing} thread={thread} base={checkpointBase} saving={saving} apply={(id) => void apply(id)} />
+          automaticRelease ? (
+            <div className="flex flex-col items-start gap-2 text-sm">
+              Enabling local edits turns off automatic releases to main for this chat.
+              <Button size="sm" type="button" disabled={saving} onClick={() => void enableLocalEdits()}>Enable local edits</Button>
+            </div>
+          ) : <CheckpointReview pairing={pairing} thread={thread} base={checkpointBase} saving={saving} apply={(id) => void apply(id)} />
         ) : null}
       {pending ? (
-        <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(pairing) }}>
+        <form className="flex flex-col gap-2" onSubmit={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          void submit(pairing)
+        }}>
           <Label htmlFor="thread-pairing-code">Pairing code</Label>
           <Input id="thread-pairing-code" disabled={saving} placeholder="XXXXX-XXXXX" autoComplete="off" spellCheck={false}
             className="font-mono" value={code} onChange={(event) => setCode(event.target.value)} />
@@ -199,28 +218,24 @@ function PairingControls({ where, target, canPair, checkpointBase }: PairingProp
   )
 }
 
-export function ThreadComputer({ where, target, title, canPair, checkpointBase }: PairingProps & { readonly title: string }) {
+export function ThreadComputer({ title, ...props }: PairingProps & { readonly title: string }) {
+  const { where, target } = props
   const [open, setOpen] = useState(false)
   return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="icon" variant="ghost" aria-label="Thread options" className="size-8"><span aria-hidden>•••</span></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem onSelect={() => setOpen(true)}><Icon name="desktop" className="size-4" />Connect computer</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogTitle>Connect computer</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
-            {where.viewer.email}
-          </DialogDescription>
-          {open ? <PairingControls where={where} target={target} canPair={canPair} checkpointBase={checkpointBase} /> : null}
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2 text-xs text-muted-foreground">
+          <Icon name="desktop" />Connect computer
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Connect computer</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
+          {where.viewer.email}
+        </DialogDescription>
+        {open ? <PairingControls {...props} /> : null}
+      </DialogContent>
+    </Dialog>
   )
 }

@@ -164,7 +164,11 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
 
     try done<ThreadSnapshot>(try transport.tool("chat_setMode", { ...base, mode: "Build" }, ids.make("IdemKey")), "setMode Build")
 
-    try scriptReplies(endpoints.llm, appReply("Recipes"), appReply("Compact recipes"))
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "design", input: {
+      summary: "Made recipe cards compact.",
+      requirements: "Show recipes as compact cards.",
+      files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Recipes</main> }" }],
+    } }, appReply("Compact recipes"))
     const snap1 = try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...base, prompt: "Add recipes screen" }, ids.make("IdemKey")), "startThread")
     try same(snap1.group, "Working")
     try same(snap1.running.agents, 1)
@@ -953,9 +957,13 @@ export default function App({ state }: AppProps) {
     })
     const rejected = { kind: "refused", why: { kind: "Rejected", event: "steer" } }
     try same(try mark(reviewed), rejected)
+    mirrored = true
     try threadRt.command({ kind: "signal", signal: checksPassed(threadCell, repaired.buildState.runKey as InstanceKey, 22) })
+    try cells.deliverAll()
     const checked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", base, ids.make("IdemKey")), "read checked revision")
     try same(checked.checks.passed, true)
+    try same([checked.buildState.developing, checked.buildState.developError, try head(repo, "develop")], [undefined, undefined, undefined])
+    mirrored = false
     try same(try mark(branchHead), rejected)
     try same(try threadRt.command({
       kind: "tool", tool: "chat_steer", acting, idem: ids.make("IdemKey"), input: { ...base, expectedSha: reviewed },
@@ -1140,23 +1148,26 @@ effect function editorSession() {
     }))(response.json)
     return inventory.sandboxes
   }
-  return { endpoints, cells, org, project, repo, transport, twinOrigin, sandboxes, headers, boatFault, editors }
+  return { endpoints, cells, org, project, repo, transport, acting, twinOrigin, sandboxes, headers, boatFault, editors }
 }
 
 it.live(`Decide what waits on me: confirm the plan, then recover an interrupted merge in the same editor (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
-      { kind: "text", text: "Track a daily goal and mark each completion. Shall I build it?" },
-      appReply("Habit tracker"),
+      { kind: "tool_use", name: "plan", input: { requirements: "Track a daily goal and mark each completion." } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Added a daily goal.",
+        requirements: "Track a daily goal and mark each completion.",
+        files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
+      } },
     )
     const planThread = ids.make("ThreadId")
     const planBase = { org, project, thread: planThread }
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
       ...planBase,
-      mode: "plan",
-      prompt: "a habit tracker app",
-    }, ids.make("IdemKey")), "startThread in Plan mode")
+      prompt: "Plan a habit tracker app",
+    }, ids.make("IdemKey")), "startThread without picking a mode")
     try cells.deliverAll()
 
     const planned = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread after plan")
@@ -1164,6 +1175,8 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(planned.state.stage, "Waiting")
     try same(planned.state.need, "Question")
     try same(planned.buildState.phase, "waiting")
+    try same(planned.buildState.sha, undefined)
+    try same(planned.buildState.requirements, "Track a daily goal and mark each completion.")
     try same(planned.buildState.requirements, planned.messages.at(-1)?.text)
     try check(planned.messages.some((m) => m.role === "assistant" && m.kind === "question"), "plan mode posts assistant question turn")
 
@@ -1389,9 +1402,9 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
   }
 }, 120_000)
 
-it.live(`Talk to one chat per project: competing edits pause on conflict and only a successful rebase updates the branch (${storyChat}; ${storyDecide})`, () => effect {
+it.live(`Talk to one chat per project: competing edits pause on conflict and only a successful rebase updates the branch (${storyChat}; ${storyDecide}; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport } = try editorSession()
+    const { endpoints, cells, org, project, repo, transport, acting } = try editorSession()
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }
     const overlap = { org, project, thread: ids.make("ThreadId") }
@@ -1511,9 +1524,66 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     const prompt = JSON.stringify((try prompts()).at(-1))
     try check(prompt.includes("src/components/Holidays.tsx") && prompt.includes(requirements), "the next prompt reads the latest files and requirements")
 
+    effect function pass(address: typeof competing, snapshot: ThreadSnapshot, seq: number, checkReservation = false) {
+      const destination = { kind: "thread" as const, ...address }
+      const runKey = snapshot.buildState.runKey as InstanceKey
+      const cell = try cells.at(destination)
+      try cell.command({ kind: "signal", signal: checksPassed(destination, runKey, seq) })
+      if (checkReservation) {
+        for (const tool of ["chat_steer", "chat_discard", "chat_mergeThread", "chat_mergeReady"]) {
+          const input = tool === "chat_steer" ? { ...address, note: "Edit during saving" } : address
+          const reply = try cell.command({ kind: "tool", tool, acting, input, idem: ids.make("IdemKey") })
+          try same([tool, reply.kind === "refused" && reply.why.kind], [tool, "NotAnInput"])
+        }
+      }
+      return try submit("chat_readThread", address)
+    }
+
+    try same(try head(repo, "develop"), undefined)
+    const outdated = try pass(toRebase, updated, 31)
+    try same([outdated.checks.passed, try head(repo, "develop")], [false, undefined])
+    try scriptReplies(endpoints.llm, proposal, { kind: "tool_use", name: "plan", input: { requirements } })
+    const pending = try draft(reverted.buildState.sha ?? "")
+    const unchecked = transport.tool("chat_mergeThread", { ...toRebase, expectedSha: resumed.buildState.sha }, ids.make("IdemKey")) catch (error) => error
+    try check(unchecked.kind === "NotAnInput", "release waits for passing checks")
+    const integrated = try pass(toRebase, resumed, 32, true)
+    const staleRelease = transport.tool("chat_mergeThread", { ...toRebase, expectedSha: updated.buildState.sha }, ids.make("IdemKey")) catch (error) => error
+    try check(staleRelease.kind === "NotAnInput", "release only merges the displayed revision")
+    try same([integrated.state.stage, integrated.state.merged, integrated.checks.passed, integrated.buildState.developing,
+      integrated.buildState.developError, try head(repo, "develop"), try head(repo, "main")],
+    ["Review", false, true, undefined, undefined, resumed.buildState.sha, reverted.buildState.sha])
+    try done(try transport.tool("chat_answer", {
+      ...pending, approvePlan: true, expectedPlan: proposal.text,
+    }, ids.make("IdemKey")), "approve a plan drafted before develop advanced")
+    const stalePlan = try submit("chat_readThread", pending)
+    try same([stalePlan.state.mode, stalePlan.state.stage, stalePlan.buildState.phase, try head(repo, `thread/${pending.thread}`)],
+      ["Plan", "Waiting", "failed", undefined])
+    try done(try transport.tool("chat_answer", { ...pending, answer: "Retry" }, ids.make("IdemKey")), "retry without choosing a mode")
+    const redrafted = try submit("chat_readThread", pending)
+    try same([redrafted.state.mode, redrafted.buildState.phase, redrafted.buildState.planBase, redrafted.buildState.requirements,
+      try head(repo, `thread/${pending.thread}`)], ["Plan", "waiting", resumed.buildState.sha, requirements, undefined])
+    const newer = { org, project, thread: ids.make("ThreadId") }
+    const parallel = { org, project, thread: ids.make("ThreadId") }
+    try scriptReplies(endpoints.llm, appReply("New calendar"), appReply("Compact calendar"), appReply("Daily calendar"))
+    const newerBuild = try submit("chat_startThread", newer)
+    const parallelBuild = try submit("chat_startThread", parallel)
+    try same([newerBuild.buildState.requirements, parallelBuild.buildState.requirements], [requirements, requirements])
+    try pass(newer, newerBuild, 33)
+    try same(try head(repo, "develop"), newerBuild.buildState.sha)
+    const conflict = try pass(parallel, parallelBuild, 34)
+    try check(Boolean(conflict.buildState.developError), "a conflict in develop leaves the change available for review")
+    try same([conflict.state.stage, conflict.state.merged, conflict.state.cantMerge, try head(repo, "develop")],
+      ["Review", false, false, newerBuild.buildState.sha])
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...newer, note: "Daily view" }, ids.make("IdemKey")), "edit after integrating")
+    const revised = try submit("chat_readThread", newer)
+    const mirrored: CellRef = { kind: "thread", ...newer }
+    try (try cells.at(mirrored)).command({ kind: "signal", signal: wireSignal(from, mirrored, newer.thread as unknown as InstanceKey, "projectsMirrorChat", { on: true }, 35) })
+    const review = try pass(newer, revised, 36)
+    try same([review.state.mirrored, review.checks.passed, try head(repo, "develop"), try head(repo, "main")],
+      [true, true, newerBuild.buildState.sha, reverted.buildState.sha])
+
     const reviewed = resumed.buildState.sha
     if (!reviewed) throw new UnexpectedReply({ label: "missing reviewed calendar" })
-    try (try cells.at(target)).command({ kind: "signal", signal: checksPassed(target, resumed.buildState.runKey as InstanceKey, 31) })
     const beforeMark = try prompts()
     const newHead = try moveBranch(reviewed, "Bank holidays")
     try check(newHead !== reviewed, "the reviewed calendar changed outside Chat")
@@ -1548,7 +1618,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     effect function race(snapshot: ThreadSnapshot, seq: number, change: "delete" | "rewind") {
       const sha = snapshot.buildState.sha
       if (!sha) throw new UnexpectedReply({ label: "missing checked revision" })
-      try (try cells.at(target)).command({ kind: "signal", signal: checksPassed(target, snapshot.buildState.runKey as InstanceKey, seq) })
+      try pass(toRebase, snapshot, seq)
       try scriptReplies(endpoints.llm, appReply("Proposed " + change))
       const armed = try Effect.tryPromise(() => sendHttp("POST", beforePush, { body: { ref: "refs/heads/" + branch, sha, change } }))
       try same(armed.status, 200)
@@ -1557,11 +1627,11 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       try same(try head(repo, branch), change === "rewind" ? newHead : undefined)
       try same([stopped.state.stage, stopped.buildState.phase, try needsInstruction()], ["Waiting", "failed", true])
     }
-    try race(fresh, 32, "rewind")
+    try race(fresh, 37, "rewind")
     try scriptReplies(endpoints.llm, appReply("Fresh calendar"))
     try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...toRebase, answer: instruction }, ids.make("IdemKey")), "restart on the rewound branch")
     const restarted = try submit("chat_readThread", toRebase)
     try same((try tip(repo, branch))?.parents, [newHead])
-    try race(restarted, 33, "delete")
+    try race(restarted, 38, "delete")
   }
 }, 180_000)

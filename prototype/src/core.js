@@ -8,7 +8,7 @@
     live(state) -> { key: html } repaints its data-tick regions while a slider is dragged, where a full render would end the drag.
     enter(state, route) runs when the address changes to this screen (and on VC.go to it), so a screen maps its segments and parameters into state.ui.
     sheet(state) -> true while the screen shows an open thread, sheet or panel: the phone's bottom tab bar hides and the screen's own back arrow takes its place.
-  Routes: #name/segment/segment?key=value. VC.route() is { name, seg, segs, params, hash } after aliases. VC.go("settings/machines") or VC.go("chat/t4?panel=checks").
+  Routes: #name/segment/segment?key=value. VC.route() is { name, seg, segs, params, hash } after aliases. VC.go("settings/machines") or VC.go("build/t4").
     Aliases redirect: #specs/<spec> to #prd/<its section> (ui.prdSection, ui.prdStory), #runs to the newest running or failed thread's checks,
     #runs?device=<id> to #ship/<target>?session=<id>, #containers and #cache to #settings/machines, #repo to #settings/code, a signed-in #signin with no ?code, ?device or ?invite to #projects.
   Records: every project keeps its own records under the keys in VC.PLACE (threads, prd, specs, design, runs, envs, containers, cache, repo, ship...).
@@ -365,8 +365,8 @@ const VC = (() => {
         ? `<input type="file" id="${o.id}-files" class="sr" multiple accept="${ATT_ACCEPT}" data-att-input="${esc(o.attachments)}" data-att-err="${esc(o.attachmentError || "")}"><button type="button" class="btn ghost sm composer-attach" data-att-pick="${o.id}-files">${ui.icon("paperclip", 14)}<span>Add files</span></button>`
         : "";
       const dropAttrs = o.attachments ? ` data-drop-attachments="${esc(o.attachments)}" data-drop-error="${esc(o.attachmentError || "")}"` : "";
-      const left = o.mode || attach || picker
-        ? `<div class="row composer-tools">${o.mode ? ui.seg(o.mode, [["plan", "Plan"], ["build", "Build"]], { label: "Mode" }) : ""}${picker}${attach}</div>`
+      const left = attach || picker
+        ? `<div class="row composer-tools">${picker}${attach}</div>`
         : "<span></span>";
       return `<form class="composer" data-submit="${o.submit}"${dropAttrs}>${label}<textarea id="${o.id}" data-model="${o.model}" placeholder="${esc(o.placeholder)}">${value}</textarea>${o.attachments ? ui.composerAttachments(o.attachments, o.attachmentError) : ""}
         <div class="row between wrap composer-foot">${left}${verb}</div></form>`;
@@ -651,7 +651,7 @@ const VC = (() => {
     runs: (r) => {
       if (r.params.device) return `ship/${DEVICE_TARGET[r.params.device] || "web"}?session=${r.params.device}`;
       const run = state.runs.find((x) => x.state === "run" && x.thread !== "root") || state.runs.find((x) => x.state === "fail" && x.thread !== "root");
-      return run ? `chat/${run.thread}?panel=checks` : "chat";
+      return run ? `build?run=${encodeURIComponent(run.id)}` : "build";
     },
     containers: () => "settings/machines",
     cache: () => "settings/machines",

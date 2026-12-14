@@ -12,8 +12,9 @@ at a time; sub-agents and commands are counted, not named. Why:
 > thread for each piece of it and reports back, so that I talk to one place
 > and can still open and steer any thread.
 
-The composer is in Plan or Build. In Plan the project chat only plans; in
-Build every message is a goal, which the project chat splits into threads
+The composer sends one message. The coordinator can propose a plan, design
+the interface or build the requested change. Planning waits for approval.
+Design and Build share the checked preview pipeline. A build goal is split into threads
 ([Goals and swarm](../swarm/)). `/goal` and `/swarm` are accepted in Build and
 change nothing. A project has one goal open at a time
 ([below](#a-project-has-one-goal-open-at-most)). While it runs, its header
@@ -22,7 +23,7 @@ count and Stop cover only that goal's tasks, never threads started outside it
 or by an earlier goal.
 
 Before sending, I can choose Normal (GPT-6.2 Sol, the default) or High
-(GPT-6.3 Astra) for either Plan or Build. The picker shows live Surplus
+(GPT-6.3 Astra) for each request. The picker shows live Surplus
 input and output estimates in credits per million tokens. It refreshes
 when opened. Escape closes the picker from its button or either option
 and returns focus to the button. I can tab between the button and both
@@ -45,14 +46,14 @@ response. Generation allows three minutes, including the reply body.
 If the provider sends a request ID but the body never arrives, retain
 that ID for price recovery. A timeout never authorizes a new order.
 
-On screen the threads are grouped as Needs you (Waiting on you and Ready for
-review), Working, Waiting on others and Done. Waiting on others holds the open
-threads that wait on something the viewer cannot do, such as another person's
-question or a free place. Merge all ready (N) merges every thread of the
-project that qualifies, oldest first, whether or not a goal started it, and
-appears when two or more threads qualify: in the goal's header while a goal
-runs, and otherwise at the head of Needs you. That grouping is only how they
-are shown: a thread's states are the ones below.
+The chat picker groups threads by state. Chat shows the person's request,
+the agent's answer and one expandable progress line. Each step shows a
+checkmark when complete, a rotating cycle during work, an x on failure
+and an empty circle while queued. People can stop an active agent or steer
+the work. Review links appear when the current turn finishes. Build holds
+the check details and release controls. Version History holds source export.
+Neither a file list nor a commit identifier belongs in the conversation.
+The batch merge operation remains available to authorized API clients.
 
 ### A thread is not started, working, waiting on me, ready for review or done
 
@@ -61,8 +62,9 @@ after its agent stopped twice), how many agents, sub-agents and commands run
 under it, how often it was steered and how often its checks failed, whether
 the person stopped its agent, whether its agent was already put back once,
 whether its checks passed, whether its checks failed while it waits for a
-place (on screen, Checks failed), whether the project's composer is in Plan
-or Build (initially Build, with Plan selected when starting from the home prompt), whether the project allows auto-merge, whether
+place (on screen, Checks failed), whether the coordinator is planning
+or building (a home prompt starts with a plan), whether the project allows
+automatic release merges, whether
 the project is paused, whether the project has a free place under
 its parallel limit (it has at first), whether the project is mirrored to
 GitHub (not at first), whether its merge conflicted with main (on screen,
@@ -104,18 +106,26 @@ pure val initial: Thread = {
 }
 ```
 
-### Only the person switches the composer between Plan and Build
+### The active agent can propose a plan but only a person can switch to building
+
+The coordinator can return to planning during a working turn. It cannot
+approve its own proposal. Chat has no mode picker.
 
 ```quint
 pure def canSetMode(t: Thread, by: Actor): bool = by == Person
+pure def canProposePlan(t: Thread, by: Actor): bool =
+  by == Agent and t.stage == Working and t.agents > 0
+pure def proposePlan(t: Thread, by: Actor): Thread =
+  { ...t, mode: Plan, stage: Waiting, need: Question }
+pure def lawPlanningWaitsForReview(t: Thread): bool =
+  proposePlan(t, Agent).mode == Plan and proposePlan(t, Agent).stage == Waiting
 pure def setMode(t: Thread, m: Mode, by: Actor): Thread = { ...t, mode: m }
 ```
 
 ### In Plan the project chat starts no thread
 
-It only plans; the person can still start one. Build this on a plan
-switches the composer to Build and sends the plan as a Build message, which
-is then a goal as any Build message is.
+It only plans. The person can still start a thread. Approving a plan sends
+the reviewed requirements to Build.
 
 ```quint
 pure def projectChatMayStart(t: Thread): bool = t.mode == Build
@@ -337,7 +347,8 @@ pure def steer(t: Thread, by: Actor): Thread =
 
 ### A thread is handed in for review only when nothing it started is still running
 
-A new thread reads the project on main, or the repository's default branch
+A new local thread reads the project on develop when available. Otherwise,
+and for GitHub mirrors, it reads main or the repository's default branch
 if main does not yet exist. If its branch name is already taken before
 the thread has recorded a commit, it stops before generation and leaves
 the existing branch untouched. A plan records the commit it read. An imported
@@ -350,15 +361,16 @@ A push starts checks. A preview becomes available only after those checks
 pass and Hosting confirms the preview for that revision. Results for an
 earlier revision cannot unlock the current preview.
 
-In Changes, a builder can search the current diff by file path or patch
-text. Clearing the search shows every changed file. In Preview, switching
+Chat shows the current step, with more steps available on demand. Review
+links appear once the work settles. Build holds the detailed checks and
+Design holds the preview. In Design, switching
 between desktop, tablet and mobile widths keeps the same verified app
 running. On narrow screens the tablet preview scrolls within the panel.
 
-**Undo this change** compares the completed thread commit against its
-current branch, or main after merging. A builder reviews the inverse before
-opening a new thread. Undo and Restore from [History](../projects/) follow
-the same hand-in path. Git recomputes the reviewed tree against the expected
+**Undo** beside the last completed request compares that change against
+the exact thread head, or main after merging. A builder confirms the
+reversal before opening a new thread. Exports stay in Version History.
+Undo and Restore from [History](../projects/) follow the same hand-in path. Git recomputes the reviewed tree against the expected
 tip before creating the new branch. The thread runs the usual checks and
 shows a preview for the new commit. It leaves conversations, approvals,
 production, databases and secrets alone.
@@ -577,8 +589,8 @@ pure def sometimesStoppedButOpen(t: Thread): bool = t.stage == Working and t.age
 
 > As an owner, I want a thread to stop for me only when it has a question it
 > cannot answer, needs an approval it may not give itself, or could not
-> finish after a second try, and merging to be my call, so that I am asked
-> rarely and nothing lands without me unless I allowed it.
+> finish after a second try. I want checked work saved to develop automatically
+> and control over which changes reach main for release.
 
 A question from a thread's agent goes to the person who started the thread,
 or whose message the project chat started it from; once that person has left
@@ -601,8 +613,8 @@ have the same thread identifier. Closing one leaves the other in its
 recipient’s inbox. Replaying an older turn cannot bring back a closed
 question or mark a waiting thread as running.
 
-On screen auto-merge is called "Merge when checks pass", and it is set only in
-the project's settings. While the project is paused
+Integrating checked work into develop is automatic. Merging to main for
+release is a separate decision in Build. While the project is paused
 ([below](#while-the-project-is-paused-nothing-new-starts-under-its-threads)),
 a waiting thread shows Billing's one action for what holds it: raise the
 cap, top up or, after a declined plan charge, Use another card
@@ -666,6 +678,8 @@ pure val eval_witness_canAnswer =
 A person editing a proposed plan sends the wording they opened. If another
 answer changed it, keep their draft and show the latest plan for review.
 Approving the plan checks that same wording and starts Build in one command.
+If the source has changed since drafting, the thread returns to planning.
+Retry drafts an updated proposal for approval against the latest revision.
 Only the person can approve, while the current plan is waiting for review
 with no draft or incoming attachments. A refusal leaves the mode, messages
 and attachments alone.
@@ -770,6 +784,29 @@ pure def recordChecks(t: Thread, passed: bool, by: Actor): Thread =
   else { ...t, checksPassed: false, checksFailed: true, failures: t.failures + 1 }
 
 pure def alwaysChecksAreOfHandedInWork(t: Thread): bool = t.checksPassed implies (t.stage == Review or t.stage == Done)
+```
+
+### Passing checks automatically integrate the current thread into develop
+
+The project chat merges the checked revision into `develop` when its
+starter still has access and the project is active, local and free of
+merge conflicts. Steering before checks finish supersedes that revision.
+Once checks pass, the save reserves the revision until Git responds.
+The person can draft the next message during the save. Sending, closing and
+release merges wait for the reservation to clear. Each new local thread
+starts from `develop` when it exists. This keeps the original thread
+open for edits and preview. Releasing to `main` remains a separate
+decision. A failed integration leaves the preview available and reports
+the problem in the conversation.
+
+```quint
+pure def mayAdvanceDevelop(t: Thread, submittedSteers: int): bool =
+  t.stage == Review and t.checksPassed and not(t.checksFailed) and t.steers == submittedSteers and
+  not(t.merging) and not(t.cantMerge) and not(t.mirrored) and mayStartWork(t) and hasAStarter(t)
+
+pure def lawDevelopIgnoresReleasePreference(t: Thread, submittedSteers: int): bool =
+  mayAdvanceDevelop({ ...t, autoMerge: false }, submittedSteers) ==
+    mayAdvanceDevelop({ ...t, autoMerge: true }, submittedSteers)
 ```
 
 ### Failing checks send a thread back to work, and an agent starts on it
@@ -1122,7 +1159,9 @@ pure val eval_witness_canMergeReady =
 
 ### A requested merge stays in review until Git confirms the revision on main
 
-The person's request reserves this thread's revision. A request for a ready
+The person's request reserves this thread's revision. The release button
+sends the exact revision shown in Build. A changed revision or one without
+passing checks requires another review. A request for a ready
 thread also needs passing checks and the conditions for Merge all ready.
 Until Git answers, another request, steering, closing and changes to the
 checks result wait. Only a confirmed merge ends the thread, updates review
@@ -1328,7 +1367,7 @@ pure val emitChatMergePrd: W::Wire = {
 }
 pure val emitChatAskApprovals: W::Wire = {
   name: "chatAskApprovals", side: W::Emit, from: "chat",
-  after: Set("ask"), to: "approvals",
+  after: Set("ask", "proposePlan"), to: "approvals",
   does: "raiseQuestion", as: "Agent", onRefused: W::Drop, machine: reflected
 }
 

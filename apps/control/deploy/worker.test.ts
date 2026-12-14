@@ -227,8 +227,28 @@ async function authorizeComputer(origin: string, cookie: string, deviceAddress: 
   return { accessToken, clientId: device.clientId };
 }
 
+type ProjectAddress = { org: OrgId; project: ProjectId };
+
+async function verifyFirstProject({ page, origin, address, title, person }: {
+  page: Page; origin: string; address: ProjectAddress; title: string; person: string;
+}) {
+  const projectUrl = `${origin}/${address.org}/${address.project}`;
+  const [coverage] = await Promise.all([
+    page.waitForResponse(`${origin}/api/v1/generation?org=${address.org}`, { timeout: 10000 }),
+    page.goto(projectUrl),
+  ]);
+  expect(await coverage.json()).toEqual({ org: address.org, person, kind: "subscriptionRequired" });
+  await page.waitForURL(`${projectUrl}/chat`, { timeout: 10000 });
+  const [tour] = await Promise.all([
+    page.waitForResponse(`${origin}/auth/update-user`, { timeout: 10000 }),
+    page.getByRole("button", { name: "Skip tour" }).click({ timeout: 10000 }),
+  ]);
+  expect(tour.status()).toBe(200);
+  await page.getByRole("button", { name: `${title}, project menu`, exact: true }).waitFor({ timeout: 10000 });
+}
+
 async function verifyThreadPairing({ page, origin, address, clientId, accessToken, otherToken, otherCookie }: {
-  page: Page; origin: string; address: { org: OrgId; project: ProjectId };
+  page: Page; origin: string; address: ProjectAddress;
   clientId: string; accessToken: string; otherToken: string; otherCookie: string;
 }) {
   const target = { ...address, thread: ids.make("ThreadId") };
@@ -276,8 +296,11 @@ async function verifyThreadPairing({ page, origin, address, clientId, accessToke
   expect(await release(accessToken, computerId, proof)).toMatchObject({ ok: true, value: { forgotten: true, computerId } });
   const open = async () => {
     await page.goto(threadUrl);
-    await page.getByRole("button", { name: "Thread options" }).click({ timeout: 10000 });
-    await page.getByRole("menuitem", { name: "Connect computer" }).click({ timeout: 10000 });
+    const [handoff] = await Promise.all([
+      page.waitForResponse(endpoint("handoff_readHandoff"), { timeout: 10000 }),
+      page.getByRole("button", { name: "Connect computer", exact: true }).click({ timeout: 10000 }),
+    ]);
+    expect(await handoff.json()).toMatchObject({ kind: "done", value: { ...target, pairing: { name } } });
     return page.getByRole("dialog", { name: "Connect computer" });
   };
   using config = mkdtempDisposableSync(path.join(tmpdir(), "slop-pair-"));
@@ -712,14 +735,7 @@ function verifyBrowserSignIn({ origin, cookie, email, otherCookie, walletOrg, pr
         const title = "Planning workspace";
         expect(await tool("projects_create", { ...address, origin: "Named", name: title })).toMatchObject(done({ phase: "Provisioning" }));
         await expect.poll(readProject, { interval: 100, timeout: 3000 }).toMatchObject(done({ ...address, name: title, phase: "Active" }));
-        const projectUrl = `${origin}/${address.org}/${address.project}`;
-        const [coverage] = await Promise.all([
-          page.waitForResponse(`${origin}/api/v1/generation?org=${address.org}`, { timeout: 10000 }),
-          page.goto(projectUrl),
-        ]);
-        expect(await coverage.json()).toEqual({ org: address.org, person: identity.sub, kind: "subscriptionRequired" });
-        await page.waitForURL(`${projectUrl}/chat`, { timeout: 10000 });
-        await page.getByRole("button", { name: `${title}, switch project`, exact: true }).waitFor({ timeout: 10000 });
+        await verifyFirstProject({ page, origin, address, title, person: identity.sub });
         const otherDevice = await authorizeComputer(origin, cookie, "192.0.2.1");
         const otherGrant = (await connections()).find((connection) => connection.clientId === otherDevice.clientId);
         if (!otherGrant) throw new Error("Missing second device for the same person");

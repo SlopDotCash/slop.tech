@@ -1835,7 +1835,7 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
       { id: "t11", title: "Waiver form", state: "review", checksPassed: true, messages: [] },
     ],
   })
-  return { threadId, host, previewUrl }
+  return { threadId, host, previewUrl, sha }
 }
 
 it(`Journey 1 — First app from my agent: connect Claude, confirm device code over loopback HTTP, and open agent project (spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it")`, async () => {
@@ -1886,9 +1886,8 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   const reviewed = publishCheckedReview(page.srv, org, project, "Deposit refund flow")
   act(() => navigate(`/${org}/${project}/chat/${reviewed.threadId}`))
   await page.shows("Deposit refund flow")
-  await page.shows("Preview ready")
-  await clickButton("Inspect changes")
-  await clickButton("Preview")
+  await page.shows("Open design")
+  clickLink("Open design")
   await page.shows(reviewed.host)
   assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), reviewed.previewUrl)
   act(() => navigate(`/${org}`))
@@ -2002,7 +2001,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   await consent.close()
 }, journeyTimeout)
 
-it(`Journey 2 — First app in the browser: sign up, create an organization and project, merge ready threads, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it")`, async () => {
+it(`Journey 2 — First app in the browser: sign up, create an organization and project, review a checked build for release, and verify non-staff gating (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it")`, async () => {
   const page = await mountLoopback("/", { signedIn: false, staff: false })
   await page.shows("What do you want to build?")
   const homePrompt = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to build?"]') ?? assert.fail("no home prompt")
@@ -2072,10 +2071,11 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await waitForUi(() => assert.exists(document.querySelector(`a[href="/${org}/billing"]`)))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.startsWith("Merge")))
   const ready = publishCheckedReview(setup.srv, org, firstProjectId, "Booking deposits")
-  await setup.shows("Preview ready")
-  await clickButton("Merge this ready thread")
-  await waitForUi(() => assert.deepStrictEqual(setup.srv.toolCalls.filter((c) => c.tool === "chat_mergeReady").map((c) => c.input),
-    [{ org, project: firstProjectId, thread: ready.threadId }]))
+  await setup.shows("Build status")
+  clickLink("Build status")
+  await clickButton("Merge for release")
+  await waitForUi(() => assert.deepStrictEqual(setup.srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
+    [{ org, project: firstProjectId, thread: ready.threadId, expectedSha: ready.sha }]))
   await setup.close()
 
   const reservedOrg = await mountLoopback("/", { firstOrg: "org_00000000000000000000000004", staff: false, failCreateOrg: "That organization slug is reserved." })
@@ -2276,7 +2276,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const fleetProject = await verifyLaunch(many, org, fleet)
   await many.shows("Booking deposits")
   publishCheckedReview(many.srv, org, fleetProject, "Booking deposits")
-  await many.shows("Preview ready")
+  await many.shows("Open design")
   act(() => navigate("/"))
   await many.shows("Open workspace")
   await waitForUi(() => assert.deepStrictEqual(many.srv.watchConnections(), []))
@@ -2459,7 +2459,11 @@ it(`Journey 3 — Start local, continue in the cloud: live SSE sleep update, Run
       threads: currentChat.threads.map((t) => (t.id === "t1" ? { ...t, where: "Cloud box", asleepDevice: undefined } : t)),
     })
   })
-  await page.shows("Cloud box")
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "MacBook Air went to sleep"))
+  act(() => runningBtn.click())
+  await waitForUi(() => assert.include(document.querySelector('[role="dialog"]')?.textContent ?? "", "Cloud box"))
+  const closeRunning = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]') ?? assert.fail("no drawer close button")
+  act(() => closeRunning.click())
 
   act(() => {
     page.srv.publish("thread:tidewater/harbor/t1/chat/", {
@@ -3423,6 +3427,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   const page = await mountLoopback("/tidewater/harbor/settings/code", { projectListReady: projectList.promise })
   try {
     await page.shows("git clone https://slop.example/tidewater/harbor.git")
+    await clickButton("History")
     await clickButton("Export source")
     await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "projects_exportProject")))
     await page.shows("harbor-export.tar.gz")

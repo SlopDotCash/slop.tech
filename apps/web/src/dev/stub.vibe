@@ -54,8 +54,6 @@ A member sees their own classes and expiry. Staff can look up a pass at check-in
 ## Remaining work
 Connect the payment provider and verify a duplicate confirmation against the membership service.`,
       },
-      diffFilename: "src/passes.ts",
-      diff: "@@ -1,2 +1,3 @@\n export const passPrice = 120\n+export const classCount = 10\n+export const expiresDays = 90",
       messages: [
         {
           id: "m1",
@@ -86,7 +84,13 @@ Connect the payment provider and verify a duplicate confirmation against the mem
         },
       ],
     },
-    { id: "t5", title: "Instructor schedule export", state: "working", messages: [] },
+    {
+      id: "t5", title: "Instructor schedule export", state: "working", agents: 1,
+      messages: [
+        { id: "m3", from: "user", text: "Can instructors download their weekly schedule?" },
+        { id: "m4", from: "agent", text: "I’ll add a download button to the weekly calendar." },
+      ],
+    },
     { id: "t6", title: "Approve refund grace window", state: "waiting", messages: [] },
   ],
 }
@@ -161,9 +165,12 @@ const stubSession = Layer.effect(Session, effect {
   const people = Stream.tap(SubscriptionRef.changes(signedIn), (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
   const pending = new Set(["HBRK4471", "KQ7M2290"])
   return {
-    identity: Stream.map(people, (who) => who?.id),
+    identity: Stream.map(people, (who) => who && { id: who.id, workspaceTourPending: who.workspaceTourPending }),
     viewer: people,
     refreshViewer: () => SubscriptionRef.get(signedIn),
+    effect generation(person: PersonId, org: OrgId) {
+      return { person, org, kind: "trial" as const }
+    },
     effect signIn(door: Door, _mode: "in" | "join") {
       if (door.kind === "email") return { kind: "linkSent", email: door.email } satisfies Entry
       try SubscriptionRef.set(signedIn, mara)

@@ -55,5 +55,3 @@ export function MenuButton({ className, onClick, ...props }: ComponentProps<"but
     />
   )
 }
-
-export const MenuSeparator = () => <hr className="my-1 border-border" />

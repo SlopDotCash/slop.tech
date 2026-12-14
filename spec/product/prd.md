@@ -198,8 +198,12 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   agent setup and editing the brief in Slop without sending it or changing
   organizations. They can replace missing attachments before starting.
 - The repository is managed and hidden. Every thread that changes code works on its own branch.
-  A change is reviewed in VibeCloud, inside its thread: files, diff, checks,
-  preview, merge.
+  Chat reports the outcome. Design shows the preview. Build holds check
+  results and release review. The project menu opens Workspace, Project
+  Settings and Version History. Workspace returns to the current organization.
+  Before the first chat, Plan is dimmed. Design and Build wait for a design,
+  and Publish waits for a checked build. A dimmed tab still opens its section
+  at half opacity with a hint. Its actions are unavailable until it is ready.
 - `git clone` works for every member at any time. Git over HTTPS signs in
   with the person's VibeCloud account through the `vibecloud` CLI's git
   credential helper (device-code sign-in, as in
@@ -239,21 +243,23 @@ Spec: [chat](../chat/). Prototype: `#chat`.
 - One chat per project. It is the coordinator: it plans, starts a thread for
   each piece of work, and reports. A thread is a chat of its own that the
   project chat manages; the user can open and steer any of them.
-- Threads are grouped by state: **Working**, **Waiting on you**, **Ready for
-  review**, **Done**, and shown as **Needs you** (waiting on you and ready for
-  review), **Working**, **Waiting on others** and **Done**. A thread waits only for a question it cannot answer,
-  an approval it may not give itself, or a try again after its agent stopped twice.
+- A chat picker groups threads by state. A single expandable line shows
+  progress. A checkmark means complete, a rotating cycle means running,
+  an x means failed and an empty circle means queued. The person can stop
+  or steer active work. A thread waits only for a question it cannot answer,
+  an approval it may not give itself, or a retry after its agent stopped twice.
 - **What is running** is one tap from every project screen, on its **N
   running** button: each agent, the
   sub-agents it started, and each command, with where it runs, how long, and
   what it has cost. Any agent, sub-agent or command can be stopped; a check
   run cannot, since a newer push cancels it.
-- The composer has **Plan** and **Build**. In Build every message is a goal:
-  the chat splits it into tasks, runs every ready task in parallel, and keeps
+- The person sends a message. The coordinator chooses Plan, Design or Build.
+  A proposed plan waits for approval. Design and Build produce checked previews.
+  For a build goal, chat splits it into tasks, runs ready tasks in parallel and keeps
   working until every task is merged or dropped and the checks pass. A project
   has one goal open at a time: a message sent while one runs is added to it,
   or starts a new goal after the person confirms stopping the open one. `/goal`
-  and `/swarm` are accepted and change nothing. Plan only plans.
+  and `/swarm` are accepted and change nothing.
 - Builders can attach images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`,
   `.svg`), HTML (`.html`, `.htm`), PDF (`.pdf`), Markdown (`.md`, `.markdown`),
   and plain text (`.txt`) files to the home prompt and chat composer (up to 10
@@ -263,12 +269,12 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   thread and passes them to the coordinator and agent. A marked request
   whose revision has moved in Git waits for a new instruction without
   carrying the old files into the new request.
-- A thread ready for review shows its summary, diff size, checks and preview.
-  The notification bell opens the checked revision in Build. An older
-  notification identifies when the build has changed.
-  Merging it is the user's call unless the project is set to merge when checks
-  pass, in project settings. Several ready threads whose checks passed can be
-  merged in one action, one after another.
+- When work finishes, Chat offers relevant links to the plan, preview and
+  build. Check details stay in Build. The notification bell opens the checked
+  revision and identifies when the build has changed. After checks pass, local
+  work integrates into develop automatically while the project is active,
+  the starter has access and the revision is current and conflict-free.
+  A release merge to main and publishing remain separate operations.
 
 Stories: [Talk to one chat per project](../chat/index.md#story-talk-to-one-chat-per-project),
 [See what is running](../chat/index.md#story-see-what-is-running),
@@ -654,7 +660,7 @@ Stories: [Connect the agent I already use](../handoff/index.md#story-connect-the
 
 Spec: [handoff](../handoff/). Prototype: `#chat`.
 
-- In an active thread, a builder chooses Connect computer, runs the
+- In an active thread, a builder chooses Connect computer beside attachments, runs the
   thread's `slop pair` command, then enters the terminal code in Studio.
   The code lasts 15 minutes. The same person can forget the computer in
   Studio or run `slop unpair` on that installation. Hosted pairing grants
@@ -742,6 +748,9 @@ Stories: [Answer from anywhere](../approvals/index.md#story-answer-from-anywhere
 
 Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 
+- On first sign-in, a skippable walkthrough introduces the workspace, each
+  project stage, connecting a computer and finding earlier versions. Finishing
+  or dismissing the tour applies to that account across devices.
 - Sign in with a passkey, GitHub, Google or an emailed link. The
   first sign-in by GitHub, Google or an emailed link makes the
   account; a passkey signs in only to an account that holds one. Signing up by GitHub,
@@ -781,9 +790,9 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
   running and the bell, not the Meter. Raising a
   cap needs SetCaps, which only Owners and Billing members hold: on a thread
   paused at the cap an Admin or a Developer sees "Ask to raise the cap",
-  which sends a request to every Owner and Billing member. The composer, Plan and Build, Stop, Sleep and
-  Wake, Send to an agent and the project settings (Merge when checks pass,
-  the parallel limit, the name) need Build, so a Billing member reads threads without
+  which sends a request to every Owner and Billing member. The composer, Stop, Sleep and
+  Wake, Send to an agent and the project settings (the parallel limit,
+  the name) need Build, so a Billing member reads threads without
   acting in them and cannot change a project. An address a role may not open
   goes to Projects.
 
@@ -1291,7 +1300,7 @@ build on each platform before offering its public release action.
 
 | Intent | Studio (default) | Design-first workspace |
 |---|---|---|
-| Fix work in progress | **Chat → Undo this change** for one change, **Project settings → Code → History** for a whole revision | **Undo** and **Redo** in the top bar for Design and Stories together. **Project menu → Version history** to inspect and restore older work. |
+| Fix work in progress | **Chat → Undo** on the latest request, **Project menu → Version History** for a whole revision | **Undo** and **Redo** in the top bar for Design and Stories together. **Project menu → Version history** to inspect and restore older work. |
 | Recover the live website | **Publish → Web** lists every version previously live | **App → Published versions** switches to a retained release. The previous release also has a shortcut. |
 | Take the project elsewhere | **Project settings → Code** for clone, sync and export | **Project menu → Download a copy** for design and stories. **App → Download app code** in Advanced mode for a built app. |
 | Reach a store | **Publish** alongside Web | Offer **App → Publish to stores** after the first working preview. Keep **Publish** as the one-press web action. |
@@ -1323,12 +1332,12 @@ Save each completed edit or agent change as a checkpoint on its thread.
 In [Chat](../chat/), group the commits from one change into one action.
 Keep project files, design, requirements and specs together. For example,
 if a coupon field broke checkout and someone fixed time zones afterwards,
-**Undo this change** on the coupon field keeps the time zone fix.
+**Undo** on the coupon field in Version History keeps the time zone fix.
 
 | Action | Effect |
 |---|---|
-| **Undo this change** in a thread | Show which lines would change in the current files. Apply the reversal as a new commit. Undoing that commit redoes the change. |
-| **Project settings → Code → History → Compare → Restore as a new change** | Show everything that would change, including later work. Start a review thread with the selected version's files. Keep the intervening history. |
+| **Undo** beside the last completed request | Confirm in Chat. Start a new chat that reverses just that change and runs checks. Keep the original conversation. |
+| **Version History → Compare → Restore as a new change** | Show everything that would change, including later work. Start a review thread with the selected version's files. Keep the intervening history. |
 | **Publish → Web → Roll back** | Switch traffic to the exact previously live release. Keep serving the current version if the requested artifact is missing. Show success only after the host confirms the selected release. |
 | **Restore database** | Static deployments have no managed database. Block restoring or swapping copies without a provider that can verify a snapshot. |
 

@@ -390,7 +390,7 @@ async function enrollPasskey(handler: Parameters<typeof httpCall>[0], cookie: st
   return { registered: registered.status, enrollmentCookies: enrollment.setCookies, verify }
 }
 
-schema SessionIdentity { user: { id: string }; session: { id: string; expiresAt: string } }
+schema SessionIdentity { user: { id: string; workspaceTourPending?: boolean | null }; session: { id: string; expiresAt: string } }
 
 function projectLists(lists: ReturnType<typeof d1ListsStore>): NonNullable<CellsOptions["bindHosts"]> {
   return (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts
@@ -1267,6 +1267,12 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       const merged = await Effect.runPromise(chat.mergeBranch(merge))
       assert.isTrue(merged.merged)
       assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(merge)), merged)
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch({ ...merge, target: "develop" }))).merged)
+      const development = { ...merge, operationId: ids.make("IdemKey"), target: "develop" as const }
+      const developReceipt = await Effect.runPromise(chat.mergeBranch(development))
+      assert.deepStrictEqual(developReceipt, { merged: true, sha: published.sha })
+      assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(development)), developReceipt)
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch({ ...development, target: "main" }))).merged)
       const edited = await Effect.runPromise(replayed.executeWorkspace({
         ...first, operationId: ids.make("IdemKey"), commitMessage: "Improve planner",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
@@ -1830,8 +1836,24 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
     const cookie = cookiePair(verified.setCookies)
     const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
-    const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
+    const account = (try Schema.decodeUnknownEffect(SessionIdentity)(sessionInfo.body)).user
+    const userId = account.id as PersonId
     roster[userId] = "Owner"
+    try promise(async () => {
+      assert.isTrue(account.workspaceTourPending)
+      const dismiss = (person: string) => httpCall(handler, `${base}/auth/update-user`, {
+        method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": person },
+        body: JSON.stringify({ workspaceTourPending: false }),
+      })
+      const tour = async () => Schema.decodeUnknownSync(SessionIdentity)((await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })).body).user.workspaceTourPending
+      assert.strictEqual((await dismiss("other")).status, 403)
+      assert.isTrue(await tour())
+      assert.strictEqual((await dismiss(userId)).status, 200)
+      assert.isFalse(await tour())
+      await mem.db.prepare("ALTER TABLE user DROP COLUMN workspaceTourPending").run()
+      await Promise.all([ensureAuthSchema(auth, mem.db), ensureAuthSchema(auth, mem.db)])
+      assert.isNotTrue(await tour())
+    })
 
     const otherOrigins: ReadonlyArray<Record<string, string>> = [{}, { origin: "null" }, { origin: "https://untrusted.test" }]
     const refusedOrigins = try promise(() => Promise.all(otherOrigins.map((headers) =>
@@ -3656,16 +3678,16 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     }
     try setCap(1)
     const summary = "Created the task list."
-    const script = () => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
+    const script = (item: string) => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
       body: JSON.stringify({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: JSON.stringify({
         summary,
         files: [
-          { path: "src/App.tsx", content: 'import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"Buy bread"})}>Buy bread</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }' },
+          { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"${item}"})}>${item}</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }` },
         ],
       }) } }),
     }))
-    try script()
+    try script("Buy bread")
     const privateDetail = "Orchid payroll draft"
     const started = try tool("chat_startThread", "e2e-start-todo", { ...target, mode: "build", prompt: `a simple todo app for ${privateDetail}` })
 
@@ -3714,6 +3736,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       const snapshot = try watched(threadSub(thread))
       assert.strictEqual(snapshot.status, 200)
       assert.notInclude(JSON.stringify(snapshot.frame), "Buy bread")
+      assert.notInclude(JSON.stringify(snapshot.frame), "Buy apples")
       const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
         state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
         rows: Schema.Array(Schema.Struct({
@@ -3782,6 +3805,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const watchedBuilt = try watched()
     const builtRefs = try refs
     assert.include(builtRefs, `refs/heads/thread/${threadId} `)
+    assert.include(builtRefs, "refs/heads/develop ")
     const replay = try resume()
     assert.strictEqual(replay.status, 200)
     assert.deepEqual(replay.body, resumed.body)
@@ -3790,7 +3814,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try paidOrders(1)
 
     const concurrent = { project: projectId, thread: ids.make("ThreadId") }
-    try script()
+    try script("Buy apples")
     const another = try tool("chat_startThread", "e2e-start-parallel", { ...concurrent, mode: "build", prompt: "A separate task list" })
     assert.strictEqual(another.status, 200)
     try settled
@@ -3804,6 +3828,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       () => Effect.runPromise(settled), interruptEditor,
     ))
     assert.include(try refs, `refs/heads/thread/${threadId} ${checkedSha}`)
+    assert.include(try refs, `refs/heads/develop ${checkedSha}`)
     try paidOrders(2)
     const merged = try tool("chat_mergeThread", "e2e-merge-todo", target)
     try cells.deliverAll()

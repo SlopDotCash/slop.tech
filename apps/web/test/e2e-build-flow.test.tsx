@@ -193,9 +193,14 @@ async function startRealShapeServer() {
       if (input.kind === "compare") return writeJson(req, res, 200, {
         kind: "compare", tree: "e".repeat(40), diff: "-due date", stats: "1 deletion", truncated: false,
       })
-      const branch = input.branch ?? "main"
-      return writeJson(req, res, 200, { kind: "history", branch, head: "d".repeat(40), branches: [branch],
-        commits: [{ sha: "a".repeat(40), message: "Before due dates", author: "Sam", date: "2026-05-01T12:00:00Z" }] })
+      const branch = input.branch ?? "develop"
+      const head = "d".repeat(40)
+      return writeJson(req, res, 200, { kind: "history", branch, head, branches: [branch],
+        commits: [
+          { sha: head, message: "Add due dates and dark mode", author: "Shaw", date: "2026-12-12T10:00:00Z" },
+          { sha: "a".repeat(40), message: "Before due dates", author: "Sam", date: "2026-05-01T12:00:00Z" },
+        ],
+      })
     }
     if (path.startsWith("/api/v1/tools/")) {
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
@@ -290,7 +295,10 @@ async function startRealShapeServer() {
         publish(sub, {
           stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: true, checksFailed: false,
           agents: 0, subagents: 0, commands: 0, failures: 0, steers: 1, stopped: false, restarted: false, paused: false, starterLeft: false, merging: true, merged: false,
-        }, current?.rows)
+        }, current?.rows?.map((row) => {
+          if (!row || typeof row !== "object" || !("buildState" in row) || !row.buildState || typeof row.buildState !== "object") return row
+          return { ...row, buildState: { ...row.buildState, phase: "checking", currentStep: "Merging to main", mergeError: undefined } }
+        }))
         return writeJson(req, res, 200, { kind: "done", value: { ok: true }, seq: ++seq })
       }
 
@@ -364,7 +372,7 @@ function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
   return { shows, close, advance: (ms: number) => act(() => runtime.runPromise(TestClock.adjust(ms))) }
 }
 
-it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress -> 10-stage checks -> multi-file diff -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
+it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -389,11 +397,10 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.notInclude(document.body.textContent ?? "", "Not found")
 
   await page.shows("a simple todo app")
-  await page.shows("Got it — spinning up a container and building your simple todo app.")
-  await page.shows("Starting build container…")
-  await page.shows("Provision workspace")
-  await page.shows("Start container")
-  await page.shows("Container starting")
+  const progress = await clickButton("Setting up your workspace")
+  assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
+  assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
+  assert.isNull(document.querySelector('main a[href*="/build/"]'))
 
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
   const runKey = (revision: string, owner = threadId) => `refs/heads/thread/${owner}:${revision}`
@@ -476,24 +483,11 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     }])
   })
 
-  await page.shows("2 files changed")
-  await clickButton("Inspect changes")
-  await page.shows("src/App.tsx")
-  await page.shows("src/TodoList.tsx")
-  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search changed files"]') ?? assert.fail("No changed file search")
-  const changes = search.closest('[role="tabpanel"]') ?? assert.fail("No changes panel")
-  setInput(search, "SRC/TODO")
-  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
-  assert.notInclude(changes.textContent ?? "", "src/App.tsx")
-  setInput(search, "<h1>todos")
-  assert.include(changes.textContent ?? "", "src/App.tsx")
-  assert.notInclude(changes.textContent ?? "", "src/TodoList.tsx")
-  setInput(search, "missing-file.tsx")
-  assert.notInclude(changes.textContent ?? "", "src/")
-  setInput(search, "")
-  assert.include(changes.textContent ?? "", "src/App.tsx")
-  assert.include(changes.textContent ?? "", "src/TodoList.tsx")
-  await clickButton("Preview")
+  await waitForUi(() => assert.include(srv.watchRequests, checksSub(sha)))
+  assert.isNull(document.querySelector('[aria-label="Search changed files"]'))
+  assert.isNull(document.querySelector('main a[href*="/design?"]'))
+  assert.isNull(document.querySelector('main a[href*="/build/"]'))
+  visit("Design")
   await page.shows("Waiting for a published preview.")
   await waitForUi(() => assert.include(srv.watchRequests, checksSub(sha)))
   const noCurrentPreview = () => {
@@ -537,7 +531,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/_slop/preview/"]')
     assert.lengthOf(links, 1)
     assert.strictEqual(links[0]?.href, lastGood.previewUrl)
-    assert.include(links[0]?.textContent ?? "", prior.slice(0, 8))
+    assert.notInclude(links[0]?.textContent ?? "", prior.slice(0, 8))
     assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
   })
   act(() => publishPrevious([rebuilding]))
@@ -566,22 +560,22 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await waitForUi(noPreview)
   act(() => checked(sha))
   act(() => hosting("Live"))
-  await page.shows("Preview ready")
+  await page.shows("Open preview")
   assert.isNull(document.querySelector(`a[href="${lastGood.previewUrl}"]`))
   for (const invalid of [{ sha: undefined }, { sha: "b".repeat(40) }, { runKey: runKey("c".repeat(40)) }, { thread: "other-thread" }, { stages: [] }]) {
     act(() => checked(sha, invalid))
-    await page.shows("Waiting for checks on this commit")
+    await page.shows("Waiting for a published preview.")
     noPreview()
     act(() => checked(sha))
-    await page.shows("Preview ready")
+    await page.shows("Open preview")
   }
 
-  await clickButton("Checks")
-  await page.shows("All 10 stages passed")
+  visit("Build")
+  await clickButton("All 10 stages passed")
   await page.shows("Click-through")
   await page.shows("All 10 stages passed in 19s")
 
-  await clickButton("View preview")
+  visit("Design")
   const iframe = await waitForUi(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
   assert.strictEqual(iframe.getAttribute("src"), previewUrl)
   assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
@@ -600,6 +594,7 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("This preview has expired.")
   noPreview()
   act(() => hosting("Live"))
+  visit("Chat")
   await page.shows("Open design")
   const edit = document.querySelector<HTMLAnchorElement>('main a[href*="/design?"]') ?? assert.fail("Missing design link")
   assert.strictEqual(new URLSearchParams(edit.search).get("revision"), sha)
@@ -630,8 +625,8 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   const marked = "Tablet preview (768 × 460) · 50% from the left, 50% from the top\nadd due dates and dark mode"
   await clickButton("Send")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>
-    [input.project, input.thread, input.expectedSha, input.note]), [[projectId, threadId, sha, marked]]))
-  await page.shows("Updating the todo app with due dates and dark mode.")
+    [input.project, input.thread, input.expectedSha, input.note, input.mode]), [[projectId, threadId, sha, marked, undefined]]))
+  await page.shows(marked)
   await waitForUi(() => assert.isFalse(new URLSearchParams(window.location.search).has("revision")))
   await waitForUi(() => {
     assert.strictEqual(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]')?.value, "")
@@ -667,10 +662,10 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   })
 
   await waitForUi(() => assert.include(srv.watchRequests, checksSub(next)))
-  await page.shows("Waiting for checks on this commit")
+  await page.shows("Waiting for a published preview.")
   noPreview()
   act(() => checked(next))
-  await page.shows("Preview ready")
+  await page.shows("Open preview")
   visit("Plan")
   await page.shows("Mark a task complete.")
   await page.shows("Show due dates in the local timezone.")
@@ -692,7 +687,8 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("Build complete")
   await page.shows("All 10 stages passed")
   await page.shows("Mark a task complete.")
-  await clickButton("Preview")
+  const reviewDesign = document.querySelector<HTMLAnchorElement>('main a[href*="/design?"]') ?? assert.fail("Missing design link from Build")
+  act(() => reviewDesign.click())
   await clickButton("Tablet")
   await mark()
   await waitForUi(() => {
@@ -705,19 +701,16 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").length, 1)
   visit("Build")
   await page.shows("Build complete")
-  const reviewUndo = async (branch: string, starts = 1) => {
-    await clickButton("Undo this change")
-    await page.shows("Undo in a new thread")
-    assert.deepStrictEqual(srv.historyRequests.at(-1), { org: srv.orgId, project: projectId, kind: "compare", branch, head: next, selected: next, action: "undo" })
+  const reviewUndo = async (branch: string, head: string, fromBuild = false) => {
+    if (!fromBuild) visit("Chat")
+    await clickButton("Undo")
+    await page.shows("Undo in a new chat")
+    assert.deepStrictEqual(srv.historyRequests.at(-1), { org: srv.orgId, project: projectId, kind: "compare", branch, head, selected: next, action: "undo" })
     await clickButton("Cancel")
-    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, starts)
+    assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_startThread").length, fromBuild ? 4 : 1)
+    if (!fromBuild) visit("Build")
   }
-  await reviewUndo("thread/" + threadId)
-  await clickButton("Export this revision")
-  await clickButton("Export source")
-  await page.shows("Download todo.tar.gz")
-  assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "projects_exportProject")?.input, { org: srv.orgId, project: projectId, selected: next, scope: "source" })
-  await clickButton("Hide export")
+  await reviewUndo("thread/" + threadId, next)
   const mirror = (mirrored: boolean) => srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`,
     { name: "Simple todo app", phase: "Active", provisioned: 4, running: 0, waiting: 0, mirrored }, [{ kind: "project_meta", name: "Simple todo app", githubRepo: "acme/todo" }])
   act(() => mirror(true))
@@ -725,16 +718,25 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Merge for release"))
   act(() => mirror(false))
   await page.shows("Merge for release")
+  const storyBuild = window.location.pathname + window.location.search
+  act(() => navigate(`/${srv.orgId}/${projectId}/settings/history`))
+  await clickButton("View history")
+  await clickButton("Select for export")
+  await clickButton("Export source")
+  await waitForUi(() => assert.equal(document.querySelector("a[download]")?.getAttribute("href"), "/api/v1/git/archive?grant=todo"))
+  assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "projects_exportProject")?.input, { org: srv.orgId, project: projectId, selected: next, scope: "source" })
+  act(() => navigate(storyBuild))
+  await page.shows("Mark a task complete.")
   visit("Plan")
   await page.shows("Mark a task complete.")
   assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/prd/plan-tasks`)
   assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "complete-a-task")
   assert.notInclude(document.body.textContent ?? "", "Show due dates in the local timezone.")
-  visit("Chat")
-  await clickButton("Merge")
+  visit("Build")
+  await clickButton("Merge for release")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").map((c) => c.input),
-    [{ org: srv.orgId, project: projectId, thread: threadId }]))
-  await page.shows("Merging to main")
+    [{ org: srv.orgId, project: projectId, thread: threadId, expectedSha: next }]))
+  await page.shows("Merging for release")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Merge"))
   act(() => srv.publish(chatSub, { stage: "Review", checksPassed: true, merging: false, merged: false }, [{
     kind: "chat_meta",
@@ -745,33 +747,36 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   await page.shows("Could not confirm a merge to main.")
   await clickButton("Retry merge")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_mergeThread").length, 2))
-  await page.shows("Merging to main")
+  await page.shows("Merging for release")
+  const merged = "b".repeat(40)
   act(() => srv.publish(chatSub, { stage: "Done", checksPassed: true, merging: false, merged: true }, [{
     kind: "chat_meta",
     title: "Simple todo app",
-    turns: [{ id: "t-success", role: "system", kind: "summary", text: "Merged to main." }],
-    buildState: { phase: "done", sha: next, currentStep: "Merged to main", steps: [] },
+    turns: [
+      { id: "t-user-2", clientId: srv.toolCalls.find((c) => c.tool === "chat_steer")?.input.clientId, role: "user", kind: "message", mode: "Build", text: marked, createdAt: 4 },
+      { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", createdAt: 5 },
+      { id: "t-success", role: "system", kind: "summary", text: "Merged to main." },
+    ],
+    buildState: { phase: "done", sha: merged, threadSha: next, currentStep: "Merged to main", steps: [] },
   }]))
-  await page.shows("This thread is done.")
-  visit("Build")
   await page.shows("Checking merged revision")
-  const releaseLink = () => document.querySelector<HTMLAnchorElement>('main a[href*="/ship?revision="]')
+  const releaseLink = () => document.querySelector<HTMLAnchorElement>('main a[href*="/ship?"]')
   assert.isNull(releaseLink())
-  act(() => checked(next, { sha }, true))
+  act(() => checked(merged, { sha }, true))
   await page.shows("Checking merged revision")
   assert.isNull(releaseLink())
-  act(() => checked(next, {}, true))
+  act(() => checked(merged, {}, true))
   await page.shows("Ready for release review")
-  assert.strictEqual(releaseLink()?.search, "?revision=" + next)
-  await reviewUndo("main")
+  assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(releaseLink()?.search)), { thread: threadId, revision: merged })
+  await reviewUndo("main", merged)
   const bell = document.querySelector<HTMLButtonElement>('header button[aria-label*="waiting on you" i]') ?? assert.fail("No project notifications")
   act(() => bell.click())
-  const notice = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href$="/build/${threadId}?revision=${next}"]`) ?? assert.fail("Missing release review notice"))
+  const notice = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href$="/build/${threadId}?revision=${merged}"]`) ?? assert.fail("Missing release review notice"))
   act(() => notice.click())
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/build/${threadId}`))
   await page.shows("Ready for release review")
   visit("Chat")
-  await page.shows("This thread is done.")
+  await page.shows("Start new thread")
 
   const nextComposer = await waitForUi(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no done composer"), { timeout: 4000 })
   setInput(nextComposer, "add keyboard shortcuts")
@@ -784,17 +789,25 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
     assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${created}`)
     assert.include(srv.watchRequests, `thread:${srv.orgId}/${projectId}/${created}/chat/${created}`)
     assert.include(document.body.textContent ?? "", "add keyboard shortcuts")
-    assert.include(document.body.textContent ?? "", "The new thread has a build container.")
+    assert.include(document.body.textContent ?? "", "Setting up your workspace")
   })
+  act(() => navigate(`/${srv.orgId}/${projectId}/chat/${threadId}`))
+  await clickButton("Undo")
+  await clickButton("Undo in a new chat")
+  const recovery = await waitForUi(() => srv.toolCalls.find((call) => call.tool === "chat_startThread" && call.input.recovery)?.input ?? assert.fail("Missing recovery"))
+  assert.deepStrictEqual(recovery.recovery, { branch: "main", action: "undo", head: merged, selected: next, tree: "e".repeat(40) })
+  const recoveryThread = ids.parse("ThreadId", recovery.thread) ?? assert.fail("Missing recovery thread")
+  assert.notStrictEqual(recoveryThread, threadId)
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${recoveryThread}`))
   assert.strictEqual(connectionState(), "connected")
 
-  act(() => navigate(`/${srv.orgId}/${projectId}/settings/code`))
+  act(() => navigate(`/${srv.orgId}/${projectId}/settings/history`))
   await clickButton("View history")
   await clickButton("Compare")
   await clickButton("Restore as a new change")
   const restored = await waitForUi(() => {
     const start = srv.toolCalls.filter((call) => call.tool === "chat_startThread").at(-1)
-    assert.deepStrictEqual(start?.input.recovery, { action: "restore", branch: "main", selected: sha, head: next, tree: "e".repeat(40) })
+    assert.deepStrictEqual(start?.input.recovery, { action: "restore", branch: "develop", selected: sha, head: next, tree: "e".repeat(40) })
     const restoredThread = ids.parse("ThreadId", start?.input.thread) ?? assert.fail("Missing recovery thread")
     assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${restoredThread}`)
     return restoredThread
@@ -832,8 +845,9 @@ it(`Real-shape todo app lifecycle: prompt -> immediate ack -> 5-step progress ->
   act(() => checked(next, {}, false, "Passed", restored))
   await page.shows("Git push passed checks")
   noPreview()
-  await reviewUndo("thread/" + restored, 3)
-  await clickButton("Export this revision")
+  await reviewUndo("thread/" + restored, next, true)
+  const exportLink = document.querySelector<HTMLAnchorElement>(`a[href$="/settings/history?revision=${next}"]`) ?? assert.fail("Missing export link")
+  act(() => exportLink.click())
   await clickButton("Export source")
   await page.shows("Download todo.tar.gz")
   assert.strictEqual(srv.toolCalls.filter((call) => call.tool === "projects_exportProject").at(-1)?.input.selected, next)
@@ -907,28 +921,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
 
   const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
   await page.shows("Todo Pro")
-  await page.shows("Checks running…")
+  const progress = await clickButton("Checking Generate")
+  assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
+  assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
   assert.isUndefined([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Merge"))
 
-  const switchEl = await waitForUi(() => document.querySelector<HTMLButtonElement>("#chat-auto-merge") ?? assert.fail("no auto-merge switch"), { timeout: 4000 })
-  act(() => switchEl.click())
-  const modes = document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')
-  assert.deepStrictEqual([...modes].map((tab) => tab.disabled), [true, true])
-  await waitForUi(() => {
-    const call = srv.toolCalls.find((c) => c.tool === "chat_setAutoMerge")
-    assert.isDefined(call)
-    assert.strictEqual(call?.input.thread, threadId)
-    assert.strictEqual(call?.input.allowed, true)
-    assert.isUndefined(call?.input.enabled)
-  })
-
-  await clickButton("Plan")
-  await waitForUi(() => {
-    const call = srv.toolCalls.find((c) => c.tool === "chat_setMode")
-    assert.isDefined(call)
-    assert.strictEqual(call?.input.thread, threadId)
-    assert.strictEqual(call?.input.mode, "Plan")
-  })
+  assert.isNull(document.querySelector('#chat-auto-merge, [aria-label="Composer mode"]'))
+  assert.isNull(document.querySelector('main a[href*="/build/"]'))
+  assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_setMode" || c.tool === "chat_setAutoMerge"))
 
   const waitingPlan = {
     stage: "Waiting", need: "Question", mode: "Plan", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
@@ -958,7 +958,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
       agents: 0, subagents: 0, commands: 0, failures: 2, steers: 0, stopped: false, restarted: true, paused: false, starterLeft: false, merged: false,
     }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "e1", role: "assistant", kind: "error", text: "Tests failed in TodoList.test.tsx", createdAt: 3 }], draftAttachments: [], buildState: { phase: "failed", currentStep: "Tests failed", error: "Tests failed in TodoList.test.tsx", steps: [] } }])
   })
-  await page.shows("The previous build attempt stopped and needs a retry.")
+  await page.shows("Tests failed in TodoList.test.tsx")
   await clickButton("Retry build")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2))
   act(() => srv.publish(chatSub, {
@@ -1026,9 +1026,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await clickButton("Approve plan & build")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 3))
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
-  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/design`))
-  assert.strictEqual(new URLSearchParams(window.location.search).get("thread"), threadId)
-  assert.strictEqual(new URLSearchParams(window.location.search).get("view"), "edit")
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
   const writing = [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
     buildState: { phase: "writing", currentStep: "Repairing failed checks", sha, runKey, steps: [] } }]
@@ -1063,21 +1061,16 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.find((c) => c.tool === "chat_clearAttachments")?.input.expectedIds, [file.id]))
   act(() => srv.publish(chatSub, waitingPlan, [{ ...meta, draftAttachments: [] }]))
   await waitForUi(() => assert.notInclude(document.body.textContent ?? "", file.name))
-  const switchBack = await clickButton("Switch to Build")
-  assert.isTrue(switchBack.disabled)
-  unavailable()
+  const beforeResume = srv.toolCalls.length
+  const resume = await clickButton("Resume saved build")
+  assert.isTrue(resume.disabled)
   await waitForUi(() => {
-    assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_setMode").at(-1)?.input, {
-      org: srv.orgId, project: projectId, thread: threadId, mode: "Build",
-    })
+    assert.deepStrictEqual(srv.toolCalls.slice(beforeResume), [
+      { tool: "chat_setMode", input: { org: srv.orgId, project: projectId, thread: threadId, mode: "Build" } },
+      { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: turnId } },
+    ])
     assert.isFalse(draft.disabled)
   })
-  unavailable()
-  act(() => srv.publish(chatSub, saved, [{ ...meta, draftAttachments: [] }]))
-  await clickButton("Resume saved build")
-  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").slice(3), [
-    { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, resumeBuild: turnId } },
-  ]))
   act(() => srv.publish(chatSub, running, writing))
   await waitForUi(() => assert.isNotNull(document.querySelector('[aria-label="Build progress"]')))
   assert.isTrue(draft.isConnected)
@@ -1120,7 +1113,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.isFalse(composer.disabled))
   setInput(composer, "Keep the assignment filter")
   assert.isTrue(composer.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
-  assert.deepStrictEqual([...document.querySelectorAll<HTMLButtonElement>('[aria-label="Composer mode"] [role="tab"]')].map((tab) => tab.disabled), [true, true])
+  assert.isNull(document.querySelector('[aria-label="Composer mode"]'))
   act(() => {
     composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }))
     composer.form?.requestSubmit()
@@ -1133,7 +1126,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(composer.value, "Keep the assignment filter")
   srv.generation.kind = "trial"
   await clickButton("Check again")
-  await page.shows("Surplus generation uses your trial points")
+  await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "A Builder subscription is required"))
+  assert.notInclude(document.body.textContent ?? "", "Surplus generation uses your trial points")
   await clickButton("Send")
   await waitForUi(() => {
     assert.deepInclude(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input ?? {}, { thread: threadId, tier: "High" })
@@ -1180,13 +1174,16 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   task("Review", { checksPassed: true }, [file])
   await page.shows(file.name)
   const request = document.querySelector<HTMLTextAreaElement>('[aria-label="Message coordinator"]') ?? assert.fail("No worker composer")
+  await waitForUi(() => assert.isFalse(request.disabled))
   const changes = "Group tasks by team"
   setInput(request, changes)
   assert.isTrue(request.form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled)
   assert.isNull(document.querySelector('input[aria-label="Add files"]'))
   assert.isNull(document.querySelector("#chat-auto-merge"))
   const clearFile = document.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${file.name}"]`) ?? assert.fail("Missing worker draft")
+  assert.isFalse(clearFile.disabled)
   act(() => clearFile.click())
+  assert.isTrue(clearFile.disabled)
   await waitForUi(() => assert.isFalse(clearFile.isConnected))
   task("Review", { checksPassed: true })
   srv.steerReplies.push({ kind: "refused", why: { kind: "NoLease" } }, { kind: "done", value: {}, seq: 1 })
@@ -1204,6 +1201,14 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.isFalse(request.isConnected))
   await clickButton("Drop task")
   await clickButton("Stop goal")
+  const notice = "Closed without merging. The external worker may still be running."
+  act(() => srv.publish(taskSub, { ...running, stage: "Done", agents: 0, stopped: true }, [{
+    kind: "chat_meta", title: "Team filter", workerGoal: worker.goal,
+    turns: [{ id: "dropped", role: "system", kind: "progress", text: notice }],
+    buildState: { phase: "done", currentStep: notice, steps: [] },
+  }]))
+  await page.shows(notice)
+  unavailable()
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(actions), [
     { tool: "swarm_retryTask", input: worker },
     { tool: "swarm_rebase", input: worker },

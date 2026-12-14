@@ -11,12 +11,12 @@ Why: [PRD, Checks](../product/prd.md#checks).
 > main, checked from restore to preview deploy, stopping at the first
 > failure, so that I know a change is sound before anyone sees it.
 
-On screen the checks of a thread sit under its Checks, and the stages are
+Build shows a summary with expandable check results. The stages are
 named Set up, Generate, Model, Simulate, Replay, Types, Proofs, Tests,
 Click-through and Deploy preview: restore is shown as Set up, page
-exploration as Click-through and preview deploy as Deploy preview. A run on
-main is shown as "main · " and the merged thread's title, with the trigger
-"merge". Main's checked version, which production takes once a thread is
+exploration as Click-through and preview deploy as Deploy preview. Build
+tracks the merged revision separately from the thread preview. Main's
+checked version, which production takes once a thread is
 merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
 a merge whose run on main passed.
 

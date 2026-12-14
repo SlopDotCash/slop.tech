@@ -355,7 +355,7 @@ export function PrdScreen({ where }: { readonly where: Where }) {
     const failure = await approvePlan(where.runtime, where.viewer.id, { org: where.org, project: projectId, thread: active.id, tier, expectedPlan: active.buildState?.requirements })
     setStarting(false)
     if (failure) toast({ title: failure, variant: "danger" })
-    else if (from === window.location.href) navigate(designUrl)
+    else if (from === window.location.href) navigate(chatUrl)
   }
 
 

@@ -1,12 +1,12 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
 import { Layer, ManagedRuntime } from "effect"
-import { type ComponentProps, useState } from "react"
+import type { ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
-import { modelName, previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type DiffFile, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
-import { InspectionPanel, type InspectionTab } from "../../apps/web/src/screens/chat/InspectionPanel.tsx"
+import { modelName, previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
+import { CheckResults, DesignPreview } from "../../apps/web/src/screens/chat/WorkProgress.tsx"
 import { CheckpointFiles } from "../../apps/web/src/screens/chat/CheckpointFiles.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
 import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
@@ -32,19 +32,14 @@ interface Run {
 
 const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
 
-export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: DiffFile[], mark?: (label: string) => void) {
+export function inspect(run: Run | undefined, preview: ResolvedPreview, previewVersion: string, mark?: (label: string) => void) {
   const checks = resolveChecks(run && {
     stages: run.stages.map(([name, state, secs, log]) => ({ name, label: name, state, secs, log })),
     result: result[run.state],
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, diffFiles, preview, isWorking: run?.state === "run", onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
-}
-
-function Inspector({ data }: { data: ReturnType<typeof inspect> }) {
-  const [tab, change] = useState<InspectionTab>("checks")
-  return <InspectionPanel {...data} tab={tab} onTabChange={change} />
+  return { checks, preview, previewVersion, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 type GuestProps = ComponentProps<typeof Guest>
@@ -166,8 +161,13 @@ class Studio extends HTMLElement {
       )
     }
   }
-  set inspection(data: ReturnType<typeof inspect>) {
-    this.root?.render(<Inspector data={data} />)
+  set inspection({ checks, ...design }: ReturnType<typeof inspect>) {
+    this.root?.render(
+      <div className="flex min-w-0 flex-col gap-4">
+        <CheckResults checks={checks} />
+        {design.preview.state === "Live" ? <DesignPreview {...design} /> : null}
+      </div>,
+    )
   }
   disconnectedCallback() {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
