@@ -426,8 +426,13 @@ export function tenantPublication(
       },
       catch: () => ({ retryable: true }),
     }),
-    registerPreview: (preview) => Effect.tryPromise({
-      try: () => registerPrivatePreview(database, ingress, preview, Date.now()),
+    registerPreview: ({ connections, ...preview }) => Effect.tryPromise({
+      try: async () => {
+        if (connections && (!dispatch || !preview.threadId || !await currentConnections(dispatch, {
+          org: preview.org, project: preview.project, ref: `refs/heads/thread/${preview.threadId}`,
+        }, connections))) return ""
+        return registerPrivatePreview(database, ingress, preview, Date.now())
+      },
       catch: () => ({ retryable: true }),
     }),
     issuePreview: (preview) => Effect.tryPromise({
@@ -482,12 +487,8 @@ export function tenantPublication(
         catch: (error) => ({ retryable: error instanceof RevisionUploadFailed ? error.retryable : !(error instanceof AppStorageUnavailable) }),
       })
       if (active?.scriptName !== candidate.artifact.scriptName || active.orgId !== org || active.projectId !== project) throw { retryable: false }
-      if (route.kind === "custom") {
-        if (active.customHostname !== route.hostname) throw { retryable: false }
-        return `https://${route.hostname}`
-      }
-      if (active.revisionSha !== source.sha) throw { retryable: false }
-      return managedAppUrl(target, org, project, active.scriptName)
+      if (active.revisionSha !== source.sha || active.customHostname !== (route.kind === "custom" ? route.hostname : undefined)) throw { retryable: false }
+      return active.customHostname ? `https://${active.customHostname}` : managedAppUrl(target, org, project, active.scriptName)
     },
   }
 }

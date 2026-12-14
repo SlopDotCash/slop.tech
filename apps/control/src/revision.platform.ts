@@ -100,13 +100,15 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (chunk.length > 0 || !(await reader.read()).done) throw new InvalidManifest("Unexpected trailing data");
     if (!server || !code) return { assets };
     if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
-    const { database, buckets, postgres, services, secrets, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
-    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []), ...(origins ?? [])].filter(Boolean);
+    const { database, buckets, postgres, services, secrets, settings, generatedKeys, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
+    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []),
+      ...(settings ?? []), ...(generatedKeys ?? []), ...(origins ?? [])].filter(Boolean);
     if (new Set(names).size !== names.length || new Set(schedules).size !== (schedules?.length ?? 0) ||
         Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
     return { assets, server: {
       code, mode, database, buckets, ...(postgres && { postgres }), ...(services && { services }),
       ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
+      ...(settings?.length && { settings }), ...(generatedKeys?.length && { generatedKeys }),
       ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),
     } };
   } finally {

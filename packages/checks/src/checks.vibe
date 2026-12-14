@@ -382,6 +382,11 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   report: "The verifier did not confirm this revision. Retry verification.",
 }
 
+const connectionLabel = {
+  hyperdrive: "PostgreSQL", service: "Worker services", send_email: "Email",
+  secret_text: "Secrets", plain_text: "Settings", generated: "Signing keys",
+} as const
+
 function failureGuidance(stage: Stage, report?: RevisionChecks, external = false) {
   const outcome = report?.outcome
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
@@ -389,6 +394,15 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   if (!started && !external) {
     const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
     return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
+  }
+  if (outcome?.kind === "failed" && "missing" in outcome && outcome.missing) {
+    const place = report?.source.ref === "refs/heads/main" ? "Production" : "Preview"
+    const groups = Map.groupBy(outcome.missing, need => need.kind)
+    const rows = Array.from(groups, ([kind, items]) => `${connectionLabel[kind]} · ${items.map(item => item.name).join(", ")}`)
+    const instruction = `${place} needs access. Ask an owner to connect these services, then retry. Keep credentials out of chat.`
+    const log = [instruction, ...rows].join("\n")
+    const diagnostic = log.length <= 320 ? log : `${place} needs ${outcome.missing.length} connections. See Build for the full list. Keep credentials out of chat.`
+    return { diagnostic, log, repairable: false }
   }
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
@@ -458,7 +472,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         cached: false,
         secs: outcome.failedSeconds,
         ...("issue" in outcome && outcome.issue?.startsWith("server") ? { backend: true } : {}),
-        log: guidance.diagnostic,
+        log: guidance.log ?? guidance.diagnostic,
         setupFailure: guidance.setupFailure,
       }
     }

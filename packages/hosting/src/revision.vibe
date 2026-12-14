@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
-import { AppBinding, AppService, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
-import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
+import { AppBinding, AppService, type AppRequirements, type AppConnectionPin, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
+import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, signApplicationInput, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface BuiltRevision {
   readonly revision: SourceRevision
@@ -10,7 +10,11 @@ export interface BuiltRevision {
 
 export type UploadedRevision = typeof RevisionArtifactSchema.Type & { readonly revision: SourceRevision }
 
-export error RevisionUploadFailed { readonly retryable: boolean; readonly issue?: typeof RevisionServerIssue.Type }
+export error RevisionUploadFailed {
+  readonly retryable: boolean
+  readonly issue?: typeof RevisionServerIssue.Type
+  readonly missing?: typeof AppRequirements.Type
+}
 
 export const revisionUploadMs = 15 * 60_000
 type Owner = Pick<SourceRevision, "org" | "project" | "sha">
@@ -32,6 +36,7 @@ const Connection = Schema.Union([
     service: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,62}$/)),
   }),
   Schema.Struct({ type: Schema.Literal("secret_text"), name: AppBinding, text: Schema.NonEmptyString }),
+  Schema.Struct({ type: Schema.Literal("plain_text"), name: AppBinding, text: Schema.String.check(Schema.isMaxLength(2048)) }),
   Schema.Struct({ type: Schema.Literal("send_email"), name: AppBinding, allowed_sender_addresses: Mailboxes, allowed_destination_addresses: Mailboxes }),
 ])
 const Grants = Schema.fromJsonString(Schema.Array(Schema.Struct({
@@ -39,7 +44,7 @@ const Grants = Schema.fromJsonString(Schema.Array(Schema.Struct({
   ref: SourceRevisionSchema.fields.ref, bindings: Schema.Array(Connection),
 })))
 
-function connectionsFor(config: DispatchConfig, revision: SourceRevision) {
+function connectionsFor(config: DispatchConfig, revision: Scope) {
   const grants = Schema.decodeUnknownOption(Grants)(config.connections ?? "[]", { onExcessProperty: "error" })
   if (Option.isNone(grants)) return undefined
   const scope = grants.value.filter(row => row.accountId === config.accountId && row.namespace === config.dispatchNamespace &&
@@ -60,35 +65,59 @@ function connectionsFor(config: DispatchConfig, revision: SourceRevision) {
   return bindings
 }
 
-async function connectionStamp(bindings: Map<string, typeof Connection.Type>) {
-  return sha256Hex(encoder.encode(JSON.stringify([...bindings.values()].sort((a, b) => a.name.localeCompare(b.name, "en")))))
+type Scope = Pick<SourceRevision, "org" | "project" | "ref">
+type Need = (typeof AppRequirements.Type)[number]
+
+const issueOf = {
+  hyperdrive: "serverPostgres", service: "serverService", send_email: "serverMail",
+  secret_text: "serverSecret", plain_text: "serverBinding", generated: "serverBinding",
+} as const satisfies Record<Need["kind"], typeof RevisionServerIssue.Type>
+
+function needs(server?: RevisionServer) {
+  const list: Need[] = []
+  if (!server) return list
+  if (server.postgres) list.push({ name: server.postgres, kind: "hyperdrive" })
+  for (const service of server.services ?? []) list.push({ ...service, kind: "service" })
+  for (const name of server.secrets ?? []) list.push({ name, kind: "secret_text" })
+  for (const name of server.settings ?? []) list.push({ name, kind: "plain_text" })
+  for (const name of server.generatedKeys ?? []) list.push({ name, kind: "generated" })
+  if (server.email) list.push({ name: server.email, kind: "send_email" })
+  return list
 }
 
-export async function currentConnections(config: DispatchConfig, revision: SourceRevision, stamp?: string) {
-  if (!stamp) return true
-  const bindings = connectionsFor(config, revision)
-  return !!bindings && await connectionStamp(bindings) === stamp
-}
-
-async function resolveConnections(config: DispatchConfig, revision: SourceRevision, server?: RevisionServer) {
+async function resolveConnections(config: DispatchConfig, revision: Scope, requirements: typeof AppRequirements.Type) {
   const bindings: Array<Readonly<Record<string, unknown>>> = []
-  if (!server || !(server.postgres || server.email || server.services?.length || server.secrets?.length)) return { bindings }
+  if (!requirements.length) return { bindings }
   const approved = connectionsFor(config, revision)
-  const required: Array<[string, typeof Connection.Type["type"], typeof RevisionServerIssue.Type, string?]> = []
-  if (server.postgres) required.push([server.postgres, "hyperdrive", "serverPostgres"])
-  for (const service of server.services ?? []) required.push([service.name, "service", "serverService", service.entrypoint])
-  for (const name of server.secrets ?? []) required.push([name, "secret_text", "serverSecret"])
-  if (server.email) required.push([server.email, "send_email", "serverMail"])
-  for (const [name, type, issue, entrypoint] of required) {
-    const binding = approved?.get(name)
-    if (binding?.type !== type || (binding.type === "service" && binding.entrypoint !== entrypoint)) {
-      throw new RevisionUploadFailed({ retryable: false, issue })
+  const root = config.signingKey
+  const scope = [config.accountId, config.dispatchNamespace, revision.org, revision.project, revision.ref]
+  const missing: Need[] = []
+  for (const need of requirements) {
+    const binding = approved?.get(need.name)
+    if (need.kind === "generated" && root && !binding) {
+      const text = await signApplicationInput(root, ["signing", ...scope, need.name])
+      bindings.push({ type: "secret_text", name: need.name, text })
+    } else if (binding && binding.type === need.kind &&
+        (need.kind !== "service" || binding.type === "service" && binding.entrypoint === need.entrypoint)) {
+      bindings.push(binding)
+    } else {
+      missing.push(need)
     }
-    bindings.push(binding)
   }
-  if (!approved) throw new RevisionUploadFailed({ retryable: false, issue: "serverBinding" })
-  return { bindings, connections: await connectionStamp(approved) }
+  const [first] = missing
+  if (first) throw new RevisionUploadFailed({ retryable: false, issue: issueOf[first.kind], missing })
+  if (!root) throw new RevisionUploadFailed({ retryable: false, issue: "serverBinding" })
+  const stamp = await signApplicationInput(root, ["connections", ...scope, bindings])
+  return { bindings, connections: { ref: revision.ref, requirements, stamp } }
 }
+
+export async function currentConnections(config: DispatchConfig, revision: Scope, pin?: typeof AppConnectionPin.Type) {
+  if (!pin) return true
+  if (pin.ref !== revision.ref) return false
+  const resolved = await resolveConnections(config, revision, pin.requirements).catch(() => undefined)
+  return resolved?.connections?.stamp === pin.stamp
+}
+
 const contentTypes = new Map([
   ["css", "text/css"],
   ["html", "text/html"],
@@ -127,7 +156,8 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
   const sorted = [...assets].sort((a, b) => a.path.localeCompare(b.path, "en"))
   const hashes: Array<[string, string, string]> = []
   for (const file of sorted) hashes.push([file.path, assetType(file.path), await sha256Hex(file.content)])
-  const { bindings, connections } = await resolveConnections(config, revision, server)
+  const { bindings, connections } = await resolveConnections(config, revision, needs(server))
+  const managed = bindings.length
   if (server && (server.database || server.buckets.length)) {
     if (!config.storage || !appStorageToken(config)) throw new AppStorageUnavailable()
     if (server.database) bindings.push({ type: "d1", name: server.database, database_id: await config.storage(revision, null, signal) })
@@ -163,7 +193,7 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
     return result;
   } };`
   const inputs: unknown[] = [revision.org, revision.project, content, hashes]
-  if (server) inputs.push(revision.ref, await sha256Hex(server.code), bindings, server.sessionCookie ?? null)
+  if (server) inputs.push(revision.ref, await sha256Hex(server.code), connections?.stamp, bindings.slice(managed), server.sessionCookie ?? null)
   const identity = await sha256Hex(encoder.encode(JSON.stringify(inputs)))
   const scope = !server ? "" : revision.ref === "refs/heads/main" ? "-live" : "-test"
   const scriptName = `tenant-${revision.sha.slice(0, 12)}-${identity.slice(0, 36)}${scope}`

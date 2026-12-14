@@ -5,7 +5,7 @@ import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, grace
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
-import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
+import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
@@ -629,7 +629,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       { kind: "tool_use", name: "build", input: { summary: "Limit the feed to ten posts.", requirements, files: [] } },
       { kind: "tool_use", name: "build", input: { summary: "Migrate the job history.", requirements, files: [
         { path: "server/migrations/0002_normalize.sql", content: "UPDATE jobs SET cron = 'changed';" },
-        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,origin FROM jobs;" },
+        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,site FROM jobs;" },
       ] } },
     ]
     try same((try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))).status, 200)
@@ -673,12 +673,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const dispatcher = publishedDispatcher(prefix, namespace)
     const invoke = try Effect.try(() => tenantInvoker(dispatcher))
     if (!invoke) return try Effect.die("Missing tenant invoker")
-    const connections = JSON.stringify([branch, "refs/heads/main"].map(ref => ({
-      accountId, namespace: "hosted-apps", org, project, ref, bindings: [{ name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") }],
-    })))
+    const grants = [branch, "refs/heads/main"].map(ref => ({
+      accountId, namespace: "hosted-apps", org, project, ref, bindings: [
+        { name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") },
+        { name: "RUN_MODE", type: "plain_text", text: "discussion" },
+      ],
+    }))
+    const connections = JSON.stringify(grants)
     const dispatch = {
       apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps",
-      storageToken: ids.make("IdemKey"), invoke, connections,
+      storageToken: ids.make("IdemKey"), invoke, connections, signingKey: ids.make("IdemKey"),
     }
     try grantStorage(endpoints.cloudflare, dispatch)
     try grantStorage(endpoints.r2, dispatch)
@@ -694,6 +698,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
     }))
     try same(Result.isFailure(refused) ? refused.failure.issue : "uploaded", "serverSecret")
+    try same(Result.isFailure(refused) ? refused.failure.missing : [], [
+      { kind: "secret_text", name: "APP_KEY" }, { kind: "plain_text", name: "RUN_MODE" },
+    ])
     effect function upload(input: typeof first, ref: string, version: number) {
       const source = { org, project, sha: input.sha, ref, id: pushId({ org, project }, ref, input.sha) }
       const artifact = try uploadRevision(tracked, { revision: source, ...input.bundle })
@@ -701,8 +708,15 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }
     const draft = try upload(first, branch, 1)
     const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha: first.sha, version: 1,
-      scriptName: draft.artifact.scriptName, sessionCookie: draft.artifact.sessionCookie }
-    const registration = try promise(() => registerPrivatePreview(db, ingress, preview, Date.now()))
+      orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
+      scriptName: draft.artifact.scriptName, sessionCookie: draft.artifact.sessionCookie, connections: draft.artifact.connections }
+    const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
+    const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+      ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
+    }))) })
+    if (!revoked.registerPreview || !extended.registerPreview) return try Effect.die("No preview registration")
+    try same(try revoked.registerPreview(preview), "")
+    const registration = try extended.registerPreview(preview)
     const entry = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
     const root = new URL(entry).origin
     const url = "https://" + ingress + new URL(entry).pathname
@@ -734,12 +748,14 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).status, 200)
     const main = try upload(first, "refs/heads/main", 1)
     try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
-    const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
     const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
     const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
     try same(Result.isFailure(blockedMigration) ? blockedMigration.failure : "published", { retryable: false })
     const live = try publication.activate(main, 1, false)
+    const sessionProof = (base: string) => promise(async () => (await serve(base + "api/session-proof")).text())
+    const signing = try sessionProof(live + "/")
+    try check(signing.length === 64 && signing !== (try sessionProof(url)), "A preview key cannot sign production sessions")
     const minute = Math.ceil(Date.now() / 120_000) * 120_000
     const tick = (at: number) => runApplicationSchedules(db, dispatcher, at, "production")
     const ticks = (base: string) => promise(async () => (await serve(base + "api/ticks", {
@@ -749,7 +765,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try tick(minute)
     try tick(minute)
     try tick(minute + 60_000)
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     provide TestClock.layer() {
       const stalled = stalledDispatcher()
       if (!publication.jobFailures) return try Effect.die("Missing scheduler")
@@ -761,7 +777,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       try same(try publication.jobFailures(main.artifact.scriptName), 1)
     }
     try tick(minute + 120_000)
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     try same(try ticks(url), [])
     try check(!!(try promise(() => db.prepare("SELECT bookmark FROM dispatch_restore_point WHERE script=?").bind(main.artifact.scriptName).first())), "The prior database can be recovered")
     const posts = () => promise(async () => (await serve(live + "/api/posts?limit=2")).json())
@@ -803,6 +819,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const second = try submit("limit")
     const changed = try upload(second, "refs/heads/main", 2)
     try same(try publication.activate(changed, 2, false), live)
+    try same(try sessionProof(live + "/"), signing)
     const receipt = try evidence(live + "/", member.token)
     try same(try promise(() => receipt.text()), "Private receipt")
     try same(try posts(), ["First post"])
@@ -817,7 +834,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(Result.isFailure(try Effect.result(publication.activate(invalid, 4, false))), "Migrations cannot rewrite history")
     const conflicting = try upload(try submit("migrate"), "refs/heads/main", 5)
     try check(Result.isFailure(try Effect.result(publication.activate(conflicting, 5, false))), "A migration can fail against existing data")
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     try same(try posts(), ["First post"])
     try same((try promise(() => serve(live + "/api/ticks"))).headers.get("x-slop-revision"), first.sha)
     try promise(() => storeProjectPolicy(db, org, project, 2, false))
@@ -1240,7 +1257,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try same(try status(stale), { result: "Failed", billed: 0 })
         try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
         const next = "e".repeat(40)
-        const first = observations.commands.length
+        const generations = observations.generations
         observations.generating = true
         observations.loseGenerationStart = true
         try same((try push(next)).result, "Running")
@@ -1256,7 +1273,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         const resumed = try status(next)
         try same(resumed.result, "Passed")
         try check(resumed.billed >= 46 * 60, "A long generation retains its duration after a restart")
-        try same(observations.commands.slice(first).filter(item => item.command.includes("spec.mjs gen")).length, 1)
+        try same(observations.generations - generations, 1)
         observations.generating = undefined
         try same([observations.created, observations.disposed], [2, 2])
         const scripts = try tenants()

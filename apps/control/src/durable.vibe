@@ -414,7 +414,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       ? {
           apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", r2ApiUrl: endpoints.r2 || undefined, accountId, dispatchNamespace, token,
           storageToken: secrets.APP_STORAGE_TOKEN?.trim(),
-          connections: secrets.APP_CONNECTIONS, invoke: try sure(() => tenantInvoker(env?.DISPATCHER)),
+          connections: secrets.APP_CONNECTIONS, signingKey: secrets.AUTH_SECRET, invoke: try sure(() => tenantInvoker(env?.DISPATCHER)),
         }
       : undefined
     if (git && isD1Like(routes) && publicationTarget && dispatch) {

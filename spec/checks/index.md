@@ -151,7 +151,7 @@ Read Worker requirements from the project and its deployment manifest.
 Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
-A check may supply local settings for its own declared secret bindings,
+A check may supply local values for its declared settings and secret bindings,
 for example to route test delivery to an offline email inbox. The runner
 assigns a fresh HTTPS preview host. A project cannot substitute a host
 it already trusts. Bind the site's public URL to that host. Route all
@@ -173,7 +173,10 @@ cannot launch Chromium from application failures the agent can repair.
 Report only the failure category and the safe request details above.
 Discard test settings with the database. Never package them with the app.
 Do not count an HTML fallback as a working API. Check for provider grants
-after running the isolated tests and before publishing.
+after running the isolated tests and before publishing. Report all the
+missing names together with their environment. Keep that revision
+available to retry after setup. Never ask the agent to remove a service
+or change the app to work around a missing credential.
 Keep private modules outside both the public site and the native package.
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
