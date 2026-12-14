@@ -4,7 +4,7 @@ import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, Or
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import type { Mode } from "../gen/chat.ts"
-import { chatSystemPrompt, coordinatorTools, readablePath, sourcePath, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
+import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, sourcePath, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -360,12 +360,13 @@ const snapshot = () => {
   const match = query?.match?.trim().toLowerCase();
   const hits = new Set();
   if (match) {
-    const result = spawnSync("git", ["grep", "--cached", "-l", "-z", "-I", "-i", "-F", "-e", match, "--", "src", "server", "test", "apps", "packages"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    const result = spawnSync("git", ["grep", "--cached", "-l", "-z", "-I", "-i", "-F", "-e", match, "--", "src", "server", "migrations", "test", "apps", "packages"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
     if (result.status === 0) for (const name of result.stdout.split("\\0")) hits.add(name);
   }
   const primary = /^(?:(?:apps\\/app\\/)?(?:src\\/(?:App\\.tsx|main\\.tsx|server\\/(?:index|worker)\\.vibe)|server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)|index\\.html|package\\.json))$/;
+  const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
   const rank = name => requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
-    hits.has(name) ? 2 : primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
+    hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
   const project = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
   const files = {};
@@ -442,6 +443,10 @@ if (context) {
 }
 for (const { path: name, content } of files) {
   if (name !== "index.html" && !${sourcePath}.test(name)) reject();
+  if (tracked.has(name) && ${migrationPath}.test(name)) {
+    if (ordinary(name) && git("show", ":" + name) === content) continue;
+    throw new Error("SLOP_MIGRATION");
+  }
   if (tracked.has(name) && readPaths && !readPaths.includes(name)) throw new Error("SLOP_UNREAD");
   if (name === "index.html" && tracked.size > 0) {
     if (!ordinary(name)) reject();
@@ -710,7 +715,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
-    const data = JSON.stringify({ files: input.files, batched: input.batched, starter,
+    const data = JSON.stringify({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
       previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
     if (new TextEncoder().encode(data).length <= 192 * 1024) return data
     const parts: string[] = []
@@ -787,6 +792,9 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         return { pushed: false, message: "No new edit was ready to publish. Describe a different change." }
       }
       if (!success && stderr?.includes("SLOP_CAPACITY")) return { pushed: false, invalid: true, message: projectCapacity }
+      if (!success && stderr?.includes("SLOP_MIGRATION")) {
+        return { pushed: false, invalid: true, message: "The change would rewrite an existing migration. Add a new numbered SQL file instead." }
+      }
       if (!success && stderr?.includes("SLOP_UNREAD")) {
         return { pushed: false, invalid: true, message: "An edit would replace a file outside the reviewed source. The repository is unchanged." }
       }

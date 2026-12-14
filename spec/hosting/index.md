@@ -371,8 +371,10 @@ the validated host, never from source configuration or a forwarded header.
 Numbered SQLite migrations belong to the private Worker. Apply them
 to an empty database during verification, then to the selected preview
 or approved production database. Take a recovery bookmark before changing
-production. Record each migration and its digest atomically with its SQL.
-Refuse to replace a recorded migration. A code rollback never reapplies
+production. Apply every pending migration and its digest in the same
+transaction. If a later statement fails against existing data, leave
+earlier changes from the attempted release unapplied too. Refuse to
+replace a recorded migration. A code rollback never reapplies
 or undoes an earlier migration. A failed preparation keeps the old route.
 
 Scheduled work belongs to the live release. Deliver the original schedule

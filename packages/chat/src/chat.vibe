@@ -932,7 +932,7 @@ function handlePlan(job: CoordinateJobInput, plan: ParsedCodePlan | undefined, b
   const names = new Set(files.map(file => file.path))
   const apiChecks = job.apiChecks ?? plan.apiChecks
   const server = Boolean(apiChecks) || job.server || plan.server || files.some(({ path, content }) =>
-    path.startsWith("server/") || (path.startsWith("src/") && /\bfetch\s*\(\s*["'`](?:\.)?\/api(?:[/?]|["'`])/.test(content)))
+    path.startsWith("server/") || path.startsWith("migrations/") || (path.startsWith("src/") && /\bfetch\s*\(\s*["'`](?:\.)?\/api(?:[/?]|["'`])/.test(content)))
   if (base === null && !Chat.draftComplete(server, names.has("src/App.tsx"),
       names.has("server/index.mjs") || names.has("server/index.ts"), names.has("server/check.mjs"), Boolean(apiChecks))) {
     const next = "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API. Finish with build including apiChecks for all backend stories."

@@ -368,6 +368,7 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   capacity: "The build service declined a new machine. Ask your administrator to check available capacity and build credits.",
   provision: "The build machine could not start. Retry verification when the build service is available.",
   startupTimeout: "The build machine took too long to start. Retry verification.",
+  interrupted: "The build machine stopped before verification finished. Retry checks to start a new machine.",
   bootstrap: "The build machine could not prepare its tools. Retry verification on a fresh machine.",
   checkout: "The build machine could not read this revision. Check repository access and retry verification.",
   network: "A network request was blocked during setup. Check the build service’s network policy.",

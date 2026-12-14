@@ -613,11 +613,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
         { path: backend.path, before: 'Number(url.searchParams.get("limit"))', after: 'Math.min(10, Number(url.searchParams.get("limit")))' },
       ] } },
       { kind: "tool_use", name: "build", input: { summary: "Limit the feed to ten posts.", requirements, files: [] } },
+      { kind: "tool_use", name: "build", input: { summary: "Migrate the job history.", requirements, files: [
+        { path: "server/migrations/0002_normalize.sql", content: "UPDATE jobs SET cron = 'changed';" },
+        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron FROM jobs;" },
+      ] } },
     ]
     try same((try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))).status, 200)
     const branch = `refs/heads/thread/${thread}`
-    effect function submit(edit: boolean) {
-      const fields = edit ? { note: "Limit the feed to ten posts." } : { prompt: requirements }
+    effect function submit(change: "create" | "limit" | "migrate") {
+      const edit = change !== "create"
+      const fields = edit ? { note: change === "limit" ? "Limit the feed to ten posts." : "Migrate the job history." } : { prompt: requirements }
       const start = try tools.tool(edit ? "chat_steer" : "chat_startThread", { org, project, thread, ...fields }, ids.make("IdemKey"))
       try same(start.kind, "done")
       try cells.deliverAll()
@@ -636,7 +641,8 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       if (snapshot.buildState.error) return try Effect.die(snapshot.buildState.error)
       const sha = snapshot.buildState.sha
       if (!sha) return try Effect.die(snapshot.buildState.error ?? "No checked-in app")
-      try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(), edit ? [backend.path] :
+      try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(),
+        change === "migrate" ? ["server/migrations/0002_normalize.sql", "server/migrations/0003_import.sql"] : edit ? [backend.path] :
         ["server/check.mjs", "server/index.mjs", "server/migrations/0001_jobs.sql", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
       const credentials = try promise(() => sendHttp("POST", repos.replace(/\/repos$/, "/tokens"), {
         headers: { authorization: `Bearer ${token}` }, body: { repo: artifactsRepoName({ org, project }), scope: "read", ttl: 300 },
@@ -662,7 +668,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => storeProductionPolicy(db, org, 1, null, false, true))
     try promise(() => storeProjectPolicy(db, org, project, 1, true))
     try promise(() => ensureDispatchNamespace(dispatch))
-    const first = try submit(false)
+    const first = try submit("create")
     const refused = try Effect.result(uploadRevision({ ...tracked, connections: "[]" }, {
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
     }))
@@ -739,7 +745,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try who(), 401)
     try promise(() => publishInBrowser(origin + "/", serve, true))
     try promise(() => publishInBrowser(live + "/", serve))
-    const second = try submit(true)
+    const second = try submit("limit")
     const changed = try upload(second, "refs/heads/main", 2)
     try same(try publication.activate(changed, 2, false), live)
     const receipt = try evidence(live + "/", member.token)
@@ -754,6 +760,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       assets: first.bundle.assets, server: { ...previous, code: new TextEncoder().encode(modified) },
     } }, "refs/heads/main", 4)
     try check(Result.isFailure(try Effect.result(publication.activate(invalid, 4, false))), "Migrations cannot rewrite history")
+    const conflicting = try upload(try submit("migrate"), "refs/heads/main", 5)
+    try check(Result.isFailure(try Effect.result(publication.activate(conflicting, 5, false))), "A migration can fail against existing data")
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *" }])
     try same(try posts(), ["First post"])
     try same((try promise(() => serve(live + "/api/ticks"))).headers.get("x-slop-revision"), first.sha)
     try promise(() => storeProjectPolicy(db, org, project, 2, false))
@@ -1185,7 +1194,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         if (!box) return try Effect.die("Expected the active build machine")
         try cells.crash(box)
         try cells.at(box)
-        try cells.advance(45 * minuteMs)
+        for (let elapsed = 0; elapsed < 45; elapsed += 5) try cells.advance(5 * minuteMs)
         try same([(try status(next)).result, observations.created, observations.disposed, try tenants()], ["Running", 2, 1, []])
         observations.generating = false
         try cells.advance(minuteMs)
@@ -1228,6 +1237,16 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try same([observations.created, observations.disposed, try tenants()], [4, 4, published])
         try same((try push("1".repeat(40))).result, "Passed")
         try same([observations.created, observations.disposed], [5, 5])
+        const beforeOutage = try tenants()
+        const interrupted = "3".repeat(40)
+        observations.generating = true
+        try same((try push(interrupted)).result, "Running")
+        const beforeExpiry = observations.commands.length
+        try cells.advance(45 * minuteMs)
+        observations.generating = false
+        try cells.advance(minuteMs)
+        try same([(try status(interrupted)).result, observations.commands.length, observations.disposed, try tenants()],
+          ["Failed", beforeExpiry, 6, beforeOutage])
       }, Effect.sync(() => restore()))
     }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
   }
@@ -1730,7 +1749,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             { created: 1, disposed: 1, current: { source: { id, sha }, version: 1 } },
           )
           try same(observations.tokens.map((token) => Schema.decodeUnknownSync(Schema.Struct({ repo: Schema.String, scope: Schema.String }))(token)), [{ repo: name, scope: "read" }])
-          try same(observations.commands.map((command) => command.env?.SLOP_SHA), [undefined, sha, undefined, undefined, undefined, undefined, undefined])
+          try same(observations.commands.map((command) => [command.env?.SLOP_SHA, command.detached === true]),
+            [[undefined, false], [sha, false], [undefined, true], [undefined, true], [undefined, true], [undefined, true]])
           try same(observations.commands.filter((command) => command.env !== undefined).length, 1)
           const workerNames = effect {
             const scripts = try Effect.promise(() => sendHttp("GET", `${endpoints.cloudflare}/__control/scripts`, { namespace }))

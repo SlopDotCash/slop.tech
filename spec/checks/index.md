@@ -106,6 +106,10 @@ vendored Vibestack version. An unsupported version stops verification.
 Restore the frozen lockfile without install scripts. If it needs the
 workspace hook that maps vendored Eliza packages to the project's
 Vibestack release, run only the reviewed hook with its pinned digest.
+For projects that pin the 0.4.7 fix for sealed record fields, install the
+same reviewed release variant in the isolated verifier. Require the
+patch digest from the frozen lockfile to match its reviewed bytes.
+Never run an arbitrary generator supplied by the project as the verifier.
 Restoring dependencies and verifying the project happen on that commit.
 Public GitHub submodules are checked out
 at the commit recorded in the parent repository without its credentials.
@@ -116,6 +120,8 @@ commit. Check the bundled server against disposable resources and exercise
 its HTTP journey. A missing Worker, an unmet binding or a failed server
 journey must stop the release. Report the kind of failure so the agent can
 repair source errors without retrying a missing provider indefinitely.
+Losing a build machine's lease interrupts its pending revision. Show a
+retry action and keep the previous published version unchanged.
 For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
 one segment. Never count an HTML page, a different method, or an unobserved
@@ -722,7 +728,7 @@ pure val emitChecksReceiveMainPush: W::Wire = {
 }
 pure val acceptContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Accept, from: "containers",
-  after: Set("endRun", "destroy"), to: "checks",
+  after: Set("endRun", "destroy", "setStopped", "sleepStopped"), to: "checks",
   does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassHosting: W::Wire = {
