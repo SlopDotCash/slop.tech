@@ -131,6 +131,11 @@ lockfile. For an older application missing that integrity, the installer
 may supply only the digest of the identical, verified release archive.
 Never overwrite an existing integrity, change a dependency or run the
 project with a modified checkout. Restore the original bytes even on error.
+An install that rejects the lockfile must identify a dependency lock
+problem on either runner. A failed proof stays at Proofs. If the checks
+reach the final review but the saved rule record is stale, preserve the
+completed checks and show that reason at the final verification step.
+Never ask the coding agent to repair a frozen review by editing source.
 For projects that pin the 0.4.7 fix for sealed record fields, install the
 same reviewed release variant in the isolated verifier. Require the
 patch digest from the frozen lockfile to match its reviewed bytes.
@@ -336,6 +341,9 @@ request, runner configuration, workflow, main SHA and source revision.
 The artifact must match the digest reported by GitHub. Revocation, an
 invalid report or an unavailable runner never causes a paid fallback.
 GitHub runs neither restore nor populate Slop's stage cache.
+If the installed workflow differs, stop before dispatch. Show where to
+get the current file and how to commit it on main. Verify the contents
+again on the next run. Never replace a customized workflow.
 Use the time of the original request when rechecking project access at
 dispatch and before accepting a result. Deleting and restoring a project
 cannot revive the old request or make its artifact eligible to ship.

@@ -18,21 +18,82 @@ export const discussionProject = {
     generatedKeys: ["SESSION_KEY"], settings: ["RUN_MODE"], sessionCookie: "__Host-discussion" }),
   migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, site TEXT NOT NULL);",
   client: `import { useState } from "react"
-    export default function App() {
-      const [posts, update] = useState<string[]>([])
-      async function refresh() {
-        const result = await fetch("/api/posts?limit=10")
-        update(await result.json())
-      }
-      async function publish() {
-        const { token } = await (await fetch("/api/join", { method: "POST" })).json()
-        await fetch("/api/posts", { method: "POST", headers: { "X-App-Token": token, "Content-Type": "application/json" }, body: JSON.stringify({ text: "First post" }) })
-        await refresh()
-      }
-      return <main><button onClick={publish}>Publish</button><button onClick={refresh}>Read</button>{posts.map((text,i) => <p key={i}>{text}</p>)}</main>
-    }`,
+
+type Entry = { id: number; author: number; text: string; parent: number | null }
+type Offer = { id: number; owner: number; contributor: number | null; approved: number }
+type Reader = { id: number; token?: string }
+type Board = { posts: Entry[]; offers: Offer[]; following: number[]; viewer?: number }
+
+export default function App() {
+  const [board, show] = useState<Board>({ posts: [], offers: [], following: [] })
+  const [actor, remember] = useState<Reader>()
+  const [draft, edit] = useState("")
+  const [reply, respond] = useState<Entry>()
+  const [error, report] = useState("")
+
+  async function send(name: string, data: unknown = {}, method = "POST") {
+    report("")
+    let identity = actor
+    if (name !== "board" && !identity) {
+      const join = await fetch("/api/join", { method: "POST" })
+      if (!join.ok) return report("Could not join")
+      identity = await join.json() as Reader
+      remember(identity)
+    }
+    const headers = identity?.token ? { "x-app-token": identity.token } : undefined
+    if (name !== "board") {
+      const result = await fetch("/api/" + name, {
+        method, headers, body: typeof data === "string" ? data : JSON.stringify(data),
+      })
+      if (!result.ok) return report("Could not save. Refresh and try again.")
+    }
+    const latest = await fetch("/api/board", { headers })
+    if (!latest.ok) return report("Could not load the discussion")
+    const dataNow = await latest.json() as Board
+    if (!identity && dataNow.viewer) remember({ id: dataNow.viewer })
+    show(dataNow)
+    if (name === "posts") {
+      edit("")
+      respond(undefined)
+    }
+    return true
+  }
+  return <main>
+    <h1>Discussion</h1>
+    {error && <p role="alert">{error}</p>}
+    <textarea aria-label="Message" value={draft} onChange={event => edit(event.currentTarget.value)} />
+    <button disabled={!draft.trim()} onClick={() => send("posts", { text: draft.trim(), parent: reply?.id })}>
+      {reply ? "Send reply" : "Publish"}
+    </button>
+    {reply && <button onClick={() => respond(undefined)}>Cancel</button>}
+    <button onClick={() => send("board")}>Read</button>
+    {board.posts.filter(post => post.parent === null).map(post =>
+      <article key={post.id}>
+        <p>{post.text}</p>
+        <button onClick={() => respond(post)}>Reply</button>
+        {post.author !== actor?.id && (board.following.includes(post.author)
+          ? <span>Following</span>
+          : <button onClick={() => send("follow", { author: post.author })}>Follow</button>)}
+        {board.posts.filter(row => row.parent === post.id).map(row => <blockquote key={row.id}>{row.text}</blockquote>)}
+      </article>)}
+    <h2>Work</h2>
+    <button onClick={() => send("offer")}>Offer work</button>
+    {board.offers.map(({ id, owner, contributor, approved }) =>
+      <section key={id}>
+        <h3>Offer {id}</h3>
+        {approved ? <p>Approved</p> : contributor
+          ? actor?.id === owner ? <button onClick={() => send("approve", { id })}>Approve</button> : <p>Submitted</p>
+          : actor?.id === owner ? <p>Waiting for work</p>
+          : <input aria-label={"Submit evidence for offer " + id} type="file" onChange={async event => {
+              const file = event.currentTarget.files?.[0]
+              if (!file?.size || file.size > 4096) return report("Choose a small text file.")
+              if (await send("evidence", await file.text(), "PUT")) await send("submit", { id })
+            }} />}
+      </section>)}
+  </main>
+}`,
   schema: `export const schema = [
-    "CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE)",
     "CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, author INTEGER, text TEXT, parent INTEGER)",
     "CREATE TABLE IF NOT EXISTS follows (reader INTEGER, author INTEGER, PRIMARY KEY (reader, author))",
     "CREATE TABLE IF NOT EXISTS bounty (id INTEGER PRIMARY KEY, owner INTEGER, contributor INTEGER, approved INTEGER NOT NULL DEFAULT 0)"
@@ -72,6 +133,15 @@ export const discussionProject = {
         return Response.json((await sql("SELECT text FROM posts ORDER BY id LIMIT ?", limit).all()).results.map(p => p.text))
       }
       const member = await sql("SELECT id FROM members WHERE token=?",request.headers.get("x-app-token") ?? cookie?.split("=")[1] ?? "").first()
+      if (path === "board" && request.method === "GET") {
+        const [posts,offers,following] = await DB.batch([
+          sql("SELECT id,author,text,parent FROM posts ORDER BY id DESC LIMIT 100"),
+          sql("SELECT id,owner,contributor,approved FROM bounty ORDER BY id DESC LIMIT 20"),
+          sql("SELECT author FROM follows WHERE reader=?",member?.id ?? -1),
+        ])
+        return Response.json({ posts: posts.results, offers: offers.results, viewer: member?.id,
+          following: following.results.map(row => row.author) })
+      }
       if (!member) return new Response(null,{status:401})
       const actor = member.id
       if (path === "me" && request.method === "GET") return Response.json(actor)
@@ -96,6 +166,8 @@ export const discussionProject = {
       }
       if (request.method !== "POST") return new Response(null,{status:405})
       const data = await request.json()
+      if (path === "posts" && data.parent != null &&
+          !await sql("SELECT id FROM posts WHERE id=? AND parent IS NULL", data.parent).first()) return new Response(null,{status:404})
       if (path === "posts") return Response.json(await sql("INSERT INTO posts(author,text,parent) VALUES (?,?,?) RETURNING id",actor,data.text,data.parent ?? null).first())
       if (path === "follow") return Response.json(await sql("INSERT INTO follows VALUES (?,?) RETURNING reader",actor,data.author).first())
       if (path === "offer") return Response.json(await sql("INSERT INTO bounty(owner) VALUES (?) RETURNING id",actor).first())
@@ -136,6 +208,15 @@ export const discussionProject = {
       assert.equal((await post("submit",reader.token,bounty)).status,200)
       assert.equal((await post("approve",reader.token,bounty)).status,409)
       assert.deepEqual((await Promise.all([post("approve",writer.token,bounty),post("approve",writer.token,bounty)])).map(r => r.status).sort(), [200,409])
+      const thread = await (await request("/api/board", { headers: { "x-app-token": writer.token } })).json()
+      const reply = thread.posts.find(post => post.text === "Hi")
+      assert.equal(reply.parent,entry.id)
+      assert.equal(reply.author,reader.id)
+      assert.equal((await request("/api/me",{ method:"DELETE",headers })).status,204)
+      assert.equal((await request("/api/evidence",{ headers })).status,401)
+      const next = await (await post("join")).json()
+      assert.notEqual(next.id,reader.id)
+      assert.equal((await request("/api/evidence",{ headers:{ "x-app-token": next.token } })).status,404)
       const visitor = await site.open()
       const subscription = await visitor.evaluateHandle(async () => {
         const events = new EventSource("/api/events")
@@ -146,6 +227,7 @@ export const discussionProject = {
         if (first !== "connected") throw new Error("Unexpected subscriber response")
         return events
       })
+      await site.page.getByRole("textbox", {name:"Message"}).fill("First post")
       await site.page.getByRole("button", {name:"Publish"}).click()
       await site.page.getByText("First post", {exact:true}).waitFor()
       await subscription.evaluate(events => events.close())
@@ -153,11 +235,36 @@ export const discussionProject = {
       await visitor.getByRole("button", {name:"Read"}).click()
       await visitor.getByText("First post", {exact:true}).waitFor()
       assert.equal(await visitor.evaluate(async () => (await fetch("/api/me")).status), 401)
+      const original = visitor.getByRole("article").filter({ hasText:"First post" })
+      await original.getByRole("button", {name:"Follow"}).click()
+      await original.getByText("Following").waitFor()
+      await original.getByRole("button", {name:"Reply"}).click()
+      await visitor.getByRole("textbox", {name:"Message"}).fill("A reply")
+      await visitor.getByRole("button", {name:"Send reply"}).click()
+      await original.getByText("A reply").waitFor()
+      await site.page.reload()
+      await site.page.getByRole("button", {name:"Read"}).click()
+      await site.page.getByRole("article").filter({ hasText:"First post" }).getByText("A reply").waitFor()
+      await site.page.getByRole("button", {name:"Offer work"}).click()
+      await site.page.getByText("Waiting for work").waitFor()
+      await visitor.reload()
+      await visitor.getByRole("button", {name:"Read"}).click()
+      await visitor.getByLabel(/Submit evidence for offer/).setInputFiles({
+        name:"evidence.txt",mimeType:"text/plain",buffer:Buffer.from("For review"),
+      })
+      await visitor.getByText("Submitted").waitFor()
+      assert.equal(await visitor.getByRole("button", {name:"Approve", exact:true}).count(),0)
+      await site.page.getByRole("button", {name:"Read"}).click()
+      await site.page.getByRole("button", {name:"Approve", exact:true}).click()
+      await site.page.getByText("Approved", {exact:true}).nth(1).waitFor()
+      await visitor.reload()
+      await visitor.getByRole("button", {name:"Read"}).click()
+      await visitor.getByText("Approved", {exact:true}).nth(1).waitFor()
     }`,
 };
 
-export function discussionCreation(client = discussionProject.client, ...modules: { path: string; content: string }[]) {
-  const { requirements, schema, server, resources, migration, check: journey } = discussionProject;
+export function discussionCreation(server = discussionProject.server, ...modules: { path: string; content: string }[]) {
+  const { requirements, schema, client, resources, migration, check: journey } = discussionProject;
   return [
     { kind: "tool_use", name: "plan", input: { server: true, requirements: "Server" } },
     { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks: discussionProject.apiChecks } },
@@ -166,10 +273,10 @@ export function discussionCreation(client = discussionProject.client, ...modules
     ] } },
     { kind: "tool_use", name: "write", input: { files: [
       { path: "server/index.mjs", content: server }, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
-      { path: "server/migrations/0001_jobs.sql", content: migration },
+      { path: "server/migrations/0001_jobs.sql", content: migration }, ...modules,
     ], next: "Wire the UI and check approvals." } },
     { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
-      { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client }, ...modules,
+      { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client },
     ] } },
   ];
 }

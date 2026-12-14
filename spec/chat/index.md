@@ -394,6 +394,9 @@ into the last batch. Reuse the approved text and checks exactly.
 On a fresh application, when the agent returns the UI before its required
 server or API check, continue the draft automatically. Reject a build
 that would omit the declared server even if the client compiles.
+Include server TypeScript modules in the application's type check, even
+when no browser module imports them. A server type error must identify
+the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.

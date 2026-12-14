@@ -517,6 +517,9 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         const runtime = try cells.at(to)
         const from = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
         const failures = [
+          ["staleLockfile", 0, "Restore", false],
+          ["unproved", 6, "Proofs", false],
+          ["staleSpec", 8, "Exploration", false],
           ["missingDependency", 5, "Types", true],
           ["incompatibleTypes", 5, "Types", true],
           [undefined, 7, "Tests", true],
@@ -553,7 +556,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
               id: `report-${seq}`, from, to, key,
               body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
                 source, outcome: {
-                  kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
+                  kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 && !issue ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
                   ...(issue === "serverJourney" ? { probe: { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
                   ...(issue === "serverBinding" ? { missing: [

@@ -182,11 +182,11 @@ export effect function createApplication(directory: string, original: string) {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const session = try applicationSession(true)
     const { org, project, cells, script } = session
-    const { requirements, apiChecks, client } = discussionProject
-    const path = "src/feedLimit.ts"
+    const { requirements, apiChecks, server } = discussionProject
+    const path = "server/feedLimit.ts"
     const before = 'pageSize: number = "10"'
-    const screen = 'import { pageSize } from "./feedLimit.ts"\n' + client.replace('limit=10"', 'limit=" + pageSize')
-    const creation = try Effect.sync(() => discussionCreation(screen, { path, content: "export const " + before + "\n" }))
+    const backend = 'import { pageSize } from "./feedLimit.ts"\n' + server.replace('Number(url.searchParams.get("limit"))', 'Math.min(pageSize,Number(url.searchParams.get("limit")))')
+    const creation = try Effect.sync(() => discussionCreation(backend, { path, content: "export const " + before + "\n" }))
     try script([
       ...creation,
       { kind: "tool_use", name: "write", input: {

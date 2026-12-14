@@ -763,6 +763,7 @@ const setupLabels: Readonly<Record<RevisionSetupFailure, string>> = {
   network: "Network request blocked during setup",
   verification: "Verifier disconnected",
   upload: "Preview upload failed",
+  workflow: "GitHub checks workflow needs an update",
   report: "Verification report missing",
 }
 const activityLabels: ReadonlyMap<string, ActivityLabel> = new Map<string, ActivityLabel>([

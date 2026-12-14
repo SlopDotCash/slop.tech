@@ -117,7 +117,7 @@ export const boatAcceptsCommands = Schema.is(Schema.Literals(["ready", "idle", "
 export const downloadPinnedTool = 'curl --fail --silent --show-error --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https"'
 
 export const RevisionSetupFailure = Schema.Literals([
-  "access", "capacity", "provision", "startupTimeout", "bootstrap", "checkout", "network", "verification", "upload", "report", "interrupted",
+  "access", "capacity", "provision", "startupTimeout", "bootstrap", "checkout", "network", "verification", "upload", "report", "interrupted", "workflow",
 ])
 export type RevisionSetupFailure = typeof RevisionSetupFailure.Type
 

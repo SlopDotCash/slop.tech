@@ -966,7 +966,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
           "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
         const requests = new Set<string>()
-        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/three"]) {
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/invalid", "thread/three"]) {
           const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
@@ -1011,9 +1011,12 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             }))(frame?.state)
           }
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
-          const fails = scenario === "first" || branch === "thread/two"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2),
-            ...(fails ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } } : {}) }
+          const compiler = scenario === "first" || branch === "thread/two"
+          const review = branch === "thread/review"
+          const fails = compiler || review || branch === "thread/invalid"
+          const receipt = { sha, request, branch, seconds: Array.from({ length: review ? 8 : fails ? 5 : 10 }, () => 2),
+            ...(compiler ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } }
+              : fails ? { failedSeconds: 3, issue: "staleSpec" } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
           const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
@@ -1025,7 +1028,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
-          try same(try read(), { external: true, position: scenario === "main" ? 10 : fails ? 5 : 0,
+          try same(try read(), { external: true, position: scenario === "main" ? 10 : compiler ? 5 : review ? 8 : 0,
             billed: 0, result: scenario === "main" ? "Passed" : "Failed" })
           if (scenario === "main") {
             try same(try read(original), { external: true, position: 5, billed: 0, result: "Failed" })
@@ -1035,7 +1038,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(refused.kind, "NotAnInput")
           }
           const result = try firstFrame(reopened.watch("checks", key, owner))
-          if (fails) {
+          if (compiler) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
             try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
           }
@@ -1045,7 +1048,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             })) }),
           }))(result?.rows?.[0])
           try same([detail.github.runId, detail.github.mainSha, !!detail.github.evidence],
-            [run.id, installation.main, branch === "main" || fails])
+            [run.id, installation.main, branch === "main" || compiler || review])
         }
         try same(cells.usageReadings(), [])
         try same(deliveries.filter(({ wire }) => wire === "checksBuildRevision" || wire === "checksStoreCache"), [])
@@ -1059,6 +1062,19 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         try same(try Effect.tryPromise(() => verifyDispatchWorker(dispatch, checked.artifact)), true)
         const retained = try Effect.tryPromise(() => checkedFiles(bucket, { ...checked.source, ...checked.artifact }))
         try same(retained, [{ path: "/index.html", base64: "U2hpcA==" }])
+        const sha = try Effect.tryPromise(() => installation.writeWorkflow("name: Older checks\n"))
+        const source = { org, project, ref: "refs/heads/main", sha }
+        const id = pushId(source, source.ref, sha)
+        const active = try cells.at(ref)
+        try active.command({ kind: "outside", type: "repo.pushed", id, body: { ...source, id, thread: "main", via: "edge" } })
+        try cells.settle()
+        const blocked = try firstFrame(active.watch("checks", checksRunKey(source.ref, sha), owner))
+        const changed = try Schema.decodeUnknownEffect(Schema.Struct({
+          stages: Schema.Array(Schema.Struct({ status: Schema.String, setupFailure: Schema.optional(Schema.String) })),
+        }))(blocked?.rows?.[0])
+        try same(changed.stages.find(step => step.status === "fail")?.setupFailure, "workflow")
+        try same((try Effect.promise(() => installation.runs())).length, requests.size)
+        try same(cells.usageReadings(), [])
       }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
     }
   },
@@ -2226,7 +2242,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "staleLockfile", "unproved", "staleSpec"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2238,7 +2254,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             try same((try serve(fixed.previewUrl)).headers.get("x-slop-revision"), replacement)

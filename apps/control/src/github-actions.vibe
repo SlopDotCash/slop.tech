@@ -131,7 +131,7 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
       if (selected.object.sha !== source.sha) throw invalid
       const mainSha = branch === "main" ? source.sha : (try api.json("/git/ref/heads/main", Ref)).object.sha
       const workflow = try api.json("/contents/.github/workflows/slop-checks.yml?ref=" + mainSha, WorkflowFile)
-      if (!matchesWorkflow(workflow, checksWorkflow)) throw invalid
+      if (!matchesWorkflow(workflow, checksWorkflow)) return "updateWorkflow" as const
       const endpoint = "/actions/workflows/" + binding.workflowId
       const recent = try api.json(endpoint + "/runs?event=workflow_dispatch&branch=main&per_page=100&head_sha=" + mainSha, Recent)
       const existing = recent.workflow_runs.filter((item) => item.workflow_id === binding.workflowId && item.display_title === "Slop checks " + request)

@@ -472,11 +472,15 @@ Spec: [checks](../checks/). Prototype: `#build`.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
   Approve a plan with nine API outcomes and start with a partial response.
-  The first full commit must fail Types. Route its real diagnostic through
+  The first full commit must fail Types on a server-only module.
+  Route its real diagnostic through
   Checks and Chat. Without another user message, check the repaired child
   commit against the same plan, including the browser and private Worker.
   Report both commits and identify the scripted model replies. This run
-  uses disposable services and never publishes.
+  uses disposable services and never publishes. Check replies from a
+  second account. Register another member after deleting a contributor
+  and verify their private evidence stays private. When a check stops
+  unexpectedly, show the stage and safe diagnostic on either attempt.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an
