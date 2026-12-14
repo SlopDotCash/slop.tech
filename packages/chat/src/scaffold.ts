@@ -231,6 +231,13 @@ export function updateBuildStep(
   return state.steps.map((step) => (step.id === id ? { ...step, ...patch } : step))
 }
 
+export const serverCheckGuide = [
+  "In server/check.mjs, site exposes only site.page and site.open(). Neither site nor request exposes env, a database or buckets.",
+  "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
+  "After a write, verify the saved values or uploaded bytes with a fresh GET. Exercise the real controls on site.page, reload the page and check the visible result again.",
+  "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
+].join(" ")
+
 /** @throws {never} */
 export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorContext): string {
   const source = committed
@@ -267,12 +274,12 @@ export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorCo
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
     "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. To submit staged changes without further edits, call build with files: [].",
     ...(!committed ? [
-      `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply. Tailwind v4 is loaded already. The app mounts your default export. Leave startup code, runtime files and tooling intact.`,
+      `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply. Tailwind v4 is loaded already. The app mounts your default export. Leave src/Screen.tsx, src/workspace.vibe, src/main.tsx and tooling intact.`,
     ] : []),
     ...(complete || part === "AppInterface" ? [
       'Use React 19 and strict TypeScript. Import the hooks you use from "react". Define each data type before use, e.g. type Row = { id: number } with useState<Row[]>([]). Never import a file you have not supplied. In a catch use error instanceof Error before reading error.message.',
       "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Load saved data on page open. Use server IDs and reload after writes. Confirm whether the response is an array or an object containing one.",
-      "A new project needs src/App.tsx exporting a default React component. Include the .ts or .tsx extension on local imports. Use fetch directly or import type { AppProps } from './Screen.tsx' for the supplied request(path, init) and state.phase (idle, pending, succeeded, failed). Both use same-origin credentials. Show specific errors and allow retry. The generated spec and driver verify request status only. Test actual product behavior separately. On existing projects change only the files needed, including backend-only edits. Use accessible controls and explicit loading, empty and error states.",
+      "A new project needs src/App.tsx exporting a default React component. Include the .ts or .tsx extension on local imports. Use fetch directly or import type { AppProps } from './Screen.tsx' for the supplied request(path, init) and state.phase (idle, pending, succeeded, failed). Both use same-origin credentials. Show specific errors and allow retry. The generated spec and driver verify request status only. Test actual product behavior separately. On existing projects change only the files needed, including backend-only edits. Render useful controls on first load. Preserve edits if data arrives late. Provide a retry after a failed read and block unsafe writes. Use accessible controls and explicit loading, empty and error states.",
     ] : []),
     ...(complete || part === "AppBackend" ? [
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs using export default { fetch: handle } and async function handle(request, env, ctx) {...} with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
@@ -288,7 +295,8 @@ export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorCo
       'In server/check.mjs, exported testWorkers may connect a declared HTTP service to a real private module, for example {SEARCH:{entry:"server/search.ts",database:"SEARCH_DB",bindings:{MODE:"test"}}}. Use only isolated test values. The named database shares the temporary SQLite store. Export testRows as [{table:"categories",values:{name:"Music"}}] only when setup requires initial rows. Always test actual requests after setup. These helpers never configure live connections.',
       'For every server create server/check.mjs. It runs directly in Node with a fresh database, no test runner. Use exactly this signature and real routes and data in place of placeholders:',
       'import assert from "node:assert/strict"\nexport default async function check(request, site) {\n  const response = await request("/api/...", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)})\n  assert.equal(response.status, 201)\n  const page = site.page\n  await page.getByRole("textbox").fill(value)\n  await page.getByRole("button", {name:label}).click()\n  await page.getByText(value).waitFor()\n  await page.reload()\n  await page.getByText(value).waitFor()\n}',
-      'Match the staged source. Await request("/api/...", init) for a Response. Exercise a real mutation then verify persistence with a successful GET and assert forbidden or invalid cases. Test separate accounts when relevant. Check persisted results in another browser when changes are shared. Use request.session() per actor for a declared app session. Only for an entirely read-only API declare readOnly:true, which disables writes, and test two reads. Do not import the server into the browser.',
+      serverCheckGuide,
+      'Match the staged source. Await request("/api/...", init) for a Response. Exercise a real mutation then verify persistence with a successful GET and assert forbidden or invalid cases. Check persisted results in another browser when changes are shared. Only for an entirely read-only API declare readOnly:true, which disables writes, and test two reads. Do not import the server into the browser.',
       'The compiled app opens automatically in Playwright at site.page. Exercise a successful API write from the interface with a different value, or a read for a read-only app. Use the real controls, assert the visible result and verify it again after reload. Never rely on networkidle. Each await site.open() returns a separate signed-out page. For live updates keep a second reader connected through a write and assert delivery. Never retain a response stream or request-scoped runtime globally across Worker requests.',
     ] : []),
   ].join("\n")

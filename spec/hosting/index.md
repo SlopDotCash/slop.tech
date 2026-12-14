@@ -302,6 +302,11 @@ Validate the grant, revision, project, lifecycle and hostname on every
 request. Closing the share or replacing the preview revokes that access
 even in an open browser. Keep the grant out of app code and telemetry.
 
+Refresh in Design asks for the current preview again. If the entry link
+has expired, Studio opens the newly authorized link for that revision.
+Renewing access keeps the viewport and any mark on the same preview.
+If the project or preview is no longer available, discard the old link.
+
 ```quint
 pure def mayOpenPreview(viewer: I::Role): bool = I::may(viewer, I::Preview)
 

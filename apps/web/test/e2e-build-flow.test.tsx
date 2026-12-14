@@ -319,7 +319,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, generation, containerId, baseUrl, projects, threads, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, publish, invalidateList, close }
+  return { orgId, personId, generation, containerId, baseUrl, projects, threads, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, cells, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -593,6 +593,27 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await clickButton("Mobile")
   assert.strictEqual(tablet.getAttribute("aria-pressed"), "false")
   assert.include(iframe.className, "w-[375px]")
+  const hostingReads = () => srv.watchRequests.filter((sub) => sub === hostingSub).length
+  const beforeRefresh = hostingReads()
+  const refreshPreview = async (state: string, url: string) => {
+    srv.cells.set(hostingSub, { state: { pushed: 1, production: 0, paused: false, stopped: false }, rows: [{
+      kind: "hosting_detail", previews: [{ thread, threadId, sha, scriptName: "prev-todo-t1", previewUrl: url, state }],
+    }] })
+    await clickButton("Refresh")
+  }
+  await refreshPreview("Live", previewUrl)
+  await waitForUi(() => {
+    const current = document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("Missing refreshed preview")
+    assert.isFalse(iframe.isConnected)
+    assert.strictEqual(current.getAttribute("src"), previewUrl)
+    assert.include(current.className, "w-[375px]")
+  })
+  assert.strictEqual(hostingReads(), beforeRefresh + 1)
+  await refreshPreview("Lapsed", "")
+  await page.shows("This preview has expired.")
+  noPreview()
+  act(() => hosting("Live"))
+  await page.shows("Open preview")
   act(() => hosting("Lapsed"))
   await page.shows("This preview has expired.")
   noPreview()
@@ -635,6 +656,16 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))
   act(() => hosting("Live"))
   await mark()
+  const renewed = previewUrl.replace("f".repeat(64), "f".repeat(32) + "e".repeat(32))
+  const actionsBeforeRefresh = srv.toolCalls.length
+  await refreshPreview("Live", renewed)
+  await waitForUi(() => {
+    assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), renewed)
+    assert.isNotNull(document.querySelector('[aria-label="Marked spot"]'))
+    assert.isTrue([...document.querySelectorAll<HTMLAnchorElement>("a")].some(link => link.textContent === "Open preview" && link.href === renewed))
+  })
+  assert.strictEqual(composer.value, "add due dates and dark mode")
+  assert.strictEqual(srv.toolCalls.length, actionsBeforeRefresh)
   const marked = "Tablet preview (768 × 460) · 50% from the left, 50% from the top\nadd due dates and dark mode"
   await clickButton("Send")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>
@@ -957,7 +988,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
   const sha = "e".repeat(40)
   const runKey = `refs/heads/thread/${threadId}:${sha}`
-  srv.publish(`project:${srv.orgId}/${projectId}/checks/${runKey}`, { trigger: "Push", result: "Running", position: 1 },
+  const checksSub = `project:${srv.orgId}/${projectId}/checks/${runKey}`
+  srv.publish(checksSub, { trigger: "Push", result: "Running", position: 1 },
     [{ kind: "checks_detail", thread: threadId, runKey, sha }])
   srv.publish(chatSub, {
     stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
@@ -1013,8 +1045,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await projectsPage.close()
 
   srv.threads.push({ thread_id: threadId, project_id: projectId, title: "Todo Pro", stage: "Review", mode: "Build" })
-  const page = mountRealApp(`/${srv.orgId}/${projectId}`, srv.baseUrl)
-  await page.shows("Todo Pro")
+  const live = mountRealApp(`/${srv.orgId}/${projectId}`, srv.baseUrl, true)
+  await live.shows("Todo Pro")
   const progress = await clickButton("Checking Generate")
   assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
   assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
@@ -1029,11 +1061,31 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     stage: "Waiting", need: "Question", mode: "Plan", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
     agents: 0, subagents: 0, commands: 0, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
   }
+  const watches = () => [chatSub, checksSub].map((sub) => srv.watchRequests.filter((request) => request === sub).length)
+  const refreshed = watches().map((count) => count + 1)
+  const tools = srv.toolCalls.length
+  srv.cells.set(checksSub, { state: { trigger: "Push", result: "Failed", position: 2 }, rows: [{ kind: "checks_detail", thread: threadId, runKey, sha }] })
+  srv.cells.set(chatSub, { state: { ...waitingPlan, mode: "Build", checksFailed: true }, rows: [{
+    kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "failed", branch: `thread/${threadId}`, sha, runKey, error: "Model failed.", currentStep: "Checks failed", steps: [] },
+  }] })
+  await live.advance(30_000)
+  await live.shows("Model failed.")
+  await live.shows("Retry checks")
+  assert.isNull(document.querySelector('[aria-label="Build progress"]'))
+  await waitForUi(() => assert.deepStrictEqual(watches(), refreshed))
+  await live.advance(30_000)
+  assert.deepStrictEqual(watches(), refreshed)
+  assert.strictEqual(srv.toolCalls.length, tools)
+  await live.close()
+
+  const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
+  await page.shows("Retry checks")
   const planningStep = "Checking how data is shared"
   act(() => srv.publish(chatSub, { ...waitingPlan, stage: "Working", need: "NoNeed", agents: 1 }, [
     { kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [], buildState: { phase: "writing", currentStep: planningStep, steps: [] } },
   ]))
-  await waitForUi(() => assert.include(document.querySelector('[aria-label="Build progress"] button')?.textContent ?? "", planningStep))
+  await page.shows(planningStep)
   const problem = "Generation requires an active trial or subscription."
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "blocked", role: "assistant", kind: "error", text: problem, createdAt: 1 }],

@@ -3,16 +3,21 @@ import { useCallback, useSyncExternalStore } from "react"
 
 export type Live<A, E> =
   | { readonly kind: "waiting" }
-  | { readonly kind: "value"; readonly value: A }
+  | { readonly kind: "value"; readonly value: A; readonly refreshing?: true }
   | { readonly kind: "failed"; readonly error: E | undefined }
 
 interface Store<A, E> {
   readonly get: () => Live<A, E>
+  readonly refresh: () => void
   readonly subscribe: (notify: () => void) => () => void
 }
 
 const waiting = { kind: "waiting" } as const
 const stores = new WeakMap<object, Map<string, Store<unknown, unknown>>>()
+
+export function refreshLive(runtime: object, key: string) {
+  stores.get(runtime)?.get(key)?.refresh()
+}
 
 function storeOf<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key: string, open: () => Stream.Stream<A, E, R>): Store<A, E> {
   const byKey = stores.get(runtime) ?? new Map<string, Store<unknown, unknown>>()
@@ -27,14 +32,25 @@ function storeOf<A, E, R>(runtime: ManagedRuntime.ManagedRuntime<R, never>, key:
     for (const listener of [...listeners]) listener()
   }
   const start = () => {
-    const fiber = runtime.runFork(Stream.runForEach(open(), (value) => Effect.sync(() => show({ kind: "value", value }))))
+    let active = true
+    const fiber = runtime.runFork(Stream.runForEach(open(), (value) => Effect.sync(() => {
+      if (active) show({ kind: "value", value })
+    })))
     fiber.addObserver((exit) => {
-      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) show({ kind: "failed", error: Option.getOrUndefined(Cause.findErrorOption(exit.cause)) })
+      if (active && Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) show({ kind: "failed", error: Option.getOrUndefined(Cause.findErrorOption(exit.cause)) })
     })
-    return () => fiber.interruptUnsafe()
+    return () => {
+      active = false
+      fiber.interruptUnsafe()
+    }
   }
   const store: Store<A, E> = {
     get: () => seen,
+    refresh: () => {
+      stop?.()
+      if (seen.kind === "value") show({ ...seen, refreshing: true })
+      if (listeners.size) stop = start()
+    },
     subscribe: (notify) => {
       listeners.add(notify)
       stop ??= start()

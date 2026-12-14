@@ -3,15 +3,16 @@ import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/ch
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { projectHistory } from "@vc/projects"
 import { removedSince } from "./policies.vibe"
-import { SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
+import { fetchWithoutRedirect, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
-import { fetchWithoutRedirect } from "./fetch.platform.ts"
 import { packageKey } from "./revision-work.vibe"
 import { assetLimits, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
 
 module platform {
+  import { fetchWithoutRedirect } from "@vc/kit"
+
   export async function download(url: string, headers: Record<string, string>) {
     const response = await fetch(url, { headers, redirect: "manual" })
     if (response.status !== 302) return response
@@ -22,7 +23,7 @@ module platform {
         !/\.(?:blob\.core\.windows\.net|githubusercontent\.com|github\.com)$/.test(signed.hostname)))) {
       throw new Error("Invalid artifact redirect")
     }
-    return fetch(signed, { redirect: "error" })
+    return fetchWithoutRedirect(signed)
   }
 }
 import { download } from platform

@@ -1,7 +1,7 @@
 // spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there"
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
-import { fetchWithoutRedirect } from "./fetch.platform.ts";
+import { fetchWithoutRedirect } from "@vc/kit";
 
 interface Remote {
   readonly url: string;

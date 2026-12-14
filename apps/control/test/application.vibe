@@ -57,9 +57,10 @@ module local {
   }
 
   /** @throws {never} */
-  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string): (address: string, init?: RequestInit) => Promise<Response> {
+  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string, clock?: () => number): (address: string, init?: RequestInit) => Promise<Response> {
     return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
       ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
+      CLOCK_NOW: clock,
       ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
       DISPATCHER: publishedDispatcher(prefix, namespace),
     })
