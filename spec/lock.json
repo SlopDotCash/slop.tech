@@ -1600,14 +1600,14 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "7659f6dab7d9"
+        "7325c2f3ad45"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "9ece77727a76",
+        "fa1f7e81b240",
         "7cf76abaeaed",
         "74a1d395d6ee"
       ],
