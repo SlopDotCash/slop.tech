@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -280,7 +281,7 @@ const JOURNEYS = [
     await nav("chat");
     at("attach files in chat composer, reject unsupported, and render on sent message");
     if (await has('.chat-grid.show-list [data-act="open-thread"][data-id="root"]')) await thread("root");
-    await press("Plan", page.locator("form.composer"));
+    if (await has('form.composer [aria-label="Mode"]')) throw new Error("Chat asks for a mode before sending");
     await chooseModel("High", "Normal");
     await fill("#chat-input", "Use the updated pricing copy and diagram");
     await page.locator("#chat-input-files").setInputFiles({ name: "installer.exe", mimeType: "application/x-msdownload", buffer: Buffer.from("MZ") });
@@ -310,7 +311,7 @@ const JOURNEYS = [
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
     const planTiers = await page.evaluate(() => VC.state.messages.root.filter((m) => m.from === "me").map((m) => m.tier));
     if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
-    await see("Surplus generation uses your trial credits.");
+    if (await has('.chat-foot [role="status"]:has-text("trial credits")')) throw new Error("The trial meter is visible in Chat");
     at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
@@ -383,7 +384,7 @@ const JOURNEYS = [
   }],
   ["Start local, continue in the cloud", "chat", async ({ at, press, toast, see, tap, fill, dialog, demo, thread, expect, page, open, route, has, wait, offlinePicker }) => {
     const chooseModel = await offlinePicker();
-    at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="menu"][data-id="thread-t1"]'); await tap('[data-act="thread-computer"]');
+    at("pair a computer for one thread"); await thread("t1"); await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog()); await fill("#thread-pair-code", "ae721-db894");
     at("keep the pairing code during a background update"); await page.evaluate(() => VC.render());
     if (await page.locator("#thread-pair-code").inputValue() !== "ae721-db894") throw new Error("update cleared the pending code");
@@ -406,7 +407,7 @@ const JOURNEYS = [
     at("mark a spot in the daily report preview");
     const markReport = async (refresh = false) => {
       await open("build/t4");
-      await page.getByRole("tab", { name: "Preview" }).click();
+      await page.getByRole("button", { name: "Mark a spot" }).waitFor({ timeout: 3000 });
       await page.evaluate(() => VC.render());
       await press("Mark a spot");
       await page.evaluate(() => VC.render());
@@ -599,7 +600,10 @@ const JOURNEYS = [
       await see(message);
       await project("harbor");
       await thread("root");
-      await see(message);
+      if (paid) {
+        if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("The paid builder lost generation access in Chat");
+        if (await has('.chat-foot [role="status"]:has-text("shared credits")')) throw new Error("The shared credit meter is visible in Chat");
+      } else await see(message);
       if (await has('[data-go="usage"]')) throw new Error("developer sees billing controls");
       if (!paid) {
         await demo("phone");
@@ -1059,7 +1063,6 @@ const JOURNEYS = [
     const chooseModel = await offlinePicker();
     await thread("t4");
     await chooseModel("Normal", "High");
-    await tap('[data-act="menu"][data-id="thread-t4"]');
     await tap('[data-act="thread-computer"]');
     await press("Refresh", dialog());
     await fill("#thread-pair-code", "AE721-DB894");
@@ -1067,11 +1070,13 @@ const JOURNEYS = [
     at("review a local edit without starting work");
     const runs = await page.evaluate(() => VC.state.runs.length);
     const previous = await page.evaluate(() => ({
-      id: VC.state.runs.find((run) => run.thread === "t4").id,
-      path: VC.state.repo.changeFiles.t4[0][0],
+      run: VC.state.runs.find((run) => run.thread === "t4"),
+      files: VC.state.repo.changeFiles.t4,
+      offer: Studio.sampleEdits,
     }));
     await press("Refresh", dialog());
     await page.getByRole("region", { name: "Proposed file contents" }).waitFor({ timeout: 3000 });
+    deepStrictEqual(await dialog().locator("pre").allTextContents(), previous.offer.files.map((file) => file.content));
     if (await page.evaluate(() => VC.state.runs.length) !== runs) throw new Error("Review started work without confirmation");
     at("apply those edits to just this thread");
     await page.getByRole("button", { name: "Apply and check" }).click({ timeout: 3000 });
@@ -1079,35 +1084,46 @@ const JOURNEYS = [
       VC.state.messages.t4.some((message) => message.from === "me" && message.text === Studio.sampleEdits.note), runs)) {
       throw new Error("The confirmed offer did not start one check on the report");
     }
-    const { id, path, content, duration } = await page.evaluate(() => {
+    const { id, duration } = await page.evaluate(() => {
       const note = VC.state.messages.t4.findLast((message) => message.from === "me");
       if (note.tier || VC.chatDraft(VC.state, "t4").draft.tier !== "High" || VC.state.activity.some((item) => item.thread === "t4")) {
         throw new Error("Applying local edits started an agent or changed the next model choice");
       }
       const run = VC.state.runs[0];
-      return { id: run.id, duration: run.plan.reduce((seconds, step) => seconds + step.secs, 0), ...Studio.sampleEdits.files[0] };
+      return { id: run.id, duration: run.plan.reduce((seconds, step) => seconds + step.secs, 0) };
     });
-    at("inspect the exact edit in Chat and in its completed build");
-    await open("chat/t4?panel=changes");
-    await page.getByLabel("Lines changed in " + path).filter({ hasText: content }).waitFor({ timeout: 3000 });
-    await wait(duration);
-    if (!await page.evaluate((run) => VC.state.runs.find((item) => item.id === run)?.state === "ok", id)) throw new Error("The paired edits did not pass checks");
-    const search = page.getByRole("searchbox", { name: "Search changed files" });
-    const lines = page.locator('[data-diff-type="add"]');
-    const inspect = async (run, file) => {
-      await open("build?run=" + run);
-      await page.getByRole("tab", { name: "Changes" }).click({ timeout: 3000 });
-      await search.fill(file);
-      await lines.first().waitFor({ timeout: 3000 });
+    const noFiles = async () => {
+      if (await page.locator('[aria-label^="Lines changed in "], [data-diff-type], [aria-label="Search changed files"]').count()) {
+        throw new Error("The file inspector is visible outside Version History");
+      }
+      for (const text of [...previous.files.map(([path]) => path), ...previous.offer.files.flatMap(({ path, content }) => [path, content])]) {
+        if (await page.getByText(text).filter({ visible: true }).count()) throw new Error("Chat or Build exposed a changed file");
+      }
     };
-    await inspect(id, path);
-    await lines.filter({ hasText: content }).waitFor({ timeout: 3000 });
-    await search.fill(previous.path);
-    if (await lines.count()) throw new Error("The paired run also showed the old report diff");
+    at("open an older Chat link without exposing source files");
+    await open("chat/t4?panel=changes");
+    await page.locator(".chat-msgs").getByText(previous.offer.note).waitFor({ timeout: 3000 });
+    await noFiles();
+    await wait(duration);
+    const paired = await page.evaluate((run) => VC.state.runs.find((item) => item.id === run), id);
+    if (paired.state !== "ok" || id === previous.run.id) throw new Error("The paired edits did not pass their own checks");
+    deepStrictEqual(paired.checkpoint, previous.offer);
+    const checkResults = async (run) => {
+      const build = page.locator('slop-studio[view="build"]');
+      await build.getByRole("button", { name: `All ${run.stages.length} stages passed` }).click({ timeout: 3000 });
+      await build.getByText("Deploy preview", { exact: true }).waitFor({ timeout: 3000 });
+      await noFiles();
+    };
+    at("follow the paired edit to its exact build and expand passed checks");
+    await tap(`.chat-msgs [data-go="build?run=${id}"]`);
+    await checkResults(paired);
+    await page.locator('iframe[title="Live preview"]').waitFor({ timeout: 3000 });
     at("reopen the original report without importing the later edit");
-    await inspect(previous.id, previous.path);
-    await search.fill(path);
-    if (await lines.count()) throw new Error("The original report acquired the paired changes");
+    await open("build?run=" + previous.run.id);
+    await checkResults(previous.run);
+    if (await page.locator('iframe[title="Live preview"]').count()) throw new Error("The original report showed the later preview");
+    deepStrictEqual(await page.evaluate((run) => VC.state.runs.find((item) => item.id === run), previous.run.id), previous.run);
+    deepStrictEqual(await page.evaluate(() => VC.state.repo.changeFiles.t4), previous.files);
   }],
 ];
 

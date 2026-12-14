@@ -53,6 +53,7 @@ type Role = "Owner" | "Admin" | "Developer" | "Billing"
 const chatOrg = ids.make("OrgId")
 const chatProject = ids.make("ProjectId")
 const chatThread = ids.make("ThreadId")
+const finishedThread = ids.make("ThreadId")
 const chatSha = "b".repeat(40)
 const chatRun = `refs/heads/thread/${chatThread}:${chatSha}`
 const chatHosting = `project:${chatOrg}/${chatProject}/hosting/`
@@ -63,7 +64,7 @@ const mara = { id: "mara", name: "Mara Okafor", email: "mara@tidewater.example" 
 interface FakeServerOptions {
   readonly closed?: boolean
   readonly membership?: Readonly<Record<string, unknown>>
-  readonly authResponse?: (path: string) => Response | Promise<Response> | undefined
+  readonly authResponse?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined
   readonly chatResponse?: (tool: string) => Response | undefined
   readonly chatFrame?: ChatFrame
   readonly setAside?: boolean
@@ -87,6 +88,8 @@ function makeFakeServer(options: FakeServerOptions = {}) {
   ]
   const watchCounts = new Map<string, number>()
   const secretsSub = "project:tidewater/harbor/hosting/"
+  const chatSub = `thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`
+  let sendChat: ((text: string) => void) | undefined
   let sendSecrets: ((text: string) => void) | undefined
   const names = { productionSecrets: ["STRIPE_SECRET_KEY"], previewSecrets: [] as string[] }
   const production = { sha: "a".repeat(40), version: 1, revisionId: "release-1", status: "live", url: "https://harbor.example" }
@@ -132,7 +135,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     [`project:${chatOrg}/${chatProject}/projects/${chatProject}`]: { phase: "Active", name: "Harbor Booking" },
     [chatHosting]: { pushed: 1, production: 0, paused: false, stopped: false },
     [chatChecks]: { trigger: "Push", position: 10, result: "Passed" },
-    [`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`]: options.chatFrame ?? {
+    [chatSub]: options.chatFrame ?? {
       autoMerge: false,
       goal: { id: "g1", title: "Ship berth deposits", done: 2, total: 3, running: true },
       threads: [
@@ -157,7 +160,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         { id: "t2", title: "Daily harbormaster report", state: "review", messages: [] },
         { id: "t3", title: "Mobile check-in", state: "working", messages: [] },
         { id: "t4", title: "Approve Stripe webhook", state: "waiting", messages: [] },
-        { id: "t5", title: "Initial scaffold", state: "done", messages: [] },
+        { id: finishedThread, title: "Initial scaffold", state: "done", messages: [] },
       ],
     },
     [secretsSub]: names,
@@ -179,7 +182,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
     const url = new URL(rawUrl, "https://slop.example")
     const path = url.pathname
-    const auth = path.startsWith("/auth/") ? options.authResponse?.(path) : undefined
+    const auth = path.startsWith("/auth/") ? options.authResponse?.(path, init) : undefined
     if (auth) return auth
 
     if (path === "/auth/get-session") {
@@ -263,6 +266,14 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       if (tool === "chat_startThread") {
         const next = recoveryResponses.shift()
         if (next) return next()
+      }
+      if (tool === "chat_setAutoMerge" && options.chatFrame) {
+        if (headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
+        const state = { ...options.chatFrame, autoMerge: false }
+        scenes[chatSub] = state
+        const seq = (watchCounts.get(chatSub) ?? 0) + 1
+        sendChat?.(`event: frame\ndata: ${JSON.stringify({ sub: chatSub, frame: { seq, state } })}\n\n`)
+        return jsonResponse({ kind: "done", seq, value: { state } })
       }
       if (tool.startsWith("handoff_") || tool === "chat_applyCheckpoint" || tool === "swarm_stopGoal") {
         if (tool !== "handoff_handOff" && headers.get("x-slop-person") !== mara.id) return jsonResponse({}, 403)
@@ -362,6 +373,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
         const frame = { seq: count, state: scenes[sub], rows }
         return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true, (send) => {
           if (sub === secretsSub) sendSecrets = send
+          if (sub === chatSub) sendChat = send
         })
       }
       return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
@@ -555,7 +567,7 @@ it(`Recover the requested account page after session and organization failures a
   assert.isUndefined(await currentViewer(page.runtime))
 })
 
-it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
+it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast, and the first workspace tour (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
   const page = mountApp("/tidewater?missing=project", {
     authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
   })
@@ -573,6 +585,25 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   clickByText("Start")
   await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()
+
+  let workspaceTourPending = true
+  const account = {
+    authResponse(path: string, init?: RequestInit) {
+      if (path === "/auth/get-session") return jsonResponse({ user: { ...mara, workspaceTourPending } })
+      if (path !== "/auth/update-user") return undefined
+      workspaceTourPending = new Headers(init?.headers).get("x-slop-person") !== "mara" || init?.body !== JSON.stringify({ workspaceTourPending: false })
+      return jsonResponse({ status: true })
+    },
+  }
+  const firstVisit = mountApp("/", account)
+  await firstVisit.shows("Skip tour")
+  clickByText("Next")
+  clickByText("Back")
+  for (let n = 0; n < 7; n++) clickByText("Next")
+  clickByText("Done")
+  await waitForUi(() => assert.isFalse(workspaceTourPending))
+  assert.strictEqual(firstVisit.server.watchCounts.size, 0)
+  await firstVisit.close()
 
   const session = Promise.withResolvers<void>()
   const authReads: string[] = []
@@ -625,7 +656,20 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   const harborLink = document.querySelector<HTMLAnchorElement>('a[href="/tidewater/harbor/chat"]') ?? assert.fail("no workspace link to harbor")
   act(() => harborLink.click())
   await waitForUi(() => assert.strictEqual(window.location.pathname, "/tidewater/harbor/chat"))
+  for (const [label, path] of [["Plan", "prd"], ["Design", "design"], ["Build", "build"], ["Publish", "ship"], ["Chat", "chat"]]) {
+    const link = await waitForUi(() => [...document.querySelectorAll<HTMLAnchorElement>("header nav a")].find((a) => a.textContent?.trim() === label) ?? assert.fail("No stage link"))
+    act(() => link.click())
+    await waitForUi(() => {
+      assert.equal(window.location.pathname, "/tidewater/harbor/" + path)
+      assert.equal(document.getElementById("view")?.inert, path !== "chat")
+    })
+  }
   await signedInHome.close()
+
+  const returning = mountApp("/tidewater", account)
+  await returning.shows("Harbor Booking")
+  assert.isUndefined((await currentViewer(returning.runtime))?.workspaceTourPending)
+  await returning.close()
 
   const recovering = Promise.withResolvers<void>()
   let offline = true
@@ -674,7 +718,7 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await emptyPage.close()
 })
 
-it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict rebase, DiffView, checks, preview, and Plan vs Build composer (spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
+it(`Connect a computer in Chat, resolve a conflict, review checks and preview, then steer without a mode (spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser")`, async () => {
   const route = `/${chatOrg}/${chatProject}/chat/${chatThread}`
   const target = { org: chatOrg, project: chatProject, thread: chatThread }
   const computer = { computerId: "cmp_01ARZ3NDEKTSV4RRFFQ69G5FAV", name: "Mara’s laptop" }
@@ -718,12 +762,15 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   const readPairings = () => page.server.toolCalls.filter((call) => call.tool === "handoff_readHandoff")
   const pairingCode = () => document.querySelector<HTMLInputElement>('input[autocomplete="off"]#thread-pairing-code')
   const pairAction = (label: string) => act(() => Promise.resolve(clickByText(label)))
+  const connect = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Connect computer")
   const computers = async () => {
-    const menu = await waitForUi(() => document.querySelector<HTMLButtonElement>('button[aria-label="Thread options"]') ?? assert.fail("No thread options"))
-    act(() => menu.click())
-    await pairAction("Connect computer")
+    const button = await waitForUi(() => connect() ?? assert.fail("No computer connection action"))
+    act(() => button.click())
   }
   assert.isEmpty(readPairings())
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("No composer")
+  const draft = "Draft the refund state machine"
+  setInputValue(composer(), draft)
   await computers()
   await page.shows(`slop pair --org ${chatOrg} --project ${chatProject} --thread ${chatThread}`)
   assert.deepEqual(readPairings().at(-1)?.input, target)
@@ -753,6 +800,8 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   setInputValue(code, " a3ce1-234bd ")
   await pairAction("Approve pairing")
   await page.shows("Disconnect computer")
+  assert.isFalse(page.server.toolCalls.some((call) => call.tool === "chat_steer"))
+  assert.strictEqual(composer().value, draft)
   assert.deepEqual(page.server.toolCalls.find((call) => call.tool === "handoff_confirmCode")?.input, {
     ...target, computerId: computer.computerId, code: "A3CE1234BD",
   })
@@ -776,9 +825,6 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
     act(() => close.click())
   }
   closeDialog()
-  clickByText("Inspect changes")
-  await page.shows("src/deposits.ts")
-  await page.shows("Done (1)")
 
   clickByText("Continue in the cloud")
   await page.shows("Action is still unconfirmed")
@@ -805,24 +851,22 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   assert.lengthOf(page.server.toolCalls.filter((c) => c.tool === "swarm_stopGoal"), 2)
   assert.notInclude(page.text(), "Stop goal")
 
-  clickByText("Checks")
+  clickByText("Build", "a")
+  await page.shows("All 10 stages passed")
+  clickByText("All 10 stages passed")
   await page.shows("pnpm check: all green")
 
-  clickByText("Preview")
-  await page.shows("tenant.slop.tech")
-  assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), chatPreview)
+  clickByText("Design", "a")
+  await waitForUi(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), chatPreview))
 
-  clickByText("Plan")
-  const composer = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no composer")
-  await waitForUi(() => {
-    assert.deepEqual(page.server.toolCalls.find((c) => c.tool === "chat_setMode")?.input, { ...target, mode: "Plan" })
-    assert.isFalse(composer.disabled)
-  })
-  setInputValue(composer, "Draft the refund state machine")
-  clickByText("Send plan")
-  await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "chat_steer")?.input, {
-    ...target, mode: "plan", note: "Draft the refund state machine",
-  }))
+  clickByText("Chat", "a")
+  setInputValue(await waitForUi(composer), draft)
+  clickByText("Send")
+  const steer = await waitForUi(() => page.server.toolCalls.find((call) => call.tool === "chat_steer") ?? assert.fail("Missing follow-up"))
+  assert.deepStrictEqual(steer.input, { ...target, clientId: steer.idem, tier: "Normal", attachments: [], note: draft, message: draft })
+  clickByText("Deposit refund flow")
+  clickByText("Initial scaffold")
+  await waitForUi(() => assert.strictEqual(window.location.pathname, `/${chatOrg}/${chatProject}/chat/${finishedThread}`))
   act(() => navigate(`/${chatOrg}`))
   await page.shows("Approve deposit policy")
   clickByText("Approve deposit policy", "a")
@@ -830,13 +874,17 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await page.shows("Deposit refund flow")
   await page.close()
 
-  const checked = mountApp(route, { ...options, chatFrame: { autoMerge: false, threads: [{
+  const checked = mountApp(route, { ...options, chatFrame: { autoMerge: true, threads: [{
     id: chatThread, title: "Deposit refund flow", state: "review", mode: "build", checksPassed: true,
     buildState: { phase: "ready", currentStep: "Ready", branch: `thread/${chatThread}`, runKey: chatRun, sha: chatSha, steps: [] },
   }] } })
   pairing = { status: "paired" }
   await computers()
+  await checked.shows("Enable local edits")
+  assert.notInclude(checked.text(), "slop handoff --target local")
+  await pairAction("Enable local edits")
   await checked.shows("slop handoff --target local")
+  assert.deepEqual(checked.server.toolCalls.filter((call) => call.tool === "chat_setAutoMerge").map((call) => call.input), [{ ...target, allowed: false }])
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [
       { path: "src/App.tsx", content: "export default function App() { return <main>Refunds</main> }" },
@@ -859,7 +907,9 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   const reviewDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message coordinator"]') ?? assert.fail("no review composer")
   setInputValue(reviewDraft, "Initial draft")
   await computers()
-  await checked.shows("no draft")
+  await checked.shows(computer.name)
+  assert.notInclude(checked.text(), checkpoint.note)
+  assert.isEmpty(applied())
   assert.notInclude(checked.text(), "Apply and check")
   closeDialog()
   assert.strictEqual(reviewDraft.value, "Initial draft")
@@ -908,7 +958,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
 
   const billing = mountApp(route + "?panel=preview", { ...options, role: "Billing" })
   await waitForUi(() => assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "42.00 credits"))
-  assert.isNull(document.querySelector('button[aria-label="Thread options"]'))
+  assert.isUndefined(connect())
   assert.notInclude(billing.text(), "Deposit refund flow")
   assert.isFalse(billing.server.watchCounts.has(`thread:${chatOrg}/${chatProject}/${chatThread}/chat/${chatThread}`))
   assert.isFalse(billing.server.watchCounts.has(chatChecks))
@@ -977,7 +1027,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
   assert.isEmpty(page.stepUps)
   assert.notInclude(page.text(), "OTHER_ENV")
   clickByText("General")
-  await waitForUi(() => assert.exists(document.querySelector('[role="tabpanel"] a[href="/tidewater/harbor/chat"]')))
+  await waitForUi(() => assert.equal(document.querySelector<HTMLInputElement>("#settings-project-name")?.value, "Harbor Booking"))
 
   clickByText("Machines")
   await page.shows("harbor-1")
@@ -994,6 +1044,7 @@ it(`Settings screen manages General, secret names, Machines, Code, and Delete/Re
 
   await act(() => Promise.resolve(clickByText("Code")))
   await page.shows("git clone https://slop.example/tidewater/harbor.git")
+  clickByText("History")
   const exportsSent = () => page.server.toolCalls.filter((call) => call.tool === "projects_exportProject")
   const interrupted = async (response: () => Response, button = "Export source") => {
     const count = exportsSent().length

@@ -645,7 +645,7 @@
       ],
       "Story: Wire and tool bindings for messaging and approvals / Approvals declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "61f4ca423ac2",
+        "e898ad2905bd",
         "678a048cc563"
       ]
     },
@@ -1293,19 +1293,19 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "59c214fb341c"
+        "997bb0b6ece6"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
-        "8f369178fbbe",
+        "bf3140fc2549",
         "4d2fa0d50da3"
       ],
-      "Story: Talk to one chat per project / Only the person switches the composer between Plan and Build": [
-        "e3b0c44298fc",
-        "76f7e28dbadd",
+      "Story: Talk to one chat per project / The active agent can propose a plan but only a person can switch to building": [
+        "3b1c814e7c7d",
+        "fbf87327f4e6",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / In Plan the project chat starts no thread": [
-        "2a028ddf7865",
+        "c72d16de9c13",
         "20f503dedcd4",
         "39d527e405bc"
       ],
@@ -1345,7 +1345,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "6dd34d41da1a",
+        "190b3731c655",
         "9b32e2932fc9",
         "39d527e405bc"
       ],
@@ -1423,7 +1423,7 @@
         "39d527e405bc"
       ],
       "## Story: Decide what waits on me": [
-        "165f1a7f1a17"
+        "ebf9c9b05a23"
       ],
       "Story: Decide what waits on me / A thread stops only for a question, an approval or a try again, and only the person's answer sends it back to work": [
         "52b115bcd57c",
@@ -1431,9 +1431,9 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Approving a plan builds the reviewed wording in one answer": [
-        "2fd4a46da288",
+        "5852d3bd098d",
         "66057d210d1e",
-        "9f88d7c05a31"
+        "e38bfb615db7"
       ],
       "Story: Decide what waits on me / A waiting thread leaves waiting only by the person's answer or by being closed": [
         "aa72ff715c00",
@@ -1458,6 +1458,11 @@
       "Story: Decide what waits on me / Checks pass only on work that was handed in": [
         "14889f7963b2",
         "a479995d1876",
+        "08a75e89b8d0"
+      ],
+      "Story: Decide what waits on me / Passing checks automatically integrate the current thread into develop": [
+        "f78f2f2516e2",
+        "bad58f481f7e",
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
@@ -1545,7 +1550,7 @@
         "a6374f3f148b"
       ],
       "Story: Decide what waits on me / A requested merge stays in review until Git confirms the revision on main": [
-        "4e7b742008fb",
+        "d7b8ea9197f7",
         "3d5568656d88",
         "4e6ed54fae12"
       ],
@@ -1577,7 +1582,7 @@
       ],
       "Story: Wire and tool bindings for chat / Chat declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "0d96b9bca9a3",
+        "6cba85bdf539",
         "678a048cc563"
       ]
     },
@@ -1586,7 +1591,7 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "8c20faf99967"
+        "3fbfb1463277"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",

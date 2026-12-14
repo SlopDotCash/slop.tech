@@ -1,4 +1,5 @@
 // spec/chat/index.md, "Approving a plan builds the reviewed wording in one answer"; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts"; spec/chat/index.md, "Failing checks send a thread back to work, and an agent starts on it"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"
+// spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
@@ -14,7 +15,7 @@ import type { PromptAttachment, PromptAttachmentInput } from "./attachments.ts"
 import { ChatProviders, makeChatProviders, type WorkspaceExecResult, type WorkspaceMergeInput, type WorkspaceMergeResult } from "./providers.vibe"
 import {
   AppFile,
-  chatSystemPrompt,
+  parseToolCall,
   computeUnifiedDiff,
   deriveThreadTitle,
   idleBuildState,
@@ -103,7 +104,7 @@ export function snapshotOf(
     title: extra?.title ?? "New thread",
     running: { agents: state.agents, subagents: state.subagents, commands: state.commands },
     checks: { passed: state.checksPassed, failed: state.checksFailed },
-    canMerge: state.stage === "Review" && state.checksPassed && !state.merging && !state.cantMerge && !state.paused,
+    canMerge: state.stage === "Review" && state.checksPassed && !buildState.developing && !state.merging && !state.cantMerge && !state.paused,
     previewReady: state.stage === "Review" && state.checksPassed && !state.cantMerge && buildState.phase === "ready" && !!buildState.previewUrl,
     draftAttachments,
     attachments,
@@ -408,6 +409,15 @@ schema ThreadAddress {
   thread: string
 }
 
+const Revision = SourceRevisionSchema.fields.sha
+
+schema MergeInput {
+  org: string
+  project: string
+  thread: string
+  expectedSha?: Revision
+}
+
 schema ClearAttachmentsInput {
   org: string
   project: string
@@ -438,8 +448,6 @@ schema StartThreadInput {
   commentId?: string
   recovery?: SourceRecovery
 }
-
-const Revision = SourceRevisionSchema.fields.sha
 
 schema SteerInput {
   expectedPlan?: string
@@ -533,12 +541,14 @@ interface ThreadDetail extends ThreadLink {
   readonly recovery?: SourceRecovery
 }
 
-interface PendingMerge extends WorkspaceMergeInput {
+type PendingMerge = WorkspaceMergeInput & {
   readonly queuedAt: number
   readonly person: string
   readonly owner?: BuildOwner
-  readonly link?: ThreadLink
-}
+} & (
+  | { readonly target: "main"; readonly link?: ThreadLink }
+  | { readonly target: "develop"; readonly steers: number; readonly runKey: string }
+)
 
 function actorFor(acting: Acting): Actor {
   if (acting.principal.kind === "agent") return "Agent"
@@ -704,7 +714,7 @@ function pendingContext(turns: ReadonlyArray<StoredTurn>) {
 type ChatJob = Job<Event, Thread, ChatProviders>
 
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
-  (key, _accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
+  (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
@@ -758,7 +768,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const workspace = refreshed?.kind === "ready" ? refreshed : undefined
       const recovered: CoordinateJobResult = {
         kind: "coded",
-        summary: (recovery.action === "undo" ? "Undid " : "Restored ") + recovery.selected.slice(0, 12) + " in a new commit. Review it before merging.",
+        summary: recovery.action === "undo" ? "I undid the selected change." : "I restored the selected version.",
         files: workspace?.files ?? {},
         requirements: workspace?.project?.requirements,
         listing: workspace?.project?.listing,
@@ -802,10 +812,16 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       ? `${jobInput.steers > 0 ? "Steer" : "Build"}: ${effectivePrompt.slice(0, 72)}`
       : `Build thread ${jobInput.thread}`)
     if (!jobInput.prepared && effectivePrompt === "" && jobInput.attachments.length === 0) return admit ? stopped("Describe what you want to build or attach a file to continue.") : []
+    const local = admit && jobInput.threadSha === undefined && !accepted.mirrored
+      ? try admit({ ...cell, queuedAt: jobInput.queuedAt }, "infrastructure", jobInput.person, jobInput.owner, "merge")
+      : "ready"
+    if (local === "removed") return []
+    if (local !== "ready" && local !== "mirrored") return try blocked(local)
+    const preferDevelop = !accepted.mirrored && local === "ready"
     const seed = jobInput.prepared
       ? { kind: "empty" as const }
       : (providers.readWorkspace({
-          ...jobInput, operationId, canPublish,
+          ...jobInput, operationId, canPublish, preferDevelop,
           cache: { kind: jobInput.repairs || jobInput.expectedSha ? "repair" : "instruction", files: jobInput.previousFiles },
         }) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
@@ -820,7 +836,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (seed.kind === "blocked") return stopped(seed.message)
     const base = sourceSha ?? jobInput.threadSha ?? null
     const changed = jobInput.planBase !== undefined && jobInput.planBase !== base
-    if (changed && jobInput.mode !== "Plan") return stopped("The project changed after this plan was drafted. Review an updated plan before building.")
+    if (changed && jobInput.mode !== "Plan") return {
+      events: [{ type: "proposePlan" as const }],
+      result: { kind: "error" as const, message: "The project changed after this plan was drafted. Retry to update the plan for review." },
+    }
     const previousFiles = seed.kind === "ready" ? seed.files : jobInput.previousFiles
     const existing = seed.kind === "ready" ? seed.project : undefined
     const moved = !jobInput.prepared && jobInput.threadSha !== undefined && jobInput.threadSha !== base
@@ -843,20 +862,23 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const prompt = buildConversationPrompt({ ...jobInput, requirements, previousFiles })
       const generation = { org: cell.org, project: cell.project, operation: operationId, tier: jobInput.tier, usage }
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, chatSystemPrompt(jobInput.mode)))
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, Boolean(jobInput.repairs)))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
       const reply = completed.success
-      if (jobInput.mode !== "Plan") generated = parseGeneratedApp(reply.text, Boolean(previousFiles["src/App.tsx"]))
+      const hasApp = Boolean(previousFiles["src/App.tsx"])
+      generated = reply.call ? parseToolCall(reply.call, hasApp)
+        : jobInput.mode === "Plan" ? { kind: "plan", text: reply.text }
+        : parseGeneratedApp(reply.text, hasApp)
       const afterGeneration = try (generated?.kind === "changes" && !jobInput.owner ? admission : check("deliverReply"))
       if (afterGeneration === "superseded") return []
       if (afterGeneration !== "ready") return stopped(blockedWork[afterGeneration])
-      if (jobInput.mode === "Plan") {
-        const result: CoordinateJobResult = { kind: "plan", text: reply.text, base }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      if (generated?.kind === "plan") {
+        const result: CoordinateJobResult = { ...generated, base }
+        return { events: [{ type: "proposePlan" as const }], result }
       }
       if (generated?.kind !== "changes") {
         const result: CoordinateJobResult = generated ?? {
@@ -904,6 +926,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       files: generated.files,
       previousEntry: previousFiles["index.html"],
       baseSha: base,
+      preferDevelop,
       expectedSha: jobInput.expectedSha,
       createOnly: jobInput.threadSha === undefined,
       context: jobInput.prepared?.checkpoint ? undefined : context,
@@ -951,11 +974,11 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (event.type === "halt") {
     const stage = Chat.parseState(before)?.stage
     const build = try readBuildState(key)
-    const interrupted = stage === "Review" && !accepted.merging && build.phase === "checking"
+    const interrupted = stage === "Review" && !accepted.merging && (build.phase === "checking" || build.developing)
     if (interrupted || stage === "Working" || stage === "Waiting") {
       const text = "Stopped: project deleted"
       try writeBuildState(key, {
-        ...build, phase: "done", currentStep: text, runKey: undefined, previewUrl: undefined, updatedAt: now,
+        ...build, phase: "done", currentStep: text, runKey: undefined, previewUrl: undefined, developing: undefined, updatedAt: now,
         error: interrupted ? "Project deletion stopped checks. Send a new instruction in Chat to check this branch again." : undefined,
         steps: build.steps.map((step) => step.status === "running"
           ? { ...step, status: "failed" as const, detail: text, finishedAt: now } : step),
@@ -1259,6 +1282,8 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         diff: result.diff,
         phase: "checking",
         runKey,
+        developing: undefined,
+        developError: undefined,
         currentStep: "Checking the pushed revision",
         steps,
         previewUrl: undefined,
@@ -1285,57 +1310,79 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
 
 const mergeJob = (admit?: ProjectAdmission): ChatJob => ({
     name: "coordinate_merge",
-    when: (accepted, event) => event.type === "requestMerge" && accepted.merging,
-    prepare: ({ cell, key, detail, now }) => effect {
+    when: (accepted, event) => (event.type === "requestMerge" && accepted.merging) ||
+      (event.type === "recordChecks" && event.passed && Chat.mayAdvanceDevelop(accepted, accepted.steers)),
+    prepare: ({ cell, key, detail, now, accepted, event }) => effect {
+      if (cell.kind !== "thread" || cell.thread !== String(key)) throw { kind: "Rejected" as const, event: event.type }
+      const buildState = try readBuildState(key)
+      const workspace = {
+        org: cell.org, project: cell.project, thread: cell.thread, branch: `thread/${cell.thread}`,
+        sha: buildState.sha ?? "", sandboxId: buildState.sandboxId,
+      }
+      if (event.type === "recordChecks") {
+        const submitted = try readRowJson<unknown>("submission", key)
+        if (!Schema.is(Submission)(submitted) || !submitted.person || submitted.runKey !== buildState.runKey ||
+            submitted.runKey !== checksRunKey(`refs/heads/${workspace.branch}`, workspace.sha)) return { kind: "skip" as const }
+        const input: PendingMerge = {
+          ...workspace, target: "develop", steers: accepted.steers, runKey: submitted.runKey,
+          queuedAt: submitted.queuedAt ?? 0, person: submitted.person, owner: submitted.owner,
+        }
+        try writeBuildState(key, { ...buildState, developing: true, developError: undefined, updatedAt: now })
+        return { kind: "run" as const, input }
+      }
       const request = detail as ThreadDetail | undefined
-      if (cell.kind !== "thread" || cell.thread !== String(key) || !request?.person ||
+      if (!request?.person ||
           request.org !== cell.org || request.project !== cell.project || request.thread !== cell.thread) {
         throw { kind: "Rejected" as const, event: "requestMerge" }
       }
-      const buildState = try readBuildState(key)
       const input: PendingMerge = {
-        queuedAt: now,
-        org: cell.org,
-        project: cell.project,
-        thread: cell.thread,
-        person: request.person,
-        owner: request.owner,
+        ...workspace, target: "main", queuedAt: now, person: request.person, owner: request.owner,
         link: try readRowJson<ThreadLink>("link", key),
-        sha: buildState.sha ?? "",
-        branch: `thread/${cell.thread}`,
-        ...(buildState.sandboxId === undefined ? {} : { sandboxId: buildState.sandboxId }),
       }
-      try writeBuildState(key, { ...buildState, phase: "checking", currentStep: "Merging to main", mergeError: undefined, updatedAt: Date.now() })
+      try writeBuildState(key, { ...buildState, phase: "checking", currentStep: "Merging to main", developing: undefined, mergeError: undefined, updatedAt: now })
       return { kind: "run" as const, input }
     },
     perform: (key, accepted, operationId, { cell, input, currentState }) => effect {
       const providers = try ChatProviders
       const job = input as PendingMerge | undefined
-      if (!job?.person || !accepted.merging || cell.kind !== "thread" || job.org !== cell.org || job.project !== cell.project ||
+      if (!job?.person || cell.kind !== "thread" || job.org !== cell.org || job.project !== cell.project ||
           job.thread !== cell.thread || job.thread !== key || job.branch !== `thread/${key}`) return []
-      const failed: WorkspaceMergeResult = { merged: false, conflict: false, detail: "Could not confirm a merge to main. Check the project repository." }
-      if (!Schema.is(SourceRevisionSchema.fields.sha)(job.sha)) return { events: [{ type: "mergeFailed" as const }], result: failed }
+      const develop = job.target === "develop"
+      const eligible = (thread: Thread) => develop ? Chat.mayAdvanceDevelop(thread, job.steers) : thread.merging
+      if (!eligible(accepted)) return []
+      const failed: WorkspaceMergeResult = {
+        merged: false, conflict: false, detail: `Could not confirm a merge to ${develop ? "develop" : "main"}. Check the project repository.`,
+      }
       const admission = effect {
         const ready = admit ? try admit({ ...cell, queuedAt: job.queuedAt ?? 0 }, "infrastructure", job.person, job.owner, "merge") : "ready" as const
         const thread = Chat.parseState(try currentState)
-        if (!thread?.merging) return "superseded" as const
+        if (!thread || !eligible(thread)) return "superseded" as const
         return Chat.mayStartWork(thread) ? ready : "paused" as const
       }
       const ready = try admission
-      if (ready === "superseded") return []
-      if (ready !== "ready") return { events: [{ type: "mergeFailed" as const }], result: { ...failed, detail: blockedWork[ready] } }
+      if (ready === "superseded" || (develop && ready === "mirrored")) return { events: [], result: null }
       const canPublish = admission |> Effect.map(%, (status) => status === "ready")
-      const outcome = providers.mergeBranch({ ...job, operationId, canPublish }) catch () => failed
+      const outcome = ready !== "ready" ? { ...failed, detail: blockedWork[ready] }
+        : !Schema.is(SourceRevisionSchema.fields.sha)(job.sha) ? failed
+        : (providers.mergeBranch({ ...job, operationId, canPublish }) catch () => failed)
+      if (develop) return { events: [], result: outcome }
       const type = outcome.merged ? "mergeThread" as const : outcome.conflict ? "conflictWithMain" as const : "mergeFailed" as const
       return { events: [{ type }], result: outcome }
     },
-    complete: (key, input, raw) => effect {
+    complete: (key, input, raw, now) => effect {
       const job = input as PendingMerge | undefined
-      const outcome = raw as WorkspaceMergeResult
+      const outcome = raw as WorkspaceMergeResult | null
       const state = try readThreadState(key)
       const current = try readBuildState(key)
-      if (!job?.person || job.thread !== key || !state.merging || !Chat.canMergeThread(state, "Person") ||
-          job.sha !== (current.sha ?? "") || (outcome.merged && !Schema.is(SourceRevisionSchema.fields.sha)(outcome.sha))) return { kind: "stale" as const }
+      if (!job?.person || job.thread !== key || job.sha !== (current.sha ?? "")) return { kind: "stale" as const }
+      if (job.target === "develop") {
+        if (!current.developing || current.runKey !== job.runKey || state.steers !== job.steers) return { kind: "stale" as const }
+        const developError = outcome && !outcome.merged && Chat.mayAdvanceDevelop(state, job.steers) ? outcome.detail : undefined
+        try writeBuildState(key, { ...current, developing: undefined, developError, updatedAt: now })
+        return { kind: "accepted" as const, detail: undefined }
+      }
+      if (!outcome || !state.merging || !Chat.canMergeThread(state, "Person") ||
+          (outcome.merged && !Schema.is(SourceRevisionSchema.fields.sha)(outcome.sha))) return { kind: "stale" as const }
       const ref = "refs/heads/main"
       const source: SourceRevision | undefined = outcome.merged
         ? { org: job.org, project: job.project, ref, sha: outcome.sha, id: pushId(job, ref, outcome.sha) }
@@ -1362,7 +1409,7 @@ effect function recordMerge(key: InstanceKey, current: ThreadBuildState, outcome
   try writeBuildState(key, {
     ...current,
     ...(outcome.merged
-      ? { phase: "done" as const, currentStep: "Merged to main", sha: outcome.sha, runKey: undefined, error: undefined, mergeError: undefined }
+      ? { phase: "done" as const, currentStep: "Merged to main", sha: outcome.sha, runKey: undefined, error: undefined, mergeError: undefined, developing: undefined, developError: undefined }
       : { phase: "failed" as const, currentStep: "Merge failed", mergeError: outcome.detail }),
     updatedAt: now,
   })
@@ -1378,6 +1425,16 @@ function classifyForEvent(item: PromptAttachmentInput): { readonly supported: bo
       : item.stored === true && item.content === undefined && /^[0-9a-f]{64}$/.test(item.sha256)),
     kind: detected ?? "Text",
     bytes: validBytes,
+  }
+}
+
+effect function requireAvailableRevision(key: InstanceKey, expectedSha?: string) {
+  const build = try readBuildState(key)
+  if (build.developing) {
+    throw { kind: "NotAnInput" as const, issues: "Changes are still saving. Try again when saving finishes." }
+  }
+  if (expectedSha !== undefined && (expectedSha !== build.sha || !(try readThreadState(key)).checksPassed)) {
+    throw { kind: "NotAnInput" as const, issues: "This build changed. Review the latest checked version before merging." }
   }
 }
 
@@ -1534,7 +1591,7 @@ const chatTools = bindTools(
     answer: AnswerInput,
     continueThread: ThreadAddress,
     setAutoMerge: SetAutoMergeInput,
-    mergeThread: ThreadAddress,
+    mergeThread: MergeInput,
     mergeReady: ThreadAddress,
     rebase: ThreadAddress,
     stopGoal: ThreadAddress,
@@ -1586,6 +1643,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        try requireAvailableRevision(key)
         const actor = actorFor(acting)
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
@@ -1620,6 +1678,7 @@ const chatTools = bindTools(
       run: (acting, input, send) => effect {
         const { org, project, thread, computerId, id } = input
         const key = thread as InstanceKey
+        try requireAvailableRevision(key)
         const current = try readThreadState(key, acting)
         const build = try readBuildState(key)
         if (!acting.owner || acting.principal.kind !== "person" || !Chat.mayApplyCheckpoint(current, actorFor(acting)) ||
@@ -1646,9 +1705,10 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        try requireAvailableRevision(key)
         const { after } = try send(key, { type: "discard" }, actorFor(acting), { ...baseDetail(acting, input), worker: try readWorker(key) })
         const current = try readBuildState(key)
-        try writeBuildState(key, { ...current, phase: "done", currentStep: "Closed without merging", updatedAt: Date.now() })
+        try writeBuildState(key, { ...current, phase: "done", developing: undefined, developError: undefined, currentStep: "Closed without merging", updatedAt: Date.now() })
         return try snapshotFor(key, after as Thread, acting)
       },
     },
@@ -1738,6 +1798,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        try requireAvailableRevision(key, input.expectedSha)
         const { after } = try send(
           key,
           { type: "requestMerge", readyOnly: false },
@@ -1751,6 +1812,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
+        try requireAvailableRevision(key)
         const { after } = try send(
           key,
           { type: "requestMerge", readyOnly: true },
