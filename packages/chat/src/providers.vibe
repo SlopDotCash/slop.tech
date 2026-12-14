@@ -591,10 +591,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
   const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
 
-  const boatHeaders: Record<string, string> = {
-    ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
-  }
-
+  const boatHeaders: Record<string, string> = boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }
   const sandboxes = `${boatBase}/sandboxes`
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
   const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`

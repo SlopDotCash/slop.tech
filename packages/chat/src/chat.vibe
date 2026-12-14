@@ -720,16 +720,20 @@ function pendingContext(turns: ReadonlyArray<StoredTurn>) {
 
 type ChatJob = Job<Event, Thread, ChatProviders>
 
+function askForDirection(result: Extract<CoordinateJobResult, { kind: "held" | "reported" | "question" | "error" }>) {
+  return { events: [{ type: "ask" as const, what: "Question" as const }], result }
+}
+
+function stopped(message: string, options: { refreshSha?: string; retirePreview?: boolean } = {}) {
+  return askForDirection({ kind: "error", message, ...options })
+}
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
         jobInput.thread !== cell.thread || cell.thread !== String(key)) return []
-    const stopped = (message: string, options: { refreshSha?: string; retirePreview?: boolean } = {}) => ({
-      events: [{ type: "ask" as const, what: "Question" as Need }],
-      result: { kind: "error" as const, message, ...options },
-    })
     const check = (operation: ProjectOperation) => effect {
       const ready = admit ? try admit({ ...cell, queuedAt: jobInput.queuedAt ?? 0 }, operation, jobInput.person, jobInput.owner) : "ready" as const
       if (ready === "removed") return "superseded" as const
@@ -747,7 +751,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const status = try check("deliverReply")
       if (status === "superseded") return []
       if (status !== "ready") return stopped(blockedWork[status])
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result: { kind: "held" as const, publication, message } }
+      return askForDirection({ kind: "held", publication, message })
     }
     const blocked = (status: Exclude<ProjectReadiness, "ready" | "removed"> | "superseded") => effect {
       if (status === "superseded") return []
@@ -756,10 +760,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const ready = try admission
     if (ready === "superseded") return []
-    if (jobInput.reportOnly) return {
-      events: [{ type: "ask" as const, what: "Question" as Need }],
-      result: { kind: "reported" as const },
-    }
+    if (jobInput.reportOnly) return askForDirection({ kind: "reported" })
     if (ready === "provisioning" && now - jobInput.queuedAt < 10 * 60_000) {
       return { events: [], result: { kind: "queued" as const } }
     }
@@ -806,7 +807,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         const result: CoordinateJobResult = rebased.conflict
           ? { kind: "question", text: rebased.message }
           : { kind: "error", message: rebased.message }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+        return askForDirection(result)
       }
       const refreshed = providers.readWorkspace({ ...jobInput, operationId, canPublish, threadSha: rebased.sha }) catch () => undefined
       if (refreshed?.kind !== "ready") {
@@ -903,7 +904,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
           kind: "error",
           message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
         }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+        return askForDirection(result)
       }
       if (jobInput.owner) {
         const prepared = {
@@ -922,7 +923,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         kind: "error",
         message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
       }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      return askForDirection(result)
     }
     const beforePush = try admission
     if (beforePush !== "ready") return try blocked(beforePush)
@@ -959,7 +960,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (jobInput.expectedSha && exec.changed) return stalePreview()
       if (jobInput.prepared && !exec.changed) return try hold(exec.message)
       const result: CoordinateJobResult = { kind: "error", message: exec.message }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      return askForDirection(result)
     }
     const result: CoordinateJobResult = {
       kind: "coded",
