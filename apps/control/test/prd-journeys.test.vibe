@@ -4521,11 +4521,11 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         const sourceInput = { org, project, selected: workspace.changed, scope: "source" }
         const exportSource = () => env.apiTool("projects_exportProject", "session:" + developer, sourceInput, selectionKey)
         const beforeSource = observations.created
-        const upload = env.storage.holdNextUpload()
+        const upload = try Effect.try(() => env.storage.holdNextUpload())
         const preparing = fork exportSource()
         const pending = try ensuring(effect {
           try Effect.promise(() => upload.started)
-          try env.stack.advanceClock(8 * minuteMs)
+          try env.stack.cells.advance(8 * minuteMs)
           return try exportSource()
         }, Effect.sync(() => upload.resume()))
         try expectStatus(pending, 409, "retry during archive upload")

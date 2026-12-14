@@ -1051,10 +1051,9 @@ effect function prepareExport(
     if (saved.receipt.expires <= now) throw "This download expired. Prepare a new copy."
     return saved.receipt
   }
-  if (saved.ticket !== ticket) {
-    if (!saved.ticket || now - saved.started >= exportPreparationMs) throw interruptedExport
-    throw retryExport
-  }
+  const remaining = saved.started + exportPreparationMs - (try git.clock.now)
+  if (!saved.ticket || remaining <= 0) throw interruptedExport
+  if (saved.ticket !== ticket) throw retryExport
   const prepare = effect {
     if (!isBucket(storage) || !canPurge(storage)) throw "Private export storage is unavailable."
     const result = try execute(cell, access, try exportOptions(cell, selection, viewer))
@@ -1084,7 +1083,7 @@ effect function prepareExport(
     return { ...archive, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
   }
   const prepared = try Effect.result(Effect.timeoutOrElse(prepare, {
-    duration: exportPreparationMs, orElse: () => Effect.fail(interruptedExport),
+    duration: remaining, orElse: () => Effect.fail(interruptedExport),
   }))
   const receipt = Result.isSuccess(prepared) ? JSON.stringify(prepared.success) : null
   const stored = try Effect.tryPromise({
