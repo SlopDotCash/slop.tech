@@ -1607,7 +1607,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "ea356b50bef2",
+        "cda697504baf",
         "7cf76abaeaed",
         "74a1d395d6ee"
       ],
@@ -1662,7 +1662,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "b0c78f4de011",
+        "5d0e1f27931a",
         "d107b0aa627e",
         "05362f5f4e73"
       ],
