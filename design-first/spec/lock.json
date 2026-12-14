@@ -2040,8 +2040,8 @@
         "2a07cf11a027"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
-        "115a5e9919a8",
-        "0177141736e9",
+        "71be31ec6554",
+        "b5bbac76bb1f",
         "1d5f62e23753"
       ],
       "## Story: Wire and tool bindings for hosting": [

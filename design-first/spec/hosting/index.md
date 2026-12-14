@@ -1058,8 +1058,10 @@ room or flood a guestbook: past either limit they are told so, while
 everyone else keeps adding. Nor may many users together: Mine and Shared
 hold at most half the address, and the inbox at most a quarter, of whatever
 room the owner's plan gives, so strangers never take the room the makers'
-Site needs. On Free that half is less than one user's share, so there it is
-the half that holds. Someone who signs in for the
+Site needs. One user keeps at most an eighth of that half, and never more
+than 64 MiB, so on Free, where the half is 50 MiB, a single stranger who
+signs in keeps at most a little over 6 MiB and the app's other users keep
+room of their own. Someone who signs in for the
 first time at an address joins it; one place joins at most 10 new users to
 an address a day, and past that is told to try again tomorrow while the
 app's users go on signing in. What a user keeps counts until they remove it,
@@ -1074,7 +1076,8 @@ pure val userAddsPerMinute = 60
 pure def allUsersBytes(plan: Pr::Plan): int = Pr::addressBytesOf(plan) / 2
 pure val newUsersPerPlaceDay = 10
 
-pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
+pure def userShareOf(plan: Pr::Plan): int = if (allUsersBytes(plan) / 8 < userBytes) allUsersBytes(plan) / 8 else userBytes
+pure def userFits(bytes: int, userKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and userKept + bytes <= userShareOf(plan)
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
 pure def usersFit(bytes: int, usersKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes(plan)
 pure def usersChangeFit(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
@@ -1087,7 +1090,9 @@ pure val usersKeptValues = Set(0, 52363264, 52428799, 52428800, 536805376, 53687
 pure val joinedFromPlaceTodayValues = Set(0, 9, 10, 11)
 
 pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int, plan: Pr::Plan): bool =
-  userFits(bytes, userKept) implies userKept + bytes < Pr::addressBytesOf(plan)
+  userFits(bytes, userKept, plan) implies userKept + bytes < Pr::addressBytesOf(plan)
+pure def lawOneUserLeavesTheUsersHalfToOthers(bytes: int, userKept: int, plan: Pr::Plan): bool =
+  userFits(bytes, userKept, plan) implies 8 * (userKept + bytes) <= allUsersBytes(plan)
 pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
 pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int, plan: Pr::Plan): bool =
