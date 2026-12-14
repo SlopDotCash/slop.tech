@@ -1,4 +1,4 @@
-// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: See whether each rule holds"
+// spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/prd/index.md, "Story: Follow a link both ways"; spec/prd/index.md, "Story: See whether each rule holds"
 import {
   CellStore, accept, bindTools, builderPerson, defineArea, emit, host, ids, wholeState,
 } from "@vc/kit"
@@ -110,19 +110,25 @@ const sectionLens: Lens<Section, Section, PrdDetail | undefined> = {
   },
   rows: (key) => effect {
     const sections = try storedSections(key, key === "")
-    return sections.filter(({ state }) => state.written).map(({ id, title, body, state, handoffs }) => ({
-      kind: "section" as const,
-      id, title, body,
-      version: state.prdVersion,
-      stories: state.stories.map((story) => {
-        const active = handoffs.find((sent) => sent.id === story && sent.version === state.prdVersion && Prd.canCatchUpStory(state, story))
-        return {
-          spec: id, story: String(story), title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
-          specVersion: Prd.storyOf(story, state).specVersion,
-          ...(active ? { thread: active.thread } : {}),
-        }
-      }),
-    }))
+    return sections.map(({ id, title, body, state, handoffs }) => {
+      const versioned = (story: number) => ({ story: String(story), specVersion: Prd.storyOf(story, state).specVersion })
+      if (!state.written) {
+        const stories = state.stories.filter((story) => Prd.hasNoReason(state, story)).map(versioned)
+        return { kind: "orphan" as const, id, stories }
+      }
+      return {
+        kind: "section" as const,
+        id, title, body,
+        version: state.prdVersion,
+        stories: state.stories.map((story) => {
+          const active = handoffs.find((sent) => sent.id === story && sent.version === state.prdVersion && Prd.canCatchUpStory(state, story))
+          return {
+            ...versioned(story), spec: id, title: `Story ${story}`, drift: drift[Prd.standing(state, story)], rules: [],
+            ...(active ? { thread: active.thread } : {}),
+          }
+        }),
+      }
+    }).filter((row) => row.kind === "section" || row.stories.length > 0)
   },
 }
 

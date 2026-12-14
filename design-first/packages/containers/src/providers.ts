@@ -1,6 +1,6 @@
-import { Context, Effect, Layer, Option } from "effect";
-import { BoatRefused, boatOf, boatUsage, imageOf, Clock, ProviderInputs } from "@vc/kit";
-import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
+import { Context, Effect, Layer, Option, Schema } from "effect";
+import { BoatRefused, boatOf, boatUsage, imageOf } from "@vc/kit";
+import type { Endpoints } from "@vc/kit";
 import { taskLaunch, type TaskStart } from "./box.ts";
 
 const encoder = new TextEncoder();
@@ -180,73 +180,43 @@ export async function verifyBoatSignature(
   return timingSafeEqualHex(presented, expected);
 }
 
-function parseBoatWebhookEvents(rawBody: Uint8Array): ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }> {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(rawBody)) as Record<string, unknown>;
-  } catch {
-    return [];
-  }
-  const eventType = typeof parsed.type === "string" ? parsed.type : "";
-  const sandbox = (typeof parsed.sandbox === "object" && parsed.sandbox !== null ? parsed.sandbox : {}) as Record<string, unknown>;
-  const labels = (typeof sandbox.labels === "object" && sandbox.labels !== null ? sandbox.labels : {}) as Record<string, unknown>;
-  const sandboxId = typeof parsed.sandboxId === "string" ? parsed.sandboxId : typeof sandbox.id === "string" ? sandbox.id : "";
-  const org = typeof labels.org === "string" ? labels.org : "";
-  const project = typeof labels.project === "string" ? labels.project : "";
-  const container = typeof labels.container === "string" ? labels.container : sandboxId;
-  if (labels.role === "task" && org !== "" && project !== "") {
-    const gone = eventType === "sandbox.deleted" || eventType === "sandbox.archived" || eventType === "sandbox.error";
-    return gone ? [{ cell: { kind: "project", org: org as OrgId, project: project as ProjectId }, type: "boat.task.lost", body: { project, container } }] : [];
-  }
-  const cell: CellRef =
-    org !== "" && project !== "" && container !== ""
-      ? { kind: "container", org: org as OrgId, project: project as ProjectId, container: container as ContainerId }
-      : { kind: "platform" };
-  const mappedType =
-    eventType === "sandbox.ready"
-      ? "boat.sandbox.ready"
-      : eventType === "sandbox.archived"
-        ? "boat.sandbox.archived"
-        : eventType === "sandbox.deleted"
-          ? "boat.sandbox.deleted"
-          : eventType === "sandbox.egress_blocked"
-            ? "boat.sandbox.egress_blocked"
-            : "";
-  if (mappedType === "") return [];
-  return [{
-    cell,
-    type: mappedType,
-    body: {
-      sandboxId,
-      state: typeof sandbox.state === "string" ? sandbox.state : undefined,
-      host: typeof parsed.host === "string" ? parsed.host : undefined,
-      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
-    },
-  }];
-}
+const sandboxLabels = Schema.Record(Schema.String, Schema.String);
+const decodeSandboxLabels = Schema.decodeUnknownOption(sandboxLabels);
+const webhookFields = {
+  sandbox: Schema.optional(Schema.Struct({
+    id: Schema.NonEmptyString,
+    state: Schema.optional(Schema.String),
+    labels: Schema.optional(sandboxLabels),
+  })),
+  sandboxId: Schema.optional(Schema.NonEmptyString),
+  previousState: Schema.optional(Schema.String),
+  state: Schema.optional(Schema.String),
+  host: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.NullOr(Schema.String)),
+};
+const decodeBoatWebhook = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  type: Schema.Literals(["sandbox.ready", "sandbox.archived", "sandbox.deleted", "sandbox.error", "sandbox.egress_blocked"]),
+  ...webhookFields,
+  data: Schema.optional(Schema.Struct(webhookFields)),
+})));
 
 /** @throws {never} */
-export function verifyBoatWebhook(
-  headers: Headers,
-  body: Uint8Array,
-): Effect.Effect<ReadonlyArray<{ readonly cell: CellRef; readonly type: string; readonly body: unknown }>, { readonly kind: "Unsigned" }> {
-  return Effect.gen(function* () {
-    const inputs = yield* Effect.serviceOption(ProviderInputs);
-    const secret = Option.isSome(inputs) ? inputs.value.secrets.BOAT_WEBHOOK_SECRET : undefined;
-    if (secret === undefined || secret === "") {
-      return yield* Effect.fail({ kind: "Unsigned" as const });
-    }
-    const clockOpt = yield* Effect.serviceOption(Clock);
-    const nowMs = Option.isSome(clockOpt) ? yield* clockOpt.value.now : Date.now();
-    return yield* Effect.tryPromise({
-      try: async () => {
-        const ok = await verifyBoatSignature(headers, body, secret, nowMs);
-        if (!ok) throw new Error("unsigned");
-        return parseBoatWebhookEvents(body);
-      },
-      catch: () => ({ kind: "Unsigned" as const }),
-    });
-  });
+export function boatNotice(body: Uint8Array) {
+  const notice = Option.getOrUndefined(decodeBoatWebhook(new TextDecoder().decode(body)));
+  if (!notice) return undefined;
+  const data = notice.data ?? notice;
+  const sandboxId = data.sandbox?.id ?? data.sandboxId;
+  if (!sandboxId || !/^[A-Za-z0-9_-]+$/.test(sandboxId) ||
+      [notice.sandbox?.id, notice.sandboxId, data.sandboxId].some((id) => id !== undefined && id !== sandboxId)) return undefined;
+  return {
+    type: notice.type,
+    sandboxId,
+    labels: data.sandbox?.labels,
+    state: data.state ?? data.sandbox?.state,
+    previousState: data.previousState,
+    host: data.host,
+    reason: data.reason ?? undefined,
+  };
 }
 
 /** @throws {never} */
@@ -280,7 +250,7 @@ function parseSandbox(raw: unknown): BoatSandboxInfo {
     type: str(inner.type, "default"),
     ttlSeconds: typeof inner.ttlSeconds === "number" ? inner.ttlSeconds : null,
     createdAt: typeof inner.createdAt === "string" ? inner.createdAt : undefined,
-    labels: typeof inner.labels === "object" && inner.labels !== null ? (inner.labels as Record<string, string>) : undefined,
+    labels: Option.getOrUndefined(decodeSandboxLabels(inner.labels)),
   };
 }
 
