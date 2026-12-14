@@ -2027,7 +2027,7 @@
       ],
       "Story: Keep what my app's users save / An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up": [
         "e368f9517d3a",
-        "2997e5a68545",
+        "320252980fde",
         "4715c257752d"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
@@ -2994,7 +2994,7 @@
       "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
         "f4280922d5e8",
         "31f6c107000d",
-        "87d7048bbadc"
+        "7f13fa0b8d4c"
       ],
       "## Story: Give the app a domain": [
         "ab8987eb4d83"
