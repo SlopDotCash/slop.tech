@@ -574,6 +574,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
+  readonly awaitingWrite?: true
   readonly files: PreparedChanges["files"]
   readonly next?: string
   readonly query?: Extract<ParsedCodePlan, { readonly kind: "inspect" }>["query"]
@@ -786,6 +787,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.draft) {
     lines.push(`Staged paths: ${input.draft.files.map(file => file.path).join(", ") || "none"}. Continue from: ${input.draft.next ?? "the current request"}.${input.draft.step >= Chat.draftLimit(input.mode, input.draft.files.length) - 3 ? " Finish with build now." : ""}`)
     if (input.draft.query) lines.push("Results above include the files available for " + JSON.stringify(input.draft.query))
+    if (input.draft.awaitingWrite) lines.push("The last large response was cut off and discarded. Keep the staged files. Use write for one small complete module or a short exact edit. Break up large files and save the remaining steps in next.")
   }
   if (input.latestText.trim() !== "" && input.history.at(-1)?.text !== input.latestText) {
     lines.push(input.latestText.trim())
@@ -809,7 +811,7 @@ function stageFiles(original: PreparedChanges["files"], edits: PreparedChanges["
   return [...byPath.values()]
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }>, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -831,6 +833,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   const input: CoordinateJobInput = {
     ...job, draft: {
       step, base, files, paths, omitted, operation: ids.make("IdemKey"),
+      awaitingWrite: plan.kind === "split" || (draft?.awaitingWrite && files === staged) ? true : undefined,
       next: !edits ? retry : plan.kind === "write" ? plan.batch.next : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
     },
@@ -1120,6 +1123,12 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure
+        if (failure.issue === "outputLimit" && Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!draft?.awaitingWrite)) {
+          const delivery = try check("deliverReply")
+          if (delivery === "superseded") return []
+          if (delivery !== "ready") return stopped(blockedWork[delivery])
+          return continueDraft(job, { kind: "split" }, base, paths, omitted)
+        }
         return stopped(failure.message ?? "The coordinator could not get a complete response from the language model. Retry or ask for a smaller change.")
       }
       const reply = completed.success
@@ -1429,7 +1438,8 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       if (result.kind === "prepared") {
         if (result.input.draft) {
           const written = result.input.draft.files.length
-          const step = result.input.draft.query ? "Reading project files" : written ? `Drafted ${written} ${written === 1 ? "file" : "files"}` : "Building application modules"
+          const step = result.input.draft.query ? "Reading project files" : result.input.draft.awaitingWrite ? "Continuing in smaller steps"
+            : written ? `Drafted ${written} ${written === 1 ? "file" : "files"}` : "Building application modules"
           try writeBuildState(key, { ...current, phase: "writing", currentStep: step, updatedAt: now,
             steps: updateBuildStep(current, "code", { status: "running", detail: step }) })
         }

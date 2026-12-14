@@ -430,6 +430,15 @@ receipt. Allow 24 follow-ups, then up to one more per distinct file staged
 in Build, with an absolute limit of 64. If work stalls or the source moves,
 report the interruption without publishing a partial revision.
 
+If the provider reaches its output limit during an approved build or
+an authorized repair, discard that response in full, including any tool
+input. After its usage is settled, keep the approved plan and the files
+already staged. Ask for one smaller module under the same turn, subject
+to the same access check, source revision and follow-up budget. Use a
+new operation for this request. A second cutoff before a successful
+write stops the attempt. Reading files cannot reset this limit. Planning,
+an unapproved build and an unresolved charge never trigger this recovery.
+
 Keep a large draft in private, numbered parts bound to the current turn.
 Transfer larger edits to the editor in bounded parts, without repository
 credentials. Verify every part before committing. A missing or damaged
@@ -443,6 +452,13 @@ pure def draftLimit(mode: Mode, staged: int): int =
 
 pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= draftLimit(mode, staged)
+
+pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrite: bool): bool =
+  mode == Build and (approved or repairing) and not(awaitingWrite)
+
+pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
+  not(maySplitDraft(mode, approved, repairing, true)) and
+    (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
 
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies

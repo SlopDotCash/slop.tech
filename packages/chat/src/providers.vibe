@@ -91,7 +91,7 @@ export type WorkspaceMergeResult =
   | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
-  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, implementing: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string }
+  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, implementing: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string; readonly issue?: "outputLimit" }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }

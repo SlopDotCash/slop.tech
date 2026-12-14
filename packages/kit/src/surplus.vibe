@@ -128,7 +128,7 @@ const Message = Schema.Struct({
   type: Schema.Literal("message"),
   model: Schema.String,
   role: Schema.Literal("assistant"),
-  stop_reason: Schema.Literals(["end_turn", "tool_use"]),
+  stop_reason: Schema.Literals(["end_turn", "tool_use", "max_tokens"]),
   error: Schema.optional(Schema.Null),
   content: Schema.Array(Schema.Union([
     Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
@@ -219,6 +219,7 @@ export function generateSurplus(
     const entry = { ...attempt, receipt, requestId: requestId || receipt, buyerCostMicro, inputTokens, outputTokens }
     const cost = try finalize(entry)
     if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
+    if (raw.stop_reason === "max_tokens") throw { ...terminal, issue: "outputLimit" as const }
     const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
     const calls = raw.content.filter((block) => block.type === "tool_use")
     const call = calls[0]

@@ -275,6 +275,9 @@ export function discussionCreation(server = discussionProject.server, ...modules
       { path: "server/index.mjs", content: server }, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
       { path: "server/migrations/0001_jobs.sql", content: migration }, ...modules,
     ], next: "Wire the UI and check approvals." } },
+    { kind: "blocks", stopReason: "max_tokens", content: [{ type: "tool_use", name: "write", input: {
+      files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
+    } }] },
     { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
       { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client },
     ] } },
