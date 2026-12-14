@@ -3420,10 +3420,14 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
 
       const orgRef: CellRef = { kind: "org", org }
       try env.stepMachine(orgRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
-      const topUp = { org, amount: 2500 }
+      const topUp = { org, amount: 2500, purpose: "domain" }
       const checkoutIdem = ids.make("IdemKey")
+      const oldRequest = { org, amount: topUp.amount }
+      try expectStatus(try env.apiTool("billing_topUp", `session:${biller}`, oldRequest, checkoutIdem), 400, "j11 an older tab must choose a purpose")
+      try expectStatus(try env.apiTool("billing_topUp", `session:${biller}`, { ...topUp, plan: "Pro", points: 50, amount: 1500 }), 400, "j11 reject a deposit mixed with a point pack")
       const opened = try env.apiPasskeyTool("billing_topUp", biller, topUp, checkoutIdem)
       const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(opened.json.value)
+      try expectStatus(try env.apiTool("billing_topUp", `session:${biller}`, oldRequest, checkoutIdem), 400, "j11 a replay without its approved purpose cannot reopen Checkout")
       const retried = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
       try expectStatus(retried, 200, "j11 retry approved Checkout")
       try same(retried.json.value, { checkoutUrl })
@@ -3617,7 +3621,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const closingRef: CellRef = { kind: "org", org: closingOrg }
       try env.seatMember(closingOrg, biller, "Billing")
       try env.stepMachine(closingRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
-      const closingCheckout = try env.apiPasskeyTool("billing_topUp", biller, { org: closingOrg, amount: 1000 }, ids.make("IdemKey"))
+      const closingCheckout = try env.apiPasskeyTool("billing_topUp", biller, { org: closingOrg, amount: 1000, purpose: "domain" }, ids.make("IdemKey"))
       const closingUrl = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(closingCheckout.json.value)
       try env.stepMachine(closingRef, "billing", "" as InstanceKey, [{ type: "noticeDormant" }, { type: "closeDormantAndRefund" }])
       const paidAfterClose = try completeCheckout(closingUrl.checkoutUrl)
@@ -3632,7 +3636,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const phaseToken = `session:${owner}`
       try env.seatMember(phaseOrg, owner, "Owner")
       try env.stepMachine(phaseRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
-      const phaseInput = { org: phaseOrg, amount: 1000 }
+      const phaseInput = { org: phaseOrg, amount: 1000, purpose: "domain" }
       const openPhaseCheckout = (idem: string) => effect {
         const checkout = try env.apiPasskeyTool("billing_topUp", owner, phaseInput, idem)
         return (try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(checkout.json.value)).checkoutUrl
@@ -3694,7 +3698,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.seatMember(buyer, admin, "Admin")
         try env.stepMachine(ref, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
         try promise(() => lists.project({ kind: "projects", op: "upsert", orgId: buyer, projectId: target, name: outcome, slug: outcome, status: "Active", seq: 1, updatedAt: env.stack.clockNow() }))
-        const checkout = try env.apiPasskeyTool("billing_topUp", owner, { org: buyer, amount: 2500 })
+        const checkout = try env.apiPasskeyTool("billing_topUp", owner, { ...topUp, org: buyer })
         const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(checkout.json.value)
         const paid = try completeCheckout(checkoutUrl)
         try expectStatus(try webhook(`evt_domain_${outcome}`, paid), 200, "fund buyer")
@@ -3792,7 +3796,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           fixture.init(pilot.stack.cells)
           try pilot.seatMember(pilotOrg, owner, "Owner")
           try pilot.stepMachine(pilotRef, "billing", "" as InstanceKey, [{ type: "makeOrganization", hadTrial: false }])
-          const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { org: pilotOrg, amount: 2500 })
+          const funding = try pilot.apiPasskeyTool("billing_topUp", owner, { ...topUp, org: pilotOrg })
           const { checkoutUrl } = try Schema.decodeUnknownEffect(Schema.Struct({ checkoutUrl: Schema.String }))(funding.json.value)
           const paid = try completeCheckout(checkoutUrl)
           const notice = JSON.stringify({ id: "evt_domain_pilot", type: "checkout.session.completed", livemode: false, data: { object: paid } })

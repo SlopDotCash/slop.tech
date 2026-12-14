@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -458,8 +458,8 @@ type PlanQuote = typeof PlanQuoteSchema.Type
 type Renewal = Pick<StopRenewalInput, "revision" | "periodEnd" | "renewing">
 type PaymentAction =
   | { readonly tool: "billing_managePlan" }
-  | { readonly tool: "billing_topUp" | "billing_refund"; readonly amount: number }
-  | { readonly tool: "billing_topUp"; readonly amount: number; readonly plan: WorkspaceOffer["plan"]; readonly points: number }
+  | { readonly tool: "billing_refund"; readonly amount: number }
+  | ({ readonly tool: "billing_topUp" } & WalletPurchase)
   | ({ readonly tool: "billing_approvePlan"; readonly revision: number } & PlanQuote)
   | ({ readonly tool: "billing_stopRenewal" } & Renewal)
 
@@ -547,9 +547,9 @@ function WalletPayment({ where, refundCents, offer }: {
   const isRefund = refundCents !== undefined
   const cents = refundCents ?? amountCents(topUpDollars)
   const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999 && (!offer || cents % packPrice === 0)))
-  const action: PaymentAction = !isRefund && offer
-    ? { tool: "billing_topUp", amount: cents, plan: offer.plan, points: cents / packPrice * 50 }
-    : { tool: isRefund ? "billing_refund" : "billing_topUp", amount: cents }
+  const action: PaymentAction = isRefund ? { tool: "billing_refund", amount: cents }
+    : offer ? { tool: "billing_topUp", amount: cents, plan: offer.plan, points: cents / packPrice * 50 }
+    : { tool: "billing_topUp", amount: cents, purpose: "domain" }
   const { busy, payment, reset, submit } = usePaymentApproval(where, action, (value, approved) => {
     const { amount } = approved
     if (isRefund) {

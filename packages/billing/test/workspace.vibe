@@ -737,7 +737,7 @@ for (const [plan, price] of [["Pro", 1500], ["Business", 3000]] satisfies Readon
         })
         return session
       }
-      const deposit = try payPack({ orgId: h.org, amount: 2000 })
+      const deposit = try payPack({ orgId: h.org, amount: 2000, purpose: "domain" })
       const restricted = try h.read()
       try h.deliver("checkout.session.completed", deposit)
       try h.deliver("checkout.session.completed", {

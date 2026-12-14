@@ -712,6 +712,11 @@ through Stripe Checkout. New cash deposits can only pay for registrations
 or be refunded. They never restart production or replenish usage. To buy
 more workspace points, choose a pack at the current plan's price.
 
+The request and its passkey approval must both specify either domain
+funds or a point pack with a plan and point count. If an older tab or
+pending approval lists only an amount, refresh Billing and choose again
+before opening Stripe Checkout.
+
 Checkout records the purpose when Slop creates the session. An earlier
 prepaid session keeps its original terms even if Stripe confirms it later.
 Existing prepaid balances can still pay for usage or domains. The wallet
@@ -729,14 +734,14 @@ pure def canTopUp(w: Wallet, amount: int, by: Role): bool =
   movesMoney(by) and not(w.dormantClosed) and amount >= minimumTopUp and w.card > 0
 pure def topUp(w: Wallet, amount: int, by: Role): Wallet = paidIn(amount, w)
 pure val domainOnlyValues = Set(false, true)
-pure def applyPayment(w: Wallet, change: int, domainOnly: bool): Wallet =
+pure def applyPayment(change: int, w: Wallet, domainOnly: bool): Wallet =
   reckoned(w.emptyHours, { ...w, balance: w.balance + (if (domainOnly) 0 else change),
     domainCash: w.domainCash + (if (domainOnly) change else 0), recorded: w.recorded + 1 })
 pure def canCreditCheckout(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): bool =
   movesMoney(by) and w.made and not(w.dormantClosed) and amount >= minimumTopUp and
     reversedCredit >= 0 and reversedCredit <= creditGrant(amount)
 pure def creditCheckout(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): Wallet =
-  applyPayment(w, creditGrant(amount) - reversedCredit, domainOnly)
+  applyPayment(creditGrant(amount) - reversedCredit, w, domainOnly)
 pure def lawCheckoutCreditsTheAmountPaidWithoutChangingSavedCard(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): bool = {
   val after = creditCheckout(w, amount, reversedCredit, domainOnly, by)
   canCreditCheckout(w, amount, reversedCredit, domainOnly, by) implies
@@ -940,7 +945,7 @@ pure def canAdjustCheckout(w: Wallet, amount: int, availableChange: int, domainO
     (if (domainOnly) w.domainCash else w.balance) + availableChange >= 0 and (w.domainHold == 0 or availableChange >= 0) and
     (not(w.dormantClosed) or availableChange == 0)
 pure def adjustCheckout(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): Wallet =
-  applyPayment(w, availableChange, domainOnly)
+  applyPayment(availableChange, w, domainOnly)
 pure def lawCheckoutAdjustmentsOnlyAffectPaidCredits(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): bool = {
   val changed = adjustCheckout(w, amount, availableChange, domainOnly, by)
   canAdjustCheckout(w, amount, availableChange, domainOnly, by) implies

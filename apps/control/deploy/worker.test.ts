@@ -842,7 +842,7 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   });
   expect(yield* wallet(cookie)).toEqual({ made: true, balance: 0, domainCash: 0, trialGranted: true });
 
-  const topUp = { org, amount: 1000 };
+  const topUp = { org, amount: 1000, purpose: "domain" };
   const idempotency = { "idempotency-key": "workerd-founder-checkout" };
   const requested = yield* post("/api/v1/tools/billing_topUp", topUp, { cookie, ...idempotency });
   expect(requested.status).toBe(403);

@@ -1,10 +1,10 @@
 // spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
-import { belowStripeMinimum, discountedPlanFee, minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
+import { belowStripeMinimum, discountedPlanFee, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { encodeForm } from "./crypto.ts"
-import { PaymentPortalUrl, BuilderDiscount, DiscountTerms, type Invite, type InviteAction, InviteCode, type InvitePage, PromotionId, type PlanAdjustment, type PlanObservation, type PlanProbe, type PlanRelease } from "./plan.ts"
+import { PaymentPortalUrl, BuilderDiscount, DiscountTerms, type Invite, type InviteAction, InviteCode, type InvitePage, PromotionId, TopUpAmount, WalletPurchase, type PlanAdjustment, type PlanObservation, type PlanProbe, type PlanRelease } from "./plan.ts"
 
 const domainCheckoutPurpose = "slop-domain-funds"
 export const planCheckoutPurpose = "slop-builder-plan"
@@ -134,7 +134,6 @@ const RenewalPage = Schema.Struct({
 })
 const UnsettledStatus = Schema.Literals(["open", "void", "uncollectible"])
 schema UnsettledCycle { readonly status: UnsettledStatus; readonly amount_paid: 0 }
-export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
 export const WalletCheckoutPayment = Schema.Struct({
   paymentIntent: StripePaymentIntentId, amount: TopUpAmount, domainOnly: Schema.optionalKey(Schema.Boolean),
 })
@@ -417,11 +416,8 @@ export interface StripeInvoice {
 export service StripeBilling {
   static readonly key = "@vc/billing/StripeBilling"
   createCustomer(input: { readonly email: string; readonly name?: string; readonly orgId?: string }): StripeCustomer!StripeProviderError
-  createCheckoutSession(input: {
+  createCheckoutSession(input: WalletPurchase & {
     readonly customer?: string
-    readonly plan?: typeof packPlan.Type
-    readonly points?: number
-    readonly amount: number
     readonly orgId: OrgId
     readonly idempotencyKey?: string
   }): StripeCheckoutSession!StripeProviderError
@@ -1667,8 +1663,8 @@ export function stripeBillingLayer(
         },
         effect createCheckoutSession(input) {
           const { plan, points } = input
-          if (!packMatches(plan, points, input.amount)) throw stale("Invalid point pack")
-          const purpose = plan ? packPurpose : domainCheckoutPurpose
+          if (!Schema.is(WalletPurchase)(input) || !packMatches(plan, points, input.amount)) throw stale("Invalid wallet purchase")
+          const purpose = input.purpose === "domain" ? domainCheckoutPurpose : packPurpose
           const billingUrl = `${origin}/${input.orgId}/billing`
           const raw = try planRequest(
             "/v1/checkout/sessions",

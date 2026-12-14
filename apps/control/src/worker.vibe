@@ -165,11 +165,13 @@ effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown) {
   return { status: 200, reply: { kind: "done", value: portal.value, seq: 0 } satisfies Reply }
 }
 
+const reviewPurchase = "Refresh Billing and choose domain funds or a point pack before continuing to Stripe."
+
 effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey) {
   const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
   const config = try Effect.serviceOption(ProviderInputs)
   if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
-    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout was not approved" }) }
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: reviewPurchase }) }
   }
   const now = try (try Clock).now
   const approvalAge = now - approved.value.approvedAt
@@ -186,8 +188,8 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
   const subscription = frame?.rows?.find(Schema.is(BuilderPlanSchema))
-  const { plan, points } = approved.value
-  if ((plan !== undefined || points !== undefined) && (!plan || !points || subscription?.offer?.plan !== plan ||
+  const { plan, points, purpose } = approved.value
+  if (plan !== undefined && (subscription?.offer?.plan !== plan ||
       status.value.organizationSuspended || (subscription.paidThrough ?? subscription.endingAt ?? 0) <= now)) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The subscription changed. Review the price again." }) }
   }
@@ -196,7 +198,8 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
     const stripe = try StripeBilling
     return try stripe.createCheckoutSession({
       orgId: cell.org,
-      amount: approved.value.amount, plan, points,
+      amount: approved.value.amount,
+      ...(purpose === "domain" ? { purpose } : { plan, points }),
       idempotencyKey,
     })
   }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
@@ -514,7 +517,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Only a verified channel can deliver an external reply." }) }
   }
   const input = try Effect.option(Schema.decodeUnknownEffect(tool.input as Schema.Codec<unknown>)(raw, keyedAsk || pairingTools.has(name) ? { onExcessProperty: "error" } : undefined))
-  if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: `not an input of ${name}` }) }
+  if (Option.isNone(input)) return { status: 400, reply: refused({ kind: "NotAnInput", issues: name === "billing_topUp" ? reviewPurchase : `not an input of ${name}` }) }
   const at = try sure(() => tool.handler.at(input.value))
   const mode = tool.instance.does.tag === "Reads" ? "read" : "write"
   if (mode === "write" && name.startsWith("identity_") && at.key !== wholeOrg && (try Cells).membershipCeiling !== undefined) {

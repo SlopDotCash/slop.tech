@@ -105,10 +105,10 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { paidPlanNotice, stripePlanMode, StripeBilling, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
+import { paidPlanNotice, stripePlanMode, StripeBilling, stripeBillingLayer, stripeLivemode, paidWalletNotice, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { WorkspaceOffer } from "./offers.ts"
-import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
+import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, TopUpInput, UnpaidRenewal } from "./plan.ts"
 import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
 import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
@@ -244,22 +244,6 @@ schema CapInput {
   readonly cap: number
 }
 
-export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
-  org: shown(Schema.String),
-  amount: shown(TopUpAmount),
-  plan: shown(Schema.optional(WorkspaceOffer.fields.plan)),
-  points: shown(Schema.optional(Schema.Int)),
-}) {}
-
-export const WalletCheckoutIntent = Schema.Struct({
-  kind: Schema.Literal("walletCheckout"),
-  org: Schema.String,
-  amount: TopUpAmount,
-  plan: Schema.optional(WorkspaceOffer.fields.plan),
-  points: Schema.optional(Schema.Int),
-  approvedAt: Schema.Int,
-})
-
 export class ManagePlanInput extends Schema.Class<ManagePlanInput>("ManagePlanInput")({
   org: shown(Schema.String),
 }) {}
@@ -386,7 +370,7 @@ const billingTools = bindTools(
       run: (acting, i) => effect {
         const passkey = acting.principal.kind === "person" ? acting.principal.passkey : undefined
         if (passkey === undefined) throw { kind: "NotPermitted" as const, needs: "Passkey" }
-        return { kind: "walletCheckout" as const, org: i.org, amount: i.amount, plan: i.plan, points: i.points, approvedAt: passkey.at }
+        return { kind: "walletCheckout" as const, ...i, approvedAt: passkey.at }
       },
     },
     chooseAutoTopUp: {

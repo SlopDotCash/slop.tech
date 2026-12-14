@@ -1175,7 +1175,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await changeAccess(stopStudio, operatorHeaders, pauseId)).status, 409)
       assert.lengthOf((await readLogs({ category: "access", org: secondOrg })).items, 2)
       const confirmTopUp = async (cookie: string) => {
-        const response = await tool("billing_topUp", { cookie }, { amount: 1_000 })
+        const response = await tool("billing_topUp", { cookie }, { amount: 1_000, purpose: "domain" })
         const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
         return why.kind
       }
