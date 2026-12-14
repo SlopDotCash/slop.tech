@@ -2024,7 +2024,7 @@
         "34e090b46625"
       ],
       "## Story: Wire and tool bindings for containers": [
-        "ef696f971827"
+        "e5e0ffdcd010"
       ],
       "Story: Wire and tool bindings for containers / Containers declares its cross-area wires and external tools": [
         "e3b0c44298fc",
@@ -2045,7 +2045,7 @@
         "262c5fcb7429"
       ],
       "Story: Start the next thread on a warm spare / A thread that starts takes the spare when there is one": [
-        "473a16d6c2d9",
+        "1d0459090802",
         "77b9a9aa1704",
         "2f30378ad84b"
       ],
@@ -3353,7 +3353,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "9a2612908fbf"
+        "976719d9ded1"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
