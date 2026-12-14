@@ -101,7 +101,7 @@ lemma makeOrganization_ensures(w: Wallet, hadTrial: bool)
 }
 
 lemma InitialUsage(w: Wallet, hadTrial: bool)
-  requires w.balance == 0 && w.trialCredit == 0 && w.spent == 0 && w.markupSpent == 0
+  requires w.balance == 0 && w.domainCash == 0 && w.trialCredit == 0 && w.spent == 0 && w.markupSpent == 0
   requires w.machinePaid == 0 && w.machineProviderMilli == 0 && w.fee == Unquoted && w.feeCost == 0
   requires w.builders >= 0 && w.billers == 0 && w.paidFor == 0 && w.paidThroughMs == 0 && w.subscriptionIssued == -1 && w.included == 0 && w.heldIncluded == 0
   ensures alwaysMachineUsageIsAccountedFor(makeOrganization(w, hadTrial))
@@ -121,7 +121,7 @@ lemma InitialPlan(w: Wallet, hadTrial: bool)
 }
 
 lemma InitialCapAndCash(w: Wallet, hadTrial: bool)
-  requires w.domainHold == 0 && w.spent == 0 && w.projectSpent == 0
+  requires w.domainHold == 0 && w.domainCashHeld == 0 && w.spent == 0 && w.projectSpent == 0
   ensures alwaysDomainHoldIsPaid(makeOrganization(w, hadTrial))
   ensures alwaysPausedAtTheCap(makeOrganization(w, hadTrial))
   ensures alwaysProjectPausedAtItsCap(makeOrganization(w, hadTrial))
@@ -385,7 +385,7 @@ lemma StepPayment(current: Wallet, event: Event, by_: Role)
   reveal step, inv;
   match event {
     case topUp(i_amount) => topUp_ensures(current, i_amount, by_);
-    case creditCheckout(i_amount, i_reversedCredit) => creditCheckout_ensures(current, i_amount, i_reversedCredit, by_);
+    case creditCheckout(i_amount, i_reversedCredit, i_domainOnly) => creditCheckout_ensures(current, i_amount, i_reversedCredit, i_domainOnly, by_);
     case chooseAutoTopUp(i_wanted) => chooseAutoTopUp_ensures(current, i_wanted, by_);
     case topUpAutomatically => topUpAutomatically_ensures(current);
     case replaceCard(i_card) => replaceCard_ensures(current, i_card, by_);
@@ -396,7 +396,7 @@ lemma StepPayment(current: Wallet, event: Event, by_: Role)
     case recordRefundReceipt => recordRefundReceipt_ensures(current, by_);
     case refund => refund_ensures(current, by_);
     case refundAtPurge => refundAtPurge_ensures(current);
-    case adjustCheckout(i_amount, i_availableChange) => adjustCheckout_ensures(current, i_amount, i_availableChange, by_);
+    case adjustCheckout(i_amount, i_availableChange, i_domainOnly) => adjustCheckout_ensures(current, i_amount, i_availableChange, i_domainOnly, by_);
     case _ => assert false;
   }
 }

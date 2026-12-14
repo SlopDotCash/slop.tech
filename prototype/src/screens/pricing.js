@@ -135,8 +135,8 @@
           <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</li>
           ${plan === "Business" ? "<li>Monthly project spending reports and invoice exports.</li>" : ""}
           <li>50-point top-ups · ${plan === "Pro" ? "$15" : "$30"} · valid 12 months.</li>
-          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${choose(plan)}</div></div>`).join("")}</div>
-      <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
+          <li>Unexpired subscription and pack points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${choose(plan)}</div></div>`).join("")}</div>
+      <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. New cash deposits only pay for domain registration. Usage is shown in points. Payments are in dollars.</p>
     </section>`;
   };
 

@@ -833,16 +833,16 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   const wallet = (sessionCookie: string) => Effect.gen(function* () {
     const stop = new AbortController();
     return yield* Effect.gen(function* () {
-      const next = yield* openWatch<{ readonly made: boolean; readonly balance: number; readonly trialGranted: boolean }>(watchOf(url, `${cellName({ kind: "org", org })}/billing/`), { cookie: sessionCookie }, stop.signal);
+      const next = yield* openWatch<{ readonly made: boolean; readonly balance: number; readonly domainCash: number; readonly trialGranted: boolean }>(watchOf(url, `${cellName({ kind: "org", org })}/billing/`), { cookie: sessionCookie }, stop.signal);
       const first = yield* next();
       if (!first?.frame) throw new Error("Expected a wallet frame for the founder");
-      const { made, balance, trialGranted } = first.frame.state;
-      return { made, balance, trialGranted };
+      const { made, balance, domainCash, trialGranted } = first.frame.state;
+      return { made, balance, domainCash, trialGranted };
     }).pipe(Effect.ensuring(Effect.sync(() => stop.abort())));
   });
-  expect(yield* wallet(cookie)).toEqual({ made: true, balance: 0, trialGranted: true });
+  expect(yield* wallet(cookie)).toEqual({ made: true, balance: 0, domainCash: 0, trialGranted: true });
 
-  const topUp = { org, amount: 1000 };
+  const topUp = { org, amount: 1000, purpose: "domain" };
   const idempotency = { "idempotency-key": "workerd-founder-checkout" };
   const requested = yield* post("/api/v1/tools/billing_topUp", topUp, { cookie, ...idempotency });
   expect(requested.status).toBe(403);
@@ -877,9 +877,9 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
     return yield* post("/hooks/stripe", body, { "stripe-signature": `t=${time},v1=${signature}` });
   });
   expect((yield* deliver("evt_workerd_checkout")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 0, domainCash: 1500, trialGranted: true });
   expect((yield* deliver("evt_workerd_checkout_replay")).status).toBe(200);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 0, domainCash: 1500, trialGranted: true });
 
   const sessionReply = yield* Effect.promise(() => fetch(`${url}/auth/get-session`, { headers: { cookie: ownerCookie } }));
   expect(sessionReply.status).toBe(200);
@@ -980,7 +980,7 @@ test("Work as a team and fund the wallet: a founder signs in, disconnects an aut
   expect((yield* post("/auth/organization/remove-member", { organizationId: org, memberIdOrEmail: member.id }, { cookie: ownerCookie })).status).toBe(200);
   expect(yield* Effect.promise(cloneStatus)).toBe(403);
   yield* Effect.promise(replacement);
-  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 1500, trialGranted: true });
+  expect(yield* wallet(ownerCookie)).toEqual({ made: true, balance: 0, domainCash: 1500, trialGranted: true });
   const address = { org, project: todoProject, thread: rootThread };
   const guest = yield* post("/api/v1/tools/chat_startThread", { ...address, mode: "Plan", prompt: "Generate a guest app" });
   expect(guest.status).toBe(401);
