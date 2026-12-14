@@ -50,6 +50,7 @@ function Summary({ summary }: { readonly summary: SupportSummary }) {
           <dt className="text-muted-foreground">Builders</dt><dd>{summary.builders}</dd>
           <dt className="text-muted-foreground">Machines awake</dt><dd>Unavailable</dd>
           <dt className="text-muted-foreground">Plan charges</dt><dd>{amount(summary.planChargedCents)}</dd>
+          {summary.pointPackCents ? <><dt className="text-muted-foreground">Point packs</dt><dd>{amount(summary.pointPackCents)}</dd></> : null}
           <dt className="text-muted-foreground">Usage paid from wallet</dt><dd>{amount(summary.cashSpentCents)}</dd>
           <dt className="text-muted-foreground">Paid this month</dt><dd>{amount(summary.billCents)}</dd>
         </dl>

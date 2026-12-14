@@ -9,7 +9,7 @@ import { trackVisit } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
-import { credits } from "../../money.ts"
+import { points } from "../../money.ts"
 import { startHref } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, refreshViewer, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
@@ -145,8 +145,8 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
 export function TrialFacts() {
   return (
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
-      <span>{credits(trial.cents, 0)} for generation and infrastructure</span>
-      <span>Up to {trial.days} days while credit lasts</span>
+      <span>{points(trial.cents)} for generation and infrastructure</span>
+      <span>Up to {trial.days} days while points last</span>
       <span>No card required</span>
     </div>
   )

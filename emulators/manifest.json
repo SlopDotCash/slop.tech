@@ -56,7 +56,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "9c0ef2454128193f59a9635d0a98bc6301fe18117bf8c9d297791efaec3a6cb2",
+      "contractHash": "b3fdcf87d5b98a6c8ee764d82c8949161cb058ed6ce253b265e7172ec86df52b",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -240,8 +240,8 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "1e0d954ca3cabd78053143202e6e8f16d1348713cc9cebb2c54e2f5230fbb8a2",
-      "notes": "Stripe Billing, Checkout Sessions, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
+      "contractHash": "93b89bbf082ae4183a164a1290d4b92847be51a7e446bc42e5f76fef09994b1d",
+      "notes": "Stripe Billing, tiered prices, Checkout Sessions, Subscription Schedules, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
       "service": "telegram",

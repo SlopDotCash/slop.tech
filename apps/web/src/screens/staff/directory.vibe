@@ -31,9 +31,10 @@ const summary = Schema.Struct({
   name: Schema.NonEmptyString,
   builders: count,
   suspended: Schema.Boolean,
-  plan: Schema.optional(Schema.Literals(["Builder", "Trial", "No plan"])),
+  plan: Schema.optional(Schema.Literals(["Pro", "Business", "Builder", "Trial", "No plan"])),
   billCents: Schema.optional(count),
   planChargedCents: Schema.optional(count),
+  pointPackCents: Schema.optional(count),
   cashSpentCents: Schema.optional(count),
   projectsTruncated: Schema.optional(Schema.Boolean),
   projects: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString, name: Schema.NonEmptyString })).check(Schema.isMaxLength(supportProjectLimit)),
@@ -44,9 +45,9 @@ const summary = Schema.Struct({
   })).check(Schema.isMaxLength(5)),
 }).check(
   Schema.makeFilter(({ projectsTruncated, projects }) => !projectsTruncated || projects.length === supportProjectLimit),
-  Schema.makeFilter(({ planChargedCents, cashSpentCents, billCents }) =>
-    planChargedCents === undefined && cashSpentCents === undefined ||
-    planChargedCents !== undefined && cashSpentCents !== undefined && planChargedCents + cashSpentCents === billCents),
+  Schema.makeFilter(({ planChargedCents, pointPackCents, cashSpentCents, billCents }) =>
+    planChargedCents === undefined && pointPackCents === undefined && cashSpentCents === undefined ||
+    planChargedCents !== undefined && cashSpentCents !== undefined && planChargedCents + (pointPackCents ?? 0) + cashSpentCents === billCents),
 )
 const decodeOpening = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal("done"), seq: count, value: summary }))
 

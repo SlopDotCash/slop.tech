@@ -2,6 +2,7 @@
 import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
 import { minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
+import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { encodeForm } from "./crypto.ts"
 import type { PlanAdjustment, PlanObservation, PlanProbe, PlanRelease } from "./plan.ts"
 
@@ -49,6 +50,7 @@ interface PlanCheckout {
   readonly orgId: OrgId
   readonly attempt: IdemKey
   readonly builders: number
+  readonly offer?: WorkspaceOffer
 }
 
 type RecoveredCheckout = PlanCheckoutSession
@@ -60,6 +62,8 @@ export interface PlanSeats {
   readonly subscription: string
   readonly item: string
   readonly price: string
+  readonly offer?: WorkspaceOffer
+  readonly previousOffer?: WorkspaceOffer
   readonly previousBuilders: number
   readonly builders: number
   readonly periodEnd: number
@@ -74,6 +78,7 @@ type AppliedChange = { readonly invoice: string; readonly pending: boolean; read
 type RecoveredChange = AppliedChange | { readonly status: "void"; readonly invoice: string }
 
 export interface PlanInvoice extends PlanSeats {
+  readonly previousPrice?: string
   readonly invoice: string
   readonly checkout: string
   readonly customer: string
@@ -95,9 +100,13 @@ type VerifiedRelease = typeof PlanRelease.Type & { readonly orgId: OrgId; readon
 type VerifiedPlanAdjustment = typeof PlanAdjustment.Type & { readonly orgId: OrgId; readonly attempt: IdemKey }
 
 const planVersion = "2026-11-18.endive"
-const PlanMetadata = Schema.Struct({
-  purpose: Schema.Literal(planCheckoutPurpose), orgId: Schema.String, attempt: Schema.String, builders: Schema.String,
-})
+const workspacePurpose = "slop-workspace-plan"
+const originMetadata = { orgId: Schema.String, attempt: Schema.String, builders: Schema.String }
+const PlanMetadata = Schema.Union([
+  Schema.Struct({ ...originMetadata, purpose: Schema.Literal(planCheckoutPurpose) }),
+  Schema.Struct({ ...originMetadata, purpose: Schema.Literal(workspacePurpose), offer: Schema.NonEmptyString }),
+])
+const scheduleId = Schema.String.check(Schema.isPattern(/^sub_sched_[a-zA-Z0-9_]+$/))
 export const StripePaymentIntentId = Schema.String.check(Schema.isPattern(/^pi_[a-zA-Z0-9_]+$/))
 export const StripeRefundId = Schema.String.check(Schema.isPattern(/^re_[a-zA-Z0-9_]+$/))
 
@@ -105,12 +114,36 @@ const Positive = Schema.Int.check(Schema.isGreaterThan(0))
 const InvoiceId = Schema.String.check(Schema.isPattern(/^in_[a-zA-Z0-9_]+$/))
 const SubscriptionId = Schema.String.check(Schema.isPattern(/^sub_[a-zA-Z0-9_]+$/))
 const CustomerId = Schema.String.check(Schema.isPattern(/^cus_[a-zA-Z0-9_]+$/))
+const PaymentMethodId = Schema.String.check(Schema.isPattern(/^pm_[a-zA-Z0-9_]+$/))
 const PriceId = Schema.String.check(Schema.isPattern(/^price_[a-zA-Z0-9_]+$/))
 const ItemId = Schema.String.check(Schema.isPattern(/^si_[a-zA-Z0-9_]+$/))
 const ChargeId = Schema.String.check(Schema.isPattern(/^ch_[a-zA-Z0-9_]+$/))
 const DisputeId = Schema.String.check(Schema.isPattern(/^dp_[a-zA-Z0-9_]+$/))
 schema AttemptedInvoice { readonly attempt_count: Positive }
+const RenewalPage = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Boolean,
+  data: Schema.Array(Schema.Struct({
+    id: InvoiceId, billing_reason: Schema.NullOr(Schema.String),
+    lines: Schema.Struct({ data: Schema.Array(Schema.Struct({ period: Schema.Struct({ start: Positive }) })) }),
+  })),
+})
+const UnsettledStatus = Schema.Literals(["open", "void", "uncollectible"])
+schema UnsettledCycle { readonly status: UnsettledStatus; readonly amount_paid: 0 }
 export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+const packPurpose = "slop-workspace-points"
+const packPlan = WorkspaceOffer.fields.plan
+const walletMetadata = Schema.Union([
+  Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String,
+    plan: Schema.optional(Schema.Never), points: Schema.optional(Schema.Never) }),
+  Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(packPurpose), amount: Schema.String,
+    plan: packPlan, points: Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/)) }),
+])
+function packMatches(plan: typeof packPlan.Type | undefined, points: number | undefined, amount: number) {
+  return Schema.is(TopUpAmount)(amount) && (!!plan && !!points ?
+    Schema.is(packPlan)(plan) && Number.isSafeInteger(points) && points > 0 && points % 50 === 0 &&
+    amount === (points / 50) * (plan === "Pro" ? 1500 : 3000) :
+    plan === undefined && points === undefined)
+}
 const PaidCheckout = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^cs_(test|live)_[a-zA-Z0-9_]+$/)),
   object: Schema.Literal("checkout.session"),
@@ -122,19 +155,22 @@ const PaidCheckout = Schema.Struct({
   amount_subtotal: TopUpAmount,
   amount_total: TopUpAmount,
   payment_intent: StripePaymentIntentId,
-  metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
+  metadata: walletMetadata,
 })
 
 export function paidWalletNotice(value: unknown, live: boolean) {
   if (!Schema.is(PaidCheckout)(value) || value.livemode !== live || !value.id.startsWith(live ? "cs_live_" : "cs_test_") ||
       value.amount_subtotal !== value.amount_total || String(value.amount_total) !== value.metadata.amount) return undefined
   const orgId = ids.parse("OrgId", value.metadata.orgId)
-  if (!orgId) return undefined
-  return { orgId, id: value.id, paymentIntent: value.payment_intent, amount: value.amount_total }
+  const { plan } = value.metadata
+  const points = plan ? Number(value.metadata.points) : undefined
+  if (!orgId || !packMatches(plan, points, value.amount_total)) return undefined
+  return { orgId, id: value.id, paymentIntent: value.payment_intent, amount: value.amount_total, ...(plan ? { plan, points } : {}) }
 }
 
 export const WalletAdjustment = Schema.Struct({
   kind: Schema.Literal("checkout"), orgId: Schema.String, paymentIntent: StripePaymentIntentId,
+  plan: Schema.optional(packPlan), points: Schema.optional(Positive),
   amount: TopUpAmount, affectedAmount: Positive, reference: Schema.Union([ChargeId, DisputeId]),
   status: Schema.Literals(["refunded", "paused", "lost", "won"]),
 })
@@ -164,7 +200,7 @@ function planContract(live: boolean) {
   }
   const OpenWalletSession = Schema.Struct({
     ...checkout, ...open, mode: Schema.Literal("payment"),
-    metadata: Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String }),
+    metadata: walletMetadata,
   })
   const PlanSession = {
     ...checkout, mode: Schema.Literal("subscription"), client_reference_id: Schema.String, metadata: PlanMetadata,
@@ -189,7 +225,12 @@ function planContract(live: boolean) {
     object: Schema.Literal("list"), has_more: Schema.Boolean,
     data: Schema.Array(CheckoutReference),
   })
+  const recurring = Schema.Struct({ interval: Schema.Literals(["month", "year"]), interval_count: Schema.Literal(1) })
+  const price = { ...usd, id: PriceId, type: Schema.Literal("recurring"), unit_amount: Positive, recurring }
+  const WorkspacePrice = Schema.Struct({ ...price, lookup_key: Schema.NonEmptyString, metadata: Schema.Struct({ offer: Schema.NonEmptyString }) })
   const Subscription = Schema.Struct({
+    schedule: Schema.optional(Schema.NullOr(scheduleId)),
+    default_payment_method: Schema.NullOr(PaymentMethodId),
     ...usd, object: Schema.Literal("subscription"), id: SubscriptionId,
     status: Schema.Literal("active"), collection_method: Schema.Literal("charge_automatically"),
     cancel_at_period_end: Schema.Boolean, customer: CustomerId, metadata: PlanMetadata,
@@ -198,10 +239,7 @@ function planContract(live: boolean) {
       has_more: Schema.Literal(false),
       data: Schema.Tuple([Schema.Struct({
         id: ItemId, quantity: Positive, current_period_start: Positive, current_period_end: Positive,
-        price: Schema.Struct({
-          ...usd, id: PriceId, type: Schema.Literal("recurring"), unit_amount: Schema.Int,
-          recurring: Schema.Struct({ interval: Schema.Literal("month"), interval_count: Schema.Literal(1) }),
-        }),
+        price: Schema.Struct({ ...price, lookup_key: Schema.optional(Schema.NullOr(Schema.String)) }),
       })]),
     }),
   })
@@ -322,7 +360,7 @@ function planContract(live: boolean) {
   })
 
   return {
-    live, PlanSession, OpenPlanSession, OpenWalletSession, ExpiredPlanSession, PaidSession, CompleteSession, CheckoutState, CheckoutReference, CheckoutPage,
+    live, WorkspacePrice, PlanSession, OpenPlanSession, OpenWalletSession, ExpiredPlanSession, PaidSession, CompleteSession, CheckoutState, CheckoutReference, CheckoutPage,
     Subscription, RenewalSubscription, ObservedSubscription, BilledPlan, InvoiceWindow, OpenInvoice, UnpaidRenewalNotice,
     PlanInvoiceNotice, VoidedInvoice, CanceledPlan, PlanPreview, InvoicePayments, PaidPlan, CapturedPayment, RefundedCharge,
     PlanDispute, DisputeList, voidedProration,
@@ -369,6 +407,8 @@ export service StripeBilling {
   createCustomer(input: { readonly email: string; readonly name?: string; readonly orgId?: string }): StripeCustomer!StripeProviderError
   createCheckoutSession(input: {
     readonly customer?: string
+    readonly plan?: typeof packPlan.Type
+    readonly points?: number
     readonly amount: number
     readonly orgId: OrgId
     readonly idempotencyKey?: string
@@ -393,7 +433,9 @@ export service StripeBilling {
   previewPlanChange(input: PlanChange): number!StripeProviderError
   applyPlanChange(input: ApprovedChange): AppliedChange!StripeProviderError
   recoverPlanChange(input: ApprovedChange): (RecoveredChange | undefined)!StripeProviderError
-  reducePlanSeats(input: PlanSeats & { readonly attempt: IdemKey }): void!StripeProviderError
+  reducePlanSeats(input: PlanSeats & { readonly attempt: IdemKey }): string!StripeProviderError
+  resumePlan(input: PlanSeats & { readonly attempt: IdemKey }): void!StripeProviderError
+  createPlanPortal(input: { readonly orgId: OrgId; readonly subscription: string; readonly customer: string; readonly attempt: IdemKey }): { readonly url: string }!StripeProviderError
   createRefund(input: { readonly paymentIntent: string; readonly amount?: number; readonly correlation?: { readonly orgId: string; readonly requestId: string }; readonly idempotencyKey: string }): StripeRefund!StripeProviderError
   listInvoices(customer?: string): ReadonlyArray<StripeInvoice>!StripeProviderError
 }
@@ -432,22 +474,82 @@ const invalidCheckout = new StripeProviderError({ message: "Invalid plan Checkou
 type StripeForm = Parameters<typeof encodeForm>[0]
 type PlanRequest = (path: string, fields?: StripeForm, key?: string) => unknown!StripeProviderError
 
+export function planTotal(offer: WorkspaceOffer | undefined, builders: number) {
+  return offer ? offerPrice(offer) : planFee(builders)
+}
+
+function offerKey(offer: WorkspaceOffer) {
+  return ["slop", offer.plan, offer.points, offer.cadence, offerPrice(offer)].join("_")
+}
+
+function encodedOffer({ plan, points, cadence }: WorkspaceOffer) {
+  return JSON.stringify({ plan, points, cadence })
+}
+
+function originalOffer(metadata: typeof PlanMetadata.Type) {
+  return metadata.purpose === workspacePurpose ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(WorkspaceOffer))(metadata.offer)) : undefined
+}
+
+function matchesPrice(price: PlanContract["Subscription"]["Type"]["items"]["data"][0]["price"], offer?: WorkspaceOffer) {
+  if (!offer) return price.unit_amount === planPrice && price.recurring.interval === "month"
+  return price.unit_amount === offerPrice(offer) && price.recurring.interval === offer.cadence && price.lookup_key === offerKey(offer)
+}
+
+type SharedResource = { readonly id: string } | { readonly createKey: string }
+
+effect function ensureResource(request: PlanRequest, path: string, fields: StripeForm, lookup: () => SharedResource!StripeProviderError) {
+  const current = try lookup()
+  if ("id" in current) return current.id
+  const created = try Effect.result(request(path, fields, current.createKey))
+  if (created._tag === "Failure" && created.failure.status !== 400 && !created.failure.retryable) throw created.failure
+  const confirmed = try lookup()
+  if ("id" in confirmed) return confirmed.id
+  if (created._tag === "Failure") {
+    if (created.failure.code === "idempotency_key_in_use") throw new StripeProviderError({ message: "Stripe creation in progress", status: 409, retryable: true })
+    throw created.failure
+  }
+  throw new StripeProviderError({ message: "Stripe has not confirmed the created resource", status: 409, retryable: true })
+}
+
+effect function catalogPrice(contract: PlanContract, request: PlanRequest, offer: WorkspaceOffer) {
+  if (!Schema.is(WorkspaceOffer)(offer)) throw invalidPlan
+  const key = offerKey(offer)
+  const path = "/v1/prices"
+  return try ensureResource(request, path, {
+    lookup_key: key, "metadata[offer]": encodedOffer(offer), currency: "usd", unit_amount: planTotal(offer, 1),
+    "recurring[interval]": offer.cadence, "product_data[name]": "Slop " + offer.plan + " · " + offer.points + " points/month",
+  }, effect () => {
+    const found = try request(path + "?active=true&lookup_keys[0]=" + key)
+    const page = Schema.decodeUnknownEffect(Schema.Struct({
+      has_more: Schema.Literal(false), data: Schema.Array(Schema.Struct({ ...contract.WorkspacePrice.fields, active: Schema.Literal(true) })),
+    }))(found) catch effect () => { throw invalidPlan }
+    if (page.data.length > 1) throw invalidPlan
+    const price = page.data[0]
+    if (!price) return { createKey: key }
+    if (!matchesPrice(price, offer) || price.metadata.offer !== encodedOffer(offer)) throw invalidPlan
+    return { id: price.id }
+  })
+}
+
 function checkoutMatches(input: PlanCheckout, session: PlanContract["CheckoutState"]["Type"]) {
-  return session.amount_subtotal === planFee(input.builders) && session.amount_total === session.amount_subtotal &&
+  const meta = session.metadata
+  const matches = input.offer ? input.builders === 1 && meta.purpose === workspacePurpose && meta.offer === encodedOffer(input.offer) :
+    meta.purpose === planCheckoutPurpose
+  return matches && session.amount_subtotal === planTotal(input.offer, input.builders) && session.amount_total === session.amount_subtotal &&
     session.client_reference_id === input.attempt && session.metadata.orgId === input.orgId &&
     session.metadata.attempt === input.attempt && session.metadata.builders === String(input.builders)
 }
 
-function sameTerm(before: PlanContract["Subscription"]["Type"], after: PlanContract["Subscription"]["Type"]) {
+function sameTerm(before: PlanContract["Subscription"]["Type"], after: PlanContract["Subscription"]["Type"], target?: WorkspaceOffer) {
   const prior = before.items.data[0]
   const item = after.items.data[0]
   return before.id === after.id && before.customer === after.customer &&
     Schema.toEquivalence(PlanMetadata)(before.metadata, after.metadata) &&
-    item.id === prior.id && item.price.id === prior.price.id && item.price.unit_amount === planPrice &&
+    item.id === prior.id && (item.price.id === prior.price.id || (!!target && matchesPrice(item.price, target))) &&
     item.current_period_start === prior.current_period_start && item.current_period_end === prior.current_period_end
 }
 
-effect function invoiceFor(contract: PlanContract, id: string, raw: unknown) {
+effect function invoiceFor(contract: PlanContract, request: PlanRequest, id: string, raw: unknown) {
   const invoice = Schema.decodeUnknownEffect(contract.BilledPlan)(raw) catch effect () => { throw invalidPlan }
   const parent = invoice.parent.subscription_details
   const attempt = ids.parse("IdemKey", parent.metadata.attempt)
@@ -457,17 +559,26 @@ effect function invoiceFor(contract: PlanContract, id: string, raw: unknown) {
   const debit = lines.find((line) => line.amount > 0)
   const credit = lines.find((line) => line.amount < 0)
   if (invoice.id !== id || !orgId || !attempt || !debit || lines.length !== (addition ? 2 : 1) ||
-      debit.period.start >= debit.period.end || invoice.total !== invoice.amount_due ||
-      (addition ? !credit || credit.quantity >= debit.quantity || debit.amount + credit.amount !== invoice.total :
-        debit.amount !== planFee(debit.quantity) || debit.amount !== invoice.total)) throw invalidPlan
+      debit.period.start >= debit.period.end || invoice.total !== invoice.amount_due) throw invalidPlan
   const item = debit.parent.subscription_item_details.subscription_item
   const price = debit.pricing.price_details.price
+  const previousPrice = credit?.pricing.price_details.price
+  let offer: WorkspaceOffer | undefined
+  if (parent.metadata.purpose === workspacePurpose) {
+    const product = try request("/v1/prices/" + price)
+    const checked = Schema.decodeUnknownEffect(contract.WorkspacePrice)(product) catch effect () => { throw invalidPlan }
+    offer = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkspaceOffer))(checked.metadata.offer) catch effect () => { throw invalidPlan }
+    if (checked.id !== price || !matchesPrice(checked, offer) || debit.quantity !== 1 || (credit && (credit.quantity !== 1 || previousPrice === price))) throw invalidPlan
+  }
+  if (addition ? !credit || (!offer && credit.quantity >= debit.quantity) || debit.amount + credit.amount !== invoice.total :
+      debit.amount !== planTotal(offer, debit.quantity) || debit.amount !== invoice.total) throw invalidPlan
   for (const line of lines) {
     const source = line.parent.subscription_item_details
     if (source.subscription !== parent.subscription || source.subscription_item !== item || source.proration !== addition ||
-        line.pricing.price_details.price !== price || line.period.start !== debit.period.start || line.period.end !== debit.period.end) throw invalidPlan
+        (!offer && line.pricing.price_details.price !== price) || line.period.start !== debit.period.start || line.period.end !== debit.period.end) throw invalidPlan
   }
   const terms = {
+    ...(offer ? { offer, previousPrice } : {}),
     invoice: id, orgId, attempt, item, price, subscription: parent.subscription, customer: invoice.customer, amount: invoice.total,
     reason: invoice.billing_reason, builders: debit.quantity, previousBuilders: credit?.quantity ?? 0,
     periodStart: debit.period.start, periodEnd: debit.period.end,
@@ -477,10 +588,20 @@ effect function invoiceFor(contract: PlanContract, id: string, raw: unknown) {
 
 type PlanBill = Effect.Success<ReturnType<typeof invoiceFor>>
 
+function upgrade(input: PlanSeats) {
+  if (!input.offer && !input.previousOffer) return input.builders > input.previousBuilders
+  return input.builders === 1 && input.previousBuilders === 1 && !!input.offer && !!input.previousOffer &&
+    Schema.is(WorkspaceOffer)(input.offer) && Schema.is(WorkspaceOffer)(input.previousOffer) &&
+    input.offer.cadence === input.previousOffer.cadence && input.offer.points >= input.previousOffer.points &&
+    offerPrice(input.offer) > offerPrice(input.previousOffer)
+}
+
 function matchesProration(input: ApprovedChange, sub: PlanContract["RenewalSubscription"]["Type"], { metadata, terms }: PlanBill) {
   return Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata) && terms.reason === "subscription_update" &&
     terms.subscription === sub.id && terms.customer === sub.customer && terms.orgId === input.orgId &&
-    terms.item === input.item && terms.price === input.price && terms.periodStart === input.prorationDate &&
+    terms.item === input.item && (input.offer ? terms.previousPrice === input.price && !!terms.offer &&
+      Schema.toEquivalence(WorkspaceOffer)(input.offer, terms.offer) : terms.price === input.price && !terms.offer) &&
+    terms.periodStart === input.prorationDate &&
     terms.periodEnd === input.periodEnd && terms.builders === input.builders &&
     terms.previousBuilders === input.previousBuilders && terms.amount === input.amount
 }
@@ -562,7 +683,7 @@ effect function checkoutReversal(request: PlanRequest, contract: PlanContract, t
   if (!paid) return undefined
   if (sessions.data.length !== 1 || paid.paymentIntent !== paymentIntent) throw invalidCheckout
   const { orgId, amount } = paid
-  const source = { kind: "checkout" as const, orgId, paymentIntent, amount }
+  const source = { kind: "checkout" as const, orgId, paymentIntent, amount, ...(paid.plan ? { plan: paid.plan, points: paid.points } : {}) }
   if (event.object === "dispute") {
     const dispute = try request(`/v1/disputes/${event.id}`)
     if (!Schema.is(contract.PlanDispute)(dispute) || dispute.id !== event.id || dispute.charge !== event.charge ||
@@ -603,7 +724,7 @@ effect function checkoutLink(base: string, twin: boolean, session: PlanContract[
   const url = Effect.try(() => new URL(session.url)) catch effect () => { throw invalidCheckout }
   if (url.username || url.password || session.expires_at <= session.created ||
       !(twin ? url.href === `${base}/__twin/checkout/${session.id}` :
-        url.origin === "https://checkout.stripe.com" && url.pathname === `/c/pay/${session.id}`)) throw invalidCheckout
+        url.origin === "https://checkout.stripe.com" && (url.pathname === `/c/pay/${session.id}` || url.pathname === `/g/pay/${session.id}`))) throw invalidCheckout
   return url.href
 }
 
@@ -631,7 +752,11 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     if (!Schema.is(SubscriptionId)(id)) throw stale("Invalid subscription identifier")
     const response = try planRequest(`/v1/subscriptions/${id}`)
     const sub = Schema.decodeUnknownEffect(ObservedSubscription)(response) catch effect () => { throw invalidPlan }
-    if (sub.id !== id || (sub.status !== "canceled" && sub.items.data[0].price.unit_amount !== planPrice)) throw invalidPlan
+    if (sub.id !== id) throw invalidPlan
+    if (sub.status !== "canceled") {
+      const item = sub.items.data[0]
+      if (sub.metadata.purpose === workspacePurpose ? !originalOffer(sub.metadata) || item.quantity !== 1 : !matchesPrice(item.price)) throw invalidPlan
+    }
     return sub
   }
 
@@ -641,7 +766,10 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     const sub = observed ?? (try observedSubscription(input.subscription))
     if (!Schema.is(Subscription)(sub)) throw invalidPlan
     const item = sub.items.data[0]
-    if (sub.metadata.orgId !== input.orgId || item.id !== input.item || item.price.id !== input.price ||
+    const correct = item.price.id === input.price ? matchesPrice(item.price, input.previousOffer) :
+      !!input.offer && upgrade(input) && matchesPrice(item.price, input.offer)
+    if (!!input.previousOffer !== (sub.metadata.purpose === workspacePurpose) || !correct ||
+        sub.metadata.orgId !== input.orgId || item.id !== input.item ||
         item.current_period_end !== input.periodEnd || (item.quantity !== input.previousBuilders && item.quantity !== input.builders)) throw stale("Subscription, term or quantity changed")
     return sub
   }
@@ -686,7 +814,7 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     if (payments.data.length !== 1 || payment.payment.payment_intent !== paymentIntent) throw invalidPlan
     const raw = try invoiceObject(payment.invoice)
     if (!Schema.is(PlanInvoiceNotice)(raw)) return undefined
-    const { terms } = try invoiceFor(contract, payment.invoice, raw)
+    const { terms } = try invoiceFor(contract, planRequest, payment.invoice, raw)
     if (payment.amount_paid !== terms.amount || (try paidIntent(contract, raw, terms.invoice, terms.amount)) !== paymentIntent) throw invalidPlan
     const intent = try planRequest(`/v1/payment_intents/${paymentIntent}?expand[]=latest_charge`)
     const charge = try capturedCharge(contract, terms, paymentIntent, intent)
@@ -727,10 +855,10 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     const sub = observed ?? (try observedSubscription(terms.subscription))
     if (sub.status === "canceled") throw invalidPlan
     const item = sub.items.data[0]
-    const elapsed = terms.reason !== "subscription_cycle" && item.current_period_start >= terms.periodEnd &&
+    const elapsed = item.current_period_start >= terms.periodEnd &&
       item.current_period_start < item.current_period_end
     if (sub.id !== terms.subscription || !Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata) || sub.customer !== terms.customer ||
-        item.id !== terms.item || item.price.id !== terms.price) throw invalidPlan
+        (!elapsed && (item.id !== terms.item || item.price.id !== terms.price || !matchesPrice(item.price, terms.offer)))) throw invalidPlan
     if (!elapsed && (sub.status !== "active" || item.current_period_end !== terms.periodEnd ||
         (terms.reason === "subscription_update" ? item.current_period_start > terms.periodStart : item.current_period_start !== terms.periodStart))) throw invalidPlan
     if (!elapsed && terms.reason === "subscription_update" && (sub.pending_update || item.quantity !== terms.builders)) {
@@ -744,7 +872,8 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     }
     const original = Number(metadata.builders)
     if (!Number.isSafeInteger(original) || original <= 0 || session.customer !== terms.customer || session.subscription !== terms.subscription ||
-        !checkoutMatches({ orgId: terms.orgId, attempt: terms.attempt, builders: original }, session) ||
+        !checkoutMatches({ orgId: terms.orgId, attempt: terms.attempt, builders: original, offer: originalOffer(metadata) }, session) ||
+        (terms.reason === "subscription_create" && terms.offer && metadata.purpose === workspacePurpose && metadata.offer !== encodedOffer(terms.offer)) ||
         (terms.reason === "subscription_create" && (terms.invoice !== session.invoice || terms.builders !== original))) throw invalidPlan
     return {
       ...terms, paid: true as const, checkout: session.id, paymentIntent,
@@ -759,13 +888,13 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
         sub.id !== terms.subscription || sub.customer !== terms.customer || sub.latest_invoice !== terms.invoice ||
         sub.pending_update || !Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata)) return undefined
     const item = sub.items.data[0]
-    if (item.id !== terms.item || item.price.id !== terms.price || item.price.unit_amount !== planPrice ||
+    if (item.id !== terms.item || item.price.id !== terms.price || !matchesPrice(item.price, terms.offer) ||
         item.quantity !== terms.builders || item.current_period_start !== terms.periodStart ||
         item.current_period_end !== terms.periodEnd) return undefined
     const paymentUrl = try invoiceLink(terms.invoice, open.hosted_invoice_url)
     return {
       orgId: terms.orgId, attempt: terms.attempt, subscription: sub.id, customer: sub.customer, invoice: terms.invoice,
-      item: item.id, price: item.price.id, amount: terms.amount, builders: item.quantity,
+      item: item.id, price: item.price.id, amount: terms.amount, builders: item.quantity, ...(terms.offer ? { offer: terms.offer } : {}),
       periodStart: terms.periodStart, periodEnd: terms.periodEnd, ...(paymentUrl ? { paymentUrl } : {}),
     }
   }
@@ -774,11 +903,11 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     const item = sub.items.data[0]
     const pending = sub.pending_update !== null
     const raw = try invoiceObject(sub.latest_invoice)
-    const bill = try invoiceFor(contract, sub.latest_invoice, raw)
+    const bill = try invoiceFor(contract, planRequest, sub.latest_invoice, raw)
     const { terms } = bill
-    const unchanged = !pending && item.quantity === input.previousBuilders
+    const unchanged = !pending && item.quantity === input.previousBuilders && item.price.id === input.price
     if (unchanged && !Schema.is(VoidedInvoice)(raw)) return undefined
-    if (sub.cancel_at_period_end || item.quantity !== (pending || unchanged ? input.previousBuilders : input.builders) ||
+    if (sub.cancel_at_period_end || item.price.id !== (pending || unchanged ? input.price : terms.price) || item.quantity !== (pending || unchanged ? input.previousBuilders : input.builders) ||
         item.current_period_start > input.prorationDate || !matchesProration(input, sub, bill)) throw stale("Invoice differs from the approved proration")
     if (unchanged) return { status: "void" as const, invoice: terms.invoice }
     const applied = { invoice: sub.latest_invoice, pending }
@@ -793,13 +922,13 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
   }
 
   effect function recoverPlanChange(input: ApprovedChange) {
-    if (!ids.parse("IdemKey", input.attempt) || input.builders <= input.previousBuilders ||
+    if (!ids.parse("IdemKey", input.attempt) || !upgrade(input) ||
         !Schema.is(Positive)(input.prorationDate) || input.prorationDate >= input.periodEnd) throw stale("Invalid upgrade lookup")
     const sub = try observedSubscription(input.subscription)
     if (sub.status === "canceled") throw invalidPlan
     const item = sub.items.data[0]
     if (item.current_period_start < input.periodEnd) return try readPlanChange(input, try currentSeats(input, sub))
-    if (item.current_period_end <= item.current_period_start || item.id !== input.item || item.price.id !== input.price ||
+    if (item.current_period_end <= item.current_period_start || item.id !== input.item || (input.offer ? !matchesPrice(item.price, input.offer) : item.price.id !== input.price) ||
         sub.metadata.orgId !== input.orgId) throw invalidPlan
     const lower = input.prorationDate
     const upper = Math.min(lower + 6 * 60, input.periodEnd)
@@ -808,7 +937,7 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     let id: string | undefined
     for (const invoice of invoices.data) {
       if (invoice.created < lower || invoice.created > upper) throw invalidPlan
-      if (invoice.billing_reason !== "subscription_update" || !matchesProration(input, sub, try invoiceFor(contract, invoice.id, invoice))) continue
+      if (invoice.billing_reason !== "subscription_update" || !matchesProration(input, sub, try invoiceFor(contract, planRequest, invoice.id, invoice))) continue
       if (id !== undefined) throw invalidPlan
       id = invoice.id
     }
@@ -817,7 +946,7 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
           !invoices.data.some((invoice) => invoice.billing_reason === "subscription_update")) return undefined
       throw invalidPlan
     }
-    const bill = try invoiceFor(contract, id, try invoiceObject(id))
+    const bill = try invoiceFor(contract, planRequest, id, try invoiceObject(id))
     if (!matchesProration(input, sub, bill)) throw invalidPlan
     if (Schema.is(VoidedInvoice)(bill.raw)) return { status: "void" as const, invoice: id }
     const paid = try paidInvoice(bill, sub)
@@ -827,9 +956,12 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
 
   effect function preview(input: PlanChange, sub: Schema.Schema.Type<typeof Subscription>) {
     const item = sub.items.data[0]
-    if (sub.cancel_at_period_end || sub.pending_update || item.quantity !== input.previousBuilders || input.builders <= input.previousBuilders ||
+    if (sub.cancel_at_period_end || sub.pending_update || item.id !== input.item || item.price.id !== input.price ||
+        item.quantity !== input.previousBuilders || !upgrade(input) ||
         !Number.isSafeInteger(input.prorationDate) || input.prorationDate < item.current_period_start || input.prorationDate >= input.periodEnd) throw stale("Cannot prorate that subscription at the requested time")
+    const price = input.offer ? try catalogPrice(contract, planRequest, input.offer) : input.price
     const raw = try planRequest("/v1/invoices/create_preview", {
+      ...(input.offer ? { "subscription_details[items][0][price]": price } : {}),
       subscription: input.subscription, "subscription_details[items][0][id]": input.item,
       "subscription_details[items][0][quantity]": input.builders, "subscription_details[proration_date]": input.prorationDate,
       "subscription_details[proration_behavior]": "always_invoice",
@@ -839,13 +971,13 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     for (const line of quote.lines.data) {
       const source = line.parent.subscription_item_details
       if (!source.proration || source.subscription !== input.subscription || source.subscription_item !== input.item ||
-          line.pricing.price_details.price !== input.price || line.period.start !== input.prorationDate ||
+          line.pricing.price_details.price !== (line.amount < 0 ? input.price : price) || line.period.start !== input.prorationDate ||
           line.period.end !== input.periodEnd || line.quantity !== (line.amount < 0 ? input.previousBuilders : input.builders)) throw stale("Proration line differs from the proposed change")
     }
     const [first, second] = quote.lines.data
     if (first.amount * second.amount >= 0 || first.amount + second.amount !== quote.total ||
-        quote.total > planFee(input.builders - input.previousBuilders) || quote.total < 50) throw stale("Proration amount outside the permitted range")
-    return quote.total
+        quote.total > planTotal(input.offer, input.builders) - planTotal(input.previousOffer, input.previousBuilders) || quote.total < 50) throw stale("Proration amount outside the permitted range")
+    return { amount: quote.total, price }
   }
 
   return { checkoutFor, openCheckout, observedSubscription, currentSeats, invoiceObject, verifyPlanAdjustment, paidInvoice, unpaidRenewal, readPlanChange, recoverPlanChange, preview }
@@ -853,16 +985,160 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
 
 type PlanBilling = Pick<StripeBilling.Shape,
   "createPlanCheckoutSession" | "recoverPlanCheckout" | "inspectPlan" | "retrievePlanInvoice" | "verifyUnpaidRenewal" |
-  "verifyPlanRelease" | "verifyPlanAdjustment" | "previewPlanChange" | "applyPlanChange" | "recoverPlanChange" | "reducePlanSeats">
+  "verifyPlanRelease" | "verifyPlanAdjustment" | "previewPlanChange" | "applyPlanChange" | "recoverPlanChange" | "reducePlanSeats" | "resumePlan" | "createPlanPortal">
 
-function stripePlans(planRequest: PlanRequest, origin: string | undefined, base: string, twin: boolean, contract: PlanContract): PlanBilling {
-  const {
-    OpenPlanSession, CheckoutPage, Subscription, VoidedInvoice, PlanInvoiceNotice, UnpaidRenewalNotice,
-    CanceledPlan, ExpiredPlanSession, voidedProration, CheckoutReference,
-  } = contract
-  const { checkoutFor, openCheckout, observedSubscription, currentSeats, invoiceObject, verifyPlanAdjustment, paidInvoice, unpaidRenewal, readPlanChange, recoverPlanChange, preview } =
-    stripePlanSources(planRequest, base, twin, contract)
+const ActiveSchedule = Schema.Struct({
+  id: scheduleId, object: Schema.Literal("subscription_schedule"), status: Schema.Literal("active"),
+  subscription: SubscriptionId, customer: CustomerId, livemode: Schema.Boolean, metadata: Schema.Record(Schema.String, Schema.String),
+  current_phase: Schema.Struct({ start_date: Positive, end_date: Positive }),
+  phases: Schema.Array(Schema.Struct({
+    start_date: Positive, end_date: Positive, items: Schema.Tuple([Schema.Struct({ price: PriceId, quantity: Schema.Literal(1) })]),
+  })),
+})
+const ReleasedSchedule = Schema.Struct({
+  id: scheduleId, status: Schema.Literal("released"), released_subscription: SubscriptionId, livemode: Schema.Boolean,
+})
 
+function subscriptionSchedules(request: PlanRequest, contract: PlanContract) {
+  type Subscription = PlanContract["Subscription"]["Type"]
+  type Change = PlanSeats & { readonly attempt: IdemKey }
+  effect function current(sub: Subscription, input: Change, creating: boolean) {
+    const path = "/v1/subscription_schedules"
+    const raw = sub.schedule ? try request(path + "/" + sub.schedule) :
+      try request(path, { from_subscription: sub.id }, workspacePurpose + ":schedule:" + input.attempt)
+    const schedule = Schema.decodeUnknownEffect(ActiveSchedule)(raw) catch effect () => { throw invalidPlan }
+    const managed = schedule.metadata.slopSubscription === sub.id
+    if ((sub.schedule && schedule.id !== sub.schedule) || schedule.subscription !== sub.id || schedule.customer !== sub.customer ||
+        schedule.livemode !== contract.live || schedule.current_phase.end_date !== input.periodEnd ||
+        (!managed && (!creating || schedule.phases.length !== 1 || Object.keys(schedule.metadata).length))) throw invalidPlan
+    const phase = schedule.phases.find((item) => item.start_date === schedule.current_phase.start_date)
+    if (phase?.items[0].price !== input.price || phase.end_date !== input.periodEnd) throw invalidPlan
+    return schedule
+  }
+
+  effect function schedule(sub: Subscription, input: Change, offer: WorkspaceOffer) {
+    const target = try catalogPrice(contract, request, offer)
+    const prior = try current(sub, input, true)
+    const next = prior.phases.find((phase) => phase.start_date === input.periodEnd)
+    if (next) {
+      if (next.items[0].price !== target || prior.metadata.slopAttempt !== input.attempt) throw stale("Another plan change is already scheduled")
+      return target
+    }
+    const raw = try request("/v1/subscription_schedules/" + prior.id, {
+      end_behavior: "release", proration_behavior: "none", "metadata[slopSubscription]": sub.id, "metadata[slopAttempt]": input.attempt,
+      "phases[0][start_date]": prior.current_phase.start_date, "phases[0][end_date]": input.periodEnd,
+      "phases[0][items][0][price]": input.price, "phases[0][items][0][quantity]": 1,
+      "phases[1][start_date]": input.periodEnd, "phases[1][duration][interval]": offer.cadence, "phases[1][duration][interval_count]": 1,
+      "phases[1][items][0][price]": target, "phases[1][items][0][quantity]": 1, "phases[1][proration_behavior]": "none",
+    }, workspacePurpose + ":phases:" + input.attempt)
+    const saved = Schema.decodeUnknownEffect(ActiveSchedule)(raw) catch effect () => { throw invalidPlan }
+    const scheduled = saved.phases.find((item) => item.start_date === input.periodEnd)
+    if (saved.id !== prior.id || saved.livemode !== contract.live || saved.subscription !== sub.id || saved.customer !== sub.customer ||
+        saved.current_phase.end_date !== input.periodEnd || scheduled?.items[0].price !== target ||
+        saved.metadata.slopSubscription !== sub.id || saved.metadata.slopAttempt !== input.attempt) throw invalidPlan
+    return target
+  }
+
+  effect function release(sub: Subscription, input: Change, applying = false) {
+    if (!sub.schedule) return
+    const prior = try current(sub, input, false)
+    if (applying && prior.phases.some((phase) => phase.start_date >= input.periodEnd)) throw stale("A plan change is already scheduled")
+    const raw = try request("/v1/subscription_schedules/" + prior.id + "/release", {}, workspacePurpose + ":release:" + input.attempt)
+    const released = Schema.decodeUnknownEffect(ReleasedSchedule)(raw) catch effect () => { throw invalidPlan }
+    if (released.id !== prior.id || released.released_subscription !== sub.id || released.livemode !== contract.live) throw invalidPlan
+  }
+  return { schedule, release }
+}
+
+effect function preparePortalCard(request: PlanRequest, contract: PlanContract, sub: PlanContract["RenewalSubscription"]["Type"], attempt: IdemKey) {
+  const method = sub.default_payment_method
+  if (!method) return
+  if (sub.pending_update || sub.status !== "active") throw stale("Finish the outstanding payment before changing the card")
+  const customer = Schema.Struct({
+    object: Schema.Literal("customer"), id: Schema.Literal(sub.customer), livemode: Schema.Literal(contract.live),
+    invoice_settings: Schema.Struct({ default_payment_method: Schema.NullOr(PaymentMethodId) }),
+  })
+  const path = "/v1/customers/" + sub.customer
+  const account = Schema.decodeUnknownEffect(customer)(try request(path)) catch effect () => { throw invalidPlan }
+  const current = account.invoice_settings.default_payment_method
+  if (current && current !== method) throw stale("Customer and subscription use different payment methods")
+  if (!current) {
+    const updated = try request(path, { "invoice_settings[default_payment_method]": method }, workspacePurpose + ":billing-card:" + attempt)
+    const saved = Schema.decodeUnknownEffect(customer)(updated) catch effect () => { throw invalidPlan }
+    if (saved.invoice_settings.default_payment_method !== method) throw invalidPlan
+  }
+  const changed = try request("/v1/subscriptions/" + sub.id, {
+    default_payment_method: "", proration_behavior: "none",
+  }, workspacePurpose + ":subscription-card:" + attempt)
+  const result = Schema.decodeUnknownEffect(contract.Subscription)(changed) catch effect () => { throw invalidPlan }
+  if (!Schema.is(contract.Subscription)(sub) || !sameTerm(sub, result) || result.default_payment_method !== null ||
+      result.pending_update || result.cancel_at_period_end !== sub.cancel_at_period_end || result.latest_invoice !== sub.latest_invoice ||
+      result.items.data[0].quantity !== sub.items.data[0].quantity) throw invalidPlan
+}
+
+const portalPurpose = workspacePurpose + ":payment-methods:v1"
+const PortalPage = Schema.Struct({
+  object: Schema.Literal("list"), has_more: Schema.Boolean,
+  data: Schema.Array(Schema.Struct({
+    object: Schema.Literal("billing_portal.configuration"), id: Schema.String.check(Schema.isPattern(/^bpc_[a-zA-Z0-9_]+$/)),
+    active: Schema.Boolean, livemode: Schema.Boolean, is_default: Schema.Boolean,
+    login_page: Schema.Struct({ enabled: Schema.Boolean }), metadata: Schema.Record(Schema.String, Schema.String),
+    features: Schema.Record(Schema.String, Schema.Struct({ enabled: Schema.Boolean })),
+  })),
+})
+
+effect function portalConfiguration(request: PlanRequest, contract: PlanContract) {
+  const path = "/v1/billing_portal/configurations"
+  return try ensureResource(request, path, {
+    "metadata[purpose]": portalPurpose, "login_page[enabled]": false,
+    "features[invoice_history][enabled]": true, "features[payment_method_update][enabled]": true,
+    "features[customer_update][enabled]": false, "features[subscription_cancel][enabled]": false, "features[subscription_update][enabled]": false,
+  }, effect () => {
+    let cursor = ""
+    let previous: string | undefined
+    while (true) {
+      const raw = try request(path + "?limit=100" + cursor)
+      const page = Schema.decodeUnknownEffect(PortalPage)(raw) catch effect () => { throw invalidPlan }
+      for (const config of page.data) {
+        if (config.livemode !== contract.live || config.metadata.purpose !== portalPurpose) continue
+        previous ??= config.id
+        const features = config.features
+        if (config.active && !config.is_default && !config.login_page.enabled &&
+            features.invoice_history?.enabled && features.payment_method_update?.enabled &&
+            features.customer_update?.enabled === false && features.subscription_cancel?.enabled === false &&
+            features.subscription_update?.enabled === false && Object.values(features).filter((feature) => feature.enabled).length === 2) return { id: config.id }
+      }
+      if (!page.has_more) return { createKey: previous ? portalPurpose + ":" + previous : portalPurpose }
+      const last = page.data.at(-1)
+      if (!last || cursor === "&starting_after=" + last.id) throw invalidPlan
+      cursor = "&starting_after=" + last.id
+    }
+  })
+}
+
+effect function paymentPortal(planRequest: PlanRequest, contract: PlanContract, input: Parameters<StripeBilling.Shape["createPlanPortal"]>[0],
+    origin: string | undefined, base: string, twin: boolean) {
+  const { customer, orgId, attempt } = input
+  const configuration = try portalConfiguration(planRequest, contract)
+  const returnUrl = origin + "/" + orgId + "/billing"
+  const reply = try planRequest("/v1/billing_portal/sessions", {
+    customer, configuration, return_url: returnUrl, "flow_data[type]": "payment_method_update",
+    "flow_data[after_completion][type]": "redirect", "flow_data[after_completion][redirect][return_url]": returnUrl,
+  }, workspacePurpose + ":portal:" + orgId + ":" + attempt)
+  const session = Schema.decodeUnknownEffect(Schema.Struct({
+    id: Schema.NonEmptyString, url: Schema.NonEmptyString, configuration: Schema.Literal(configuration),
+    customer: Schema.Literal(customer), return_url: Schema.Literal(returnUrl), livemode: Schema.Literal(contract.live),
+  }))(reply) catch effect () => { throw invalidPlan }
+  const url = URL.parse(session.url)
+  if (!url || url.username || url.password || (twin ? url.href !== base + "/__twin/portal/" + session.id :
+      url.origin !== "https://billing.stripe.com" || !url.pathname.startsWith("/p/session/"))) throw invalidPlan
+  return { url: session.url }
+}
+
+function planCheckouts(planRequest: PlanRequest, contract: PlanContract, origin: string | undefined,
+    sources: ReturnType<typeof stripePlanSources>): Pick<PlanBilling, "createPlanCheckoutSession" | "recoverPlanCheckout"> {
+  const { OpenPlanSession, CheckoutPage, CheckoutReference } = contract
+  const { checkoutFor, openCheckout } = sources
   return {
     effect createPlanCheckoutSession(input) {
       const { orgId, attempt, builders } = input
@@ -870,13 +1146,18 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
           builders < 1 || builders > Math.floor(Number.MAX_SAFE_INTEGER / planPrice)) {
         throw new StripeProviderError({ message: "Invalid plan Checkout approval", status: 400, retryable: false })
       }
-      const amount = planFee(builders)
-      const quantity = planUnits(builders)
+      if (input.offer && (builders !== 1 || !Schema.is(WorkspaceOffer)(input.offer))) throw stale("Invalid workspace plan")
+      const amount = planTotal(input.offer, builders)
+      const quantity = input.offer ? 1 : planUnits(builders)
       if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(quantity) || quantity < 1) {
         throw new StripeProviderError({ message: "Invalid plan Checkout quantity", status: 400, retryable: false })
       }
       const billingUrl = `${origin}/${orgId}/billing`
-      const metadata = { purpose: planCheckoutPurpose, orgId, attempt, builders: String(builders) }
+      const price = input.offer ? try catalogPrice(contract, planRequest, input.offer) : undefined
+      const metadata = {
+        ...(input.offer ? { purpose: workspacePurpose, offer: encodedOffer(input.offer) } : { purpose: planCheckoutPurpose }),
+        orgId, attempt, builders: String(builders),
+      }
       const fields: Record<string, string> = {}
       for (const [key, value] of Object.entries(metadata)) {
         fields[`metadata[${key}]`] = value
@@ -889,16 +1170,18 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
           "subscription_data[billing_mode][type]": "classic",
           client_reference_id: attempt,
           "allowed_payment_method_types[0]": "card",
-          "line_items[0][price_data][currency]": "usd",
-          "line_items[0][price_data][unit_amount]": planPrice,
-          "line_items[0][price_data][recurring][interval]": "month",
-          "line_items[0][price_data][product_data][name]": "Slop Builder",
+          ...(price ? { "line_items[0][price]": price } : {
+            "line_items[0][price_data][currency]": "usd",
+            "line_items[0][price_data][unit_amount]": planPrice,
+            "line_items[0][price_data][recurring][interval]": "month",
+            "line_items[0][price_data][product_data][name]": "Slop Builder",
+          }),
           "line_items[0][quantity]": quantity,
           success_url: billingUrl,
           cancel_url: billingUrl,
           ...fields,
         },
-        `${planCheckoutPurpose}:${orgId}:${attempt}`,
+        `${metadata.purpose}:${orgId}:${attempt}`,
       )
       const session = Schema.decodeUnknownEffect(OpenPlanSession)(reply) catch effect () => { throw invalidCheckout }
       if (!checkoutMatches(input, session)) throw invalidCheckout
@@ -934,17 +1217,63 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
       if (session.status === "expired") return { status: "expired" as const, id: session.id }
       return { status: "paid" as const, id: session.id, invoice: session.invoice }
     },
+  }
+}
+
+function stripePlans(planRequest: PlanRequest, origin: string | undefined, base: string, twin: boolean, contract: PlanContract): PlanBilling {
+  const { Subscription, VoidedInvoice, PlanInvoiceNotice, UnpaidRenewalNotice, CanceledPlan, ExpiredPlanSession, voidedProration } = contract
+  const sources = stripePlanSources(planRequest, base, twin, contract)
+  const { checkoutFor, observedSubscription, currentSeats, invoiceObject, verifyPlanAdjustment,
+    paidInvoice, unpaidRenewal, readPlanChange, recoverPlanChange, preview } = sources
+  const schedules = subscriptionSchedules(planRequest, contract)
+
+  effect function nextCycle(sub: PlanContract["RenewalSubscription"]["Type"], priorEnd: number) {
+    const current = sub.items.data[0].current_period_start
+    const cycles = new Map<number, string>()
+    let cursor = ""
+    while (!cycles.has(priorEnd)) {
+      const raw = try planRequest(`/v1/invoices?subscription=${sub.id}&limit=100${cursor}`)
+      const page = Schema.decodeUnknownEffect(RenewalPage)(raw) catch effect () => { throw invalidPlan }
+      for (const invoice of page.data) {
+        if (invoice.billing_reason !== "subscription_cycle") continue
+        const start = invoice.lines.data[0]?.period.start
+        if (!start) throw invalidPlan
+        if (start < priorEnd || start > current) continue
+        if (cycles.has(start)) throw invalidPlan
+        cycles.set(start, invoice.id)
+      }
+      if (!page.has_more) break
+      const last = page.data.at(-1)
+      if (!last || cursor === `&starting_after=${last.id}`) throw invalidPlan
+      cursor = `&starting_after=${last.id}`
+    }
+    let start = priorEnd
+    while (true) {
+      const id = cycles.get(start)
+      if (!id) throw invalidPlan
+      const bill = try invoiceFor(contract, planRequest, id, try invoiceObject(id))
+      const { terms, metadata, raw } = bill
+      if (terms.subscription !== sub.id || terms.customer !== sub.customer || terms.reason !== "subscription_cycle" ||
+          !Schema.toEquivalence(PlanMetadata)(metadata, sub.metadata) || terms.periodStart !== start) throw invalidPlan
+      if (start === current || Schema.is(PlanInvoiceNotice)(raw)) return bill
+      if (terms.periodEnd > current || !Schema.is(UnsettledCycle)(raw)) throw invalidPlan
+      start = terms.periodEnd
+    }
+  }
+
+  return {
+    ...planCheckouts(planRequest, contract, origin, sources),
     effect inspectPlan(orgId, probe) {
       const waiting = { kind: "waiting" as const }
       const attempt = ids.parse("IdemKey", probe.attempt)
       if (!attempt || !ids.parse("OrgId", orgId)) throw invalidPlan
       if (probe.kind === "checkout") {
-        const { session } = try checkoutFor({ orgId, attempt, builders: probe.builders }, probe.checkout)
+        const { session } = try checkoutFor({ orgId, attempt, builders: probe.builders, offer: probe.offer }, probe.checkout)
         if (session.status === "open") return waiting
         if (session.status === "expired") {
           return { kind: "release" as const, release: { kind: "checkout" as const, orgId, attempt, checkout: session.id } }
         }
-        const bill = try invoiceFor(contract, session.invoice, try invoiceObject(session.invoice))
+        const bill = try invoiceFor(contract, planRequest, session.invoice, try invoiceObject(session.invoice))
         if (bill.terms.reason !== "subscription_create" || bill.terms.orgId !== orgId || bill.terms.attempt !== attempt ||
             bill.terms.subscription !== session.subscription || bill.terms.customer !== session.customer) throw invalidPlan
         return { kind: "paid" as const, invoice: try paidInvoice(bill, undefined, session) }
@@ -956,8 +1285,10 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
         return { kind: "release" as const, release: { kind: "subscription" as const, orgId, attempt, subscription: sub.id, customer: sub.customer } }
       }
       if (probe.kind === "cycle" && (sub.items.data[0].current_period_start < probe.priorEnd || sub.pending_update)) return waiting
-      const id = probe.kind === "upgrade" ? probe.invoice : sub.latest_invoice
-      const raw = try invoiceObject(id)
+      const cycle = probe.kind === "cycle" && sub.metadata.purpose === workspacePurpose && sub.items.data[0].current_period_start > probe.priorEnd
+        ? try nextCycle(sub, probe.priorEnd) : undefined
+      const id = probe.kind === "upgrade" ? probe.invoice : cycle?.terms.invoice ?? sub.latest_invoice
+      const raw = cycle ? cycle.raw : try invoiceObject(id)
       if (probe.kind === "upgrade" && Schema.is(VoidedInvoice)(raw)) {
         if (raw.id !== id) throw invalidPlan
         const release = try releasedUpgrade(raw, sub)
@@ -965,21 +1296,22 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
       }
       const paid = Schema.is(PlanInvoiceNotice)(raw)
       if (!paid && (probe.kind !== "cycle" || !Schema.is(UnpaidRenewalNotice)(raw) || !Schema.is(AttemptedInvoice)(raw))) return waiting
-      const bill = try invoiceFor(contract, id, raw)
+      const bill = cycle ?? (try invoiceFor(contract, planRequest, id, raw))
       if (bill.terms.subscription !== sub.id || bill.terms.customer !== sub.customer ||
           !Schema.toEquivalence(PlanMetadata)(bill.metadata, sub.metadata)) throw invalidPlan
       if (probe.kind === "upgrade" ? bill.terms.reason !== "subscription_update" :
           bill.terms.reason !== "subscription_cycle" || bill.terms.periodStart < probe.priorEnd) return waiting
       if (probe.kind === "cycle" && sub.items.data[0].quantity !== bill.terms.builders) throw invalidPlan
+      const review = probe.kind === "cycle" && cycle && cycle.terms.periodStart > probe.priorEnd ? { reviewedFrom: probe.priorEnd } : {}
       if (paid) {
-        if (sub.status !== "active" && (probe.kind !== "upgrade" || sub.items.data[0].current_period_start < bill.terms.periodEnd)) return waiting
-        return { kind: "paid" as const, invoice: try paidInvoice(bill, sub) }
+        if (sub.status !== "active" && sub.items.data[0].current_period_start < bill.terms.periodEnd) return waiting
+        return { kind: "paid" as const, invoice: { ...(try paidInvoice(bill, sub)), ...review } }
       }
       const due = try unpaidRenewal(bill, sub)
-      return due ? { kind: "unpaid" as const, due } : waiting
+      return due ? { kind: "unpaid" as const, due: { ...due, ...review } } : waiting
     },
     effect retrievePlanInvoice(invoice, reconciliation) {
-      const bill = try invoiceFor(contract, invoice, try invoiceObject(invoice))
+      const bill = try invoiceFor(contract, planRequest, invoice, try invoiceObject(invoice))
       const payment = try paidInvoice(bill)
       if (payment.adjustments?.length && reconciliation !== "includeReversals") throw invalidPlan
       return payment
@@ -992,7 +1324,7 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
       if (!ids.parse("OrgId", details.metadata.orgId) || !ids.parse("IdemKey", details.metadata.attempt)) return undefined
       const raw = try invoiceObject(notice.id)
       if (!Schema.is(UnpaidRenewalNotice)(raw)) return undefined
-      const bill = try invoiceFor(contract, notice.id, raw)
+      const bill = try invoiceFor(contract, planRequest, notice.id, raw)
       if (bill.terms.subscription !== details.subscription || bill.terms.customer !== notice.customer ||
           bill.terms.amount !== notice.total || !Schema.toEquivalence(PlanMetadata)(bill.metadata, details.metadata)) return undefined
       const sub = try observedSubscription(bill.terms.subscription)
@@ -1016,8 +1348,8 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
         const attempt = ids.parse("IdemKey", expired.metadata.attempt)
         const builders = Number(expired.metadata.builders)
         if (!orgId || !attempt || !Number.isSafeInteger(builders) || builders < 1 ||
-            !checkoutMatches({ orgId, attempt, builders }, expired)) return undefined
-        const { session } = try checkoutFor({ orgId, attempt, builders }, expired.id)
+            !checkoutMatches({ orgId, attempt, builders, offer: originalOffer(expired.metadata) }, expired)) return undefined
+        const { session } = try checkoutFor({ orgId, attempt, builders, offer: originalOffer(expired.metadata) }, expired.id)
         if (session.status !== "expired") throw invalidPlan
         return { kind: "checkout" as const, orgId, attempt, checkout: session.id }
       }
@@ -1034,32 +1366,41 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
     },
     effect previewPlanChange(input) {
       const sub = try currentSeats(input)
-      return try preview(input, sub)
+      return (try preview(input, sub)).amount
     },
     effect applyPlanChange(input) {
-      if (!ids.parse("IdemKey", input.attempt) || input.builders <= input.previousBuilders) throw stale("Invalid upgrade request")
+      if (!ids.parse("IdemKey", input.attempt) || !upgrade(input)) throw stale("Invalid upgrade request")
       const sub = try currentSeats(input)
       if (sub.cancel_at_period_end) throw stale("Renewal already disabled")
       let result = sub
-      if (!sub.pending_update && sub.items.data[0].quantity === input.previousBuilders) {
-        if ((try preview(input, sub)) !== input.amount) throw stale("Proration amount changed")
+      if (!sub.pending_update && sub.items.data[0].price.id === input.price && sub.items.data[0].quantity === input.previousBuilders) {
+        const terms = try preview(input, sub)
+        if (terms.amount !== input.amount) throw stale("Proration amount changed")
+        try schedules.release(sub, input, true)
         const response = try planRequest(`/v1/subscriptions/${input.subscription}`, {
+          ...(input.offer ? { "items[0][price]": terms.price } : {}),
           "items[0][id]": input.item, "items[0][quantity]": input.builders,
           payment_behavior: "pending_if_incomplete", proration_behavior: "always_invoice", proration_date: input.prorationDate,
         }, `${planCheckoutPurpose}:add:${input.orgId}:${input.attempt}`)
         result = Schema.decodeUnknownEffect(Subscription)(response) catch effect () => { throw invalidPlan }
       }
-      if (!sameTerm(sub, result)) throw stale("Subscription period changed during upgrade")
+      if (!sameTerm(sub, result, input.offer)) throw stale("Subscription period changed during upgrade")
       const applied = try readPlanChange(input, result)
       if (!applied || "status" in applied) throw stale("Stripe did not apply the upgrade")
       return applied
     },
     recoverPlanChange,
     effect reducePlanSeats(input) {
-      if (!ids.parse("IdemKey", input.attempt) || input.builders >= input.previousBuilders) throw stale("Invalid seat reduction")
+      if (!ids.parse("IdemKey", input.attempt)) throw stale("Invalid plan change")
       const sub = try currentSeats(input)
-      if (sub.pending_update || (sub.cancel_at_period_end && input.builders !== 0)) throw stale("Pending update or cancellation prevents seat reduction")
-      if (sub.cancel_at_period_end || sub.items.data[0].quantity === input.builders) return
+      if (sub.pending_update || (sub.cancel_at_period_end && input.builders !== 0)) throw stale("Pending update or cancellation prevents plan change")
+      if (input.offer && input.previousOffer && input.builders === 1 && input.previousBuilders === 1) {
+        if (!Schema.is(WorkspaceOffer)(input.offer) || Schema.toEquivalence(WorkspaceOffer)(input.offer, input.previousOffer) || upgrade(input)) throw stale("Invalid scheduled plan")
+        return try schedules.schedule(sub, input, input.offer)
+      }
+      if (input.builders >= input.previousBuilders || (input.previousOffer && input.builders !== 0)) throw stale("Invalid subscription reduction")
+      if (sub.cancel_at_period_end || sub.items.data[0].quantity === input.builders) return input.price
+      try schedules.release(sub, input)
       const response = try planRequest(`/v1/subscriptions/${input.subscription}`, {
         proration_behavior: "none",
         ...(input.builders === 0 ? { cancel_at_period_end: true } : { "items[0][id]": input.item, "items[0][quantity]": input.builders }),
@@ -1067,6 +1408,27 @@ function stripePlans(planRequest: PlanRequest, origin: string | undefined, base:
       const result = Schema.decodeUnknownEffect(Subscription)(response) catch effect () => { throw invalidPlan }
       if (!sameTerm(sub, result) || result.pending_update || result.cancel_at_period_end !== (input.builders === 0) ||
           result.items.data[0].quantity !== (input.builders === 0 ? input.previousBuilders : input.builders)) throw invalidPlan
+      return input.price
+    },
+    effect resumePlan(input) {
+      if (!ids.parse("IdemKey", input.attempt) || input.builders !== input.previousBuilders) throw stale("Invalid renewal request")
+      const sub = try currentSeats(input)
+      if (sub.pending_update || sub.items.data[0].price.id !== input.price) throw stale("A payment is pending")
+      try schedules.release(sub, input)
+      if (!sub.cancel_at_period_end) return
+      const raw = try planRequest("/v1/subscriptions/" + sub.id, {
+        cancel_at_period_end: false, proration_behavior: "none",
+      }, workspacePurpose + ":resume:" + input.attempt)
+      const resumed = Schema.decodeUnknownEffect(Subscription)(raw) catch effect () => { throw invalidPlan }
+      if (!sameTerm(sub, resumed) || resumed.cancel_at_period_end || resumed.pending_update || resumed.items.data[0].quantity !== input.builders) throw invalidPlan
+    },
+    effect createPlanPortal(input) {
+      const { subscription, orgId, customer, attempt } = input
+      if (!ids.parse("IdemKey", attempt) || !ids.parse("OrgId", orgId)) throw invalidPlan
+      const sub = try observedSubscription(subscription)
+      if (sub.status === "canceled" || sub.customer !== customer || sub.metadata.orgId !== orgId) throw invalidPlan
+      try preparePortalCard(planRequest, contract, sub, attempt)
+      return try paymentPortal(planRequest, contract, input, origin, base, twin)
     },
     verifyPlanAdjustment,
   }
@@ -1158,6 +1520,8 @@ export function stripeBillingLayer(
           })
         },
         effect createCheckoutSession(input) {
+          const { plan, points } = input
+          if (!packMatches(plan, points, input.amount)) throw stale("Invalid point pack")
           const billingUrl = `${origin}/${input.orgId}/billing`
           const raw = try planRequest(
             "/v1/checkout/sessions",
@@ -1167,18 +1531,20 @@ export function stripeBillingLayer(
               "allowed_payment_method_types[0]": "card",
               "line_items[0][price_data][currency]": "usd",
               "line_items[0][price_data][unit_amount]": input.amount,
-              "line_items[0][price_data][product_data][name]": "slop.tech wallet top-up",
+              "line_items[0][price_data][product_data][name]": plan ? "Slop " + plan + " · " + points + " points" : "slop.tech wallet top-up",
               "line_items[0][quantity]": 1,
               success_url: billingUrl,
               cancel_url: billingUrl,
               "metadata[orgId]": input.orgId,
-              "metadata[purpose]": walletCheckoutPurpose,
+              "metadata[purpose]": plan ? packPurpose : walletCheckoutPurpose,
+              ...(plan ? { "metadata[plan]": plan, "metadata[points]": points } : {}),
               "metadata[amount]": input.amount,
             },
             input.idempotencyKey,
           )
           const session = Schema.decodeUnknownEffect(contract.OpenWalletSession)(raw) catch effect () => { throw invalidCheckout }
           if (session.amount_subtotal !== input.amount || session.amount_total !== input.amount ||
+              session.metadata.plan !== plan || session.metadata.points !== points?.toString() ||
               session.metadata.orgId !== input.orgId || session.metadata.amount !== String(input.amount)) throw invalidCheckout
           return { id: session.id, status: session.status, url: try checkoutLink(base, twin, session) }
         },

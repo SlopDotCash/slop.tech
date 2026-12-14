@@ -605,7 +605,7 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
   }
 })
 
-it.live(`Work as a team: resume interrupted setup, recover the roster, require a paid seat on rejoining and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
+for (const workspacePlan of [false, true]) it.live(`Work as a team with ${workspacePlan ? "a workspace subscription" : "an existing legacy subscription"}: resume interrupted setup, recover the roster and close only after the plan ends (spec/projects/index.md, "An Owner or Admin deletes an active project, which stops everything it runs at once and keeps its repository, its data and its mirror setting"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Close the organization"; spec/billing/index.md, "Story: Try before paying"; spec/identity/index.md, "Story: Remove someone completely"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only an Owner closes or restores the organization"; spec/identity/index.md, "While suspended, members only read and pay"; spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Slop withdraws a pending workspace cap increase when its builder loses access")`, () => effect {
   provide startTwins(["clock", "email", "llm", "stripe", "boat", "artifacts", "cloudflare", "r2"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
@@ -1335,6 +1335,8 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           const purchasedTenure = (await member())?.tenure
           assert.isString(purchasedTenure)
           const { revision } = await plan()
+          const offer = workspacePlan ? { plan: "Pro", cadence: "month", points: 100 } as const : undefined
+          const orgCell = await Effect.runPromise(cells.at({ kind: "org", org: organizationId }))
           const passkey = await enrollPasskey(recovered, cookie, founder.userId)
           assert.strictEqual(passkey.registered, 200)
           const askFor = async (name: string, input: object) => {
@@ -1343,10 +1345,10 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.Literal("NeedsBrowser"), url: Schema.String }) }))(challenge.body)
             const ask = ids.parse("AskId", why.url.split("?")[0]?.split("/").at(-1))
             if (!ask) throw new Error(`No passkey challenge for ${name}`)
-            return async () => {
+            return async (approvedInput = input) => {
               const { passed } = await passkey.verify(ask)
               assert.strictEqual(passed.status, 200)
-              return asMember(name, input, cookiePair(passed.setCookies), key, ask)
+              return asMember(name, approvedInput, cookiePair(passed.setCookies), key, ask)
             }
           }
           const planConflict = Schema.is(Schema.Struct({ kind: Schema.Literal("refused"), why: Schema.Struct({ kind: Schema.Literal("NotAnInput") }) }))
@@ -1356,25 +1358,69 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             assert.strictEqual(result.status, expected, "Close workspace")
             if (expected === 400) assert.isTrue(planConflict(result.body))
           }
+          const legacyFixture = async (name: string, input: object, idem = ids.make("IdemKey"), ask?: AskId) => {
+            const at = await Effect.runPromise(cells.clock.now)
+            const reply = await Effect.runPromise(orgCell.command({
+              kind: "tool", tool: name, acting: releaseOwner(organizationId, founder.userId as PersonId, ask ? { ask, at } : undefined),
+              input: { org: organizationId, ...input }, idem,
+            }))
+            await Effect.runPromise(cells.settle())
+            return { status: reply.kind === "done" ? 200 : 400, body: reply }
+          }
+          assert.strictEqual((await asMember("billing_quotePlan", { revision })).status, 409)
+          for (const invalid of [
+            { plan: "Pro", cadence: "month", points: 0 },
+            { plan: "Pro", cadence: "week", points: 100 },
+            { plan: "Enterprise", cadence: "year", points: 100 },
+          ]) assert.strictEqual((await asMember("billing_quotePlan", { revision, offer: invalid })).status, 400)
           const askForPlan = async () => {
-            assert.strictEqual((await asMember("billing_quotePlan", { revision })).status, 200)
-            const { quote } = await plan()
-            if (!quote) throw new Error("The owner did not receive a plan quote")
-            assert.deepStrictEqual([quote.builders, quote.amount, quote.credit], [2, 5000, 7500])
-            return askFor("billing_approvePlan", { revision, ...quote })
+            const key = ids.make("IdemKey")
+            const request = { revision, ...(offer ? { offer } : {}) }
+            const quote = () => workspacePlan ? asMember("billing_quotePlan", request, cookie, key) : legacyFixture("billing_quotePlan", request, key)
+            const quoted = await quote()
+            assert.strictEqual(quoted.status, 200)
+            const card = await plan()
+            assert.deepStrictEqual((await quote()).body, quoted.body)
+            assert.deepStrictEqual(await plan(), card)
+            if (!card.quote) throw new Error("The owner did not receive a plan quote")
+            assert.deepStrictEqual([card.quote.builders, card.quote.amount, card.quote.credit], workspacePlan ? [1, 2500, 3000] : [2, 5000, 7500])
+            assert.deepStrictEqual(card.quote.offer, offer)
+            const approval = { revision, ...card.quote }
+            assert.strictEqual((await asMember("billing_approvePlan", { ...approval, offer: undefined })).status, 409)
+            if (workspacePlan) {
+              const approve = await askFor("billing_approvePlan", approval)
+              for (const changed of [
+                { ...approval, offer: { plan: "Business", cadence: "month", points: 100 } },
+                { ...approval, change: "upgrade" },
+                { ...approval, amount: approval.amount + 1 },
+              ]) assert.strictEqual((await approve(changed)).status, 400)
+              assert.deepStrictEqual(await plan(), card)
+              return approve
+            }
+            const approvalKey = ids.make("IdemKey")
+            const challenge = await legacyFixture("billing_approvePlan", approval, approvalKey)
+            const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.Literal("NeedsBrowser"), url: Schema.String }) }))(challenge.body)
+            const ask = ids.parse("AskId", why.url.split("?")[0]?.split("/").at(-1))
+            if (!ask) throw new Error("No legacy fixture approval")
+            return async () => {
+              const { passed } = await passkey.verify(ask)
+              assert.strictEqual(passed.status, 200)
+              return legacyFixture("billing_approvePlan", approval, approvalKey, ask)
+            }
           }
           const formerApproval = await askForPlan()
-          const orgCell = await Effect.runPromise(cells.at({ kind: "org", org: organizationId }))
           const pendingRequest = {
             kind: "tool", tool: "billing_quotePlan", acting: releaseOwner(organizationId, founder.userId as PersonId),
-            input: { org: organizationId, revision }, idem: ids.make("IdemKey"),
+            input: { org: organizationId, revision, ...(offer ? { offer } : {}) }, idem: ids.make("IdemKey"),
           } as const
           await close(200)
           assert.isTrue(planConflict(await Effect.runPromise(orgCell.command(pendingRequest))))
           assert.strictEqual((await asMember("identity_restore", {})).status, 200)
           assert.isTrue(planConflict((await formerApproval()).body))
           const approve = await askForPlan()
-          assert.strictEqual((await approve()).status, 200)
+          const approved = await approve()
+          assert.strictEqual(approved.status, 200)
+          assert.deepStrictEqual((await approve()).body, approved.body)
           assert.deepStrictEqual(await seats(), twoBuilders)
           const { checkoutUrl } = await plan()
           if (!checkoutUrl?.startsWith(`${endpoints.stripe}/__twin/checkout/`)) throw new Error("Expected a Stripe twin checkout")
@@ -1383,18 +1429,24 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
           })
           assert.strictEqual(payment.status, 303)
-          const invoice = cells.webhookDeliveries().find((item) => item.vendor === "stripe" && item.body.includes('"type":"invoice.paid"'))
-          const signature = invoice?.headers["stripe-signature"]
-          if (!invoice || !signature || !cells.webhookUrl) throw new Error("No signed invoice arrived from the Stripe twin")
-          const delivery = await sendHttp("POST", `${cells.webhookUrl}/hooks/stripe`, { headers: { "stripe-signature": signature }, raw: invoice.body })
-          assert.strictEqual(delivery.status, 200)
-          const paidSeats = { paidFor: 2, included: 7500 }
+          const retryCheckoutInvoice = async () => {
+            const invoice = cells.webhookDeliveries().findLast((item) => item.vendor === "stripe" && item.body.includes('"type":"invoice.paid"') && item.body.includes('"billing_reason":"subscription_create"'))
+            const signature = invoice?.headers["stripe-signature"]
+            if (!invoice || !signature || !cells.webhookUrl) throw new Error("No signed invoice arrived from the Stripe twin")
+            const delivery = await sendHttp("POST", `${cells.webhookUrl}/hooks/stripe`, { headers: { "stripe-signature": signature }, raw: invoice.body })
+            assert.strictEqual(delivery.status, 200)
+          }
+          await retryCheckoutInvoice()
+          const paidSeats = workspacePlan ? { paidFor: 1, included: 3000 } : { paidFor: 2, included: 7500 }
           assert.deepStrictEqual(await seats(), { builders: 2, billers: 0, ...paidSeats })
           assert.deepInclude(await supportSummary(organizationId, "paid-plan"), {
-            plan: "Builder", builders: 2, billCents: 5000, planChargedCents: 5000, cashSpentCents: 0,
+            plan: workspacePlan ? "Pro" : "Builder", builders: 2, billCents: workspacePlan ? 2500 : 5000, planChargedCents: workspacePlan ? 2500 : 5000, cashSpentCents: 0,
           })
           const included = { kind: "included", through: (await plan()).paidThrough }
           await expectAccess(developerAccess, included)
+          await expectAccess(founderAccess, { kind: "subscriptionRequired" }, secondOrg)
+          assert.strictEqual((await generation(developerAccess, `org=${secondOrg}`)).status, 403)
+          assert.deepStrictEqual((await approve()).body, approved.body)
           await close(400)
           const paidProject = ids.make("ProjectId")
           const scripts = `/cloudflare/client/v4/accounts/${secrets.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${secrets.CLOUDFLARE_DISPATCH_NAMESPACE}/scripts`
@@ -1413,8 +1465,9 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.strictEqual((await tool("projects_create", { ...creator, cookie: joinedCookie }, creation)).status, 401)
           assert.strictEqual((await tool("projects_create", creator, creation)).status, 200)
           const answer = { kind: "text", text: JSON.stringify({ question: "Which calendar should I use?" }) }
-          await twinJson(`${endpoints.llm}/__twin/script`, { method: "POST", body: JSON.stringify({ replies: [answer, answer] }) })
+          await twinJson(`${endpoints.llm}/__twin/script`, { method: "POST", body: JSON.stringify({ replies: workspacePlan ? [answer, answer, answer, answer] : [answer, answer] }) })
           const brief = (section: string) => `Show the ${section} calendar on the home page.`
+          const generated: string[] = []
           const generate = async (section: string, auth: string, expected: 200 | 409) => {
             const input = { project: paidProject, section, id: 1, thread: ids.make("ThreadId") }
             assert.strictEqual((await asMember("prd_writeStory", input, auth)).status, 200)
@@ -1427,6 +1480,7 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
             else {
               const reply = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({ thread: Schema.String }) }))(result.body)
               assert.strictEqual(reply.value.thread, input.thread)
+              generated.push(input.thread)
             }
             return { thread: input.thread, send, receipt: result.body }
           }
@@ -1498,8 +1552,9 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.isAbove(trial.state.trialDays, 0)
           assert.strictEqual(trial.state.trialCredit, 500)
           const newcomerId = Schema.decodeUnknownSync(SessionIdentity)((await httpCall(recovered, `${base}/auth/get-session`, { headers: { cookie: newcomer } })).body).user.id
-          await expectAccess({ cookie: newcomer, "x-slop-person": newcomerId }, { kind: "approvalRequired" })
-          await generate("unpaid", newcomer, 409)
+          await expectAccess({ cookie: newcomer, "x-slop-person": newcomerId }, workspacePlan ? included : { kind: "approvalRequired" })
+          const newBuilder = await generate("newcomer", newcomer, workspacePlan ? 200 : 409)
+          if (workspacePlan) await afterGeneration(newBuilder.thread, newcomer)
           const departing = cap(100)
           assert.strictEqual((await tool("approvals_requestApproval", developerAccess, departing)).status, 200)
           membershipInterrupted = true
@@ -1515,21 +1570,24 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           await expectAccess(developerAccess, { kind: "approvalRequired" })
           await generate("rejoined-before-repair", joinedCookie, 409)
           assert.strictEqual((await recover()).status, 200)
-          await expectAccess(developerAccess, { kind: "approvalRequired" })
-          await generate("rejoined", joinedCookie, 409)
+          await expectAccess(developerAccess, workspacePlan ? included : { kind: "approvalRequired" })
+          const rejoined = await generate("rejoined", joinedCookie, workspacePlan ? 200 : 409)
+          if (workspacePlan) await afterGeneration(rejoined.thread, joinedCookie)
           await expectAccess(founderAccess, included)
           const owned = await generate("founder", cookie, 200)
           assert.deepInclude(await afterGeneration(owned.thread, cookie), { thread_id: owned.thread, stage: "Waiting", need: "Question" })
           const after = await plan()
-          assert.deepStrictEqual(after.seats.filter((seat) => seat.covered).map((seat) => seat.person), [founder.userId])
+          assert.sameMembers(after.seats.filter((seat) => seat.covered).map((seat) => seat.person), workspacePlan ? [founder.userId, joined.userId, newcomerId] : [founder.userId])
           assert.strictEqual(after.renewing, 1)
           assert.deepStrictEqual(await seats(), { builders: 3, billers: 0, ...paidSeats })
           const { messages } = Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(
             await twinJson(`${endpoints.llm}/__twin/messages`),
           )
-          assert.strictEqual(messages.length, 2)
-          assert.include(messages[0]?.prompt ?? "", brief("covered"))
-          assert.include(messages[1]?.prompt ?? "", brief("founder"))
+          const sections = workspacePlan ? ["covered", "newcomer", "rejoined", "founder"] : ["covered", "founder"]
+          assert.strictEqual(messages.length, sections.length)
+          for (const [index, section] of sections.entries()) assert.include(messages[index]?.prompt ?? "", brief(section))
+          const currentRevision = (await plan()).revision
+          assert.strictEqual((await asMember("billing_quotePlan", { revision: currentRevision })).status, workspacePlan ? 409 : 200)
           const removeProject = await askFor("projects_remove", { project: paidProject })
           assert.strictEqual((await removeProject()).status, 200)
           await Effect.runPromise(cells.settle())
@@ -1544,17 +1602,37 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           assert.strictEqual((await asMember("projects_restore", { project: paidProject })).status, 200)
           await Effect.runPromise(cells.settle())
           const restoredThreads = await afterGeneration(owned.thread, cookie)
-          assert.sameDeepMembers([...restoredThreads], [covered.thread, owned.thread, emptyThread.thread].map((thread_id) => ({
+          assert.sameDeepMembers([...restoredThreads], [...generated, emptyThread.thread].map((thread_id) => ({
             thread_id, stage: "Done", need: "NoNeed",
           })))
           assert.deepStrictEqual(await questions(cookie), [])
-          if (!after.paidThrough) throw new Error("Paid term is missing")
-          const stopRenewal = await askFor("billing_stopRenewal", { revision: after.revision, periodEnd: after.paidThrough, renewing: after.renewing })
+          let renewingPlan = after
+          if (workspacePlan) {
+            if (!renewingPlan.paidThrough) throw new Error("Paid term is missing")
+            const carried = (await seats()).included
+            await Effect.runPromise(cells.setClock(renewingPlan.paidThrough))
+            await expectAccess(founderAccess, { kind: "subscriptionRequired" })
+            const renewal = await sendHttp("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { body: {} })
+            assert.strictEqual(renewal.status, 200)
+            await Effect.runPromise(cells.settle())
+            renewingPlan = await plan()
+            assert.deepStrictEqual([renewingPlan.current, renewingPlan.rollover, renewingPlan.renewing], [3000, carried, 1])
+            assert.strictEqual((await seats()).included, 3000 + carried)
+            await expectAccess(developerAccess, { kind: "included", through: renewingPlan.paidThrough })
+            await expectAccess(founderAccess, { kind: "subscriptionRequired" }, secondOrg)
+          }
+          if (!renewingPlan.paidThrough) throw new Error("Paid term is missing")
+          const stopRenewal = await askFor("billing_stopRenewal", { revision: renewingPlan.revision, periodEnd: renewingPlan.paidThrough, renewing: renewingPlan.renewing })
           assert.strictEqual((await stopRenewal()).status, 200)
           const ending = await plan()
-          assert.deepStrictEqual([ending.phase, ending.endingAt, ending.renewing], ["ending", after.paidThrough, 0])
+          assert.deepStrictEqual([ending.phase, ending.endingAt, ending.renewing], ["ending", renewingPlan.paidThrough, 0])
           await close(400)
-          await Effect.runPromise(cells.setClock(after.paidThrough))
+          await Effect.runPromise(cells.setClock(renewingPlan.paidThrough))
+          if (workspacePlan) {
+            const expired = await plan()
+            assert.deepStrictEqual([expired.current, expired.rollover, expired.frozen], [0, 0, 3000])
+            assert.strictEqual((await seats()).included, 0)
+          }
           assert.strictEqual((await supportSummary(organizationId, "expired-plan")).plan, "No plan")
           assert.strictEqual((await seats()).paidFor, 0)
           await expectAccess(founderAccess, { kind: "subscriptionRequired" })
@@ -1562,6 +1640,35 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
           const cycle = await sendHttp("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { body: {} })
           assert.strictEqual(cycle.status, 200)
           assert.strictEqual((await plan()).phase, "ready")
+          if (workspacePlan) {
+            const { revision } = await plan()
+            assert.strictEqual((await asMember("billing_quotePlan", { revision })).status, 409)
+            assert.strictEqual((await asMember("billing_quotePlan", { revision, offer })).status, 200)
+            const { quote } = await plan()
+            if (!quote) throw new Error("Expected a resubscription quote")
+            const resume = await askFor("billing_approvePlan", { revision, ...quote })
+            assert.strictEqual((await resume()).status, 200)
+            const pending = await plan()
+            assert.deepStrictEqual([pending.current, pending.rollover, pending.frozen], [0, 0, 3000])
+            await expectAccess(founderAccess, { kind: "subscriptionRequired" })
+            if (!pending.checkoutUrl?.startsWith(`${endpoints.stripe}/__twin/checkout/`)) throw new Error("Expected a resubscription checkout")
+            const paid = await sendHttp("POST", pending.checkoutUrl, {
+              headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+            })
+            assert.strictEqual(paid.status, 303)
+            await retryCheckoutInvoice()
+            await Effect.runPromise(cells.settle())
+            const resumed = await plan()
+            assert.deepStrictEqual([resumed.current, resumed.rollover, resumed.frozen, resumed.renewing], [3000, 3000, 0, 1])
+            assert.strictEqual((await seats()).included, 6000)
+            await expectAccess(developerAccess, { kind: "included", through: resumed.paidThrough })
+            if (!resumed.paidThrough) throw new Error("Resubscribed term is missing")
+            const cancel = await askFor("billing_stopRenewal", { revision, periodEnd: resumed.paidThrough, renewing: resumed.renewing })
+            assert.strictEqual((await cancel()).status, 200)
+            await Effect.runPromise(cells.setClock(resumed.paidThrough))
+            assert.strictEqual((await sendHttp("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { body: {} })).status, 200)
+            assert.strictEqual((await plan()).phase, "ready")
+          }
           await close(200)
         },
       }

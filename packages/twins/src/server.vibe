@@ -370,8 +370,10 @@ export interface Call {
 
 schema Advance { advance: number }
 schema MoveTo { at: number }
+schema Freeze { freeze: number }
 schema FailNext { route: string; times: number; status: number }
-const ClockMove = Schema.Union([Advance, MoveTo])
+const ClockMove = Schema.Union([Advance, MoveTo, Freeze])
+type ClockState = { readonly offset: number } | { readonly frozen: number }
 
 type TwinEndpoints = Endpoints & { readonly githubusercontent: string }
 
@@ -382,7 +384,7 @@ export service Twins {
 
 interface NamespaceWorld {
   readonly namespace: string
-  readonly offset: Ref.Ref<number>
+  readonly clock: Ref.Ref<ClockState>
   readonly webhooks: Ref.Ref<ReadonlyMap<string, string>>
   readonly running: Ref.Ref<ReadonlyMap<string, Running>>
   readonly scope: Scope.Closeable
@@ -398,8 +400,24 @@ interface State {
   readonly faults: FaultStore
 }
 
+effect function clockState(world: NamespaceWorld) {
+  const wall = try Clock.currentTimeMillis
+  const state = try Ref.get(world.clock)
+  if ("offset" in state) return { now: wall + state.offset, offset: state.offset }
+  return { now: state.frozen, offset: state.frozen - wall, frozen: true }
+}
+
 effect function nowIn(world: NamespaceWorld) {
-  return (try Clock.currentTimeMillis) + (try Ref.get(world.offset))
+  return (try clockState(world)).now
+}
+
+effect function moveClock(world: NamespaceWorld, move: typeof ClockMove.Type) {
+  const wall = try Clock.currentTimeMillis
+  try Ref.update(world.clock, (previous): ClockState => {
+    if ("freeze" in move) return { frozen: move.freeze }
+    if ("at" in move) return { offset: move.at - wall }
+    return "frozen" in previous ? { frozen: previous.frozen + move.advance } : { offset: previous.offset + move.advance }
+  })
 }
 
 function controlsFor(state: State, world: NamespaceWorld): Controls {
@@ -418,7 +436,7 @@ effect function makeWorld(state: State, namespace: string, eager: boolean) {
   const scope = try Scope.fork(state.rootScope)
   const world: NamespaceWorld = {
     namespace,
-    offset: try Ref.make(0),
+    clock: try Ref.make<ClockState>({ offset: 0 }),
     webhooks: try Ref.make<ReadonlyMap<string, string>>(new Map()),
     running: try Ref.make<ReadonlyMap<string, Running>>(new Map()),
     scope,
@@ -484,7 +502,7 @@ effect function snapshotWorld(state: State, world: NamespaceWorld) {
   const mergedHooks = new Map<string, string>([...(try Ref.get(state.defaultWebhooks)), ...(try Ref.get(world.webhooks))])
   return {
     namespace: world.namespace,
-    clock: { now: try nowIn(world), offset: try Ref.get(world.offset) },
+    clock: try clockState(world),
     webhooks: mapToObject(mergedHooks),
     twins: twinStates,
   }
@@ -508,8 +526,7 @@ effect function legacyControl(state: State, request: HttpServerRequest.HttpServe
     const world = try worldOf(state, namespace)
     if (request.method === "POST") {
       const move = try HttpServerRequest.schemaBodyJson(ClockMove)
-      const wall = try Clock.currentTimeMillis
-      try Ref.update(world.offset, (offset) => "advance" in move ? offset + move.advance : move.at - wall)
+      try moveClock(world, move)
     }
     return try json({ now: try nowIn(world) })
   }
@@ -597,12 +614,13 @@ effect function sharedControl(
     if (request.method === "POST") {
       const advance = readParamNumber(params, "advance")
       const at = readParamNumber(params, "at")
-      const wall = try Clock.currentTimeMillis
-      if (advance !== undefined) try Ref.update(world.offset, (offset) => offset + advance)
-      else if (at !== undefined) try Ref.set(world.offset, at - wall)
-      else return try json({ ok: false, error: "invalid_clock", detail: "provide advance or at (milliseconds)" }, 400)
+      const freeze = readParamNumber(params, "freeze")
+      if (advance !== undefined) try moveClock(world, { advance })
+      else if (at !== undefined) try moveClock(world, { at })
+      else if (freeze !== undefined) try moveClock(world, { freeze })
+      else return try json({ ok: false, error: "invalid_clock", detail: "provide advance, at or freeze (milliseconds)" }, 400)
     }
-    return try json({ ok: true, namespace: target, now: try nowIn(world), offset: try Ref.get(world.offset) })
+    return try json({ ok: true, namespace: target, ...(try clockState(world)) })
   }
 
   if (action === "webhooks") {

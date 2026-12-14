@@ -35,7 +35,6 @@ import { useReducer, useState } from "react"
 import type { Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
-import { credits, dollars } from "../../money.ts"
 import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { changeTeam, roster } from "../../session.vibe"
@@ -44,7 +43,7 @@ import { orgStatus, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { callTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
-import { builder, builderApproval } from "../public/catalog.ts"
+import { builderApproval } from "../public/catalog.ts"
 import { roleOf, type TeamChange, type TeamMember, type TeamRow } from "./team.vibe"
 
 const AuditEntrySchema = Schema.Struct({
@@ -350,7 +349,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
       <div className="flex flex-col gap-2">
         <h2 className="break-words text-lg font-semibold">{orgName}</h2>
         {may(role, "billing") ? <p className="max-w-prose text-sm text-muted-foreground">
-          Owners, Admins and Developers are builders. Each paid builder costs {dollars(builder.cents)} per month and adds {credits(builder.includedCents)} to the shared balance. Billing members are free.
+          Owners, Admins and Developers are builders and share workspace points. Billing members can manage payments; they cannot generate apps.
         </p> : null}
         <p className="max-w-prose text-sm text-muted-foreground">{builderApproval}</p>
       </div>
@@ -437,7 +436,7 @@ function Team({ where, role }: { readonly where: Where; readonly role: Role }) {
               </Select>
             </div>
             <p className="text-sm text-muted-foreground">
-              {inviteRole === "Billing" ? "Billing members can manage payments and approve builder charges. They can’t generate apps." : `Sending an invitation is free. ${builderApproval}`}
+              {inviteRole === "Billing" ? "Billing members can manage payments and approve subscription charges. They can’t generate apps." : `Sending an invitation is free. ${builderApproval}`}
             </p>
             <CardFooter>
               <DialogClose asChild><Button type="button" disabled={busy} variant="ghost">Cancel</Button></DialogClose>

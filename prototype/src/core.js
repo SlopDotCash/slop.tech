@@ -272,7 +272,7 @@ const VC = (() => {
       : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${ICONS[name] || ICONS.box}"/></svg>`),
     usd: (cents, digits = 2) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`,
     money: (cents, opts = {}) => `<span class="money">${ui.usd(cents, opts.precise ? 4 : 2)}</span>`,
-    credits: (cents, digits = 2) => `${cents < 0 ? "−" : ""}${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} credits`,
+    credits: (cents, digits = 2) => `${cents < 0 ? "−" : ""}${(Math.abs(cents) / Studio.pointUnits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} points`,
     purchasedCredits: (cents) => Math.floor(cents * 1.5),
     dollars: (cents) => `$${Math.round(cents / 100).toLocaleString("en-US")}`,
     cents: (cents) => (cents > 0 && cents < 1 ? "<$0.01" : ui.usd(cents)),
@@ -850,7 +850,7 @@ const VC = (() => {
     prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
     menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
-    adminOrg: null, adminFind: "", supportActivity: null,
+    adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null,
   });
   const signOut = (to = "signin?mode=in") => {
     clearViewer();
@@ -947,7 +947,7 @@ const VC = (() => {
   const settled = (s, here) => s.inbox.filter((i) => i.done && i.approve && (i.expired || (i.settledBy && i.settledBy !== s.me.name)) && settles(i)).sort((a, b) => (here ? (b.project === here) - (a.project === here) : 0));
   const settledRow = (s, i, here) => `<div class="wait-row"><span class="tiny quiet">${where(s, i, here)}${ui.ago(i.minutesAgo)}</span><strong class="quiet">${esc(i.title)}</strong>
       <span class="small quiet">${i.expired ? "Expired" : `Settled by ${esc(i.settledBy)} · ${esc(i.verdict || "Approved")}`}</span></div>`;
-  ui.topUp = (s, size = "", kind = "") => (may("topUp") && s.billing.card ? ui.btn(`Add ${ui.dollars(s.billing.autoTopUp.amountCents)}`, "banner-top-up", { kind, size }) : may("topUp") ? ui.btn("Add a card", null, { kind, size, go: "usage" }) : "");
+  ui.topUp = (s, size = "", kind = "") => s.billing.workspace ? VC.workspaceTopUp(s, size, kind) : (may("topUp") && s.billing.card ? ui.btn(`Add ${ui.dollars(s.billing.autoTopUp.amountCents)}`, "banner-top-up", { kind, size }) : may("topUp") ? ui.btn("Add a card", null, { kind, size, go: "usage" }) : "");
   ui.deployTitle = (v, merged, name) => `${merged ? "Deploy" : "Merge and deploy"} ${name ? `${name} ` : ""}${v} to production`;
   ui.waitList = (s, items, here) => `<div class="card flush waits">${items.map((i) => ui.waitRow(s, i, here)).join("")}${settled(s, here).map((i) => settledRow(s, i, here)).join("")}</div>`;
 
@@ -1192,13 +1192,13 @@ const VC = (() => {
   };
 
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
-  const covered = (s, m) => !!m.seat && !s.billing.planDeclined && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat));
+  const covered = (s, m) => !s.billing.planDeclined && (s.billing.workspace ? s.billing.workspace.active && builders(s).includes(m) : !!m.seat && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat)));
   const generation = (s) => {
     if (s.ui.offline) return "offline";
     const me = builders(s).find((m) => m.email === s.me.email);
     if (!me || !s.me.signedIn || s.org.suspended || s.org.deleted) return "paused";
     const { term, trial, planDeclined } = s.billing;
-    if (planDeclined || (!term && !(trial?.daysLeft > 0 && wallet(s).trialLeft > 0))) return "subscriptionRequired";
+    if ((s.billing.workspace && !s.billing.workspace.active) || planDeclined || (!term && !(trial?.daysLeft > 0 && wallet(s).trialLeft > 0))) return "subscriptionRequired";
     if (term && !covered(s, me)) return "approvalRequired";
     if (VC.stalled(s)) return "paused";
     return term ? "included" : "trial";
@@ -1208,9 +1208,9 @@ const VC = (() => {
   const generationCopy = {
     offline: "Reconnect to check generation access.",
     trial: "Surplus generation uses your trial credits.",
-    included: "Surplus generation uses your shared credits.",
+    included: "Surplus generation uses your shared points.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
-    subscriptionRequired: "A Builder subscription is required to generate apps.",
+    subscriptionRequired: "A paid workspace subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",
   };
   const generationMessage = (s) => generationCopy[generation(s)];
@@ -1222,6 +1222,7 @@ const VC = (() => {
     return `<div class="small quiet row wrap" role="status"><span>${generationCopy[kind]}</span>${manage ? ui.btn("Open billing", null, { kind: "ghost", size: "sm", go: "usage" }) : ""}</div>`;
   };
   const subscription = (b) => {
+    if (b.workspace) return { plan: b.workspace.paid, included: 0 };
     if (b.planDeclined) return { plan: 0, included: b.planDeclined.used };
     const paid = b.term?.receipts || [];
     return { plan: paid.reduce((n, r) => n + r.amount, 0), included: paid.reduce((n, r) => n + r.credit, 0) };
@@ -1245,13 +1246,14 @@ const VC = (() => {
   /* The wallet pays usage past what the plan includes: its top-ups, less what it paid for earlier months, less this month's usage past the included amount.
      A trial's wallet is its trial credit; once a card is added, the credit is spent first, then the included usage. */
   const wallet = (s) => {
+    if (s.billing.workspace) return VC.workspaceWallet(s);
     const b = s.billing;
     const trial = b.trial?.creditCents ?? b.trialCredit ?? 0;
     const credit = Math.min(trial, b.spentCents);
     const { included } = subscription(b);
     const used = Math.min(included, Math.max(0, b.spentCents - credit - (b.term?.alreadyPaid || 0)));
     const past = b.spentCents - credit - used;
-    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger];
+    const rows = [...(past ? [{ cents: -past, what: `${b.month} past ${ui.credits(included)} included`, month: b.month, live: true, minutesAgo: 0 }] : []), ...b.ledger.filter((r) => !r.expiresAt || r.expiresAt > Date.now())];
     const balance = rows.reduce((n, r) => n + r.cents, 0);
     return { balance, funds: balance + trial - credit + included - used, rows, trialLeft: trial - credit, credit, included, used, past };
   };

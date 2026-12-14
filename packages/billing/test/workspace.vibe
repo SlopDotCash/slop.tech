@@ -1,0 +1,676 @@
+// spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"
+import { assert, it } from "@effect/vitest"
+import { Clock, ProviderInputs, ids, type CellRef, type InstanceKey } from "@vc/kit"
+import { inCells, scratchDir, sendHttp } from "@vc/harness"
+import { Twins, startTwins } from "@vc/twins"
+import { personActing } from "./acting.auth.vibe"
+import { makeHeaders } from "../src/crypto.ts"
+import { billing, BuilderPlanSchema, InvoiceSummary, Schemas, StripeBilling, stripeBillingLayer, signStripePayload, type WorkspaceOffer } from "../src/index.ts"
+
+const pro: WorkspaceOffer = { plan: "Pro", cadence: "month", points: 100 }
+const business: WorkspaceOffer = { plan: "Business", cadence: "month", points: 100 }
+const annual: WorkspaceOffer = { ...pro, cadence: "year" }
+const anchor = Date.UTC(2028, 0, 31, 12)
+const february = Date.UTC(2028, 1, 29, 12)
+const march = Date.UTC(2028, 2, 31, 12)
+const april = Date.UTC(2028, 3, 30, 12)
+const ObjectBody = Schema.Record(Schema.String, Schema.Unknown)
+schema Reference { readonly id: Schema.NonEmptyString }
+schema PaidSession { readonly id: Schema.NonEmptyString; readonly invoice: Schema.NonEmptyString; readonly subscription: Schema.NonEmptyString }
+const Cycle = Schema.Struct({ processed: Schema.Tuple([Schema.Struct({ status: Schema.String, invoice: Schema.optional(Schema.NonEmptyString) })]) })
+
+effect function workspace() {
+  const twins = try Twins
+  const secrets = { STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin", VC_ORIGIN: "https://staging.slop.tech" }
+  const env = try inCells([billing], { dir: scratchDir(), secrets, webhooks: false })
+  const inputs = { secrets, endpoints: twins.endpoints }
+  const stripe = try (StripeBilling |> Effect.provide(%, stripeBillingLayer(secrets, twins.endpoints)))
+  const org = ids.make("OrgId")
+  const person = ids.make("PersonId")
+  const owner = personActing("Owner", org, person)
+  const cell: CellRef = { kind: "org", org }
+  const headers = { authorization: "Bearer sk_test_twin", "content-type": "application/x-www-form-urlencoded" }
+  const base = twins.endpoints.stripe
+  try env.freezeClock(anchor)
+  const rt = try env.at(cell)
+  try rt.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: true }, id: "workspace-created" })
+
+  effect function command(tool: string, input: unknown) {
+    const live = try env.at(cell)
+    return try live.command({ kind: "tool", tool, input, acting: owner, idem: ids.make("IdemKey") })
+  }
+  effect function read() {
+    try env.settle()
+    const live = try env.at(cell)
+    const frames = try (live.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const wallet = try Schema.decodeUnknownEffect(Schemas.Wallet)(frames[0]?.state)
+    const plan = try Schema.decodeUnknownEffect(BuilderPlanSchema)(frames[0]?.rows?.find(Schema.is(BuilderPlanSchema)))
+    return { wallet, plan, invoices: frames[0]?.rows?.filter(Schema.is(InvoiceSummary)) ?? [] }
+  }
+  effect function roster(revision: number, builders: number) {
+    const live = try env.at(cell)
+    const result = try live.command({ kind: "outside", type: "billing.rosterConfirmed", id: `roster/${revision}`, receipt: `roster/${revision}`,
+      body: { revision, billers: 1, seats: Array.from({ length: builders }, (_, i) => ({ person: `builder-${i}`, tenure: `builder-${i}/1`, name: `Builder ${i}` })) } })
+    try Effect.try(() => assert.strictEqual(result.kind, "ack"))
+  }
+  effect function approve(tool: "billing_approvePlan" | "billing_stopRenewal" | "billing_managePlan" | "billing_topUp", input: unknown) {
+    const live = try env.at(cell)
+    const request = { kind: "tool" as const, tool, input, idem: ids.make("IdemKey") }
+    const challenge = try live.command({ ...request, acting: owner })
+    const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+      ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+    if (!ask) return try die(new Error("Expected passkey approval for workspace billing"))
+    const acting = personActing("Owner", org, person, { ask, at: try env.clock.now })
+    const accepted = try live.command({ ...request, acting })
+    const repeated = try live.command({ ...request, acting })
+    try Effect.try(() => assert.deepStrictEqual([accepted.kind, repeated.kind], ["done", "done"]))
+    try env.settle()
+  }
+  effect function quote(offer: WorkspaceOffer) {
+    const { plan } = try read()
+    const requested = try command("billing_quotePlan", { org, revision: plan.revision, offer })
+    const snapshot = try read()
+    const priced = snapshot.plan.quote
+    if (!priced) return try die(new Error(`Missing workspace quote in ${snapshot.plan.phase}`))
+    try Effect.try(() => {
+      assert.strictEqual(requested.kind, "done")
+      assert.deepStrictEqual(priced.offer, offer)
+    })
+    return priced
+  }
+  effect function acceptQuote(priced: typeof BuilderPlanSchema.Type["quote"]) {
+    if (!priced) return try die(new Error("Missing workspace quote"))
+    const { plan } = try read()
+    try approve("billing_approvePlan", { org, revision: plan.revision, ...priced })
+  }
+  effect function get(path: string) {
+    const response = try promise(() => sendHttp("GET", `${base}/v1/${path}`, { headers }))
+    try Effect.try(() => assert.strictEqual(response.status, 200))
+    return try Schema.decodeUnknownEffect(ObjectBody)(response.json)
+  }
+  effect function deliver(type: string, object: unknown, id = ids.make("IdemKey"), signature?: string, created?: number) {
+    const now = Math.floor((try env.clock.now) / 1000)
+    const raw = JSON.stringify({ id: "evt_" + id.replace(/[^a-zA-Z0-9_]/g, "_"), type, created: created ?? now, livemode: false, data: { object } })
+    const signed = signature ?? (try promise(() => signStripePayload(secrets.STRIPE_WEBHOOK_SECRET, now, raw)))
+    return try (env.receiveWebhook("stripe", makeHeaders({ "stripe-signature": signed }), raw)
+      |> Effect.provideService(%, ProviderInputs, inputs) |> Effect.provideService(%, Clock, env.clock))
+  }
+  effect function paidInvoice(id: string) {
+    const object = try get(`invoices/${id}`)
+    const result = try deliver("invoice.paid", object)
+    try Effect.try(() => assert.deepStrictEqual([result.status, result.accepted], [200, 1]))
+    return try stripe.retrievePlanInvoice(id)
+  }
+  effect function checkout(offer: WorkspaceOffer, cents: number) {
+    const before = try read()
+    const priced = try quote(offer)
+    try Effect.try(() => assert.deepStrictEqual([priced.amount, priced.credit, priced.change], [cents, offer.points * 30, "start"]))
+    try acceptQuote(priced)
+    const pending = try read()
+    try Effect.try(() => assert.deepStrictEqual(pending.wallet, before.wallet))
+    const url = pending.plan.checkoutUrl
+    if (!url) return try die(new Error("Workspace approval did not open checkout"))
+    const id = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(url.split("/").at(-1))
+    const paid = try promise(() => sendHttp("POST", url, { headers, raw: "card=4242424242424242" }))
+    try Effect.try(() => assert.strictEqual(paid.status, 303))
+    const session = try Schema.decodeUnknownEffect(PaidSession)(try get(`checkout/sessions/${id}`))
+    const invoice = try paidInvoice(session.invoice)
+    try Effect.try(() => assert.deepStrictEqual([invoice.amount, invoice.builders, invoice.offer], [cents, 1, offer]))
+    return invoice
+  }
+  effect function cycle(subscription: string) {
+    const response = try promise(() => sendHttp("POST", `${base}/__control/advance-billing-cycle`, { body: { subscription } }))
+    try Effect.try(() => assert.strictEqual(response.status, 200))
+    return (try Schema.decodeUnknownEffect(Cycle)(response.json)).processed[0]
+  }
+  effect function declineRenewals(customer: string, subscription: string) {
+    const attached = try promise(() => sendHttp("POST", `${base}/v1/payment_methods/pm_card_chargeCustomerFail/attach`, { headers, raw: `customer=${customer}` }))
+    const method = try Schema.decodeUnknownEffect(Reference)(attached.json)
+    try promise(() => sendHttp("POST", `${base}/v1/subscriptions/${subscription}`, { headers, raw: `default_payment_method=${method.id}` }))
+  }
+  effect function renew(subscription: string, at: number) {
+    const next = try cycle(subscription)
+    if (!next.invoice) return try die(new Error("Expected renewal invoice"))
+    try env.freezeClock(at)
+    return try paidInvoice(next.invoice)
+  }
+  effect function stop() {
+    const { plan } = try read()
+    try approve("billing_stopRenewal", { org, revision: plan.revision, periodEnd: plan.paidThrough, renewing: plan.renewing })
+  }
+  effect function spend() {
+    const live = try env.at(cell)
+    const id = ids.make("IdemKey")
+    const result = try live.command({ kind: "outside", type: "billing.internal_usage", id, receipt: id,
+      body: { kind: "surplus", receipt: id, org, project: ids.make("ProjectId"), model: "gpt-6.2-sol", buyerCostMicro: 3_600_000, inputTokens: 1, outputTokens: 1 } })
+    try Effect.try(() => assert.strictEqual(result.kind, "ack"))
+  }
+  effect function dispute(body: Record<string, string>, type: string) {
+    const response = try promise(() => sendHttp("POST", `${base}/__control/dispute`, { body }))
+    const result = try Schema.decodeUnknownEffect(Schema.Struct({ dispute: ObjectBody }))(response.json)
+    const delivered = try deliver(type, result.dispute)
+    try Effect.try(() => assert.deepStrictEqual([delivered.status, delivered.accepted], [200, 1]))
+    return try Schema.decodeUnknownEffect(Reference)(result.dispute)
+  }
+  effect function refund(paymentIntent: string, amount: number) {
+    try stripe.createRefund({ paymentIntent, amount, idempotencyKey: ids.make("IdemKey") })
+    const intent = try get(`payment_intents/${paymentIntent}?expand[]=latest_charge`)
+    const delivered = try deliver("charge.refunded", intent.latest_charge)
+    try Effect.try(() => assert.deepStrictEqual([delivered.status, delivered.accepted], [200, 1]))
+    return intent.latest_charge
+  }
+  try roster(1, 3)
+  return { env, org, cell, owner, stripe, base, headers, read, roster, command, approve, quote, acceptQuote, checkout, get, deliver, paidInvoice, cycle, declineRenewals, renew, stop, spend, dispute, refund }
+}
+
+for (const [offer, cents] of [[pro, 2500], [business, 5000], [annual, 25000], [{ ...business, cadence: "year" }, 50000]] satisfies ReadonlyArray<readonly [WorkspaceOffer, number]>) {
+  it.live(`Workspace ${offer.plan} ${offer.cadence}: checkout covers every builder, charges cash once and issues only the first 100 points (spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
+    provide startTwins(["clock", "stripe"]) {
+      const h = try workspace()
+      const first = try h.checkout(offer, cents)
+      const paid = try h.read()
+      try h.env.crash(h.cell)
+      try h.paidInvoice(first.invoice)
+      try h.paidInvoice(first.invoice)
+      try h.roster(2, 8)
+      const expanded = try h.read()
+      const invoices = try h.stripe.listInvoices(first.customer)
+      try Effect.try(() => {
+        assert.deepStrictEqual([paid.wallet.included, paid.wallet.planCharged, paid.wallet.trialCredit], [3000, cents, 0])
+        assert.deepStrictEqual([paid.plan.offer, paid.plan.current, paid.plan.rollover, paid.plan.frozen], [offer, 3000, 0, 0])
+        assert.deepStrictEqual(paid.plan.seats.map((seat) => seat.covered), [true, true, true])
+        assert.deepStrictEqual(expanded.plan.seats.map((seat) => seat.covered), Array.from({ length: 8 }, () => true))
+        assert.deepStrictEqual([expanded.wallet.included, expanded.wallet.planCharged, invoices.length], [3000, cents, 1])
+        assert.deepStrictEqual(expanded.invoices.map((row) => [row.totalCents, row.creditHundredths]), [[cents, 3000]])
+      })
+    }
+  })
+}
+
+it.live('Workspace monthly points: oldest points are spent first, renewals roll over once and expire exactly two calendar months after issue (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.spend()
+    const spent = try h.read()
+    const second = try h.renew(first.subscription, february)
+    const rolled = try h.read()
+    try h.spend()
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(march - 1)
+    const before = try h.read()
+    const third = try h.renew(first.subscription, march)
+    const expired = try h.read()
+    try h.paidInvoice(first.invoice)
+    try h.paidInvoice(second.invoice)
+    const replayed = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([first.periodStart * 1000, first.periodEnd * 1000, second.periodEnd * 1000, third.periodEnd * 1000], [anchor, february, march, april])
+      assert.deepStrictEqual([spent.wallet.spent, spent.wallet.included], [900, 2100])
+      assert.deepStrictEqual([rolled.wallet.included, rolled.plan.current, rolled.plan.rollover, rolled.plan.expiresAt], [5100, 3000, 2100, march])
+      assert.deepStrictEqual([before.wallet.included, before.plan.current, before.plan.rollover], [4200, 3000, 1200])
+      assert.deepStrictEqual([expired.wallet.included, expired.plan.current, expired.plan.rollover], [6000, 3000, 3000])
+      assert.deepStrictEqual(replayed, expired)
+    })
+  }
+})
+
+it.live('Workspace missed renewals recover paid periods in order after a restart, even when the latest webhook arrives first (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.env.freezeClock(march)
+    const second = try h.cycle(first.subscription)
+    const third = try h.cycle(first.subscription)
+    if (!second.invoice || !third.invoice) return try die(new Error("Expected both renewal invoices"))
+    const later = try h.deliver("invoice.paid", try h.get(`invoices/${third.invoice}`))
+    const paused = try h.read()
+    try h.env.advance(6 * 60 * 60 * 1000)
+    const archived = try h.read()
+    try h.env.crash(h.cell)
+    try h.env.advance(31_000)
+    const resumed = try h.read()
+    try h.paidInvoice(second.invoice)
+    try h.paidInvoice(third.invoice)
+    const replayed = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([later.accepted, paused.wallet.included, paused.invoices.length], [0, 0, 1])
+      assert.deepStrictEqual([archived.wallet.included, archived.plan.frozen, archived.invoices.length], [0, 3000, 2])
+      assert.deepStrictEqual([resumed.wallet.included, resumed.plan.current, resumed.plan.rollover, resumed.plan.paidThrough, resumed.invoices.length],
+        [6000, 3000, 3000, april, 3])
+      assert.deepStrictEqual(replayed, resumed)
+    })
+  }
+})
+
+it.live('Workspace annual points: twelve monthly releases survive restarts and delayed alarms, cancellation freezes them and original expiry is retained (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(annual, 25000)
+    const termEnd = Date.UTC(2029, 0, 31, 12)
+    const expiry = Date.UTC(2029, 1, 28, 12)
+    const initial = try h.read()
+    try Effect.try(() => {
+      assert.strictEqual(first.periodEnd * 1000, termEnd)
+      assert.deepStrictEqual([initial.plan.releasesAt, initial.plan.expiresAt], [february, expiry])
+    })
+    const releases = [february, march, april, Date.UTC(2028, 4, 31, 12), Date.UTC(2028, 5, 30, 12), Date.UTC(2028, 6, 31, 12),
+      Date.UTC(2028, 7, 31, 12), Date.UTC(2028, 8, 30, 12), Date.UTC(2028, 9, 31, 12), Date.UTC(2028, 10, 30, 12), Date.UTC(2028, 11, 31, 12)]
+    for (const [index, at] of releases.entries()) {
+      try h.env.freezeClock(at - 1)
+      const before = try h.read()
+      try h.env.crash(h.cell)
+      try h.env.at(h.cell)
+      try h.env.freezeClock(at)
+      const released = try h.read()
+      try h.paidInvoice(first.invoice)
+      const replayed = try h.read()
+      try Effect.try(() => {
+        assert.strictEqual(before.wallet.included, (index + 1) * 3000)
+        assert.strictEqual(released.wallet.included, (index + 2) * 3000)
+        assert.strictEqual(released.plan.expiresAt, expiry)
+        assert.deepStrictEqual(replayed, released)
+      })
+    }
+    try h.stop()
+    try h.env.freezeClock(termEnd - 1)
+    const last = try h.read()
+    const ended = try h.cycle(first.subscription)
+    try h.env.freezeClock(termEnd)
+    try h.deliver("customer.subscription.deleted", try h.get(`subscriptions/${first.subscription}`))
+    const frozen = try h.read()
+    try h.env.freezeClock(expiry - 1)
+    const unexpired = try h.read()
+    try h.env.freezeClock(expiry)
+    const expired = try h.read()
+    const invoices = try h.stripe.listInvoices(first.customer)
+    try Effect.try(() => {
+      assert.strictEqual(last.wallet.included, 36000)
+      assert.strictEqual(ended.status, "canceled")
+      assert.deepStrictEqual([frozen.wallet.included, frozen.plan.frozen, unexpired.plan.frozen], [0, 36000, 36000])
+      assert.deepStrictEqual([expired.wallet.included, expired.plan.frozen, invoices.map((row) => row.amount_paid)], [0, 0, [25000]])
+    })
+  }
+})
+
+it.live('Workspace annual releases catch up once after months offline without issuing future points (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(annual, 25000)
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(Date.UTC(2028, 6, 15, 12))
+    const caughtUp = try h.read()
+    try h.env.crash(h.cell)
+    try h.paidInvoice(first.invoice)
+    const replayed = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([caughtUp.wallet.included, caughtUp.plan.releasesAt], [18000, Date.UTC(2028, 6, 31, 12)])
+      assert.deepStrictEqual(replayed, caughtUp)
+      assert.strictEqual(replayed.invoices[0]?.creditHundredths, 18000)
+    })
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(Date.UTC(2029, 2, 1, 12))
+    const afterExpiry = try h.read()
+    try Effect.try(() => assert.deepStrictEqual([afterExpiry.wallet.included, afterExpiry.invoices[0]?.creditHundredths], [0, 36000]))
+  }
+})
+
+it.live('Workspace cancellation suspends unexpired points; a different paid plan restores them without moving their expiry (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.spend()
+    try h.stop()
+    try h.env.freezeClock(february - 1)
+    const before = try h.read()
+    try h.cycle(first.subscription)
+    const terminal = try h.get(`subscriptions/${first.subscription}`)
+    try h.env.freezeClock(february)
+    try h.deliver("customer.subscription.deleted", terminal)
+    const suspended = try h.read()
+    try h.env.crash(h.cell)
+    const restarted = try h.checkout(business, 5000)
+    const restored = try h.read()
+    try h.deliver("customer.subscription.deleted", terminal)
+    const stale = try h.read()
+    try h.env.freezeClock(march)
+    const expired = try h.read()
+    try Effect.try(() => {
+      assert.strictEqual(before.wallet.included, 2100)
+      assert.deepStrictEqual([suspended.wallet.included, suspended.plan.frozen, suspended.wallet.buildsPaused], [0, 2100, true])
+      assert.notStrictEqual(restarted.subscription, first.subscription)
+      assert.deepStrictEqual([restored.wallet.included, restored.plan.frozen, restored.plan.rollover, restored.plan.offer], [5100, 0, 2100, business])
+      assert.deepStrictEqual(stale, restored)
+      assert.strictEqual(expired.plan.frozen, 3000)
+    })
+  }
+})
+
+it.live('Workspace changes: prorated upgrades charge once, downgrades and cadence changes take effect only at renewal (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.env.freezeClock((anchor + february) / 2)
+    const larger: WorkspaceOffer = { ...pro, points: 200 }
+    const upgrade = try h.quote(larger)
+    try Effect.try(() => assert.deepStrictEqual([upgrade.change, upgrade.amount, upgrade.credit], ["upgrade", 1250, 3000]))
+    try h.acceptQuote(upgrade)
+    try h.env.advance(31_000)
+    const invoices = try h.stripe.listInvoices(first.customer)
+    const addition = invoices.find((row) => row.id !== first.invoice)
+    if (!addition) return try die(new Error("No invoice for approved workspace upgrade"))
+    try h.paidInvoice(addition.id)
+    const upgraded = try h.read()
+    const downgrade = try h.quote(pro)
+    try Effect.try(() => assert.deepStrictEqual([downgrade.change, downgrade.amount, downgrade.credit], ["schedule", 0, 0]))
+    try h.acceptQuote(downgrade)
+    const scheduled = try h.read()
+    try h.env.crash(h.cell)
+    const renewal = try h.renew(first.subscription, february)
+    const renewed = try h.read()
+    const cadence = try h.quote(annual)
+    try Effect.try(() => assert.deepStrictEqual([cadence.change, cadence.amount, cadence.credit], ["schedule", 0, 0]))
+    try h.acceptQuote(cadence)
+    const scheduledAnnual = try h.read()
+    const yearly = try h.renew(first.subscription, march)
+    const annualPaid = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([upgraded.wallet.included, upgraded.plan.offer, invoices.map((row) => row.amount_paid).sort((a, b) => (a ?? 0) - (b ?? 0))], [6000, larger, [1250, 2500]])
+      assert.deepStrictEqual([scheduled.plan.offer, scheduled.plan.nextOffer, scheduled.wallet.included], [larger, pro, 6000])
+      assert.deepStrictEqual([renewal.amount, renewal.offer, renewed.plan.offer, renewed.plan.nextOffer], [2500, pro, pro, undefined])
+      assert.deepStrictEqual([scheduledAnnual.plan.offer, scheduledAnnual.plan.nextOffer], [pro, annual])
+      assert.deepStrictEqual([yearly.amount, yearly.offer, annualPaid.plan.offer, annualPaid.plan.nextOffer], [25000, annual, annual, undefined])
+      assert.strictEqual(annualPaid.plan.releasesAt, april)
+    })
+  }
+})
+
+it.live('Workspace failed renewal mints nothing, suspends old points, and restores only a verified successful payment once (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.declineRenewals(first.customer, first.subscription)
+    const due = try h.cycle(first.subscription)
+    if (!due.invoice) return try die(new Error("No failed renewal invoice"))
+    const unpaid = try h.get(`invoices/${due.invoice}`)
+    try h.env.freezeClock(february)
+    try h.deliver("invoice.payment_failed", unpaid)
+    const failed = try h.read()
+    const forged = try h.deliver("invoice.paid", { ...unpaid, status: "paid", paid: true, amount_paid: 2500 })
+    try h.env.crash(h.cell)
+    try h.deliver("invoice.payment_failed", unpaid)
+    const repeated = try h.read()
+    const url = repeated.plan.paymentUrl
+    if (!url) return try die(new Error("No failed renewal payment URL"))
+    const paid = try promise(() => sendHttp("POST", url, { headers: h.headers, raw: "card=4242424242424242" }))
+    try h.paidInvoice(due.invoice)
+    try h.paidInvoice(due.invoice)
+    const stale = try h.deliver("invoice.payment_failed", unpaid)
+    const restored = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([due.status, failed.wallet.included, failed.plan.frozen, failed.wallet.planDeclined], ["past_due", 0, 3000, true])
+      assert.strictEqual(forged.accepted, 0)
+      assert.deepStrictEqual(repeated, failed)
+      assert.deepStrictEqual([paid.status, stale.accepted, restored.wallet.included, restored.plan.frozen, restored.wallet.planDeclined], [200, 0, 6000, 0, false])
+      assert.strictEqual(restored.invoices.length, 2)
+    })
+  }
+})
+
+it.live('Workspace missed payments replace the unpaid invoice without granting points for the unpaid month (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.declineRenewals(first.customer, first.subscription)
+    const failed = try h.cycle(first.subscription)
+    if (!failed.invoice) return try die(new Error("Expected a failed renewal"))
+    try h.env.freezeClock(february)
+    try h.deliver("invoice.payment_failed", try h.get(`invoices/${failed.invoice}`))
+    const paused = try h.read()
+    const later = try h.cycle(first.subscription)
+    if (!later.invoice) return try die(new Error("Expected a second failed renewal"))
+    try h.env.freezeClock(march)
+    try h.env.advance(31_000)
+    const current = try h.read()
+    const url = current.plan.paymentUrl
+    if (!url) return try die(new Error("Expected a current payment link"))
+    const paid = try promise(() => sendHttp("POST", url, { headers: h.headers, raw: "card=4242424242424242" }))
+    try h.paidInvoice(later.invoice)
+    const resumed = try h.read()
+    try Effect.try(() => {
+      assert.notStrictEqual(paused.plan.paymentUrl, url)
+      assert.deepStrictEqual([current.wallet.included, current.wallet.planDeclined, current.invoices.length], [0, true, 1])
+      assert.deepStrictEqual([paid.status, resumed.wallet.included, resumed.plan.rollover, resumed.plan.paidThrough, resumed.invoices.length],
+        [200, 3000, 0, april, 2])
+    })
+  }
+})
+
+it.live('Workspace invoice disputes and refunds affect only the original unspent grant and never revive spent or expired points (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.spend()
+    const second = try h.renew(first.subscription, february)
+    const challenge = try h.dispute({ payment_intent: first.paymentIntent }, "charge.dispute.created")
+    const held = try h.read()
+    try h.env.crash(h.cell)
+    try h.dispute({ dispute: challenge.id, status: "won" }, "charge.dispute.closed")
+    const restored = try h.read()
+    const charge = try h.refund(first.paymentIntent, 2500)
+    const refunded = try h.read()
+    try h.deliver("charge.refunded", charge)
+    const repeated = try h.read()
+    const later = try h.dispute({ payment_intent: second.paymentIntent }, "charge.dispute.created")
+    const secondHeld = try h.read()
+    try h.env.freezeClock(april)
+    try h.dispute({ dispute: later.id, status: "won" }, "charge.dispute.closed")
+    const expired = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([held.wallet.included, held.wallet.heldIncluded], [3000, 2100])
+      assert.deepStrictEqual([restored.wallet.included, restored.wallet.heldIncluded], [5100, 0])
+      assert.deepStrictEqual([refunded.wallet.included, refunded.wallet.heldIncluded], [3000, 0])
+      assert.deepStrictEqual(refunded.invoices.find((row) => row.id === first.invoice)?.status, "refunded")
+      assert.deepStrictEqual(repeated, refunded)
+      assert.deepStrictEqual([secondHeld.wallet.included, secondHeld.wallet.heldIncluded], [0, 3000])
+      assert.deepStrictEqual([expired.wallet.included, expired.wallet.heldIncluded, expired.plan.frozen], [0, 0, 0])
+    })
+  }
+})
+
+it.live('Workspace signed forged invoices, wrong organizations and invalid signatures cannot add points (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    const before = try h.read()
+    const invoice = try h.get(`invoices/${first.invoice}`)
+    const foreign = ids.make("OrgId")
+    const attempts = [
+      { ...invoice, customer: "cus_other_workspace" },
+      { ...invoice, amount_paid: 5000, total: 5000 },
+      { ...invoice, currency: "eur" },
+      { ...invoice, livemode: true },
+      { ...invoice, parent: { type: "subscription_details", subscription_details: { subscription: first.subscription,
+        metadata: { orgId: foreign, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: JSON.stringify(pro) } } } },
+      { ...invoice, parent: { type: "subscription_details", subscription_details: { subscription: first.subscription,
+        metadata: { orgId: h.org, attempt: first.attempt, builders: "1", purpose: "slop-workspace-plan", offer: JSON.stringify(annual) } } } },
+    ]
+    for (const forged of attempts) {
+      const result = try h.deliver("invoice.paid", forged)
+      try Effect.try(() => assert.strictEqual(result.accepted, 0))
+    }
+    const unsigned = try h.deliver("invoice.paid", invoice, ids.make("IdemKey"), "t=1,v1=deadbeef")
+    try h.env.crash(h.cell)
+    try h.paidInvoice(first.invoice)
+    const after = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([unsigned.status, unsigned.accepted], [401, 0])
+      assert.deepStrictEqual(after, before)
+    })
+  }
+})
+
+for (const [plan, price] of [["Pro", 1500], ["Business", 3000]] satisfies ReadonlyArray<readonly [WorkspaceOffer["plan"], number]>) {
+  it.live(`Workspace ${plan} top-ups: 50 points cost ${price} cents, expire after twelve months, and preserve prior paid balances (spec/billing/index.md, "Story: Know what everything costs")`, () => effect {
+    provide startTwins(["clock", "stripe"]) {
+      const h = try workspace()
+      const staff = personActing("Staff", h.org, ids.make("PersonId"))
+      effect function checkMargin(expected: number) {
+        const live = try h.env.at(h.cell)
+        const reply = try live.command({ kind: "tool", tool: "billing_readStaffMargin", input: { org: h.org }, acting: staff, idem: ids.make("IdemKey") })
+        const summary = try Schema.decodeUnknownEffect(Schema.Struct({
+          margin: Schema.Struct({ revenue: Schema.Int, providerCost: Schema.Int }), netMargin: Schema.Int,
+        }))(reply.kind === "done" ? reply.value : undefined)
+        try Effect.try(() => assert.deepStrictEqual(summary, { margin: { revenue: expected, providerCost: 0 }, netMargin: expected }))
+      }
+      effect function payPack(input: Parameters<typeof h.stripe.createCheckoutSession>[0]) {
+        const opened = try h.stripe.createCheckoutSession(input)
+        const paid = try promise(() => sendHttp("POST", opened.url, { headers: h.headers, raw: "card=4242424242424242" }))
+        const session = try h.get(`checkout/sessions/${opened.id}`)
+        if (input.plan) try h.env.freezeClock(anchor + 60000)
+        const delivered = try h.deliver("checkout.session.completed", session, ids.make("IdemKey"), undefined, anchor / 1000)
+        try Effect.try(() => {
+          assert.strictEqual(paid.status, 303)
+          assert.deepStrictEqual([session.amount_total, delivered.status, delivered.accepted], [input.amount, 200, 1])
+        })
+        return session
+      }
+      try payPack({ orgId: h.org, amount: 2000 })
+      const legacy = try h.read()
+      const offer: WorkspaceOffer = { plan, cadence: "year", points: 100 }
+      const first = try h.checkout(offer, plan === "Pro" ? 25000 : 50000)
+      try h.approve("billing_managePlan", { org: h.org })
+      try h.approve("billing_topUp", { org: h.org, plan, points: 50, amount: price })
+      const pack = try payPack({ orgId: h.org, plan, points: 50, amount: price })
+      const credited = try h.read()
+      const revenue = first.amount + price
+      try checkMargin(revenue)
+      try h.env.crash(h.cell)
+      try h.deliver("checkout.session.completed", pack)
+      const replayed = try h.read()
+      try checkMargin(revenue)
+      const intent = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(pack.payment_intent)
+      const challenge = try h.dispute({ payment_intent: intent }, "charge.dispute.created")
+      try checkMargin(first.amount)
+      try h.dispute({ dispute: challenge.id, status: "won" }, "charge.dispute.closed")
+      try checkMargin(revenue)
+      const extra = try payPack({ orgId: h.org, plan, points: 50, amount: price })
+      const reversed = try Schema.decodeUnknownEffect(Schema.NonEmptyString)(extra.payment_intent)
+      try checkMargin(revenue + price)
+      try h.refund(reversed, price / 2)
+      try checkMargin(revenue + price / 2)
+      const refunded = try h.refund(reversed, price / 2)
+      try h.deliver("charge.refunded", refunded)
+      try checkMargin(revenue)
+      try h.stop()
+      const expiry = Date.UTC(2029, 0, 31, 12)
+      try h.env.freezeClock(expiry - 1)
+      const beforeExpiry = try h.read()
+      try checkMargin(0)
+      try h.cycle(first.subscription)
+      try h.env.freezeClock(expiry)
+      try h.deliver("customer.subscription.deleted", try h.get(`subscriptions/${first.subscription}`))
+      const expired = try h.read()
+      try h.deliver("checkout.session.completed", pack)
+      const lateReplay = try h.read()
+      try Effect.try(() => {
+        assert.strictEqual(legacy.wallet.balance, 3000)
+        assert.deepStrictEqual([credited.wallet.balance, credited.wallet.included], [3000, 4500])
+        assert.deepStrictEqual(replayed, credited)
+        assert.deepStrictEqual([beforeExpiry.wallet.balance, beforeExpiry.wallet.included], [3000, 37500])
+        assert.deepStrictEqual([expired.wallet.balance, expired.wallet.included, expired.plan.frozen], [3000, 0, 36000])
+        assert.deepStrictEqual(lateReplay, expired)
+      })
+    }
+  })
+}
+
+it.live('Workspace annual dispute loss stops later releases and stale wins cannot recreate the grant (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(annual, 25000)
+    try h.spend()
+    const challenge = try h.dispute({ payment_intent: first.paymentIntent }, "charge.dispute.created")
+    const original = try h.get(`invoices/${first.invoice}`)
+    const held = try h.read()
+    try h.dispute({ dispute: challenge.id, status: "lost" }, "charge.dispute.closed")
+    const reversed = try h.read()
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(april)
+    try h.deliver("invoice.paid", original)
+    const lost = try h.get(`disputes/${challenge.id}`)
+    try h.deliver("charge.dispute.closed", { ...lost, status: "won" })
+    const later = try h.read()
+    try Effect.try(() => {
+      assert.deepStrictEqual([held.wallet.included, held.wallet.heldIncluded], [0, 2100])
+      assert.deepStrictEqual([reversed.wallet.included, reversed.wallet.heldIncluded], [0, 0])
+      assert.deepStrictEqual([later.wallet.included, later.wallet.heldIncluded, later.plan.frozen], [0, 0, 0])
+      assert.strictEqual(later.invoices.find((row) => row.id === first.invoice)?.status, "reversed")
+    })
+  }
+})
+
+it.live('Workspace approval binds the quoted offer and amount; resuming cancellation does not charge or issue points (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const priced = try h.quote(pro)
+    const rt = try h.env.at(h.cell)
+    const request = { kind: "tool" as const, tool: "billing_approvePlan", input: { org: h.org, revision: 1, ...priced }, idem: ids.make("IdemKey") }
+    const challenge = try rt.command({ ...request, acting: h.owner })
+    const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+      ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+    if (!ask || h.owner.principal.kind !== "person") return try die(new Error("No approval to test"))
+    const acting = personActing("Owner", h.org, h.owner.principal.person, { ask, at: try h.env.clock.now })
+    const forged = try rt.command({ ...request, acting, input: { ...request.input, offer: business, amount: 2500 } })
+    const untouched = try h.read()
+    try Effect.try(() => {
+      assert.strictEqual(forged.kind, "refused")
+      assert.deepStrictEqual([untouched.wallet.included, untouched.wallet.planCharged], [0, 0])
+    })
+    const first = try h.checkout(pro, 2500)
+    try h.stop()
+    const before = try h.read()
+    const resume = try h.quote(pro)
+    try Effect.try(() => assert.deepStrictEqual([resume.change, resume.amount, resume.credit], ["resume", 0, 0]))
+    try h.acceptQuote(resume)
+    const after = try h.read()
+    const subscription = try h.get(`subscriptions/${first.subscription}`)
+    const invoices = try h.stripe.listInvoices(first.customer)
+    try Effect.try(() => {
+      assert.deepStrictEqual([after.wallet.included, after.wallet.planCharged], [before.wallet.included, before.wallet.planCharged])
+      assert.deepStrictEqual([subscription.cancel_at_period_end, after.plan.endingAt, invoices.length], [false, undefined, 1])
+    })
+  }
+})
+
+it.live('Workspace annual partial refund reduces each release proportionally; pending and failed refunds leave points intact (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(annual, 25000)
+    const before = try h.read()
+    const pending = try promise(() => sendHttp("POST", `${h.base}/__control/refund`, { body: { payment_intent: first.paymentIntent, amount: "12500", status: "pending" } }))
+    const reserved = try Schema.decodeUnknownEffect(Schema.Struct({ refund: Reference, charge: Schema.Unknown }))(pending.json)
+    const ignored = try h.deliver("charge.refunded", reserved.charge)
+    const afterPending = try h.read()
+    const failed = try promise(() => sendHttp("POST", `${h.base}/__control/refund`, { body: { refund: reserved.refund.id, status: "failed" } }))
+    const failure = try Schema.decodeUnknownEffect(Schema.Struct({ refund: Schema.Unknown }))(failed.json)
+    try h.deliver("refund.failed", failure.refund)
+    const afterFailure = try h.read()
+    const charge = try h.refund(first.paymentIntent, 12500)
+    const partial = try h.read()
+    try h.deliver("charge.refunded", charge)
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(february)
+    const next = try h.read()
+    try Effect.try(() => {
+      assert.strictEqual(ignored.accepted, 0)
+      assert.deepStrictEqual(afterPending, before)
+      assert.deepStrictEqual(afterFailure, before)
+      assert.strictEqual(partial.wallet.included, 1500)
+      assert.deepStrictEqual(partial.invoices.map((row) => [row.totalCents, row.refundedCents, row.status]), [[25000, 12500, "partial"]])
+      assert.strictEqual(next.wallet.included, 3000)
+      assert.deepStrictEqual(next.invoices.map((row) => [row.id, row.creditHundredths]), [[first.invoice, 3000]])
+      assert.strictEqual(next.plan.expiresAt, Date.UTC(2029, 1, 28, 12))
+    })
+  }
+})

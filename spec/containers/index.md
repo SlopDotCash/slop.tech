@@ -776,12 +776,12 @@ pure val acceptIdentityStopContainers: W::Wire = {
 }
 pure val acceptBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Accept, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Accept, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "settleUsage", "topUp", "creditCheckout", "payPlan", "adjustPlan", "adjustCheckout", "expirePlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "settleUsage", "topUp", "creditCheckout", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "expirePlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val acceptProjectsStopContainers: W::Wire = {

@@ -292,7 +292,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     try settle()
   }
 
-  effect function moveClock(change: { readonly advance: number } | { readonly at: number }) {
+  effect function moveClock(change: { readonly advance: number } | { readonly at: number } | { readonly freeze: number }) {
     const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
     const moved = try orDie(asked(controlUrl, namespace, change))
     try syncAlarms(moved.now)
@@ -409,6 +409,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
     crash,
     advance: (ms: number) => moveClock({ advance: ms }),
     setClock: (at: number) => moveClock({ at }),
+    freezeClock: (at: number) => moveClock({ freeze: at }),
     settle,
     transport,
     close,

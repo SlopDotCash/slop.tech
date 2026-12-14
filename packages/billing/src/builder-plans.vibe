@@ -1,13 +1,14 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { CellStore, ids, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
+import { CellStore, ids, type InstanceKey, type Job, type JobPlan, type SqlDriver } from "@vc/kit"
 import { planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
-import { atMost, reversedGrant } from "../gen/billing__prices.effect.vibe"
+import { atMost, bundleCredits, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
   Approval, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
-  PlanAdjustment, CreditGrant, type BuilderPlanSchema, type InvoiceSummary, type Reduction, type Seat,
+  PlanAdjustment, CreditGrant, GrantAdjustment, type BuilderPlanSchema, type InvoiceSummary, type Reduction, type Seat,
 } from "./plan.ts"
-import { StripeBilling } from "./providers.vibe"
-import { checkoutAllowed } from "./refunds.vibe"
+import { WorkspaceOffer, offerPrice } from "./offers.ts"
+import { StripeBilling, StripePaymentIntentId, TopUpAmount, type WalletAdjustment, planTotal } from "./providers.vibe"
+import { checkoutAllowed, trackCash } from "./refunds.vibe"
 
 const second = 1000
 const quoteLife = 5 * 60 * second
@@ -37,7 +38,7 @@ export function planReceipt(result: Exclude<typeof PlanObservation.Type, { kind:
 
 function paymentProbe({ action, contract }: WorkspacePlan): typeof PlanProbe.Type | undefined {
   if (action.phase === "checkout" || action.phase === "settling") {
-    return { kind: "checkout", checkout: action.checkout, attempt: action.quoteId, builders: action.seats.length }
+    return { kind: "checkout", checkout: action.checkout, attempt: action.quoteId, builders: action.offer ? 1 : action.seats.length, offer: action.offer }
   }
   if (contract && action.phase === "pending") {
     return { kind: "upgrade", subscription: contract.subscription, attempt: contract.attempt, invoice: action.invoice }
@@ -75,6 +76,7 @@ function contains(seats: ReadonlyArray<typeof Seat.Type>, seat: typeof Seat.Type
 
 type Grant = typeof CreditGrant.Type
 type Adjustment = typeof PlanAdjustment.Type
+type Change = typeof GrantAdjustment.Type
 function disposition(grant: Pick<Grant, "adjustments">) {
   if (grant.adjustments.some((item) => item.status === "refunded" || item.status === "lost")) return "reversed"
   if (grant.adjustments.some((item) => item.status === "paused")) return "dispute"
@@ -87,11 +89,11 @@ function initialCredit(adjustments: ReadonlyArray<Adjustment>) {
   return state === "reversed" ? "Forfeited" as const : state === "dispute" ? "Held" as const : "Spendable" as const
 }
 
-function refundedAmount(adjustments: ReadonlyArray<Adjustment>) {
+function refundedAmount(adjustments: ReadonlyArray<Change>) {
   return adjustments.reduce((total, item) => item.kind === "refund" ? Math.max(total, item.affectedAmount) : total, 0)
 }
 
-function refundedCredit(granted: number, amount: number, adjustments: ReadonlyArray<Adjustment>) {
+function refundedCredit(granted: number, amount: number, adjustments: ReadonlyArray<Change>) {
   return reversedGrant(granted, amount, refundedAmount(adjustments))
 }
 
@@ -126,6 +128,196 @@ function settleUsage(credits: ReadonlyArray<Grant>, available: number) {
   }).reverse()
 }
 
+const equalOffer = Schema.toEquivalence(WorkspaceOffer)
+
+function anniversary(anchor: number, months: number) {
+  const date = new Date(anchor)
+  const year = date.getUTCFullYear()
+  const month = date.getUTCMonth() + months
+  const day = Math.min(date.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate())
+  return Date.UTC(year, month, day, date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds())
+}
+
+function releaseDate({ term }: Grant) {
+  return term && term.released < term.months ? anniversary(term.anchor, term.released) : Infinity
+}
+
+function nextChange(credits: ReadonlyArray<Grant>) {
+  return credits.reduce((next, grant) => Math.min(next, releaseDate(grant), grant.term?.expiresAt ?? Infinity), Infinity)
+}
+
+function release(credits: ReadonlyArray<Grant>, now: number) {
+  return credits.filter((grant) => grant.term && grant.term.expiresAt > now).map((grant) => {
+    const { term } = grant
+    if (!term || releaseDate(grant) > now) return grant
+    let released = term.released
+    while (released < term.months && anniversary(term.anchor, released) <= now) released++
+    const prior = grant.granted ?? 0
+    const granted = prior + (released - term.released) * term.monthly
+    const recovered = refundedCredit(granted, term.amount, grant.adjustments) - refundedCredit(prior, term.amount, grant.adjustments)
+    return { ...grant, term: { ...term, released }, granted, remaining: grant.remaining + granted - prior - recovered }
+  }).sort((a, b) => (a.term?.expiresAt ?? Infinity) - (b.term?.expiresAt ?? Infinity))
+}
+
+function recordAnnualGrants(db: Pick<SqlDriver, "run">, credits: ReadonlyArray<Grant>) {
+  for (const grant of credits) {
+    if (grant.term?.months === 12 && grant.granted !== undefined) {
+      db.run("update row set body=json_set(body,'$.granted',?) where area='billing' and kind='paidInvoice' and id=? and json_extract(body,'$.granted') < ?",
+        grant.granted, grant.invoice, grant.granted)
+    }
+  }
+}
+
+function balanceOf(credits: ReadonlyArray<Grant>) {
+  let available = 0
+  let held = 0
+  let issued = 0
+  for (const grant of credits) {
+    issued += grant.granted ?? 0
+    if (spendable(grant)) available += grant.remaining
+    else if (disposition(grant) === "dispute") held += grant.remaining
+  }
+  return { available, heldCredit: held, issued }
+}
+
+function refresh(credits: ReadonlyArray<Grant>, termEnd: number, amount: number) {
+  return { type: "reconcilePlan" as const, amount, termEnd, ...balanceOf(credits) }
+}
+
+function storedPlan(store: Pick<SqlDriver, "rows">) {
+  const [row] = store.rows<{ readonly body: string }>("select body from row where area = 'billing' and kind = 'subscription' and id = ''")
+  return row ? Option.getOrUndefined(Schema.decodeUnknownOption(StoredPlan)(row.body)) : undefined
+}
+
+export function releaseClock(store: Pick<SqlDriver, "rows">, wallet: Wallet, now: number) {
+  const contract = storedPlan(store)?.contract
+  if (!contract?.offer || contract.expired) return { next: Infinity }
+  const next = nextChange(contract.credits)
+  if (now < next) return { next }
+  const credits = release(settleUsage(contract.credits, wallet.included), now)
+  return { next: nextChange(credits), event: refresh(credits, wallet.paidThroughMs, 0) }
+}
+
+function monthlyIncrease(offer: WorkspaceOffer, previous?: WorkspaceOffer) {
+  return bundleCredits(offer.points - (previous?.points ?? 0))
+}
+
+function workspaceCredits(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type, adjustments: ReadonlyArray<Adjustment>, now: number, included: number) {
+  const { contract } = plan
+  const { offer } = invoice
+  if (!offer) return []
+  const upgrade = invoice.reason === "subscription_update"
+  const previous = contract?.expired ? contract.credits : contract ? settleUsage(contract.credits, included) : plan.frozen ?? []
+  const start = invoice.periodStart * second
+  const end = invoice.periodEnd * second
+  const base = previous.find((grant) => grant.invoice === contract?.baseInvoice)
+  const anchor = upgrade && base?.term ? base.term.anchor : start
+  const months = offer.cadence === "year" ? 12 : 1
+  let released = 1
+  while (released < months && anniversary(anchor, released) <= start) released++
+  const monthly = monthlyIncrease(offer, upgrade ? contract?.offer : undefined)
+  const expiresAt = offer.cadence === "year" ? anniversary(end, 1) : Math.max(anniversary(end, 1), anniversary(anchor, 2))
+  const term = { anchor, expiresAt, monthly, months, released, amount: invoice.amount, paidAt: start }
+  const remaining = monthly - refundedCredit(monthly, term.amount, adjustments)
+  const carried = previous.map((grant) => grant.term && contract && !upgrade && grant.term.months === 1 && !grant.term.topUp &&
+    grant.invoice === contract.baseInvoice && contract.periodEnd === invoice.periodStart && offer.cadence === "month"
+    ? { ...grant, term: { ...grant.term, expiresAt: end } } : grant)
+  return release([...carried, { invoice: invoice.invoice, term, seats: [], granted: monthly, remaining, adjustments }], now)
+}
+
+function workspaceAccess(contract: NonNullable<WorkspacePlan["contract"]>) {
+  return !contract.expired && contract.credits.some((grant) => grant.invoice === contract.baseInvoice && spendable(grant))
+}
+
+function balanceView(credits: ReadonlyArray<Grant>, now: number, enabled: boolean) {
+  const usable = credits.filter((grant) => grant.term && grant.term.expiresAt > now && spendable(grant))
+  const releasesAt = usable.reduce((next, grant) => Math.min(next, releaseDate(grant)), Infinity)
+  const expiresAt = usable.reduce((next, grant) => Math.min(next, grant.remaining ? grant.term?.expiresAt ?? Infinity : Infinity), Infinity)
+  const latest = usable.reduce((date, { term }) => term && !term.topUp ? Math.max(date, anniversary(term.anchor, term.released - 1)) : date, 0)
+  const available = balanceOf(usable).available
+  const current = usable.reduce((total, { term, remaining }) => term && (term.topUp || anniversary(term.anchor, term.released - 1) === latest)
+    ? total + Math.min(remaining, term.monthly) : total, 0)
+  return {
+    current: enabled ? current : 0, rollover: enabled ? available - current : 0, frozen: enabled ? 0 : available,
+    ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
+    ...(enabled && Number.isFinite(releasesAt) ? { releasesAt } : {}),
+  }
+}
+
+const PackDetails = Schema.Struct({
+  orgId: Schema.NonEmptyString, paymentIntent: StripePaymentIntentId, amount: TopUpAmount,
+  plan: WorkspaceOffer.fields.plan, points: Schema.Int.check(Schema.isGreaterThan(0)),
+}).check(Schema.makeFilter((p) => p.points % 50 === 0 && p.points / 50 * (p.plan === "Pro" ? 1500 : 3000) === p.amount))
+
+export const PointPack = Schema.Struct({ ...PackDetails.fields, paidAt: Schema.Int.check(Schema.isGreaterThan(0)) })
+
+const PackRecord = Schema.Struct({
+  ...PackDetails.fields, paidAt: Schema.optional(PointPack.fields.paidAt), notices: Schema.Array(GrantAdjustment),
+})
+const PackPosting = Schema.Struct({
+  kind: Schema.Literal("pointPack"), record: PackRecord, credits: Schema.Array(CreditGrant),
+})
+const StoredPack = Schema.fromJsonString(PackRecord)
+const samePack = Schema.toEquivalence(PackDetails)
+
+function packCash(record: typeof PackRecord.Type, now: number) {
+  if (!record.paidAt) return 0
+  const paid = new Date(record.paidAt)
+  const today = new Date(now)
+  if (paid.getUTCFullYear() !== today.getUTCFullYear() || paid.getUTCMonth() !== today.getUTCMonth()) return 0
+  const disputed = record.notices.reduce((held, notice) =>
+    notice.kind === "dispute" && notice.status !== "won" ? held + notice.affectedAmount : held, 0)
+  return Math.max(0, record.amount - refundedAmount(record.notices) - disputed)
+}
+
+effect function readPack(db: SqlDriver, paymentIntent: string) {
+  const [row] = db.rows<{ body: string }>("select body from row where area='billing' and kind='pointPack' and id=?", paymentIntent)
+  return row ? try orDie(Schema.decodeUnknownEffect(StoredPack)(row.body)) : undefined
+}
+
+export effect function packEvents(payment: typeof PointPack.Type | typeof WalletAdjustment.Type, _key: InstanceKey, now: number) {
+  const pack = Schema.decodeUnknownOption(PackDetails)(payment)
+  if (Option.isNone(pack)) return []
+  const { amount, points, paymentIntent } = pack.value
+  const plan = try readPlan()
+  if (!plan) return []
+  const db = try CellStore
+  const prior = try readPack(db, paymentIntent)
+  if (prior && !samePack(prior, pack.value)) return []
+  const { contract } = plan
+  const active = contract?.offer && !contract.expired
+  let credits = active ? settleUsage(contract.credits, storedBalance(db)) : [...(contract?.credits ?? plan.frozen ?? [])]
+  const previous = prior?.notices ?? []
+  let notices = previous
+  const granted = bundleCredits(points)
+  if ("status" in payment) {
+    if (payment.affectedAmount > amount) return []
+    const { reference, status, affectedAmount } = payment
+    const change: Change = status === "refunded" ? {
+      reference, affectedAmount, kind: "refund", status: affectedAmount === amount ? "refunded" : "partial",
+    } : { reference, affectedAmount, kind: "dispute", status }
+    notices = applyAdjustment(previous, change)
+    if (notices === previous) return []
+    credits = credits.map((grant) => {
+      if (grant.invoice !== paymentIntent) return grant
+      const removed = refundedCredit(granted, amount, notices) - refundedCredit(granted, amount, previous)
+      return { ...grant, adjustments: notices, remaining: Math.max(0, grant.remaining - removed) }
+    })
+  } else {
+    if (prior?.paidAt) return []
+    const { paidAt } = payment
+    const term = { anchor: paidAt, expiresAt: anniversary(paidAt, 12), monthly: granted, months: 1, released: 1, amount, paidAt, topUp: true as const }
+    const remaining = granted - refundedCredit(granted, amount, notices)
+    credits = release([...credits, { invoice: paymentIntent, seats: [], granted, remaining, term, adjustments: notices }], now)
+  }
+  const record = { ...pack.value, notices, paidAt: "status" in payment ? prior?.paidAt : payment.paidAt }
+  const detail = { kind: "pointPack", record, credits }
+  return [{
+    event: active ? refresh(credits, contract.periodEnd * second, 0) : { type: "adjustPlan" as const, availableChange: 0, heldChange: 0 },
+    detail,
+  }]
+}
+
 const AdjustmentDetail = Schema.Struct({
   orgId: Schema.NonEmptyString, adjustments: Schema.Array(PlanAdjustment), termEnd: Schema.Int, credits: Schema.Array(CreditGrant),
 })
@@ -149,7 +341,7 @@ function samePayment(receipt: typeof PaidInvoice.Type, adjustment: Adjustment) {
     adjustment.affectedAmount <= receipt.amount
 }
 
-function applyAdjustment(prior: ReadonlyArray<Adjustment>, adjustment: Adjustment) {
+function applyAdjustment<A extends Change>(prior: ReadonlyArray<A>, adjustment: A) {
   const previous = prior.find((item) => item.reference === adjustment.reference)
   if (previous && (previous.status === "lost" || previous.status === "refunded" ||
       (previous.status === adjustment.status && previous.affectedAmount === adjustment.affectedAmount) ||
@@ -189,11 +381,16 @@ export effect function invoiceRows(key: InstanceKey) {
   return summaries.sort((a, b) => b.periodStart - a.periodStart)
 }
 
-export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
+function storedBalance(store: Pick<SqlDriver, "rows">) {
+  const [row] = store.rows<{ included: number }>("select json_extract(state, '$.included') as included from machine where area = 'billing' and key = ''")
+  return row?.included ?? 0
+}
+
+export effect function invoiceEvents(invoice: typeof PaidInvoice.Type, _key: InstanceKey, now: number) {
   const prior = try paidReceipt(invoice.invoice)
   if (prior) {
-    const { elapsed: _elapsed, adjustments: _adjustments, ...paid } = prior
-    const { elapsed: _currentElapsed, adjustments, ...observed } = invoice
+    const { elapsed: _elapsed, reviewedFrom: _from, adjustments: _adjustments, ...paid } = prior
+    const { elapsed: _currentElapsed, reviewedFrom: _currentFrom, adjustments, ...observed } = invoice
     if (!Schema.toEquivalence(PaidInvoice)(paid, observed)) return []
     return try reconcileAdjustments(prior, adjustments ?? [])
   }
@@ -209,6 +406,12 @@ export effect function invoiceEvents(invoice: typeof PaidInvoice.Type) {
   for (const adjustment of invoice.adjustments ?? []) {
     if (!samePayment(invoice, adjustment)) return []
     adjustments = applyAdjustment(adjustments, adjustment)
+  }
+  if (invoice.offer && !invoice.elapsed) {
+    const plan = try readPlan()
+    if (!plan || !invoiceMatches(plan, invoice)) return []
+    const credits = workspaceCredits(plan, invoice, adjustments, now, storedBalance(db))
+    return [{ event: refresh(credits, invoice.periodEnd * second, invoice.amount), detail: { ...invoice, adjustments } }]
   }
   return [{
     event: invoice.elapsed ? { type: "archivePlan" as const, termEnd: invoice.periodEnd * second } : {
@@ -239,26 +442,26 @@ export effect function adjustmentEvents(adjustment: Adjustment) {
 
 effect function reconcileAdjustments(receipt: typeof PaidInvoice.Type, adjustments: ReadonlyArray<Adjustment>) {
   if (!adjustments.every((change) => samePayment(receipt, change))) return []
-  const contract = (try readPlan())?.contract
+  const plan = try readPlan()
+  const contract = plan?.contract
+  const suspended = !!receipt.offer && (!contract || contract.expired)
   const deliver = (availableChange: number, heldChange: number, credits: ReadonlyArray<Grant>) => [{
     event: { type: "adjustPlan" as const, availableChange, heldChange },
-    detail: { orgId: receipt.orgId, adjustments, termEnd: receipt.periodEnd, credits },
+    detail: { orgId: receipt.orgId, adjustments, termEnd: contract?.periodEnd ?? 0, credits },
   }]
-  if (!adjustments.length || !contract || contract.expired || contract.periodEnd !== receipt.periodEnd ||
-      contract.subscription !== receipt.subscription) return deliver(0, 0, [])
+  if (!adjustments.length || (!receipt.offer && (!contract || contract.expired || contract.periodEnd !== receipt.periodEnd ||
+      contract.subscription !== receipt.subscription))) return deliver(0, 0, [])
   const db = try CellStore
-  const [wallet] = db.rows<{ included: number }>("select json_extract(state, '$.included') as included from machine where area = 'billing' and key = ''")
-  if (!wallet) return []
-  const credits = settleUsage(contract.credits, wallet.included)
+  const credits = suspended ? contract?.credits ?? plan?.frozen ?? [] : settleUsage(contract?.credits ?? [], storedBalance(db))
   const affected = credits.find((grant) => grant.invoice === receipt.invoice)
-  if (!affected) return []
+  if (!affected) return deliver(0, 0, [])
   const revised = adjustments.reduce(applyAdjustment, affected.adjustments)
   if (revised === affected.adjustments && affected.granted !== undefined) return deliver(0, 0, [])
   const granted = affected.granted ?? legacyGrant(receipt.amount)
   const removed = refundedCredit(granted, receipt.amount, revised) - (affected.granted === undefined ? 0 : refundedCredit(granted, receipt.amount, affected.adjustments))
   const updated = { ...affected, granted, remaining: Math.max(0, affected.remaining - removed), adjustments: revised }
   const delta = (active: (grant: Grant) => boolean) => Number(active(updated)) * updated.remaining - Number(active(affected)) * affected.remaining
-  return deliver(delta(spendable), delta((grant) => disposition(grant) === "dispute"), credits.map((item) => item === affected ? updated : item))
+  return deliver(suspended ? 0 : delta(spendable), suspended ? 0 : delta((grant) => disposition(grant) === "dispute"), credits.map((item) => item === affected ? updated : item))
 }
 
 export effect function planRows(key: InstanceKey) {
@@ -267,21 +470,25 @@ export effect function planRows(key: InstanceKey) {
   if (!plan) return []
   const { roster, contract } = plan
   const ending = contract && (contract.canceled || contract.renewalOff)
-  const action = ending ? { phase: "ending" } as const :
+  const action = ending && (!contract?.offer || plan.action.phase === "ready") ? { phase: "ending" } as const :
     plan.action.phase === "renewal" ? plan.action :
     ("revision" in plan.action && plan.action.revision !== roster.revision && plan.action.phase !== "updating") ||
     ("uncertain" in plan.action && plan.action.uncertain) ? { phase: "review" } as const :
     contract?.expired ? { phase: "pending" } as const : plan.action
-  const credits = contract && !contract.expired ? contract.credits : []
+  const db = try CellStore
+  const [{ last: now = 0 } = {}] = db.rows<{ last: number }>("select last from clock where area = 'billing' and key = ''")
+  const credits = contract && !contract.expired ? settleUsage(contract.credits, storedBalance(db)) : []
   const grants = credits.filter(spendable).flatMap((grant) => grant.seats)
-  const eligible = roster.seats.filter((seat) => contains(grants, seat))
+  const eligible = contract?.offer ? workspaceAccess(contract) ? roster.seats : [] : roster.seats.filter((seat) => contains(grants, seat))
   const issues = credits.map(disposition)
   const seats = roster.seats.map((seat) => {
     const grant = credits.find((item) => contains(item.seats, seat))
     return { person: seat.person, name: seat.name, covered: contains(eligible, seat), exclusion: grant && exclusion(grant) }
   })
   const card: typeof BuilderPlanSchema.Type = {
-    kind: "builderPlan", revision: roster.revision, seats, renewing: ending ? 0 : contract?.seats.length ?? 0,
+    kind: "builderPlan", revision: roster.revision, seats, renewing: ending ? 0 : contract?.offer ? 1 : contract?.seats.length ?? 0,
+    ...(contract?.offer ? { offer: contract.offer, nextOffer: contract.nextOffer } : {}),
+    ...(contract?.offer || plan.frozen ? balanceView(contract?.expired ? contract.credits : contract ? credits : plan.frozen ?? [], now, !!contract && !contract.expired) : {}),
     adjustment: issues.includes("dispute") ? "dispute" : issues.includes("review") ? "review" : issues.includes("reversed") ? "reversed" : undefined,
     ...(ending && contract ? { endingAt: contract.periodEnd * second } : {}),
     ...(contract && !contract.expired && !ending ? { paidThrough: contract.periodEnd * second } : {}),
@@ -290,8 +497,9 @@ export effect function planRows(key: InstanceKey) {
     ...(action.phase === "checkout" ? { checkoutUrl: action.url } : {}),
     ...("paymentUrl" in action && action.paymentUrl ? { paymentUrl: action.paymentUrl } : {}),
   }
-  return contract && !contract.expired ? [card, {
+  return contract ? [card, {
     kind: "builderGrants", through: contract.periodEnd * second,
+    provider: { customer: contract.customer, subscription: contract.subscription },
     seats: eligible.map(({ person, tenure }) => ({ person, tenure })),
   }] : [card]
 }
@@ -304,7 +512,7 @@ function pendingReduction(action: WorkspacePlan["action"]): typeof Reduction.Typ
 
 function reconcile(plan: WorkspacePlan, now: number, reduction?: typeof Reduction.Type): WorkspacePlan {
   const { contract, action } = plan
-  if (!contract || contract.canceled || contract.renewalOff || (action.phase !== "ready" && action.phase !== "failed") || contract.periodEnd * second <= now) return plan
+  if (!contract || contract.offer || contract.canceled || contract.renewalOff || (action.phase !== "ready" && action.phase !== "failed") || contract.periodEnd * second <= now) return plan
   const candidates = renewable(plan)
   const seats = contract.seats.filter((seat) => contains(candidates, seat) && (!reduction || contains(reduction.seats, seat)))
   if (seats.length === contract.seats.length) return plan
@@ -322,6 +530,19 @@ effect function savePlan(input: WorkspacePlan, now: number, reduction?: typeof R
 
 function renewalSeats(plan: WorkspacePlan, invoice: typeof UnpaidRenewal.Type) {
   const { contract, action } = plan
+  if (contract?.offer || invoice.offer) {
+    const due = action.phase === "renewal" && action.invoice === invoice.invoice ? action : undefined
+    const priorEnd = invoice.reviewedFrom ?? due?.reviewedFrom ?? invoice.periodStart
+    if (!contract?.offer || !invoice.offer || contract.renewalOff || contract.canceled ||
+        contract.subscription !== invoice.subscription || contract.attempt !== invoice.attempt ||
+        contract.customer !== invoice.customer || contract.periodEnd !== priorEnd || priorEnd > invoice.periodStart ||
+        (due && (due.periodStart !== invoice.periodStart || due.periodEnd !== invoice.periodEnd)) ||
+        invoice.periodEnd <= invoice.periodStart || invoice.builders !== 1 || invoice.amount !== offerPrice(invoice.offer) ||
+        !equalOffer(contract.nextOffer ?? contract.offer, invoice.offer) || (contract.nextPrice ?? contract.price) !== invoice.price ||
+        (!contract.nextPrice && contract.item !== invoice.item) || action.phase === "pending" ||
+        (action.phase === "renewal" && !due && action.periodEnd > invoice.periodStart && action.periodStart < invoice.periodEnd)) return undefined
+    return plan.roster.seats
+  }
   if (!contract || contract.renewalOff || contract.canceled || contract.subscription !== invoice.subscription ||
       contract.item !== invoice.item || contract.price !== invoice.price || contract.attempt !== invoice.attempt ||
       contract.customer !== invoice.customer || contract.periodEnd > invoice.periodStart ||
@@ -342,8 +563,20 @@ function invoiceMatches(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
     if (contract || (action.phase !== "checkout" && action.phase !== "settling") || invoice.checkout !== action.checkout ||
         (action.phase === "settling" && action.invoice !== invoice.invoice) ||
         invoice.attempt !== action.quoteId || invoice.amount !== action.quote.amount ||
-        invoice.builders !== action.seats.length || invoice.previousBuilders !== 0) return undefined
-    return action.seats
+        invoice.builders !== (action.offer ? 1 : action.seats.length) || invoice.previousBuilders !== 0 ||
+        (action.offer ? !invoice.offer || !equalOffer(action.offer, invoice.offer) : !!invoice.offer)) return undefined
+    return action.offer ? plan.roster.seats : action.seats
+  }
+  if (contract?.offer || invoice.offer) {
+    if (!contract?.offer || !invoice.offer || contract.checkout !== invoice.checkout) return undefined
+    if (invoice.reason === "subscription_cycle") return invoice.previousBuilders === 0 ? renewalSeats(plan, invoice) : undefined
+    if (contract.canceled || contract.renewalOff || contract.subscription !== invoice.subscription || contract.item !== invoice.item ||
+        contract.price !== invoice.previousPrice || contract.attempt !== invoice.attempt || contract.customer !== invoice.customer ||
+        action.phase !== "pending" || !action.offer || !equalOffer(action.offer, invoice.offer) ||
+        invoice.invoice !== action.invoice || invoice.previousBuilders !== 1 || invoice.builders !== 1 ||
+        invoice.periodEnd !== contract.periodEnd || invoice.periodStart !== Math.floor(action.at / second) ||
+        invoice.amount !== action.quote.amount) return undefined
+    return plan.roster.seats
   }
   if (!contract || contract.canceled || contract.renewalOff || contract.subscription !== invoice.subscription || contract.item !== invoice.item ||
       contract.price !== invoice.price || contract.attempt !== invoice.attempt || contract.customer !== invoice.customer ||
@@ -358,10 +591,17 @@ function invoiceMatches(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
   return action.seats
 }
 
+function planChange(offer: WorkspaceOffer, contract: WorkspacePlan["contract"]) {
+  if (!contract?.offer) return "start" as const
+  if (equalOffer(contract.offer, offer)) return "resume" as const
+  return offer.cadence === contract.offer.cadence && offer.points >= contract.offer.points &&
+    offerPrice(offer) > offerPrice(contract.offer) ? "upgrade" as const : "schedule" as const
+}
+
 export const builderPlan: Job<Event, Wallet, StripeBilling> = {
   name: "builderPlan",
   when: (_wallet, event) => event.type === "changeSeats" || event.type === "quotePlan" || event.type === "approvePlan" ||
-    event.type === "payPlan" || event.type === "archivePlan" || event.type === "adjustPlan" || event.type === "declinePlan" ||
+    event.type === "reconcilePlan" || event.type === "payPlan" || event.type === "archivePlan" || event.type === "adjustPlan" || event.type === "declinePlan" ||
     event.type === "expirePlan" || event.type === "releasePlanAttempt" || event.type === "stopRenewal",
   prepare: ({ cell, key, event, detail, now, accepted }) => effect {
     if (cell.kind !== "org" || key !== "") throw stale
@@ -371,26 +611,50 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       if (Option.isNone(roster) || roster.value.seats.length !== event.builders) throw stale
       const action = plan?.action
       return try savePlan({
-        roster: roster.value, contract: plan?.contract,
+        roster: roster.value, contract: plan?.contract, frozen: plan?.frozen,
         action: !action || action.phase === "quoted" || action.phase === "quoting" || action.phase === "failed" ? ready : action,
       }, now)
     }
     if (!plan) throw stale
     const { action, contract, roster } = plan
+    if (event.type === "adjustPlan" || event.type === "reconcilePlan") {
+      const pack = Schema.decodeUnknownOption(PackPosting)(detail)
+      if (Option.isSome(pack)) {
+        const { record, credits } = pack.value
+        const { orgId, paymentIntent } = record
+        if (orgId !== cell.org || (contract && !contract.offer)) throw stale
+        if (contract && !contract.expired) {
+          const totals = balanceOf(credits)
+          if (event.type !== "reconcilePlan" || event.amount !== 0 || event.termEnd !== contract.periodEnd * second ||
+              event.available !== totals.available || event.heldCredit !== totals.heldCredit || event.issued !== totals.issued) throw stale
+        } else if (event.type !== "adjustPlan" || event.availableChange !== 0 || event.heldChange !== 0) throw stale
+        const db = try CellStore
+        const previous = try readPack(db, paymentIntent)
+        trackCash(db, key, "pointPackCents", packCash(record, now) - (previous ? packCash(previous, now) : 0))
+        db.run("insert into row (area,kind,id,body) values ('billing','pointPack',?,?) on conflict(area,kind,id) do update set body=excluded.body",
+          paymentIntent, JSON.stringify(record))
+        try writePlan(contract ? { ...plan, contract: { ...contract, credits } } : { ...plan, frozen: credits })
+        return skip
+      }
+    }
     if (event.type === "adjustPlan") {
       const change = Schema.decodeUnknownOption(AdjustmentDetail)(detail)
       if (Option.isNone(change) || change.value.orgId !== cell.org) throw stale
       const { adjustments, credits, termEnd } = change.value
-      if (credits.length && (!contract || contract.expired || contract.periodEnd !== termEnd || termEnd * second <= now)) throw stale
+      if (credits.length && (contract?.periodEnd ?? 0) !== termEnd) throw stale
       const db = try CellStore
       for (const adjustment of adjustments) {
         db.run("insert into row (area,kind,id,body) values ('billing','adjustment',?,?) on conflict(area,kind,id) do nothing",
           adjustmentId(adjustment), JSON.stringify(adjustment))
       }
-      if (!contract || !credits.length) return skip
+      if (!credits.length) return skip
+      if (!contract) {
+        try writePlan({ ...plan, frozen: credits })
+        return skip
+      }
       const next = { ...plan, contract: { ...contract, credits } }
       const quoted = action.phase === "quoted" || action.phase === "quoting"
-      return try savePlan(quoted && action.seats.length !== renewable(next).length ? { ...next, action: ready } : next, now)
+      return try savePlan(!contract.offer && quoted && action.seats.length !== renewable(next).length ? { ...next, action: ready } : next, now)
     }
     if (event.type === "declinePlan") {
       const due = Schema.decodeUnknownOption(UnpaidRenewal)(detail)
@@ -408,7 +672,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       if (release.kind === "subscription") {
         if (!contract || contract.attempt !== release.attempt || contract.subscription !== release.subscription ||
             contract.customer !== release.customer) throw stale
-        try writePlan(contract.expired ? { roster, action: ready } :
+        try writePlan(contract.expired ? { roster, action: ready, frozen: contract.offer ? contract.credits : undefined } :
           { roster, action: ready, contract: { ...contract, canceled: true } })
         return skip
       }
@@ -421,18 +685,52 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     }
     if (event.type === "expirePlan") {
       if (!contract) return skip
-      const expired = contract.canceled ? { roster, action: ready } : { ...plan, contract: { ...contract, expired: true } }
+      const db = try CellStore
+      const settled = contract.offer ? release(settleUsage(contract.credits, storedBalance(db)), event.termEnd) : contract.credits
+      if (contract.offer?.cadence === "year") recordAnnualGrants(db, settled)
+      const credits = contract.offer ? release(settled, now) : settled
+      const expired = contract.canceled ? { roster, action: ready, frozen: contract.offer ? credits : undefined }
+        : { ...plan, contract: { ...contract, credits, expired: true } }
       try writePlan(expired)
       const probe = renewalProbe(expired)
       return probe ? { kind: "run" as const, input: { probe, started: now } } : skip
     }
-    if (event.type === "payPlan" || event.type === "archivePlan") {
+    if (event.type === "reconcilePlan" && event.amount === 0) {
+      if (!contract?.offer || contract.expired) throw stale
+      const db = try CellStore
+      const credits = release(settleUsage(contract.credits, storedBalance(db)), now)
+      const totals = balanceOf(credits)
+      if (totals.available !== event.available || totals.heldCredit !== event.heldCredit || totals.issued !== event.issued) throw stale
+      recordAnnualGrants(db, credits)
+      try writePlan({ ...plan, contract: { ...contract, credits } })
+      return skip
+    }
+    if (event.type === "payPlan" || event.type === "archivePlan" || event.type === "reconcilePlan") {
       const paid = Schema.decodeUnknownOption(PaidInvoice)(detail)
       if (Option.isNone(paid)) throw stale
       const receipt = paid.value
       const seats = invoiceMatches(plan, receipt)
       if (!seats || receipt.orgId !== cell.org || receipt.periodEnd * second !== event.termEnd || receipt.periodStart * second > now) throw stale
       const { checkout, subscription, item, price, customer, attempt, periodEnd } = receipt
+      if (receipt.offer) {
+        const archive = event.type === "archivePlan"
+        if (event.type === "payPlan" || archive !== !!receipt.elapsed || archive !== (event.termEnd <= now)) throw stale
+        const db = try CellStore
+        const credits = workspaceCredits(plan, receipt, receipt.adjustments ?? [], now, storedBalance(db))
+        const totals = balanceOf(credits)
+        if (event.type === "reconcilePlan" && (event.available !== totals.available || event.heldCredit !== totals.heldCredit ||
+            event.issued !== totals.issued || event.amount !== receipt.amount)) throw stale
+        const baseInvoice = receipt.reason === "subscription_update" ? contract?.baseInvoice : receipt.invoice
+        const granted = credits.find((grant) => grant.invoice === receipt.invoice)?.granted ?? 0
+        db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted }))
+        const next: WorkspacePlan = { roster, action: ready, contract: {
+          checkout, subscription, item, price, customer, attempt, periodEnd, seats, credits, expired: archive, offer: receipt.offer, baseInvoice,
+        } }
+        try writePlan(next)
+        const probe = renewalProbe(next)
+        return probe ? { kind: "run" as const, input: { probe, started: now } } : skip
+      }
+      if (event.type === "reconcilePlan") throw stale
       const priorSeats = receipt.reason === "subscription_update" ? contract?.seats ?? [] : []
       const newlyPaid = seats.filter((seat) => !contains(priorSeats, seat))
       if (newlyPaid.length !== receipt.builders - receipt.previousBuilders) throw stale
@@ -463,11 +761,11 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     }
     const db = try CellStore
     if (!checkoutAllowed(db) || db.rows("select 1 from machine where area = 'identity' and key = '' and json_extract(state, '$.suspended') = 1").length > 0) throw stale
-    if (contract && (contract.canceled || contract.renewalOff || contract.periodEnd * second <= now || accepted.paidFor < 1)) throw stale
+    if (contract && (contract.canceled || (contract.renewalOff && !contract.offer) || contract.periodEnd * second <= now || accepted.paidFor < 1)) throw stale
     if (event.type === "stopRenewal") {
       const stop = Schema.decodeUnknownOption(StopRenewalInput)(detail)
       if (!contract || Option.isNone(stop) || stop.value.org !== cell.org || stop.value.revision !== roster.revision ||
-          stop.value.periodEnd !== contract.periodEnd * second || stop.value.renewing !== contract.seats.length ||
+          stop.value.periodEnd !== contract.periodEnd * second || contract.renewalOff || stop.value.renewing !== (contract.offer ? 1 : contract.seats.length) ||
           (action.phase !== "ready" && action.phase !== "failed" && action.phase !== "quoted")) throw stale
       const input: WorkspacePlan = { ...plan, action: {
         phase: "updating", seats: [], stopRenewal: true, at: now, quoteId: ids.make("IdemKey"), revision: roster.revision,
@@ -480,13 +778,16 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     )
     const closure = lastClose?.seq ?? 0
     if (event.type === "quotePlan") {
-      const seats = renewable(plan)
       const request = Schema.decodeUnknownOption(QuoteRequest)(detail)
       if (Option.isNone(request) || request.value.org !== cell.org || request.value.revision !== roster.revision ||
           (action.phase !== "ready" && action.phase !== "failed" && action.phase !== "quoted") ||
-          seats.length <= (contract?.seats.length ?? 0)) throw stale
+          (contract && !!contract.offer !== !!request.value.offer)) throw stale
+      const { offer } = request.value
+      const seats = offer ? roster.seats : renewable(plan)
+      if (!offer && (plan.frozen || seats.length <= (contract?.seats.length ?? 0))) throw stale
+      if (offer && contract?.offer && (equalOffer(offer, contract.offer) !== !!(contract.renewalOff || contract.nextOffer))) throw stale
       const input: WorkspacePlan = { ...plan, action: {
-        phase: "quoting", quoteId: request.value.quoteId, revision: roster.revision, seats, at: now, closure,
+        phase: "quoting", quoteId: request.value.quoteId, revision: roster.revision, seats, offer, at: now, closure,
       } }
       try writePlan(input)
       return { kind: "run" as const, input }
@@ -516,31 +817,43 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     if (action.phase !== "quoting" && action.phase !== "starting" && action.phase !== "updating") throw { retryable: false }
     const attempt = ids.parse("IdemKey", action.quoteId)
     if (attempt === undefined) throw { retryable: false }
-    const builders = action.seats.length
+    const offer = action.offer ?? contract?.offer
+    const builders = offer && action.phase !== "updating" ? 1 : action.seats.length
     const orgId = cell.org
     const request = (recover: boolean) => effect {
       if (!contract) {
-        if (action.phase === "quoting") return { kind: "quote" as const, amount: planFee(builders) }
+        if (action.phase === "quoting") return { kind: "quote" as const, amount: planTotal(offer, builders) }
         if (action.phase !== "starting") return { kind: "review" as const }
         if (recover || now >= action.quote.expiresAt) {
-          const session = try stripe.recoverPlanCheckout({ orgId, attempt, builders, createdAfter: Math.floor(action.at / second) })
+          const session = try stripe.recoverPlanCheckout({ orgId, attempt, builders, offer, createdAfter: Math.floor(action.at / second) })
           if (!session) return now >= action.quote.expiresAt + 60 * second ? { kind: "failed" as const } : { kind: "review" as const }
           if (!("status" in session)) return { kind: "checkout" as const, ...session }
           return session.status === "expired" ? { kind: "failed" as const } :
             { kind: "settling" as const, id: session.id, invoice: session.invoice }
         }
-        const opened = try stripe.createPlanCheckoutSession({ orgId, attempt, builders })
+        const opened = try stripe.createPlanCheckoutSession({ orgId, attempt, builders, offer })
         return { kind: "checkout" as const, ...opened }
       }
       const change = {
         orgId, subscription: contract.subscription, item: contract.item, price: contract.price,
-        previousBuilders: contract.seats.length, builders, periodEnd: contract.periodEnd,
+        previousBuilders: contract.offer ? 1 : contract.seats.length, builders, periodEnd: contract.periodEnd, offer, previousOffer: contract.offer,
         prorationDate: Math.floor(action.at / second),
       }
       if (action.phase === "updating") {
         if (now >= contract.periodEnd * second) return { kind: "review" as const }
         try stripe.reducePlanSeats({ ...change, attempt })
         return { kind: "reduced" as const }
+      }
+      const kind = offer && planChange(offer, contract)
+      if (kind === "schedule" || kind === "resume") {
+        if (action.phase === "quoting") return { kind: "quote" as const, amount: 0 }
+        if (now >= contract.periodEnd * second || action.quote.change !== kind) return { kind: "failed" as const }
+        if (kind === "resume") {
+          try stripe.resumePlan({ ...change, attempt })
+          return { kind: "reduced" as const }
+        }
+        const targetPrice = try stripe.reducePlanSeats({ ...change, attempt })
+        return { kind: "reduced" as const, targetPrice }
       }
       if (action.phase === "quoting") return { kind: "quote" as const, amount: try stripe.previewPlanChange(change) }
       const approved = { ...change, attempt, amount: action.quote.amount }
@@ -580,10 +893,14 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     if (response.kind === "quote" && action.phase === "quoting") {
       const periodEnd = (contract?.periodEnd ?? 0) * second
       const expiresAt = Math.min(action.at + quoteLife, periodEnd || Infinity)
+      const { offer } = action
+      const change = offer && planChange(offer, contract)
       const quote = {
-        quoteId: action.quoteId, amount: response.amount, credit: planCredit(response.amount),
-        builders: action.seats.length, added: action.seats.length - (contract?.seats.length ?? 0),
-        periodEnd, expiresAt,
+        quoteId: action.quoteId, amount: response.amount,
+        credit: offer ? response.amount === 0 ? 0 : monthlyIncrease(offer, contract?.offer) : planCredit(response.amount),
+        builders: offer ? 1 : action.seats.length,
+        added: offer ? Number(!contract) : action.seats.length - (contract?.seats.length ?? 0),
+        periodEnd, expiresAt, offer, change,
       }
       try writePlan({ ...plan, action: expiresAt > now ? { ...action, phase: "quoted", quote } : { phase: "failed" } })
     } else if (action.phase === "starting" && (response.kind === "checkout" || response.kind === "settling" || response.kind === "invoice")) {
@@ -595,9 +912,14 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       try writePlan(next)
       const probe = paymentProbe(next)
       if (probe) return { kind: "accepted" as const, detail: undefined, next: inspectLater({ probe, started: now }, now) }
+    } else if (response.kind === "reduced" && contract?.offer && action.phase === "starting") {
+      if (!action.offer || (action.quote.change === "schedule" ? !response.targetPrice : action.quote.change !== "resume")) return { kind: "stale" as const }
+      try writePlan({ ...plan, action: ready, contract: { ...contract, renewalOff: false,
+        nextPrice: response.targetPrice, nextOffer: response.targetPrice ? action.offer : undefined,
+      } })
     } else if (response.kind === "failed" || (response.kind === "reduced" && contract && action.phase === "updating")) {
       const next = reconcile(response.kind === "reduced" && contract && action.phase === "updating" ? {
-        ...plan, action: ready, contract: { ...contract, seats: action.stopRenewal ? contract.seats : action.seats, renewalOff: action.seats.length === 0 },
+        ...plan, action: ready, contract: { ...contract, seats: action.stopRenewal ? contract.seats : action.seats, renewalOff: action.seats.length === 0, nextOffer: undefined, nextPrice: undefined },
       } : { ...plan, action: { phase: "failed" } }, now)
       try writePlan(next)
       if (next.action.phase === "updating") return { kind: "accepted" as const, detail: undefined, next: { afterMs: 1, input: next } }

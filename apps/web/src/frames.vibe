@@ -474,7 +474,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
     const receipts = rows?.filter(Schema.is(UsageReceiptSchema))
     const invoices = rows?.filter(Schema.is(InvoiceSummary))
-    const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan")
+    const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan") ?? (raw.builderPlan === undefined ? [] : [raw.builderPlan])
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
     if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {

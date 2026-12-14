@@ -1078,7 +1078,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(composer.value, "Keep the assignment filter")
   srv.generation.kind = "trial"
   await clickButton("Check again")
-  await page.shows("Surplus generation uses your trial credits")
+  await page.shows("Surplus generation uses your trial points")
   await clickButton("Send")
   await waitForUi(() => {
     assert.deepInclude(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input ?? {}, { thread: threadId, tier: "High" })

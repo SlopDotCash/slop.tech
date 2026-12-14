@@ -7,9 +7,9 @@
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
 import { parseProject } from "@vc/projects"
 import { mayReviewApproval, parseAsk, type Ask } from "@vc/approvals"
-import { StripeBilling, WalletCheckoutIntent, cashBasisWallet, stripeBillingLayer, stripePlanMode } from "@vc/billing"
+import { BuilderGrants, BuilderPlanSchema, StripeBilling, WalletCheckoutIntent, cashBasisWallet, staffMargin, stripeBillingLayer, stripePlanMode } from "@vc/billing"
 import { type Acting, type AreaModule, type BoundTool, BuildOwnerSchema, type CellRef, type CellReply, Clock, type Evidence, type IdemKey, type InstanceKey, type PersonId, ProviderInputs, type Reply, type ReservedSlug, type Surface, type ToolError, advertisedCommit, builderPerson, cellName, chatActivities, ids, mostSubscriptions, parseCellName, publicGitHubRepo, releaseActivities, suspensionActivity } from "@vc/kit"
-import { Schemas as BillingSchemas, generationIncluded, orgMargin, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { Schemas as BillingSchemas, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { parseState as identityOf } from "../gen/identity.effect.vibe"
 import { makeWebRequest } from "./auth.platform.ts"
 import { Cells, sure } from "./cells.vibe"
@@ -140,6 +140,29 @@ effect function planCheckoutAvailable() {
 }
 
 const checkoutApprovalMs = 15 * 60_000
+const ManagementApproval = Schema.Struct({ kind: Schema.Literal("managePlan"), org: Schema.String, approvedAt: Schema.Int })
+
+effect function paymentPortal(cell: CellRef, viewer: Acting, value: unknown, attempt: IdemKey) {
+  const approved = Schema.decodeUnknownOption(ManagementApproval)(value)
+  const config = try Effect.serviceOption(ProviderInputs)
+  if (cell.kind !== "org" || Option.isNone(approved) || approved.value.org !== cell.org ||
+      (viewer.role !== "Owner" && viewer.role !== "Billing")) {
+    return { status: 403, reply: refused({ kind: "NotPermitted", needs: "ManageCards" }) }
+  }
+  const age = (try (try Clock).now) - approved.value.approvedAt
+  if (age < 0 || age >= checkoutApprovalMs) return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Payment method approval expired" }) }
+  if (Option.isNone(config) || stripePlanMode(config.value.secrets, config.value.endpoints) === undefined) {
+    return { status: 503, reply: refused({ kind: "NotAnInput", issues: "Billing portal unavailable" }) }
+  }
+  const frame = try (try Cells).read(cell, "billing", wholeOrg, viewer)
+  const provider = frame?.rows?.find(Schema.is(BuilderGrants))?.provider
+  if (!provider) return { status: 409, reply: refused({ kind: "NotAnInput", issues: "No subscription to manage" }) }
+  const portal = try Effect.option(Effect.provide(effect {
+    return try (try StripeBilling).createPlanPortal({ ...provider, orgId: cell.org, attempt })
+  }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
+  if (Option.isNone(portal)) return { status: 502, reply: refused({ kind: "NotAnInput", issues: "Stripe could not open the billing portal" }) }
+  return { status: 200, reply: { kind: "done", value: portal.value, seq: 0 } satisfies Reply }
+}
 
 effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown, idem: IdemKey) {
   const approved = try Effect.option(Schema.decodeUnknownEffect(WalletCheckoutIntent)(value))
@@ -147,7 +170,8 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (Option.isNone(approved) || cell.kind !== "org" || approved.value.org !== cell.org) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout was not approved" }) }
   }
-  const approvalAge = (try (try Clock).now) - approved.value.approvedAt
+  const now = try (try Clock).now
+  const approvalAge = now - approved.value.approvedAt
   if (approvalAge < 0 || approvalAge >= checkoutApprovalMs) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet Checkout approval expired" }) }
   }
@@ -160,12 +184,18 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (Option.isNone(wallet) || !wallet.value.made || wallet.value.dormantClosed || Option.isNone(status) || !status.value.organizationActive) {
     return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Wallet is unavailable for Checkout" }) }
   }
+  const subscription = frame?.rows?.find(Schema.is(BuilderPlanSchema))
+  const { plan, points } = approved.value
+  if ((plan !== undefined || points !== undefined) && (!plan || !points || subscription?.offer?.plan !== plan ||
+      status.value.organizationSuspended || (subscription.paidThrough ?? subscription.endingAt ?? 0) <= now)) {
+    return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The subscription changed. Review the price again." }) }
+  }
   const idempotencyKey = try promise(() => digest("stripe-wallet-top-up", `${cell.org}/${idem}`))
   const checkout = try Effect.option(Effect.provide(effect {
     const stripe = try StripeBilling
     return try stripe.createCheckoutSession({
       orgId: cell.org,
-      amount: approved.value.amount,
+      amount: approved.value.amount, plan, points,
       idempotencyKey,
     })
   }, stripeBillingLayer(config.value.secrets, config.value.endpoints)))
@@ -349,8 +379,9 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
   const value = {
     org, name, suspended: state.suspended, builders: tenant?.builders ?? (state.owners + state.admins + state.developers),
     ...(wallet?.made ? {
-      plan: !included ? "No plan" : wallet.paidThroughMs > 0 ? "Builder" : "Trial",
-      billCents: orgMargin(wallet).revenue,
+      plan: !included ? "No plan" : wallet.paidThroughMs > 0 ? billing?.rows?.find(Schema.is(BuilderPlanSchema))?.offer?.plan ?? "Builder" : "Trial",
+      billCents: staffMargin(wallet).margin.revenue,
+      ...(wallet.pointPackCents ? { pointPackCents: wallet.pointPackCents } : {}),
       planChargedCents: wallet.planCharged,
       cashSpentCents: wallet.cashSpent,
     } : {}),
@@ -507,6 +538,9 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     if (!(try planCheckoutAvailable()) || !ceiling || at.cell.kind !== "org" || actor.kind !== "person") {
       return { status: 403, reply: refused({ kind: "NotPermitted", needs }) }
     }
+    if (at.key !== wholeOrg) {
+      return { status: 400, reply: refused({ kind: "NotAnInput", issues: "Plans apply to the whole workspace." }) }
+    }
     const held = try ceiling(at.cell.org, actor.person)
     if (held.kind !== "member" || !isRecord(input.value) || held.revision !== input.value.revision) {
       return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The team changed. Request a new quote." }) }
@@ -515,6 +549,12 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     const status = Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0])
     if (Option.isNone(status) || !status.value.organizationActive || status.value.organizationSuspended) {
       return { status: 409, reply: refused({ kind: "NotAnInput", issues: "The workspace is inactive." }) }
+    }
+    if (name !== "billing_stopRenewal" && input.value.offer === undefined) {
+      const plan = frame?.rows?.find(Schema.is(BuilderPlanSchema))
+      if (!plan || plan.offer || !(plan.paidThrough || plan.endingAt)) {
+        return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Choose a workspace plan and billing cadence." }) }
+      }
     }
   }
   const generation = name === "prd_sendToAgent" || name === "review_sendToAgent" || name === "swarm_retryTask"
@@ -540,7 +580,9 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     const access = { quota: subjectOf(evidence), archive: toolSubject(evidence) }
     const handled = try Effect.result(sourceTool(name, raw, who.value, access, idem))
     if (Result.isFailure(handled)) {
-      const reason = typeof handled.failure === "string" ? { issues: handled.failure } : handled.failure
+      const reason = typeof handled.failure === "string" ? { issues: handled.failure } :
+        typeof handled.failure.issues === "string" ? { issues: handled.failure.issues, retryable: handled.failure.retryable } :
+        { issues: "Could not confirm the project state. Refresh the project and try again." }
       return { status: 409, reply: refused({ kind: "NotAnInput", ...reason }) }
     }
     const reply = handled.success
@@ -588,6 +630,7 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
       return { status: 200, reply: { kind: "done" as const, value: { suspended: name === "identity_suspend" }, seq: reply.seq } }
     }
   }
+  if (name === "billing_managePlan" && reply.kind === "done") return try paymentPortal(at.cell, who.value, reply.value, idem)
   if (name === "billing_topUp" && reply.kind === "done") return try openWalletCheckout(at.cell, who.value, reply.value, idem)
   if ((name === "billing_quoteFee" || name === "billing_acceptFee") && reply.kind === "done") {
     const { fee, feeCost } = try orDie(Schema.decodeUnknownEffect(FeeReceipt)(reply.value))

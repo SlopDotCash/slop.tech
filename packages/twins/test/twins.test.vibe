@@ -337,6 +337,17 @@ it.live(`Pay only for seconds that work: the clock twin moves time and fails on 
       { failed: 503, answered: 200, absent: 404, calls: ["GET /clock/now", "GET /clock/now", "GET /clock/now", "GET /clock/now", "GET /clock/now"] },
     ))
 
+    const control = endpoints.clock.replace(/\/clock$/, "/__control/clock")
+    const anchor = Date.UTC(2028, 1, 29, 12)
+    try call(control, { freeze: anchor })
+    const initial = try now(endpoints.clock)
+    try call(control, { namespace: "other-clock", freeze: 0 })
+    const other = try call(control + "?namespace=other-clock")
+    try call(`${controls}/clock`, { advance: 1 })
+    const after = try now(endpoints.clock)
+    const again = try now(endpoints.clock)
+    try Effect.try(() => assert.deepStrictEqual([initial, (other.json as { now: number }).now, after, again], [anchor, 0, anchor + 1, anchor + 1]))
+
     try call(`${controls}/reset`, {})
     try near(try now(endpoints.clock), (try Clock.currentTimeMillis) - 1_000)
     const afterReset = (try call(`${controls}/calls`)).json

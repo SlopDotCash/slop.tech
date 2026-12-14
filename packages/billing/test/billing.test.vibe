@@ -24,7 +24,10 @@ import {
   trialLength,
   type Wallet,
 } from "../src/index.ts"
+import { paidWalletNotice } from "../src/providers.vibe"
+import { workspaceTiers, offerPrice } from "../src/offers.ts"
 import { driver } from "./drivers/billing.ts"
+import "./workspace.vibe"
 
 module node {
   export function liveStripeTwin(base: string, apiKey: string, testObject?: string): typeof globalThis.fetch {
@@ -38,10 +41,11 @@ module node {
       const path = (url.pathname + url.search).replaceAll("cs_live_", "cs_test_")
       const response = await fetch(base + path, { ...init, headers, redirect: "manual" })
       const original: unknown = await response.json()
-      const body = JSON.stringify(original, function(this: { readonly object?: string }, key: string, value: unknown) {
+      const body = JSON.stringify(original, function(this: { readonly object?: string; readonly mode?: string }, key: string, value: unknown) {
         if (key === "livemode") return testObject === undefined || this.object !== testObject
         if (typeof value !== "string") return value
-        return value.replace(`${base}/__twin/checkout/`, "https://checkout.stripe.com/c/pay/").replace("cs_test_", "cs_live_")
+        const path = this.mode === "payment" ? "g" : "c"
+        return value.replace(`${base}/__twin/checkout/`, `https://checkout.stripe.com/${path}/pay/`).replace("cs_test_", "cs_live_")
       })
       return new Response(body, { status: testObject === "redirect" ? 307 : response.status, headers: { "content-type": "application/json" } })
     }
@@ -630,7 +634,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           const rejected = try Effect.result(Effect.provideService(provider.createCheckoutSession({ orgId: order.orgId, amount: 2000 }), FetchHttpClient.Fetch, mixedWallet))
           try Effect.try(() => {
             assert.match(topUp.id, /^cs_live_/)
-            assert.strictEqual(topUp.url, `https://checkout.stripe.com/c/pay/${topUp.id}`)
+            assert.strictEqual(topUp.url, `https://checkout.stripe.com/g/pay/${topUp.id}`)
             assert.strictEqual(rejected._tag === "Failure" && rejected.failure.status, 502)
           })
           const checkout = try provider.createPlanCheckoutSession(order)
@@ -1299,3 +1303,149 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     })
   }
 })
+
+it.live('Price workspace plans, prorate a paid upgrade and switch cadence at renewal through Stripe (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+  provide startTwins(["stripe", "clock"]) {
+    const { endpoints } = try Twins
+    const secrets = { STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin", VC_ORIGIN: "https://staging.slop.tech" }
+    const base = endpoints.stripe
+    const headers = { authorization: "Bearer " + secrets.STRIPE_SECRET_KEY }
+    const orgId = ids.make("OrgId")
+    const move = (at: number) => promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { at } }))
+    try move(Date.UTC(2028, 0, 31, 12))
+    const read = (path: string) => promise(() => sendHttp("GET", base + "/v1/" + path, { headers }))
+    const card = (url: string) => promise(() => sendHttp("POST", url, {
+      headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+    }))
+    provide stripeBillingLayer(secrets, endpoints) {
+      const stripe = try StripeBilling
+      const pro = { plan: "Pro", cadence: "month", points: 100 } as const
+      const original = { orgId, attempt: ids.make("IdemKey"), builders: 1, offer: pro }
+      const [checkout, other] = try.all [
+        stripe.createPlanCheckoutSession(original),
+        stripe.createPlanCheckoutSession({ ...original, orgId: ids.make("OrgId"), attempt: ids.make("IdemKey") }),
+      ]
+      const idsOf = (path: string) => effect {
+        const list = try Schema.decodeUnknownEffect(Schema.Struct({
+          has_more: Schema.Literal(false), data: Schema.Array(Schema.Struct({ id: Schema.NonEmptyString })),
+        }))((try read(path)).json)
+        return list.data.map((item) => item.id)
+      }
+      const prices = try idsOf("prices")
+      try Effect.try(() => {
+        assert.notStrictEqual(checkout.id, other.id)
+        assert.strictEqual(prices.length, 1)
+      })
+      for (const points of workspaceTiers) {
+        for (const plan of ["Pro", "Business"] as const) {
+          for (const cadence of ["month", "year"] as const) {
+            const offer = { plan, cadence, points }
+            const opened = try stripe.createPlanCheckoutSession({ orgId, attempt: ids.make("IdemKey"), builders: 1, offer })
+            const row = try read("checkout/sessions/" + opened.id)
+            const data = try Schema.decodeUnknownEffect(Schema.Struct({ amount_total: Schema.Int, mode: Schema.String }))(row.json)
+            try Effect.try(() => assert.deepStrictEqual(data, { amount_total: offerPrice(offer), mode: "subscription" }))
+          }
+        }
+      }
+      const growth = { ...pro, points: 400 }
+      const annual = { ...pro, plan: "Business", cadence: "year" } as const
+      const invalid = try Effect.result(stripe.createPlanCheckoutSession({ ...original, builders: 2 }))
+      const conflict = try Effect.result(stripe.createPlanCheckoutSession({ ...original, offer: growth }))
+      try move(Date.UTC(2028, 0, 31, 12))
+      const paid = try card(checkout.url)
+      try Effect.try(() => assert.deepStrictEqual([invalid._tag, conflict._tag, paid.status], ["Failure", "Failure", 303]))
+      const receipt = try stripe.inspectPlan(orgId, { kind: "checkout", checkout: checkout.id, ...original })
+      if (receipt.kind !== "paid") return try die(new Error("No paid workspace receipt"))
+      const first = receipt.invoice
+      const { customer, subscription, item, periodEnd } = first
+      const method = Schema.Struct({ payment_method: Schema.NonEmptyString })
+      const settings = Schema.Struct({ invoice_settings: Schema.Struct({ default_payment_method: Schema.NonEmptyString }) })
+      const initialCard = try Schema.decodeUnknownEffect(method)((try read("payment_intents/" + first.paymentIntent)).json)
+      try promise(() => sendHttp("POST", base + "/v1/customers/" + customer, {
+        headers: { ...headers, "content-type": "application/x-www-form-urlencoded" }, raw: "invoice_settings[default_payment_method]=",
+      }))
+      const configurations = "billing_portal/configurations"
+      for (const extras of ["", "&metadata[purpose]=slop-workspace-plan:payment-methods:v1&features[subscription_cancel][enabled]=true"]) {
+        const created = try promise(() => sendHttp("POST", base + "/v1/" + configurations, {
+          headers: { ...headers, "content-type": "application/x-www-form-urlencoded" },
+          raw: "features[invoice_history][enabled]=true&features[payment_method_update][enabled]=true" + extras,
+        }))
+        try Effect.try(() => assert.strictEqual(created.status, 200))
+      }
+      const portal = try stripe.createPlanPortal({ orgId, customer, subscription, attempt: ids.make("IdemKey") })
+      const configured = try idsOf(configurations)
+      const saved = try Schema.decodeUnknownEffect(settings)((try read("customers/" + customer)).json)
+      try Effect.try(() => assert.strictEqual(saved.invoice_settings.default_payment_method, initialCard.payment_method))
+      const swapped = try card(portal.url)
+      try move(Date.UTC(2028, 1, 2, 12))
+      const nextPortal = try stripe.createPlanPortal({ orgId, customer, subscription, attempt: ids.make("IdemKey") })
+      const reused = try idsOf(configurations)
+      const invoices = try idsOf("invoices?subscription=" + subscription)
+      try Effect.try(() => {
+        assert.strictEqual(configured.length, 3)
+        assert.notStrictEqual(portal.url, nextPortal.url)
+        assert.deepStrictEqual(reused, configured)
+        assert.deepStrictEqual(invoices, [first.invoice])
+      })
+      const foreign = try Effect.result(stripe.createPlanPortal({ orgId: ids.make("OrgId"), customer, subscription, attempt: ids.make("IdemKey") }))
+      try Effect.try(() => assert.deepStrictEqual([first.offer, first.amount, swapped.status, foreign._tag], [pro, 2500, 303, "Failure"]))
+      const term = { orgId, subscription, item, previousBuilders: 1, builders: 1, periodEnd }
+      const half = (first.periodStart + periodEnd) / 2
+      try move(half * 1000)
+      const change = { ...term, price: first.price, previousOffer: pro, offer: growth, prorationDate: half }
+      const amount = try stripe.previewPlanChange(change)
+      const accepted = { ...change, amount, attempt: ids.make("IdemKey") }
+      const incorrect = try Effect.result(stripe.applyPlanChange({ ...accepted, amount: amount - 1 }))
+      const upgraded = try stripe.applyPlanChange(accepted)
+      const recovered = try stripe.recoverPlanChange(accepted)
+      const increase = try stripe.retrievePlanInvoice(upgraded.invoice)
+      const updatedCard = try Schema.decodeUnknownEffect(method)((try read("payment_intents/" + increase.paymentIntent)).json)
+      const newer = try Schema.decodeUnknownEffect(settings)((try read("customers/" + customer)).json)
+      try Effect.try(() => {
+        assert.notStrictEqual(updatedCard.payment_method, initialCard.payment_method)
+        assert.strictEqual(updatedCard.payment_method, newer.invoice_settings.default_payment_method)
+        assert.strictEqual(incorrect._tag, "Failure")
+        assert.deepStrictEqual([increase.previousPrice, increase.offer, increase.amount, increase.periodEnd], [first.price, growth, 3750, periodEnd])
+        assert.deepStrictEqual(recovered, upgraded)
+      })
+      const live = { ...term, previousOffer: growth, price: increase.price }
+      const scheduled = { ...live, offer: pro, attempt: ids.make("IdemKey") }
+      const lower = try stripe.reducePlanSeats(scheduled)
+      const repeated = try stripe.reducePlanSeats(scheduled)
+      const resume = { ...live, offer: growth }
+      try stripe.resumePlan({ ...resume, attempt: ids.make("IdemKey") })
+      try stripe.reducePlanSeats({ ...resume, builders: 0, attempt: ids.make("IdemKey") })
+      const paused = try read("subscriptions/" + subscription)
+      try stripe.resumePlan({ ...resume, attempt: ids.make("IdemKey") })
+      const future = try stripe.reducePlanSeats({ ...live, offer: annual, attempt: ids.make("IdemKey") })
+      const prior = try read("subscriptions/" + subscription)
+      const subscriptionState = Schema.Struct({
+        cancel_at_period_end: Schema.Boolean, items: Schema.Struct({ data: Schema.Tuple([Schema.Struct({ price: Schema.Struct({ id: Schema.String }) })]) }),
+      })
+      const ending = try Schema.decodeUnknownEffect(subscriptionState)(paused.json)
+      const renewed = try Schema.decodeUnknownEffect(subscriptionState)(prior.json)
+      try Effect.try(() => assert.deepStrictEqual([lower, repeated, ending.cancel_at_period_end, renewed.cancel_at_period_end, renewed.items.data[0].price.id],
+        [first.price, first.price, true, false, increase.price]))
+      try move(Date.UTC(2028, 2, 1, 12))
+      try promise(() => sendHttp("POST", base + "/__control/advance-billing-cycle", { body: { subscription } }))
+      const cycle = try stripe.inspectPlan(orgId, { kind: "cycle", attempt: original.attempt, subscription, customer, priorEnd: periodEnd })
+      if (cycle.kind !== "paid") return try die(new Error("Annual renewal was not paid"))
+      try Effect.try(() => assert.deepStrictEqual([cycle.invoice.price, cycle.invoice.amount, cycle.invoice.offer,
+        cycle.invoice.periodStart - first.periodStart, cycle.invoice.periodEnd - cycle.invoice.periodStart],
+        [future, 50000, annual, 29 * 86_400, 365 * 86_400]))
+      const pack = { orgId, plan: "Business", points: 100, amount: 6000 } as const
+      const underpaid = try Effect.result(stripe.createCheckoutSession({ ...pack, amount: 3000 }))
+      const oneOff = try stripe.createCheckoutSession(pack)
+      try card(oneOff.url)
+      const session = try read("checkout/sessions/" + oneOff.id)
+      const payment = paidWalletNotice(session.json, false)
+      if (!payment) return try die(new Error("No point pack receipt"))
+      try stripe.createRefund({ paymentIntent: payment.paymentIntent, amount: 3000, idempotencyKey: ids.make("IdemKey") })
+      const refunds = try read("refunds?payment_intent=" + payment.paymentIntent)
+      const list = try Schema.decodeUnknownEffect(Schema.Struct({ data: Schema.Tuple([Schema.Unknown]) }))(refunds.json)
+      const reversed = try stripe.verifyWalletAdjustment("refund.created", list.data[0])
+      try Effect.try(() => assert.deepStrictEqual([underpaid._tag, payment.plan, payment.points, reversed?.plan, reversed?.points, reversed?.affectedAmount],
+        ["Failure", "Business", 100, "Business", 100, 3000]))
+    }
+  }
+}, 60_000)

@@ -7,13 +7,31 @@ Stripe money is whole USD cents. Wallet amounts are hundredths of a credit; one 
 
 ## Arithmetic of a bill
 
+### Every workspace point covers thirty hundredths of a service credit
+
+Workspace subscriptions and extra point bundles state an allowance in
+points. The wallet uses integer hundredths of a service credit. One point
+funds 30 of these units. A 50-point pack therefore funds 15 credits and a
+100-point monthly release funds 30 credits. The number of eligible members
+never changes either amount. No points are issued for a missing allowance.
+
+```quint
+pure val pointUnits = 30
+pure val pointsValues = Set(-1, 0, 50, 100, 10000)
+pure def bundleCredits(points: int): int = if (points > 0) points * pointUnits else 0
+pure def lawEveryPointFundsThirtyWalletUnits(points: int): bool =
+  if (points > 0) bundleCredits(points) == points * 30 and bundleCredits(points) / pointUnits == points
+  else bundleCredits(points) == 0
+```
+
 ### Each builder adds one monthly seat and one share of infrastructure credit
 
-Each paid builder costs $25 a month and grants 37.5 shared credits.
-Paid subscriptions, prorations and top-ups grant 1.5 credits per dollar;
+Under an existing per-builder contract, each paid builder costs $25 a
+month and grants 37.5 shared credits. Legacy subscriptions, their
+prorations and prepaid wallet top-ups grant 1.5 credits per dollar and
 a $10 top-up grants 15 credits. Billing members and reviewers are free.
 Three builders cost $75 a month and share 112.5 credits. Existing balances
-retain their units and value; no migration multiplies them. Trial grants are unchanged.
+retain their units and value. Trial grants are unchanged.
 
 ```quint
 pure val subscriptionCents = 2500

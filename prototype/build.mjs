@@ -20,7 +20,7 @@ const { default: tailwind } = await import(app.resolve("@tailwindcss/vite"));
 const assets = relative(out, join(web, "public")).replaceAll("\\", "/");
 const bundle = await build({
   configFile: false,
-  resolve: { dedupe: ["react", "react-dom"] },
+  resolve: { dedupe: ["react", "react-dom"], alias: { "@vc/billing": app.resolve("@vc/billing") } },
   root: web,
   logLevel: "error",
   publicDir: false,

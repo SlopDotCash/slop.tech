@@ -13,7 +13,7 @@ arithmetic is in [prices](./prices.md). Why: [PRD, Billing](../product/prd.md#bi
 The page that shows this is Billing. Each line of the month's receipt shows
 the provider's price, the markup, any machine rate rounding and what I pay, and a past month's invoice
 is that month's receipt. Billing and the invoice reader show each verified
-Builder invoice once, newest service period first. The invoice ID, service
+subscription invoice once, newest service period first. The invoice ID, service
 dates, gross USD payment, refunded USD, original credit grant after reversals
 and dispute status are visible to Owners, Admins, Billing members and staff.
 Each later verified adjustment updates that invoice. The grant is distinct
@@ -23,9 +23,9 @@ checkout or customer identifiers.
 ### A wallet holds prepaid money, trial credit, the month's spend and its cap
 
 It also holds whether the organization has been made, whether the trial was
-granted and how many of its days are left, the usage left in the month's
-plan, its builders and Billing members, how many builders the month's plan
-was paid for and what it charged to the card, whether the plan is due to
+granted and how many of its days are left, the usage left in the current
+plan, its builders and Billing members, the paid term and the points issued
+against its invoices, what it charged to the card, whether the plan is due to
 be charged, whether the plan charge was
 declined, variable-price markup, machine payments and machine provider
 cost in thousandths of a cent, the paid amount reserved for a domain,
@@ -49,7 +49,7 @@ pure def roleOf(by: Role): I::Role =
   else I::Staff
 type Wallet = {
   balance: int, made: bool, trialGranted: bool, trialCredit: int, trialDays: int, included: int, heldIncluded: int, builders: int, billers: int,
-  paidFor: int, paidThroughMs: int, planCharged: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
+  paidFor: int, paidThroughMs: int, subscriptionIssued: int, planCharged: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
   machinePaid: int, machineProviderMilli: int, domainHold: int,
   buildsPaused: bool, projectPaused: bool, productionUp: bool, emptyHours: int, productionDeleted: bool,
   autoTopUp: bool, declinedTopUps: int, fee: Fee, feeCost: int, card: int, chargedCard: int, recorded: int,
@@ -310,7 +310,49 @@ pure def sometimesPayingAnAcceptedFee(w: Wallet): bool = w.fee == Paid and w.pro
 
 ### Each paid builder includes generation and shared infrastructure credit
 
-The plan costs $25 per builder per month. Owners, Admins and Developers
+A workspace subscription covers all eligible members of that workspace.
+Its points come from paid invoices, scheduled monthly releases and verified
+point bundles. Buying a bundle alone never activates a subscription. The
+wallet holds the spendable and disputed totals separately. Each grant in
+the invoice ledger has its own original amount, outstanding amount,
+release date and expiration date. The wallet counts only points released
+and still valid at the time of reconciliation. The issued total bounds
+the sum of held and available points. A value of minus one identifies a
+wallet outside this subscription schedule, including wallets created
+before this schedule existed.
+
+Pro and Business start at $25 and $50 per month respectively for 100 points.
+Each point funds thirty hundredths of an internal service credit. Each
+workspace pays for its selected tier once, regardless of member count.
+An annual term costs ten monthly payments. It releases points each month
+on the UTC billing anniversary, falling on the last day of shorter months.
+A same-cadence upgrade requires approval of Stripe's prorated amount and
+adds only the difference in points. Downgrades and cadence changes take
+effect at renewal.
+
+Monthly points expire after two billing cycles. Annual points expire one
+calendar month after the paid year. Extra bundles provide 50 points for
+$15 on Pro or $30 on Business and last twelve months. Spend uses trial
+credit first, then the unspent grants expiring soonest, then the prepaid
+balance. A dispute preserves the original expiry of each affected grant.
+The same invoice and release cannot fund two grants. A reversal never
+restores previously spent points.
+
+At the paid deadline, access and the wallet's included totals expire.
+The ledger retains each grant's unspent remainder. Only a verified paid
+term can make surviving rollover available again. Renewal, an approved
+increase, a scheduled release and an expiration all reconcile the same
+totals. The shell validates them against that workspace's invoice ledger
+and the current deadline. Only verified payments increase the card total.
+An unlock within an active term cannot start a term or extend it. A
+delayed release also excludes any grants that have already expired.
+
+Only an Owner or Billing member who confirms with a passkey can open
+Stripe's hosted payment-method page for this workspace. Opening the
+page leaves the local wallet, plan, payment method and grants unchanged.
+
+Existing per-builder agreements keep the following legacy rules.
+The legacy plan costs $25 per builder per month. Owners, Admins and Developers
 are builders. Billing members, reviewers and pending invitations are free.
 Each paid builder adds 37.5 shared credits for generation and infrastructure. The workspace pays for the builders covered
 by its invoice. A membership change alone leaves the paid seats and
@@ -410,7 +452,7 @@ pure def stepPlanApprovalAloneNeverGrantsAccess(before: Wallet, via: str, after:
   (via == "quotePlan" or via == "approvePlan" or via == "releasePlanAttempt" or via == "stopRenewal") implies after == before
 pure val reversedCreditValues = Set(0, 150, 3750)
 pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool =
-  by == Staff and w.made and not(w.dormantClosed) and paidSeats > 0 and amount > 0 and
+  by == Staff and w.made and not(w.dormantClosed) and w.subscriptionIssued == -1 and paidSeats > 0 and amount > 0 and
     reversedCredit >= 0 and reversedCredit <= planCredit(amount) and
     (if (w.paidFor == 0) termEnd > w.paidThroughMs and amount == planFee(paidSeats)
      else termEnd == w.paidThroughMs and amount <= planFee(paidSeats))
@@ -433,10 +475,30 @@ pure def lawTheFirstReceiptPostsItsCreditExactlyOnce(w: Wallet, paidSeats: int, 
      else if (creditState == Held) available == 0 and held == (planCredit(amount) - reversedCredit)
      else available == 0 and held == 0)
 }
+pure val availableValues = Set(0, 100)
+pure val heldCreditValues = Set(0, 100)
+pure val issuedValues = Set(0, 200)
+pure def canReconcilePlan(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
+  by == Staff and w.made and not(w.dormantClosed) and amount >= 0 and termEnd > 0 and
+  available >= 0 and heldCredit >= 0 and available + heldCredit <= issued and
+  (if (w.paidFor == 0) amount > 0 and termEnd > w.paidThroughMs
+   else w.paidFor == 1 and w.subscriptionIssued >= 0 and termEnd == w.paidThroughMs)
+pure def reconcilePlan(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): Wallet =
+  reckoned(w.emptyHours, { ...w, paidFor: 1, paidThroughMs: termEnd, subscriptionIssued: issued,
+    included: available, heldIncluded: heldCredit, planCharged: w.planCharged + amount, planDue: false, planDeclined: false })
+pure def lawReconciliationUsesOnlyIssuedPoints(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
+  val paid = reconcilePlan(w, amount, termEnd, available, heldCredit, issued, by)
+  canReconcilePlan(w, amount, termEnd, available, heldCredit, issued, by) implies
+    by == Staff and paid.included == available and paid.heldIncluded == heldCredit and
+    paid.included + paid.heldIncluded <= paid.subscriptionIssued and paid.subscriptionIssued == issued and
+    paid.planCharged == w.planCharged + amount and paid.paidThroughMs == termEnd and
+    paid.balance == w.balance and paid.trialCredit == w.trialCredit and paid.domainHold == w.domainHold and
+    paid.spent == w.spent and paid.cashSpent == w.cashSpent and paid.projectSpent == w.projectSpent and
+    (amount == 0 implies w.paidFor == 1 and paid.paidThroughMs == w.paidThroughMs and paid.planCharged == w.planCharged)
 pure def canExpirePlan(w: Wallet, termEnd: int, by: Role): bool =
   by == Staff and w.paidFor > 0 and termEnd == w.paidThroughMs
 pure def expirePlan(w: Wallet, termEnd: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, paidFor: 0, included: 0, heldIncluded: 0, planDue: true })
+  reckoned(w.emptyHours, { ...w, paidFor: 0, subscriptionIssued: -1, included: 0, heldIncluded: 0, planDue: true })
 pure def canArchivePlan(w: Wallet, termEnd: int, by: Role): bool =
   by == Staff and w.made and not(w.dormantClosed) and w.paidFor == 0 and termEnd > 0 and termEnd >= w.paidThroughMs
 pure def archivePlan(w: Wallet, termEnd: int, by: Role): Wallet =
@@ -457,13 +519,16 @@ pure def stepOnlyUnspentInvoiceCreditCanReturn(before: Wallet, via: str, after: 
      after.balance == before.balance and after.trialCredit == before.trialCredit and
      after.spent == before.spent and after.planCharged == before.planCharged)) and
   (after.heldIncluded > before.heldIncluded implies (via == "adjustPlan" or
+    (via == "reconcilePlan" and after.included + after.heldIncluded <= after.subscriptionIssued) or
     (via == "payPlan" and after.included == before.included and
       after.heldIncluded - before.heldIncluded <= planCredit(after.planCharged - before.planCharged))))
 
 pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
   w.builders >= 0 and w.billers >= 0 and w.paidFor >= 0 and w.paidThroughMs >= 0 and
   (w.paidFor > 0 implies w.paidThroughMs > 0 and not(w.planDue)) and
-  0 <= w.included and 0 <= w.heldIncluded and w.included + w.heldIncluded <= includedPerBuilder * w.paidFor
+  0 <= w.included and 0 <= w.heldIncluded and
+  (if (w.subscriptionIssued == -1) w.included + w.heldIncluded <= includedPerBuilder * w.paidFor
+   else w.paidFor == 1 and w.included + w.heldIncluded <= w.subscriptionIssued)
 pure def stepThePlanIsPricedPerBuilder(before: Wallet, via: str, after: Wallet): bool =
   (via == "payPlan" implies (after.balance == before.balance and after.paidFor > before.paidFor and
     after.included >= before.included and after.heldIncluded >= before.heldIncluded and
@@ -474,16 +539,21 @@ pure def stepThePlanIsPricedPerBuilder(before: Wallet, via: str, after: Wallet):
        after.paidThroughMs > before.paidThroughMs
      else after.paidThroughMs == before.paidThroughMs and after.planCharged > before.planCharged and
        after.planCharged - before.planCharged <= planPrice * (after.paidFor - before.paidFor)))) and
+  (via == "reconcilePlan" implies
+    (after.paidFor == 1 and after.subscriptionIssued >= after.included + after.heldIncluded and
+     after.balance == before.balance and after.spent == before.spent and
+     (if (before.paidFor == 0) after.paidThroughMs > before.paidThroughMs and after.planCharged > before.planCharged
+      else after.paidThroughMs == before.paidThroughMs and after.planCharged >= before.planCharged))) and
   (via == "archivePlan" implies (after.paidThroughMs >= before.paidThroughMs and after.paidFor == 0 and
     after == { ...before, paidThroughMs: after.paidThroughMs, planDue: true })) and
-  (after.paidThroughMs != before.paidThroughMs implies (via == "payPlan" or via == "archivePlan")) and
+  (after.paidThroughMs != before.paidThroughMs implies (via == "payPlan" or via == "reconcilePlan" or via == "archivePlan")) and
   ((after.included + after.heldIncluded > before.included + before.heldIncluded or
-    after.paidFor > before.paidFor) implies via == "payPlan") and
-  (after.paidFor < before.paidFor implies via == "expirePlan" and after.included == 0 and after.paidFor == 0)
+    after.paidFor > before.paidFor) implies (via == "payPlan" or via == "reconcilePlan")) and
+  (after.paidFor < before.paidFor implies via == "expirePlan" and after.included == 0 and after.heldIncluded == 0 and after.paidFor == 0)
 pure def stepThePlanIsChargedOnlyAtThreeMoments(before: Wallet, via: str, after: Wallet): bool =
   ((after.planDue and not(before.planDue)) implies
     (via == "expirePlan" or via == "archivePlan" or (via == "replaceCard" and (before.card == 0 or before.planDeclined)))) and
-  ((via == "payPlan" or via == "declinePlan") implies not(after.planDue))
+  ((via == "payPlan" or via == "reconcilePlan" or via == "declinePlan") implies not(after.planDue))
 
 pure def sometimesIncludedUsageSpent(w: Wallet): bool = w.paidFor > 0 and w.included < includedPerBuilder * w.paidFor
 pure def sometimesPlanPaidWithBillingMembers(w: Wallet): bool = w.paidFor > 0 and w.billers > 0
@@ -543,7 +613,7 @@ top-up records the card on file as the card charged.
 
 ```quint
 pure val minimumTopUp = 1000
-pure val amountValues = Set(500, 1000, 2500)
+pure val amountValues = Set(0, 500, 1000, 2500)
 pure def addPaidBalance(amount: int, w: Wallet): Wallet =
   reckoned(0, { ...w, balance: w.balance + creditGrant(amount), recorded: w.recorded + 1 })
 pure def paidIn(amount: int, w: Wallet): Wallet =
@@ -658,7 +728,8 @@ wallet still blocks them. Calendar rollover alone leaves the pause in place. Lik
 declined top-up, it adds no entry to Team › Activity.
 If another renewal fails during the pause, Billing replaces the old
 invoice with the current one. Paying the latest confirmed invoice
-resumes access for its own month without issuing past months' credit.
+resumes access for its own term. Unexpired points from previous payments
+can roll over. Missed payments do not issue points.
 
 ```quint
 pure def canDeclinePlan(w: Wallet): bool = w.made and (w.planDue or w.planDeclined) and w.builders > 0 and w.paidFor == 0
@@ -673,7 +744,7 @@ pure def stepADeclinedPlanPausesUntilPaid(before: Wallet, via: str, after: Walle
      after.spent == before.spent and after.productionUp == before.productionUp and
      after.chargedCard == before.chargedCard)) and
   ((after.planDeclined and not(before.planDeclined)) implies via == "declinePlan") and
-  ((before.planDeclined and not(after.planDeclined)) implies via == "payPlan")
+  ((before.planDeclined and not(after.planDeclined)) implies (via == "payPlan" or (via == "reconcilePlan" and after.planCharged > before.planCharged)))
 
 pure def sometimesPausedByADeclinedPlan(w: Wallet): bool =
   w.planDeclined and w.buildsPaused and funds(w) > 0 and w.spent < w.cap
@@ -1055,11 +1126,11 @@ pure def lawANewMonthResumesBuildsPausedAtACap(w: Wallet): bool =
 ### A cap change, a payment, a released hold, organization creation or a new month can resume builds
 
 Paying the plan adds its included usage to what the wallet holds.
-Releasing a disputed invoice's hold can also restore available credit.
+Releasing a disputed invoice's hold or unlocking the next installment of a paid annual plan can also restore available points.
 
 ```quint
 pure def resumesBuilds(via: str): bool =
-  via == "changeCap" or refills(via) or via == "adjustCheckout" or via == "payPlan" or via == "adjustPlan" or via == "makeOrganization" or via == "newMonth" or via == "releaseDomain"
+  via == "changeCap" or refills(via) or via == "adjustCheckout" or via == "payPlan" or via == "reconcilePlan" or via == "adjustPlan" or via == "makeOrganization" or via == "newMonth" or via == "releaseDomain"
 pure def stepOnlyThesePaymentsAndANewMonthResumeBuilds(before: Wallet, via: str, after: Wallet): bool =
   (before.buildsPaused and not(after.buildsPaused)) implies resumesBuilds(via)
 ```
@@ -1073,13 +1144,14 @@ pure def stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(before: Wallet, via: str
 
 ### A payment, a released hold or restoring a deleted project can restart production
 
+A scheduled release can restart production using points from a verified payment.
 A restored project's production restarts only if the wallet already holds
 money.
 
 ```quint
 pure def stepOnlyPayingRestartsProduction(before: Wallet, via: str, after: Wallet): bool =
   (not(before.productionUp) and after.productionUp) implies
-    (refills(via) or via == "adjustCheckout" or via == "releaseDomain" or via == "payPlan" or via == "adjustPlan" or (via == "restoreProject" and funds(after) > 0))
+    (refills(via) or via == "adjustCheckout" or via == "releaseDomain" or via == "payPlan" or via == "reconcilePlan" or via == "adjustPlan" or (via == "restoreProject" and funds(after) > 0))
 ```
 
 ### Alerts go out at 50%, 80% and 100% of the cap, and never go quiet as spend grows
@@ -1107,20 +1179,21 @@ pure def stepAlertsNeverGoQuietWithinAMonth(before: Wallet, via: str, after: Wal
 
 Visitors can draft a prompt locally. Sign-in is required before project
 creation or generation, including trial generation. A draft survives sign-in.
-The trial includes Surplus generation. Only separately priced infrastructure
-uses trial credit. Chat, product briefs and parallel agents check for a
+Surplus generation and paid infrastructure both use trial credit first.
+Chat, product briefs and parallel agents check for a
 current trial or paid plan before generating, including on retries. Queued
 work carries the builder who requested it through each handoff. At execution
 the builder must still be an Owner, Admin or Developer in that organization.
 A missing requester, a removed member or a Billing member cannot generate.
 Adding money to the wallet does not extend a trial or activate a plan.
-Once the first paid term begins, unused trial credit can still fund
-infrastructure until it expires. Trial generation never resumes. Each
-generation must match an active grant for this person's current membership.
+Once the first paid term begins, unused trial credit still pays for usage
+until it expires. Trial access never resumes. A workspace subscription
+covers current eligible members while it is active. Under a legacy seat
+agreement each generation must match a paid seat for the current membership.
 
 Access checks show only the signed-in builder's own coverage for this
 workspace. They reveal no other seats or wallet details. Leaving and
-rejoining requires a new grant. A builder cannot rely on a result from a
+rejoining requires a new access check. A builder cannot rely on a result from a
 previous membership, another workspace or an expired term. An unavailable
 check can be retried. Sending work still checks eligibility and project
 limits at the time it runs.
@@ -1141,7 +1214,7 @@ pure def generationIncluded(w: Wallet): bool =
     ((w.paidThroughMs == 0 and w.trialGranted and w.trialDays > 0 and w.trialCredit > 0) or
      (w.paidFor > 0 and not(w.planDeclined) and not(w.planDue)))
 pure val initial: Wallet = {
-  balance: 0, domainHold: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, heldIncluded: 0, builders: 1, billers: 0, paidFor: 0, paidThroughMs: 0,
+  balance: 0, domainHold: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, heldIncluded: 0, builders: 1, billers: 0, paidFor: 0, paidThroughMs: 0, subscriptionIssued: -1,
   planCharged: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,
   buildsPaused: true, projectPaused: true, productionUp: true, emptyHours: 0, productionDeleted: false,
   autoTopUp: false, declinedTopUps: 0, fee: Unquoted, feeCost: 0, card: 0, chargedCard: 0, recorded: 0,
@@ -1221,8 +1294,14 @@ pure def sometimesBuiltOnTrialAlone(w: Wallet): bool =
 
 ### Staff compare each organization's cash revenue against its provider cost, sorted lowest margin first
 
-Cash revenue for the month is the plan fee charged plus usage paid out of the
-prepaid balance, excluding trial credit, included usage and top-up bonuses.
+Cash revenue for the month includes the plan fee charged, usage paid out
+of the prepaid balance and net cash from point packs. Each pack contributes
+its verified principal once to the UTC month of the signed payment. Successful
+refunds and open or lost disputes reduce that principal, never below zero.
+A dispute win removes its hold. Staff reports add this separate amount to
+the wallet's cash revenue. The payment record survives point expiration,
+and spending pack points never adds the same revenue again. Trial credit,
+included usage and top-up bonuses add no cash revenue.
 The wallet's compatible `cashSpent` field counts paid credit units. The
 payment ledger separately accumulates the bonus portion consumed this month;
 Staff margin subtracts that portion before evaluating `cashRevenueOf`.
@@ -1326,32 +1405,32 @@ import tool as T from "../kinds/tool"
 
 pure val emitBillingStopContainers: W::Wire = {
   name: "billingStopContainers", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers", does: "setStopped", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingTrialContainers: W::Wire = {
   name: "billingTrialContainers", side: W::Emit, from: "billing",
-  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "settleUsage", "topUp", "creditCheckout", "payPlan", "adjustPlan", "adjustCheckout", "expirePlan"),
+  after: Set("makeOrganization", "passDays", "charge", "chargeMachine", "chargeDevice", "settleUsage", "topUp", "creditCheckout", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "expirePlan"),
   to: "containers", does: "setTrial", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopPool: W::Wire = {
   name: "billingStopPool", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "containers__pool", does: "setStopped", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseChecks: W::Wire = {
   name: "billingPauseChecks", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "checks", does: "pauseRun", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHostingBuilds: W::Wire = {
   name: "billingPauseHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "hosting", does: "pauseBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingResumeHostingBuilds: W::Wire = {
   name: "billingResumeHostingBuilds", side: W::Emit, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "makeOrganization"),
   to: "hosting", does: "resumeBuilds", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopHostingProd: W::Wire = {
@@ -1361,17 +1440,17 @@ pure val emitBillingStopHostingProd: W::Wire = {
 }
 pure val emitBillingRestartHostingProd: W::Wire = {
   name: "billingRestartHostingProd", side: W::Emit, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "restoreProject"), to: "hosting",
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "restoreProject"), to: "hosting",
   does: "restartProduction", as: "Owner", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "expirePlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "passDays", "refund", "closeDormantAndRefund"),
   to: "projects", does: "emptyWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingFillWalletProjects: W::Wire = {
   name: "billingFillWalletProjects", side: W::Emit, from: "billing",
-  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "makeOrganization"),
+  after: Set("topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "makeOrganization"),
   to: "projects", does: "fillWallet", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingStopProdProjects: W::Wire = {
@@ -1386,22 +1465,22 @@ pure val emitBillingDeleteStoppedProjects: W::Wire = {
 }
 pure val emitBillingPauseChat: W::Wire = {
   name: "billingPauseChat", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "chat", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseSwarm: W::Wire = {
   name: "billingPauseSwarm", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "swarm", does: "pauseProject", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseHandoff: W::Wire = {
   name: "billingPauseHandoff", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "handoff", does: "setPaused", as: "VibeCloud", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingPauseBuilds: W::Wire = {
   name: "billingPauseBuilds", side: W::Emit, from: "billing",
-  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
+  after: Set("charge", "chargeMachine", "chargeDevice", "settleUsage", "chargeFee", "reserveDomain", "settleDomain", "declinePlan", "expirePlan", "topUp", "creditCheckout", "topUpAutomatically", "releaseDomain", "payPlan", "adjustPlan", "reconcilePlan", "adjustCheckout", "changeCap", "changeProjectCap", "newMonth", "passDays", "refund", "closeDormantAndRefund"),
   to: "builds", does: "setPaused", as: "Staff", onRefused: W::Drop, machine: reflected
 }
 pure val emitBillingChargeKeys: W::Wire = {
@@ -1463,6 +1542,10 @@ pure val toolReadWallet: T::Tool = {
 pure val toolReadInvoices: T::Tool = {
   name: "readInvoices", fullName: "billing_readInvoices", does: T::Reads, as: Set(),
   needs: "SeeInvoices", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolManagePlan: T::Tool = {
+  name: "managePlan", fullName: "billing_managePlan", does: T::Unmodeled("Open Stripe for payment method management"), as: Set("Owner", "Billing"),
+  needs: "ManageCards", surfaces: Set(T::Web), stepUp: T::Passkey, machine: reflected
 }
 pure val toolReadStaffMargin: T::Tool = {
   name: "readStaffMargin", fullName: "billing_readStaffMargin", does: T::Sends("readStaffMargin"),

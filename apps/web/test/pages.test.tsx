@@ -1,6 +1,7 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Work as a team"; spec/prd/index.md, "Story: Follow a link both ways"; spec/review/index.md, "Story: Share a prototype with a client"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/builds/index.md, "Story: Try it on a device I don't own"
 // @vitest-environment happy-dom
 import { assert, it } from "@effect/vitest"
+import { offerPrice, workspaceTiers } from "@vc/billing"
 import { reservedSlugs } from "@vc/kit"
 import { ManagedRuntime } from "effect"
 import { DetachedWindowAPI } from "happy-dom"
@@ -70,7 +71,8 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
   assert.notInclude(home.text(), "VibeCloud")
   assert.notInclude(home.text(), "per builder, a month")
   assert.notInclude(home.text(), "$15")
-  assert.include(home.text(), "$25 per builder / month")
+  assert.include(home.text(), "From $25 / workspace / month")
+  assert.include(home.text(), "From $50 / workspace / month")
   assert.deepStrictEqual([...document.querySelectorAll<HTMLAnchorElement>('a[href^="/examples/"]')].map((link) => link.pathname), [
     "/examples/feed", "/examples/cash", "/examples/operator",
   ])
@@ -239,13 +241,23 @@ it(`Try it on a device I don't own: an old device-run link opens that device's s
   }
 }, journey)
 
-it(`Know what everything costs: pricing separates credit usage, included credits, top-up needs and cash seats (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
+it(`Know what everything costs: pricing switches workspace tiers and cadence while separating point usage from cash payments (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying")`, async () => {
   const pub = open("/pricing")
-  await pub.shows("Builder")
-  await pub.shows("37.50 credits")
-  await pub.shows("2.5× actual provider cost")
-  await pub.shows("GitHub Actions costs 0 credits to Slop")
-  await pub.shows("1.5 credits per $1 paid")
+  await pub.shows("Monthly points")
+  const choose = (name: string, value: string) => {
+    const label = [...document.querySelectorAll("label")].find((node) => node.textContent?.trim().startsWith(name))
+    const select = label?.querySelector("select") ?? assert.fail(`no selector for ${name}`)
+    act(() => {
+      select.value = value
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  }
+  const cadence = (annual: boolean) => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Billing cadence"] button')].find((node) => node.textContent?.startsWith(annual ? "Annual" : "Monthly")) ?? assert.fail("no cadence control")
+    act(() => button.click())
+  }
+  const payment = () => document.querySelector('output[aria-label="Workspace payment"]')?.textContent
+  assert.strictEqual(payment(), "$25.00")
   const total = () => document.querySelector('output[aria-label="Monthly total"]')?.textContent
   const example = (name: string) => {
     const button = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Examples"] button')].find((b) => b.textContent?.startsWith(name))
@@ -257,17 +269,17 @@ it(`Know what everything costs: pricing separates credit usage, included credits
     if (!control) assert.fail(`no pricing disclosure for ${name}`)
     act(() => control.click())
   }
-  assert.strictEqual(total(), "5.87 credits")
-  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "0.00 credits")
+  assert.strictEqual(total(), "19.57 points")
+  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "0.00 points")
   example("Busy app")
-  assert.strictEqual(total(), "262.47 credits")
-  assert.strictEqual(document.querySelector('output[aria-label="Top-up credits needed"]')?.textContent, "224.97 credits")
+  assert.strictEqual(total(), "874.90 points")
+  assert.strictEqual(document.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
   example("First version")
-  assert.strictEqual(total(), "7.57 credits")
+  assert.strictEqual(total(), "25.23 points")
   const receipt = document.querySelector('[aria-label="Receipt"]') ?? assert.fail("missing estimate")
-  assert.include(receipt.textContent ?? "", "0.35 credits")
+  assert.include(receipt.textContent ?? "", "1.17 points")
   expand("Every line")
-  assert.include(receipt.textContent ?? "", "0.37 credits")
+  assert.include(receipt.textContent ?? "", "1.23 points")
   expand("Adjust")
   const adjust = (name: string, value: string) => {
     const label = [...document.querySelectorAll('[aria-label="Estimate"] label')].find((l) => l.textContent?.startsWith(name))
@@ -281,22 +293,46 @@ it(`Know what everything costs: pricing separates credit usage, included credits
   adjust("GB of database", "1")
   adjust("GB of files", "10")
   adjust("Custom domains", "1")
-  assert.strictEqual(total(), "13.44 credits")
-  adjust("Builders", "3")
-  assert.strictEqual(total(), "13.44 credits")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−13.44 credits")
+  assert.strictEqual(total(), "44.80 points")
+  choose("Monthly points", "400")
+  assert.strictEqual(total(), "44.80 points")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−44.80 points")
   example("Busy app")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Monthly builder fee"]')?.textContent, "$75.00")
-  assert.strictEqual(receipt.querySelector('output[aria-label="Included credits applied"]')?.textContent, "−112.50 credits")
-  assert.strictEqual(total(), "262.47 credits")
-  adjust("Builders", "0")
-  assert.isUndefined(total())
-  adjust("Builders", "1")
-  assert.strictEqual(total(), "262.47 credits")
+  assert.strictEqual(payment(), "$100.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
+  assert.strictEqual(total(), "874.90 points")
+  cadence(true)
+  assert.strictEqual(payment(), "$1,000.00")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Included points applied"]')?.textContent, "−400.00 points")
+  choose("Estimate for", "Business")
+  assert.strictEqual(payment(), "$2,000.00")
+  assert.strictEqual(total(), "874.90 points")
+  for (const annual of [false, true]) {
+    cadence(annual)
+    for (const tier of workspaceTiers) {
+      choose("Monthly points", String(tier))
+      for (const plan of ["Pro", "Business"] as const) {
+        choose("Estimate for", plan)
+        const price = offerPrice({ plan, cadence: annual ? "year" : "month", points: tier }) / 100
+        assert.strictEqual(payment(), price.toLocaleString("en-US", { style: "currency", currency: "USD" }))
+        assert.strictEqual(total(), "874.90 points")
+      }
+    }
+  }
+  choose("Monthly points", "100")
+  cadence(false)
+  choose("Estimate for", "Pro")
+  assert.strictEqual(receipt.querySelector('output[aria-label="Additional points needed"]')?.textContent, "774.90 points")
   expand("Full price list")
   const rates = [...document.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent))
   assert.deepStrictEqual(rates.filter(([name]) => name?.includes("vCPU and") || name?.startsWith("Browser test")).map((row) => row.slice(1)), [
-    ["0.03600 credits", "0.07000 credits"], ["0.07200 credits", "0.13000 credits"], ["0.01800 credits", "0.04000 credits"],
+    ["0.12000 points", "0.23333 points"], ["0.24000 points", "0.43333 points"], ["0.06000 points", "0.13333 points"],
   ])
+  choose("Monthly points", "400")
+  cadence(true)
+  const join = document.querySelector<HTMLAnchorElement>('[aria-label="Business plan"] a') ?? assert.fail("no Business join link")
+  act(() => join.click())
+  await pub.lands("/start?plan=Business&points=400&cadence=year")
+  await pub.shows("16.67 points for generation and infrastructure")
   await pub.close()
 }, journey)

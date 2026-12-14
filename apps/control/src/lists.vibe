@@ -4,7 +4,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "An approval lasts one day"
 // spec/delivery/index.md, "Story: A message between cells is applied once"
 import { approvalExpiryHours, approvalPermission, parseAsk } from "@vc/approvals"
-import { cashBasisWallet, readWalletBonus } from "@vc/billing"
+import { cashBasisWallet, readWalletBonus, staffMargin } from "@vc/billing"
 import { ReleaseActivity, releaseActivity } from "@vc/builds"
 import { hasPendingMainRequest, pendingMainRelease } from "@vc/hosting"
 import type { ActivityChannel, AreaModule, AskId, BuildOwner, CellRef, Evidence, Frame, InstanceKey, Job, OrgId, PersonId, ProjectId, ReleasePin, SqlDriver } from "@vc/kit"
@@ -13,7 +13,7 @@ import { canRestore, parseProject, retentionDays } from "@vc/projects"
 import { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { acting, edgeViewer, orgOf, permits } from "./edge.auth.vibe"
-import { marginOf, orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
+import { orgMargin, parseState as parseWallet } from "../gen/billing.effect.vibe"
 import { activityMonths, parseState as parseOrganization } from "../gen/identity.effect.vibe"
 
 export const listKinds = [
@@ -996,21 +996,24 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
     },
     complete,
   }
-  const isMarginProjection = Schema.is(Schema.Struct({ now: Schema.Int, cashSpent: Schema.Int, spent: Schema.optionalKey(Schema.Int) }))
+  const isMarginProjection = Schema.is(Schema.Struct({
+    now: Schema.Int, cashSpent: Schema.Int, spent: Schema.optionalKey(Schema.Int), pointPackCents: Schema.optionalKey(Schema.Int),
+  }))
+  const packPosted = Schema.is(Schema.Struct({ kind: Schema.Literal("pointPack") }))
   const projection: Job<unknown, unknown> = {
     name: "staff_margin",
     when: () => true,
-    prepare: ({ key, accepted, before, event, now }) => effect {
+    prepare: ({ key, accepted, before, event, detail, now }) => effect {
       const wallet = parseWallet(accepted)
       if (key !== "" || !wallet?.made) return { kind: "skip" as const }
       const prior = parseWallet(before)
-      if (prior?.made && !(typeof event === "object" && event !== null && "type" in event && (event.type === "newMonth" || event.type === "releaseDomain"))) {
+      if (prior?.made && !packPosted(detail) && !(typeof event === "object" && event !== null && "type" in event && (event.type === "newMonth" || event.type === "releaseDomain"))) {
         const a = orgMargin(prior)
         const b = orgMargin(wallet)
         if (a.revenue === b.revenue && a.providerCost === b.providerCost) return { kind: "skip" as const }
       }
-      const { cashSpent, spent } = cashBasisWallet(wallet, [try readWalletBonus(key)])
-      return { kind: "run" as const, input: { now, cashSpent, spent } }
+      const { cashSpent, spent, pointPackCents } = cashBasisWallet(wallet, [try readWalletBonus(key)])
+      return { kind: "run" as const, input: { now, cashSpent, spent, pointPackCents } }
     },
     perform: (_key, accepted, idem, { cell, input, lastAttempt }) => effect {
       const wallet = parseWallet(accepted)
@@ -1019,10 +1022,10 @@ export function organizationListHosts(hosts: AreaModule<string>["hosts"], lists:
       const updatedAt = snapshot?.now ?? input
       if (cell.kind !== "org" || !wallet || typeof updatedAt !== "number" || !Number.isSafeInteger(seq)) throw { retryable: false }
       const cash = snapshot ? { ...wallet, cashSpent: snapshot.cashSpent, spent: snapshot.spent ?? wallet.spent } : wallet
-      const { revenue, providerCost } = orgMargin(cash)
+      const { margin, netMargin } = staffMargin({ ...cash, pointPackCents: snapshot?.pointPackCents ?? 0 })
       return try project({
         kind: "margins", op: "upsert", orgId: cell.org, period: currentMonth(updatedAt),
-        revenueCents: revenue, costCents: providerCost, marginCents: marginOf(cash), seq, updatedAt,
+        revenueCents: margin.revenue, costCents: margin.providerCost, marginCents: netMargin, seq, updatedAt,
       }, lastAttempt)
     },
     complete,

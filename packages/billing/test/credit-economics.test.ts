@@ -234,7 +234,7 @@ it("Partial subscription reversals consume only proportional unused grants, incl
       }
     };
     account.db.run("insert into machine values ('billing', '', ?)", JSON.stringify(account.wallet()));
-    await applyEvents(await account.run(invoiceEvents(invoice)));
+    await applyEvents(await account.run(invoiceEvents(invoice, account.key, 1000)));
     assert.equal(account.wallet().included, 3600);
     assert.equal(account.wallet().planCharged, 2500);
     await account.dispatch({ type: "charge", cost: 100, meter: "MeteredInference", inProject: true }, undefined, "Staff");

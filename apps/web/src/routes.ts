@@ -1,3 +1,4 @@
+import { WorkspaceOffer } from "@vc/billing"
 import { ids, isReservedSlug, type OrgId, type ProjectId, ReleasePin, type ReservedSlug, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { isVendor, type Vendor } from "./screens/public/catalog.ts"
@@ -253,6 +254,7 @@ export function canonical(url: Address, facts: AliasFacts = {}): string | undefi
   const route = match(url.pathname, url.search)
   if (route?.place === "example" || route?.place === "reviewStop") return undefined
   if (route?.place === "start" && route.query.has("org")) return undefined
+  if (route?.place === "start" && facts.home && startReturn(route)?.offer) return facts.home
   const segments = segmentsOf(url.pathname)
   const bareProject = route === undefined && segments.length === 2 && !isReservedSlug(segments[0]) && !reservedProjectNames.has(segments[1]) && !segments.some(dotSegment)
   const at: Where = bareProject
@@ -272,10 +274,25 @@ export function approvalTarget(route: Route) {
   return key && org ? { org, key } : undefined
 }
 
+// spec/billing/index.md, "Story: Know what everything costs"
+const isOffer = Schema.is(WorkspaceOffer)
+
+export function requestedOffer(query: URLSearchParams) {
+  if (["plan", "points", "cadence"].some((field) => query.getAll(field).length !== 1)) return undefined
+  const points = query.get("points")
+  const offer = { plan: query.get("plan"), points: Number(points), cadence: query.get("cadence") }
+  return String(offer.points) === points && isOffer(offer) ? offer : undefined
+}
+
+const offerQuery = ({ plan, points, cadence }: WorkspaceOffer) => ({ plan, points: String(points), cadence })
+
+export const billingHref = (org: OrgId, offer: WorkspaceOffer) => href("/:org/billing", { org }, offerQuery(offer))
+
 // spec/projects/index.md, "Story: Start a project from a prompt"
-export type StartReturn = { readonly place: "start"; readonly agent?: Vendor } & (
-  | { readonly step: "organization"; readonly org?: never }
-  | { readonly step?: "project"; readonly org?: OrgId }
+export type StartReturn = { readonly place: "start" } & (
+  | { readonly offer: WorkspaceOffer; readonly step?: never; readonly org?: never; readonly agent?: never }
+  | { readonly offer?: never; readonly step: "organization"; readonly org?: never; readonly agent?: Vendor }
+  | { readonly offer?: never; readonly step?: "project"; readonly org?: OrgId; readonly agent?: Vendor }
 )
 
 export function requestedAgent(query: URLSearchParams) {
@@ -288,6 +305,8 @@ export function startReturn(route: Route): StartReturn | undefined {
   const orgs = route.query.getAll("org")
   const org = ids.parse("OrgId", orgs[0])
   if (orgs.length > 1 || (orgs.length > 0 && !org)) return undefined
+  const offer = requestedOffer(route.query)
+  if (offer && !org && !route.query.has("agent") && !route.query.has("step")) return { place: "start", offer }
   const agent = requestedAgent(route.query)
   const steps = route.query.getAll("step")
   const step = steps.length === 1 ? steps[0] : undefined
@@ -295,8 +314,8 @@ export function startReturn(route: Route): StartReturn | undefined {
   return { place: "start", org, agent, step: step === "project" ? step : undefined }
 }
 
-export function startHref({ org, agent, step }: StartReturn) {
-  return href("/start", {}, { org, agent, step })
+export function startHref({ org, agent, step, offer }: StartReturn) {
+  return href("/start", {}, offer ? offerQuery(offer) : { org, agent, step })
 }
 
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Sign in and stay signed in"

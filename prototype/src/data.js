@@ -413,7 +413,7 @@ const VC_SEED = {
   },
 
   billing: {
-    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: 500, amountCents: 2500 },
+    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: 500, amountCents: 1500 },
     planCents: 2500, planIncludedCents: 3750, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
     term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 11250 }] },
     lines: [

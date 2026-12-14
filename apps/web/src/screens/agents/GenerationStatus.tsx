@@ -22,8 +22,8 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
   const messages = {
     checking: "Checking generation access…",
     unavailable: "Could not verify generation access.",
-    trial: "Surplus generation uses your trial credits.",
-    included: "Surplus generation uses your shared credits.",
+    trial: "Surplus generation uses your trial points.",
+    included: "Surplus generation uses your shared points.",
     approvalRequired: owner ? "Review and approve your builder seat in Billing." : "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A Builder subscription is required to generate apps.",
     paused: "Generation is paused for this workspace.",

@@ -267,7 +267,7 @@ const JOURNEYS = [
     if (firstChat.length !== 1 || firstChat[0].project_id !== "kayak-rental" || firstChat[0].channel !== "web") throw new Error("Activity attributed the browser request to the connected agent");
     at("enroll a passkey without buying a plan");
     await nav("usage");
-    await press("Get Builder quote");
+    await press("Review workspace price");
     await press("Add a passkey to approve this");
     if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
     await press("Cancel", dialog());
@@ -332,19 +332,19 @@ const JOURNEYS = [
     if (!directCarryOk) throw new Error("signed-in home dropped attachment did not carry into chat");
     at("the first month needs approval and payment");
     await nav("usage");
-    await press("Get Builder quote");
+    await press("Review workspace price");
     await press("Approve $25.00 with passkey");
-    await expect('.dialog [data-act="builder-pay"]');
+    await expect('.dialog [data-act="workspace-pay"]');
     if (!await page.evaluate(() => !VC.state.billing.term && !VC.state.billing.card && VC.wallet(VC.state).included === 0)) throw new Error("approval alone activated the subscription");
     await press("Cancel checkout");
-    await see("Trial credit", "Get Builder quote");
+    await see("Trial credit", "Review workspace price");
     await press("Add a card");
     await press("Approve $25.00 with passkey");
     await press("Simulate payment of $25.00");
-    await see("Currently renewing · 1", "Paid wallet balance", "Included credits remaining");
+    await see("All builders included", "Available points", "Current monthly issue");
     if (await has('[aria-label="Trial"]') || !await page.evaluate(() => {
       const w = VC.wallet(VC.state);
-      return w.balance === 0 && w.included === 3750 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
+      return w.balance === 0 && w.included === 3000 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
     })) throw new Error("paid, trial and included funds were mixed");
     at("a replacement card alone cannot reactivate a declined subscription");
     await demo("decline-plan");
@@ -353,7 +353,7 @@ const JOURNEYS = [
     if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.wallet(VC.state).included > VC.wallet(VC.state).used)) throw new Error("changing a card restored access or credit without payment");
     await press("Pay plan on Stripe");
     await press("Simulate payment of $25.00");
-    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3750 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state) && VC.wallet(VC.state).included === 3000 && VC.bill(VC.state).plan === 2500)) throw new Error("the original invoice was not restored exactly once");
     at("a new builder starts in Slop without connecting a personal agent");
     await avatar("Sign out"); await open("home");
     await fill("#home-prompt", "A pottery workshop"); await press("Start");
@@ -529,19 +529,19 @@ const JOURNEYS = [
   }],
   ["Out and about", "chat", async ({ at, press, toast, see, tap, dialog, demo, has, page }) => {
     at("the approval is in the bell"); await tap('[data-name="inbox"]'); await see("Priya Raman asked to raise the Fieldnotes cap"); await press("Close");
-    at("open the push"); await demo("phone"); await see("Priya Raman asked to raise the Fieldnotes cap"); await tap('.dialog [data-act="approve"][data-id="i3"]'); await see("Confirm it's you", "Raise the Fieldnotes cap from 5.00 credits to 20.00 credits", await page.evaluate(() => `${(VC.state.projects.find((p) => p.id === "fieldnotes").spentCents / 100).toFixed(2)} credits spent`));
-    at("approve with a passkey"); await press("Raise to 20.00 credits", dialog()); await toast("Fieldnotes cap 20.00 credits. Builds resumed");
+    at("open the push"); await demo("phone"); await see("Priya Raman asked to raise the Fieldnotes cap"); await tap('.dialog [data-act="approve"][data-id="i3"]'); await see("Confirm it's you", "Raise the Fieldnotes cap from 16.67 points to 66.67 points", await page.evaluate(() => `${(VC.state.projects.find((p) => p.id === "fieldnotes").spentCents / 30).toFixed(2)} points spent`));
+    at("approve with a passkey"); await press("Raise to 66.67 points", dialog()); await toast("Fieldnotes cap 66.67 points. Builds resumed");
     at("answer in Telegram"); await demo("phone"); await see("Telegram"); await press("Full refund up to 48 hours", dialog()); await toast("Sent to Deposit and refund rules");
     if (await dialog().getByText("Prorate by days of notice").count()) throw new Error("the question still waits");
   }],
   ["The bill", "projects", async ({ at, press, toast, see, tap, fill, route, dialog, demo, passkey, project, thread, expect, nav, has, page, reach, open, offlinePicker }) => {
-    at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base credits", "Markup", "Credits used", "Machines", "37.50 credits", "GitHub Actions costs 0 credits to Slop");
+    at("the meter opens Billing"); await tap('.rail-meter, .topbar-meter'); await route("usage"); await see("Billing", "Base points", "Markup", "Points used", "Machines", "125.00 points", "GitHub Actions costs 0 points to Slop");
     if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
     await press("Other amount");
-    await fill("#usage-top-up", "25");
-    await see("37.50 credits added after payment", "50% bonus");
+    await fill("#usage-top-up", "15");
+    await see("50.00 points added after payment", "valid for 12 months");
     await press("Cancel", dialog());
-    at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 credits");
+    at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
     at("the spending cap also locks the Projects model picker");
     const chooseModel = await offlinePicker();
     await open("projects");
@@ -550,17 +550,17 @@ const JOURNEYS = [
     if (!await prompt.isDisabled() || !await picker.evaluate((button) => button.matches(":disabled"))) throw new Error("the paused project form still accepts input");
     at("a thread pauses at the cap"); await project("harbor"); await thread("t1"); await see("Paused at the cap");
     at("raise it with a passkey");
-    const raise = page.getByRole("button", { name: /^Raise to [\d,.]+ credits$/ }).filter({ visible: true }).first();
+    const raise = page.getByRole("button", { name: /^Raise to [\d,.]+ points$/ }).filter({ visible: true }).first();
     const raised = Number((await raise.innerText()).replace(/[^0-9.]/g, ""));
-    if (raised * 100 <= await page.evaluate(() => VC.state.billing.spentCents)) throw new Error("the offered cap does not allow more paid work");
-    await raise.click(); await passkey(); await toast(`cap ${raised.toFixed(2)} credits`);
+    if (raised * 30 <= await page.evaluate(() => VC.state.billing.spentCents)) throw new Error("the offered cap does not allow more paid work");
+    await raise.click(); await passkey(); await toast(`cap ${raised.toFixed(2)} points`);
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
     at("production stops"); await demo("skip-stop"); await see("Production stopped · data, domains and secrets kept 30 days");
-    at("add $25 with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
-    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500)) throw new Error("top-up did not grant the 50% credit bonus");
+    at("add $15 with a passkey"); await press("Add $15"); await passkey(); await toast("production is back");
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("top-up did not grant 50 points for $15");
     if (await has(".banner")) throw new Error("the banner stayed");
-    at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 100 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
+    at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 30 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
     at("choose a model again when the project form resumes");
     await open("projects");
     await chooseModel("Normal", "High");
@@ -593,7 +593,7 @@ const JOURNEYS = [
       await demo("view-as");
       await demo("view-as");
       await toast("Viewing as Ana Souza, Developer");
-      const message = paid ? "Surplus generation uses your shared credits." : "Ask an Owner or Billing member to approve your builder seat.";
+      const message = paid ? "Surplus generation uses your shared points." : "Ask an Owner or Billing member to approve your builder seat.";
       await see(message);
       await nav("agents");
       await see(message);
@@ -645,9 +645,9 @@ const JOURNEYS = [
     await nav("agents");
     await see("Surplus generation uses your trial credits.");
     await demo("end-trial");
-    await see("A Builder subscription is required to generate apps.");
+    await see("A paid workspace subscription is required to generate apps.");
     await press("Open billing");
-    await see("Get Builder quote");
+    await see("Review workspace price");
   }],
   ["A deal key", "usage", async ({ at, press, toast, see, fill, tap }) => {
     at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0051"); await press("Apply");
@@ -1108,6 +1108,82 @@ const JOURNEYS = [
     await inspect(previous.id, previous.path);
     await search.fill(path);
     if (await lines.count()) throw new Error("The original report acquired the paired changes");
+  }],
+
+  // spec/billing/index.md, "Story: Know what everything costs"; "Story: Never be surprised by a bill"
+  ["Workspace subscriptions and points rollover", "usage", async ({ at, press, see, tap, nav, dialog, demo, passkey, page, has }) => {
+    const choose = async (field, value) => {
+      await page.locator(`select[data-model="ui.workspaceOffer.${field}"]`).selectOption(value);
+    };
+    const snapshot = () => page.evaluate(() => {
+      const s = VC.state;
+      const w = VC.wallet(s);
+      return { funds: w.funds, current: w.current, rollover: w.rollover, frozen: w.frozen, balance: w.balance, offer: s.billing.workspace?.offer, active: s.billing.workspace?.active, paid: VC.bill(s).plan, next: s.billing.workspace?.nextOffer };
+    });
+    at("migrate an existing subscription without losing paid balances");
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+    const before = await snapshot();
+    await press("Review workspace price");
+    const quoted = await page.evaluate(() => JSON.stringify(VC.state.ui.workspaceOrder.quote));
+    await passkey();
+    if (await page.evaluate(() => JSON.stringify(VC.state.billing.workspaceCheckout.quote)) !== quoted) throw new Error("approval changed the quote");
+    if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) throw new Error("approval activated a plan");
+    await press("Cancel checkout");
+    if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) throw new Error("canceling checkout changed the plan");
+    await press("Review workspace price"); await passkey();
+    await press("Simulate payment of $25.00");
+    const migrated = await snapshot();
+    if (migrated.funds !== before.funds + 3000 || migrated.paid !== 2500 || !migrated.active) throw new Error("migration lost paid points or granted the wrong issue");
+    at("another builder is included without a seat charge");
+    await nav("team");
+    await tap('[aria-label="Ana Souza, Billing"]');
+    await tap('[data-act="set-role"][data-role="Developer"]');
+    if (!await page.evaluate(() => VC.covered(VC.state, VC.state.team.find((m) => m.name === "Ana Souza")))) throw new Error("workspace did not cover its new builder");
+    await nav("usage");
+    if ((await snapshot()).paid !== migrated.paid) throw new Error("adding a builder charged the workspace");
+    at("top up once and retain the cash amount separately");
+    await press("Buy 50 points"); await passkey();
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("Pro top-up price or point units are wrong");
+    at("the previous monthly issue rolls over, then expires");
+    await demo("workspace-cycle");
+    let rolled = await snapshot();
+    if (rolled.current !== 3000 || rolled.rollover !== 3000) throw new Error("monthly issue did not roll over");
+    await demo("workspace-cycle");
+    rolled = await snapshot();
+    if (rolled.current !== 3000 || rolled.rollover !== 3000) throw new Error("monthly points survived beyond two cycles");
+    at("cancellation keeps access through the paid term");
+    await press("Cancel renewal"); await passkey();
+    if (!(await snapshot()).active) throw new Error("cancellation ended paid access early");
+    await demo("workspace-cycle");
+    const ended = await snapshot();
+    if (ended.active || ended.frozen <= 0 || ended.funds !== 0 || await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("ended plan did not suspend paid points");
+    at("resubscribe before expiry to reactivate remaining points");
+    await press("Review workspace price"); await passkey(); await press("Simulate payment of $25.00");
+    if ((await snapshot()).funds !== ended.frozen + 3000) throw new Error("resubscription lost or duplicated suspended points");
+    at("upgrade pricing is approved before payment");
+    await choose("plan", "Business");
+    await press("Review workspace price"); await passkey();
+    if ((await snapshot()).offer.plan !== "Pro") throw new Error("upgrade approval changed access before payment");
+    await press("Simulate payment of $25.00");
+    await press("Buy 50 points"); await passkey();
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cashCents === 3000 && VC.state.billing.ledger[0].cents === 1500)) throw new Error("Business top-up did not cost $30 for 50 points");
+    at("schedule a lower annual plan at renewal");
+    await choose("plan", "Pro"); await choose("cadence", "year");
+    const beforeSchedule = await snapshot();
+    await press("Review workspace price"); await passkey();
+    const scheduled = await snapshot();
+    if (scheduled.paid !== beforeSchedule.paid || scheduled.offer.plan !== "Business" || scheduled.next?.cadence !== "year" || await has('[data-act="workspace-pay"]')) throw new Error("scheduled change charged early");
+    await demo("workspace-cycle");
+    const annual = await snapshot();
+    if (annual.paid !== 25000 || annual.offer.cadence !== "year" || annual.current !== 3000) throw new Error("annual plan did not charge ten months upfront and issue one month");
+    at("annual points issue monthly twelve times and expire after the term");
+    await press("Cancel renewal"); await passkey();
+    for (let i = 0; i < 11; i += 1) await demo("workspace-cycle");
+    if (!await page.evaluate(() => VC.state.billing.workspace.issues === 12 && VC.wallet(VC.state).current + VC.wallet(VC.state).rollover === 36000)) throw new Error("annual term did not issue exactly twelve grants");
+    await demo("workspace-cycle");
+    if ((await snapshot()).active || (await snapshot()).frozen < 36000) throw new Error("annual points expired before the extra month");
+    await demo("workspace-cycle");
+    if (!await page.evaluate(() => VC.state.billing.workspace.buckets.filter((b) => b.kind === "plan").every((b) => b.expiresAt <= VC.state.billing.workspace.clock) && VC.wallet(VC.state).frozen === VC.state.billing.workspace.buckets.filter((b) => b.kind === "prior").reduce((n, b) => n + b.left, 0))) throw new Error("expired plan or top-up points remained available");
   }],
 ];
 

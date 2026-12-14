@@ -14,7 +14,7 @@ import {
   type CellRef,
   type ContainerId,
   type GenMachine,
-  type Instant, type TimerTicks,
+  type Instant, type TimerTicks, type SqlDriver,
   type InstanceKey,
   type Listener,
   type OrgId,
@@ -75,6 +75,7 @@ import {
   toolReadInvoices,
   toolReadStaffMargin,
   toolReadWallet,
+  toolManagePlan,
   toolQuoteDomain,
   toolReserveDomain,
   toolRefund,
@@ -105,8 +106,9 @@ import {
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
 import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
+import { WorkspaceOffer } from "./offers.ts"
 import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
-import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows } from "./builder-plans.vibe"
+import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
 import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
@@ -134,10 +136,16 @@ export function accrueDailyMillicents(
   }
 }
 
+export function staffMargin(wallet: Wallet & { readonly pointPackCents?: number }) {
+  const base = orgMargin(wallet)
+  const packs = wallet.pointPackCents ?? 0
+  return { margin: { ...base, revenue: base.revenue + packs }, netMargin: marginOf(wallet) + packs }
+}
+
 export function sortLowestMarginFirst<T extends { readonly wallet: Wallet }>(rows: ReadonlyArray<T>): ReadonlyArray<T> {
   return [...rows].sort((a, b) => {
-    const ma = orgMargin(a.wallet)
-    const mb = orgMargin(b.wallet)
+    const ma = staffMargin(a.wallet).margin
+    const mb = staffMargin(b.wallet).margin
     if (lowestMarginFirst(ma, mb) && !lowestMarginFirst(mb, ma)) return -1
     if (lowestMarginFirst(mb, ma) && !lowestMarginFirst(ma, mb)) return 1
     return 0
@@ -160,7 +168,7 @@ function billingReads(_key: InstanceKey, viewer: Acting): string {
   return "SeeUsage"
 }
 
-function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTicks) {
+function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTicks, _event: Event | undefined, store: Pick<SqlDriver, "rows">) {
   const events: Array<Event> = []
   if (!state.made) return { events }
   const date = new Date(now)
@@ -168,6 +176,8 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
   const month = date.getUTCMonth()
   if (last < Date.UTC(year, month, 1)) events.push({ type: "newMonth" })
   const deadline = state.paidThroughMs
+  const schedule = state.subscriptionIssued >= 0 ? releaseClock(store, state, now) : undefined
+  if (schedule?.event && now < deadline) events.push(schedule.event)
   if (state.paidFor > 0) {
     ticks("term", 1, { endsAfter: deadline - last, wakeAfter: false })
     if (now >= deadline) events.push({ type: "expirePlan", termEnd: deadline })
@@ -182,7 +192,7 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
   }
   const renewal = state.paidFor > 0 && deadline > now ? deadline : undefined
   if (renewal === undefined && (state.dormantClosed || (state.productionDeleted && funds(state) === 0 && state.spent === 0))) return { events }
-  return { events, next: Math.min(Date.UTC(year, month + 1, 1), renewal ?? Infinity) as Instant }
+  return { events, next: Math.min(Date.UTC(year, month + 1, 1), renewal ?? Infinity, schedule?.next ?? Infinity) as Instant }
 }
 
 const walletHost = (registrar?: Registrar) => host(billingMachine, {
@@ -235,14 +245,22 @@ export const WalletCheckoutPayment = Schema.Struct({ amount: TopUpAmount, paymen
 export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
   org: shown(Schema.String),
   amount: shown(TopUpAmount),
+  plan: shown(Schema.optional(WorkspaceOffer.fields.plan)),
+  points: shown(Schema.optional(Schema.Int)),
 }) {}
 
 export const WalletCheckoutIntent = Schema.Struct({
   kind: Schema.Literal("walletCheckout"),
   org: Schema.String,
   amount: TopUpAmount,
+  plan: Schema.optional(WorkspaceOffer.fields.plan),
+  points: Schema.optional(Schema.Int),
   approvedAt: Schema.Int,
 })
+
+export class ManagePlanInput extends Schema.Class<ManagePlanInput>("ManagePlanInput")({
+  org: shown(Schema.String),
+}) {}
 
 export class RefundInput extends Schema.Class<RefundInput>("RefundInput")({
   org: shown(Schema.String),
@@ -258,6 +276,7 @@ const billingTools = bindTools(
     readInvoices: toolReadInvoices.instance,
     readStaffMargin: toolReadStaffMargin.instance,
     topUp: toolTopUp.instance,
+    managePlan: toolManagePlan.instance,
     quotePlan: toolQuotePlan.instance,
     approvePlan: toolApprovePlan.instance,
     stopRenewal: toolStopRenewal.instance,
@@ -278,6 +297,7 @@ const billingTools = bindTools(
     readInvoices: OrgKeyInput,
     readStaffMargin: OrgKeyInput,
     topUp: TopUpInput,
+    managePlan: ManagePlanInput,
     quotePlan: QuotePlanInput,
     approvePlan: ApprovePlanInput,
     stopRenewal: StopRenewalInput,
@@ -316,7 +336,7 @@ const billingTools = bindTools(
         const result = try send(keyOf(i.key), { type: "readStaffMargin" as const }, roleOfActing(acting))
         const wallet = result.after as Wallet
         const cash = cashBasisWallet(wallet, (try read).rows)
-        return { wallet, margin: orgMargin(cash), netMargin: marginOf(cash) }
+        return { wallet, ...staffMargin(cash) }
       },
     },
     quotePlan: {
@@ -343,12 +363,21 @@ const billingTools = bindTools(
         return { quoteId: i.quoteId }
       },
     },
+    managePlan: {
+      at: (i) => orgCell(i.org),
+      run: (acting, i) => effect {
+        if ((acting.role !== "Owner" && acting.role !== "Billing") || acting.principal.kind !== "person" || !acting.principal.passkey) {
+          throw { kind: "NotPermitted" as const, needs: "Passkey" }
+        }
+        return { kind: "managePlan" as const, org: i.org, approvedAt: acting.principal.passkey.at }
+      },
+    },
     topUp: {
       at: (i) => orgCell(i.org),
       run: (acting, i) => effect {
         const passkey = acting.principal.kind === "person" ? acting.principal.passkey : undefined
         if (passkey === undefined) throw { kind: "NotPermitted" as const, needs: "Passkey" }
-        return { kind: "walletCheckout" as const, org: i.org, amount: i.amount, approvedAt: passkey.at }
+        return { kind: "walletCheckout" as const, org: i.org, amount: i.amount, plan: i.plan, points: i.points, approvedAt: passkey.at }
       },
     },
     chooseAutoTopUp: {
@@ -697,6 +726,18 @@ const billingListens = [
     sender: () => succeed(staffSender()),
   },
   {
+    type: "stripe.pack_paid",
+    decode: PointPack,
+    event: packEvents,
+    sender: () => succeed(staffSender()),
+  },
+  {
+    type: "stripe.pack_adjustment",
+    decode: WalletAdjustment,
+    event: packEvents,
+    sender: () => succeed(staffSender()),
+  },
+  {
     type: "stripe.checkout.session.completed",
     decode: WalletCheckoutPayment,
     event: checkoutEvents,
@@ -803,7 +844,7 @@ const stripeWebhook = {
         if (!change) return []
         if (change.kind === "checkout") return [{
           cell: { kind: "org", org: change.orgId } as CellRef,
-          type: "stripe.wallet_adjustment",
+          type: change.plan ? "stripe.pack_adjustment" : "stripe.wallet_adjustment",
           body: change,
           receipt: `stripe:wallet-adjust:${change.paymentIntent}:${change.reference}:${change.status}:${change.affectedAmount}`,
         }]
@@ -854,6 +895,14 @@ const stripeWebhook = {
       }
       if (invoice.orgId !== org || invoice.attempt !== attempt || invoice.subscription !== details.subscription ||
           invoice.customer !== paid.customer || invoice.amount !== paid.amount_paid || invoice.reason !== paid.billing_reason) return []
+      if (invoice.reason === "subscription_create") {
+        const metadata = details.metadata
+        if (invoice.offer) {
+          if (!("offer" in metadata)) return []
+          const approved = Schema.decodeUnknownOption(Schema.fromJsonString(WorkspaceOffer))(metadata.offer)
+          if (Option.isNone(approved) || !Schema.toEquivalence(WorkspaceOffer)(invoice.offer, approved.value)) return []
+        } else if ("offer" in metadata) return []
+      }
       return [{
         cell: { kind: "org", org } as CellRef,
         ...planReceipt({ kind: "paid", invoice }),
@@ -861,11 +910,11 @@ const stripeWebhook = {
     }
     if (notice.type === "checkout.session.completed") {
       const paid = paidWalletNotice(notice.data.object, livemode)
-      if (!paid) return []
+      if (!paid || (paid.plan && (!notice.created || notice.created < 0))) return []
       return [{
         cell: { kind: "org", org: paid.orgId } as CellRef,
-        type: "stripe.checkout.session.completed",
-        body: { amount: paid.amount, paymentIntent: paid.paymentIntent },
+        type: paid.plan ? "stripe.pack_paid" : "stripe.checkout.session.completed",
+        body: paid.plan && notice.created ? { ...paid, paidAt: notice.created * 1000 } : { amount: paid.amount, paymentIntent: paid.paymentIntent },
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }

@@ -16,6 +16,8 @@ import {
   Input,
   Label,
   Progress,
+  Select,
+  SelectOption,
   Table,
   TableBody,
   TableCell,
@@ -25,14 +27,16 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
 import { type MeterFrame, quoteExpiredAt, type Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
-import { credits, purchasedCredits, usd } from "../../money.ts"
+import { navigate } from "../../location.ts"
+import { points, purchasedCredits, usd } from "../../money.ts"
 import { replyFailureMessage } from "../../projects.ts"
+import { href, requestedOffer } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { browserRedirect } from "../../shell/browser.ts"
@@ -61,7 +65,7 @@ const amountCents = (value: string) => {
   return parts === null ? NaN : Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0"))
 }
 
-const stripePaymentUrl = (href: string | undefined, origin: typeof checkoutHost | "https://invoice.stripe.com") => {
+const stripePaymentUrl = (href: string | undefined, origin: typeof checkoutHost | "https://invoice.stripe.com" | "https://billing.stripe.com") => {
   if (!href || !URL.canParse(href)) return undefined
   const url = new URL(href)
   return url.protocol === "https:" && url.origin === origin && !url.username && !url.password ? url.href : undefined
@@ -98,7 +102,8 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
 
   const saveCap = async () => {
     if (busy) return
-    const cap = amountCents(draft)
+    const entered = amountCents(draft)
+    const cap = entered === Math.round(capCents / pointUnits * 100) ? capCents : Math.floor(entered * pointUnits / 100)
     if (!Number.isSafeInteger(cap) || cap <= 0) {
       toast({ title: "Enter a positive amount with up to two decimal places.", variant: "warning" })
       return
@@ -117,21 +122,21 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
       return
     }
     setOpen(false)
-    toast({ title: `Organization cap set to ${credits(cap)}`, variant: "success" })
+    toast({ title: `Organization cap set to ${points(cap)}`, variant: "success" })
   }
 
   return (
     <Dialog open={open} onOpenChange={(next) => {
       if (busy) return
-      if (next) setDraft((capCents / 100).toFixed(2))
+      if (next) setDraft((capCents / pointUnits).toFixed(2))
       setOpen(next)
     }}>
-      <DialogTrigger asChild><Button size="sm" variant="outline">Cap {credits(capCents)}</Button></DialogTrigger>
+      <DialogTrigger asChild><Button size="sm" variant="outline">Cap {points(capCents)}</Button></DialogTrigger>
       <DialogContent>
         <DialogTitle>{where.orgFrame?.name ?? "Organization"} spend cap</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void saveCap() }}>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="cap-amount">Monthly cap (credits)</Label>
+            <Label htmlFor="cap-amount">Monthly cap (points)</Label>
             <Input id="cap-amount" inputMode="decimal" required value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} />
           </div>
           <CardFooter>
@@ -176,27 +181,27 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
           <TableHeader>
             <TableRow>
               <TableHead>Line</TableHead>
-              <TableHead className="text-right">Base credits</TableHead>
+              <TableHead className="text-right">Base points</TableHead>
               <TableHead className="text-right">{meter.cost?.machineAdjustmentCents ? "Adjustment" : "Markup"}</TableHead>
-              <TableHead className="text-right">Credits used</TableHead>
+              <TableHead className="text-right">Points used</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {lines.map((row) => (
               <TableRow key={row.line}>
                 <TableCell>{row.line}</TableCell>
-                <TableCell className="text-right tabular-nums">{credits(row.providerCents)}</TableCell>
-                <TableCell className="text-right tabular-nums">{credits(row.markupCents)}</TableCell>
-                <TableCell className="text-right tabular-nums">{credits(row.providerCents + row.markupCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{points(row.providerCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{points(row.markupCents)}</TableCell>
+                <TableCell className="text-right tabular-nums">{points(row.providerCents + row.markupCents)}</TableCell>
               </TableRow>
             ))}
           </TableBody>
           <TableFooter>
             <TableRow>
               <TableCell>Subtotal</TableCell>
-              <TableCell className="text-right tabular-nums">{credits(providerTotal)}</TableCell>
-              <TableCell className="text-right tabular-nums">{credits(markupTotal)}</TableCell>
-              <TableCell className="text-right tabular-nums">{credits(providerTotal + markupTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{points(providerTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{points(markupTotal)}</TableCell>
+              <TableCell className="text-right tabular-nums">{points(providerTotal + markupTotal)}</TableCell>
             </TableRow>
           </TableFooter>
         </Table>
@@ -231,7 +236,7 @@ function RecentUsage({ receipts, projects }: { readonly receipts: ReadonlyArray<
     <Card className="gap-3 p-0">
       <CardTitle className="px-4 pt-4">Recent usage receipts</CardTitle>
       <p className="px-4 text-sm text-muted-foreground">
-        The latest 100 receipts can span months. Each project carries fractional credits forward until they total 0.01 credits. A pause or cap can limit the debit.
+        The latest 100 receipts can span months. Each project carries fractional usage forward until it reaches the smallest billable point unit. A pause or cap can limit the debit.
       </p>
       <Table aria-label="Recent usage receipts">
         <TableHeader>
@@ -254,10 +259,10 @@ function RecentUsage({ receipts, projects }: { readonly receipts: ReadonlyArray<
                 </TableCell>
                 <TableCell>{resource.name}<div className="text-xs text-muted-foreground">{resource.detail}</div></TableCell>
                 <TableCell className="text-right tabular-nums">{usd(row.providerTicks / ticksPerHundredth, 6)}</TableCell>
-                <TableCell className="text-right tabular-nums">{receiptAmount.format(row.creditTicks / ticksPerHundredth / 100)} credits</TableCell>
+                <TableCell className="text-right tabular-nums">{receiptAmount.format(row.creditTicks / ticksPerHundredth / pointUnits)} points</TableCell>
                 <TableCell className="text-right tabular-nums">
-                  {credits(row.charged)}
-                  {row.charged < row.quoted ? <div className="text-xs text-muted-foreground">{credits(row.quoted - row.charged)} covered by Slop</div> : null}
+                  {points(row.charged)}
+                  {row.charged < row.quoted ? <div className="text-xs text-muted-foreground">{points(row.quoted - row.charged)} covered by Slop</div> : null}
                 </TableCell>
               </TableRow>
             )
@@ -287,7 +292,7 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
             <div key={project.id} className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="truncate font-medium">{project.name}</span>
-                <span className="text-xs text-muted-foreground tabular-nums">{credits(project.spentCents)} / {credits(project.capCents)}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">{points(project.spentCents)} / {points(project.capCents)}</span>
               </div>
               <Progress value={project.spentCents} max={Math.max(1, project.capCents)} aria-label={`${project.name} spend cap`} />
             </div>
@@ -296,9 +301,9 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
       ) : null}
       {invoices.length > 0 ? (
         <Card className="gap-3 p-0">
-          <CardTitle className="px-4 pt-4">Builder invoices</CardTitle>
-          <p className="px-4 text-sm text-muted-foreground">Credit grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
-          <Table aria-label="Builder invoices">
+          <CardTitle className="px-4 pt-4">Subscription invoices</CardTitle>
+          <p className="px-4 text-sm text-muted-foreground">Point grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
+          <Table aria-label="Subscription invoices">
             <TableHeader>
               <TableRow>
                 <TableHead>Service period (UTC)</TableHead>
@@ -318,7 +323,7 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
                   <TableCell>{invoiceStatus[invoice.status]}</TableCell>
                   <TableCell className="text-right tabular-nums">{usd(invoice.totalCents)}</TableCell>
                   <TableCell className="text-right tabular-nums">{usd(invoice.refundedCents)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{credits(invoice.creditHundredths)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{points(invoice.creditHundredths)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -334,7 +339,9 @@ const refundOf = Schema.decodeUnknownOption(Schema.Struct({ kind: Schema.Literal
 type PlanQuote = typeof PlanQuoteSchema.Type
 type Renewal = Pick<StopRenewalInput, "revision" | "periodEnd" | "renewing">
 type PaymentAction =
+  | { readonly tool: "billing_managePlan" }
   | { readonly tool: "billing_topUp" | "billing_refund"; readonly amount: number }
+  | { readonly tool: "billing_topUp"; readonly amount: number; readonly plan: WorkspaceOffer["plan"]; readonly points: number }
   | ({ readonly tool: "billing_approvePlan"; readonly revision: number } & PlanQuote)
   | ({ readonly tool: "billing_stopRenewal" } & Renewal)
 
@@ -373,6 +380,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
     setPayment({ kind: "retry", request })
     const fallback = action.tool === "billing_refund" ? "Could not request a refund. Try again."
       : action.tool === "billing_topUp" ? "Could not open Stripe Checkout. Try again."
+      : action.tool === "billing_managePlan" ? "Could not open payment settings. Try again."
       : action.tool === "billing_stopRenewal" ? "Could not confirm the renewal change. Check your plan."
       : "Could not confirm plan approval. Check the latest quote."
     toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
@@ -407,17 +415,23 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
   return { busy, payment, reset, submit }
 }
 
-function WalletPayment({ where, refundCents }: {
+function WalletPayment({ where, refundCents, offer }: {
   readonly where: Where
   readonly refundCents?: number
+  readonly offer?: WorkspaceOffer
 }) {
   const { toast } = useToast()
   const [open, setOpen] = useState(false)
-  const [topUpDollars, setTopUpDollars] = useState(String(minimumTopUp / 100))
+  const [topUpDollars, setTopUpDollars] = useState(String(offer ? offer.plan === "Pro" ? 15 : 30 : minimumTopUp / 100))
+  const packPrice = offer?.plan === "Business" ? 3000 : 1500
   const isRefund = refundCents !== undefined
   const cents = refundCents ?? amountCents(topUpDollars)
-  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999))
-  const { busy, payment, reset, submit } = usePaymentApproval(where, { tool: isRefund ? "billing_refund" : "billing_topUp", amount: cents }, (value, { amount }) => {
+  const validAmount = Number.isSafeInteger(cents) && (isRefund || (cents >= minimumTopUp && cents <= 99_999_999 && (!offer || cents % packPrice === 0)))
+  const action: PaymentAction = !isRefund && offer
+    ? { tool: "billing_topUp", amount: cents, plan: offer.plan, points: cents / packPrice * 50 }
+    : { tool: isRefund ? "billing_refund" : "billing_topUp", amount: cents }
+  const { busy, payment, reset, submit } = usePaymentApproval(where, action, (value, approved) => {
+    const { amount } = approved
     if (isRefund) {
       const received = refundOf(value)
       if (received._tag !== "Some" || received.value.amount !== amount) return false
@@ -438,9 +452,9 @@ function WalletPayment({ where, refundCents }: {
       setOpen(next)
       if (!next) reset()
     }}>
-      <DialogTrigger asChild><Button size="sm" variant={isRefund ? "ghost" : "primary"}>{isRefund ? "Request refund" : "Top up"}</Button></DialogTrigger>
+      <DialogTrigger asChild><Button size="sm" variant={isRefund ? "ghost" : "primary"}>{isRefund ? "Request refund" : offer ? "Buy points" : "Top up"}</Button></DialogTrigger>
       <DialogContent>
-        <DialogTitle>{isRefund ? "Refund wallet balance" : "Top up wallet"}</DialogTitle>
+        <DialogTitle>{isRefund ? "Refund wallet balance" : offer ? "Buy workspace points" : "Top up prepaid wallet"}</DialogTitle>
         <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (validAmount) void submit(event.currentTarget) }}>
           {isRefund ? (
             <p className="text-sm text-muted-foreground">
@@ -448,16 +462,19 @@ function WalletPayment({ where, refundCents }: {
             </p>
           ) : (
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="topup-amount">Amount (USD)</Label>
+              <Label htmlFor="topup-amount">{offer ? "Points to add" : "Amount (USD)"}</Label>
+              {offer ? <Select id="topup-amount" disabled={busy || approving} value={String(cents)} onChange={(event) => setTopUpDollars(String(Number(event.target.value) / 100))}>
+                {[1, 2, 5, 10, 20].map((packs) => <SelectOption key={packs} value={String(packs * packPrice)}>{packs * 50} points · {usd(packs * packPrice)}</SelectOption>)}
+              </Select> : (
               <Input
                 id="topup-amount" inputMode="decimal" required
                 value={approving ? (payment.request.action.amount / 100).toFixed(2) : topUpDollars}
                 aria-invalid={!validAmount} aria-describedby="topup-range"
                 readOnly={busy || approving}
                 onChange={(event) => setTopUpDollars(event.target.value)}
-              />
-              {validAmount ? <p role="status">{credits(purchasedCredits(approving ? payment.request.action.amount : amountCents(topUpDollars)))} added after Stripe confirms payment.</p> : null}
-              <p id="topup-range" className="text-sm text-muted-foreground">Enter {usd(minimumTopUp)} to $999,999.99. Each $1 adds 1.5 credits, including a 50% bonus. Unused top-up credits stay in your wallet.</p>
+              />)}
+              {validAmount ? <p role="status">{points(offer ? (approving ? payment.request.action.amount : cents) / packPrice * 50 * pointUnits : purchasedCredits(approving ? payment.request.action.amount : cents))} added after Stripe confirms payment.</p> : null}
+              <p id="topup-range" className="text-sm text-muted-foreground">{offer ? <>One-time charge of {usd(cents)}. {offer.plan} top-ups cost {usd(packPrice)} per 50 points and expire 12 months after purchase. Unexpired paid points are suspended when the subscription ends and reactivate on paid resubscription.</> : <>Enter {usd(minimumTopUp)} to $999,999.99. Each $1 adds {points(purchasedCredits(100))} of service value with the 50% bonus. Only unused cash can pay for domain registration or be refunded. Wallet funds do not expire.</>}</p>
             </div>
           )}
           <CardFooter>
@@ -470,6 +487,26 @@ function WalletPayment({ where, refundCents }: {
       </DialogContent>
     </Dialog>
   )
+}
+
+const portalOf = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }))
+
+function ManagePaymentMethod({ where }: { readonly where: Where }) {
+  const { busy, payment, submit } = usePaymentApproval(where, { tool: "billing_managePlan" }, (value) => {
+    const portal = portalOf(value)
+    const url = portal._tag === "Some" ? stripePaymentUrl(portal.value.url, "https://billing.stripe.com") : undefined
+    if (!url || !new URL(url).pathname.startsWith("/p/session/")) return false
+    browserRedirect(url)
+    return true
+  })
+  return <Button size="sm" variant="outline" className="self-start" disabled={busy} loading={busy} onClick={(event) => void submit(event.currentTarget)}>
+    {payment.kind === "enroll" ? "Add a passkey to approve this" : payment.kind === "passkey" ? "Open payment settings with passkey" : "Update payment method"}
+  </Button>
+}
+
+function WorkspaceTopUp({ where, offer, through }: { readonly where: Where; readonly offer: WorkspaceOffer; readonly through: number }) {
+  const expiry = useLive(where.runtime, `topup/${through}`, () => quoteExpiredAt(through))
+  return expiry.kind === "waiting" ? <WalletPayment where={where} offer={offer} /> : null
 }
 
 type Plan = NonNullable<MeterFrame["builderPlan"]>
@@ -507,7 +544,7 @@ function ApprovePlan({ where, revision, quote, onApproved, onSubmitting, refresh
   return (
     <div className="flex flex-col items-start gap-2">
       <p className="text-sm">
-        {quote.periodEnd === 0 ? "Complete the subscription in Stripe after approval." : `Approval charges ${usd(quote.amount)} to the subscription card.`}
+        {quote.change === "schedule" ? `No charge now. This change starts ${new Date(quote.periodEnd).toLocaleString()}.` : quote.change === "resume" ? "Restore renewal without a charge now." : quote.periodEnd === 0 ? `Complete the ${usd(quote.amount)} subscription payment in Stripe after approval.` : `Approval charges ${usd(quote.amount)} to the subscription card.`}
         {" "}Quote expires {new Date(quote.expiresAt).toLocaleTimeString()}.
       </p>
       <Button disabled={busy} loading={busy} onClick={(event) => void approve(event.currentTarget)}>
@@ -522,9 +559,10 @@ const renewalReceipt = Schema.decodeUnknownOption(Schema.Struct({
   periodEnd: StopRenewalInput.fields.periodEnd, renewing: StopRenewalInput.fields.renewing,
 }))
 
-function StopRenewal({ where, renewal, onSubmitted }: {
+function StopRenewal({ where, renewal, offer, onSubmitted }: {
   readonly where: Where
   readonly renewal: Renewal
+  readonly offer?: WorkspaceOffer
   readonly onSubmitted: (confirmed: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -547,8 +585,7 @@ function StopRenewal({ where, renewal, onSubmitted }: {
       <DialogContent>
         <DialogTitle>Turn off renewal for {where.orgFrame?.name ?? "this workspace"}?</DialogTitle>
         <p className="text-sm">
-          This stops the {usd(planFee(renewing))} monthly renewal for {renewing} {renewing === 1 ? "builder" : "builders"}.
-          {" "}Paid access and remaining included credit last until {new Date(periodEnd).toLocaleString()}.
+          {offer ? <>This stops the {usd(offerPrice(offer))} {offer.cadence === "year" ? "annual" : "monthly"} {offer.plan} workspace renewal. Paid access lasts until {new Date(periodEnd).toLocaleString()}. Unexpired paid points are then suspended until you resubscribe to a paid plan before their expiry dates.</> : <>This stops the {usd(planFee(renewing))} monthly renewal for {renewing} {renewing === 1 ? "builder" : "builders"}. Paid access and remaining included points last until {new Date(periodEnd).toLocaleString()}.</>}
         </p>
         <CardFooter className="flex-wrap">
           <DialogClose asChild><Button variant="ghost" disabled={busy}>Keep renewal on</Button></DialogClose>
@@ -559,6 +596,143 @@ function StopRenewal({ where, renewal, onSubmitted }: {
         </CardFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+const offerLabel = (offer: WorkspaceOffer) => `${offer.plan} · ${offer.points.toLocaleString()} points/month`
+const sameOffer = (a: WorkspaceOffer | undefined, b: WorkspaceOffer) => a?.plan === b.plan && a.cadence === b.cadence && a.points === b.points
+
+function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
+  readonly where: Where
+  readonly plan: Plan
+  readonly canPay: boolean
+  readonly sequence: number | undefined
+  readonly declined: boolean
+}) {
+  const { toast } = useToast()
+  const [selected, setSelected] = useState<WorkspaceOffer>(() => {
+    const linked = where.route.place === "billing" && !plan.endingAt && (plan.phase === "ready" || plan.phase === "failed")
+      ? requestedOffer(where.route.query) : undefined
+    return plan.quote?.offer ?? plan.nextOffer ?? linked ?? plan.offer ?? { plan: "Pro", cadence: "month", points: 100 }
+  })
+  const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean; readonly sequence: number }>()
+  const [submitting, setSubmitting] = useState(false)
+  const { phase, quote, offer, paidThrough } = plan
+  const replaced = typeof request === "object" && sequence !== undefined && sequence > request.sequence &&
+    (phase === "ready" || phase === "ending" || (quote !== undefined && quote.quoteId !== request.quoteId))
+  const waiting = request === "requesting" || request === "uncertain" ||
+    (request === "stopping" && phase !== "ending" && phase !== "failed" && phase !== "review") ||
+    (typeof request === "object" && !replaced && phase !== "failed" && phase !== "review" &&
+      (request.quoteId !== quote?.quoteId || (request.approved && phase === "quoted")))
+  const terms = !waiting && quote?.offer && sameOffer(quote.offer, selected) ? quote : undefined
+  const mutable = !waiting && !submitting && (phase === "ready" || phase === "failed" || phase === "quoted" || phase === "ending")
+  const scheduled = !!plan.nextOffer || !!plan.endingAt
+  const checkout = phase === "checkout" && quote?.offer ? stripeCheckoutUrl(plan) : undefined
+  const payment = phase === "pending" ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
+  const getQuote = async (choice = selected) => {
+    if (!canPay || waiting || submitting) return
+    if (where.route.place === "billing" && requestedOffer(where.route.query)) {
+      const query = new URLSearchParams(where.route.query)
+      for (const field of ["plan", "points", "cadence"]) query.delete(field)
+      navigate(href("/:org/billing", where.route.params, query), { replace: true })
+    }
+    setSelected(choice)
+    setRequest("requesting")
+    const outcome = await attempt(where.runtime, callTool("billing_quotePlan", { org: where.org, revision: plan.revision, offer: choice }))
+    const reply = outcome.kind === "ok" && outcome.value.kind === "done" ? outcome.value : undefined
+    const receipt = reply && quoteReceipt(reply.value)
+    if (reply && receipt?._tag === "Some") {
+      setRequest({ quoteId: receipt.value.quoteId, approved: false, sequence: reply.seq })
+      return
+    }
+    setRequest(undefined)
+    const fallback = "Could not confirm the workspace quote. Try again."
+    toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
+  }
+  const status = request === "uncertain" ? "Could not confirm the plan change. Refresh billing to check the latest plan."
+    : waiting ? "Waiting for the latest plan details…"
+    : phase === "quoting" ? "Getting the price from Stripe…"
+    : phase === "starting" ? "Waiting for Stripe to confirm the plan change."
+    : phase === "pending" && declined ? payment ? "Generation and paid points resume when Stripe confirms payment." : "The renewal invoice is unavailable. Refresh billing or contact support."
+    : phase === "pending" ? payment ? "Complete payment on Stripe to resume paid access." : "Waiting for Stripe to confirm payment. Paid access hasn’t changed."
+    : phase === "updating" ? "Updating the subscription with Stripe…"
+    : phase === "review" ? "This subscription needs a support review. Contact support before paying again."
+    : phase === "failed" ? "The plan change failed. Review a fresh quote to try again."
+    : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access lasts until ${new Date(plan.endingAt).toLocaleString()}.`
+    : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh billing to check the subscription."
+    : undefined
+
+  return (
+    <Card className="gap-4" aria-label="Workspace subscription">
+      <CardTitle>{offer ? `${offer.plan} workspace subscription` : "Workspace subscriptions"}</CardTitle>
+      <p className="text-sm">All builders in this workspace are included at no added cost. Points are shared across the workspace.</p>
+      {offer ? <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+        <dt>Current subscription</dt><dd>{offerLabel(offer)}</dd>
+        <dt>{phase === "ending" ? "Renewal stopped" : "Subscription price"}</dt><dd>{usd(offerPrice(offer))}/{offer.cadence === "year" ? "year" : "month"}</dd>
+        {paidThrough ? <><dt>Paid through</dt><dd>{serviceDate.format(paidThrough)}</dd></> : null}
+        {plan.releasesAt ? <><dt>Next monthly points issue</dt><dd>{serviceDate.format(plan.releasesAt)}</dd></> : null}
+      </dl> : null}
+      {plan.nextOffer ? <Alert>Scheduled: {offerLabel(plan.nextOffer)} at {usd(offerPrice(plan.nextOffer))}/{plan.nextOffer.cadence === "year" ? "year" : "month"}{paidThrough ? ` from ${serviceDate.format(paidThrough)}` : " at renewal"}. Your current plan remains in effect until then.</Alert> : null}
+      {plan.adjustment ? <Alert variant="warn">{plan.adjustment === "dispute" ? "A payment is disputed. Its points and paid access may be on hold." : plan.adjustment === "review" ? "A subscription adjustment needs support review." : "A payment was reversed. Its points and paid access have been adjusted."}</Alert> : null}
+      <dl aria-label="Points breakdown" className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+        {plan.current !== undefined ? <><dt>Current points</dt><dd>{points(plan.current)}</dd></> : null}
+        {plan.rollover !== undefined ? <><dt>Rollover points</dt><dd>{points(plan.rollover)}</dd></> : null}
+        {plan.frozen !== undefined ? <><dt>Suspended paid points</dt><dd>{points(plan.frozen)}</dd></> : null}
+        {plan.expiresAt ? <><dt>Next points expiry</dt><dd>{serviceDate.format(plan.expiresAt)}</dd></> : null}
+      </dl>
+      {canPay && offer && (paidThrough || plan.endingAt) ? <WorkspaceTopUp key={JSON.stringify([offer, paidThrough, plan.endingAt])}
+        where={where} offer={offer} through={paidThrough ?? plan.endingAt ?? 0} /> : null}
+      {plan.frozen ? <p role="status" className="text-sm">Resubscribe to a paid plan before expiry to reactivate these suspended points. Their expiry dates do not change.</p> : null}
+      <div className="flex flex-wrap gap-4">
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="workspace-plan">Plan</Label>
+          <Select id="workspace-plan" value={selected.plan} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+            const value = event.target.value
+            if (value === "Pro" || value === "Business") setSelected({ ...selected, plan: value })
+          }}><SelectOption value="Pro">Pro</SelectOption><SelectOption value="Business">Business</SelectOption></Select>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="workspace-points">Monthly points</Label>
+          <Select id="workspace-points" value={String(selected.points)} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+            const points = Number(event.target.value)
+            if (workspaceTiers.includes(points)) setSelected({ ...selected, points })
+          }}>{workspaceTiers.map((points) => <SelectOption key={points} value={String(points)}>{points.toLocaleString()} points</SelectOption>)}</Select>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="workspace-cadence">Billing period</Label>
+          <Select id="workspace-cadence" value={selected.cadence} disabled={!canPay || !mutable || scheduled} onChange={(event) => {
+            const cadence = event.target.value
+            if (cadence === "month" || cadence === "year") setSelected({ ...selected, cadence })
+          }}><SelectOption value="month">Monthly</SelectOption><SelectOption value="year">Annual · 2 months free</SelectOption></Select>
+        </div>
+      </div>
+      <p className="text-sm"><strong>{usd(offerPrice(selected))}/{selected.cadence === "year" ? "year" : "month"}</strong>{" "}for {selected.points.toLocaleString()} points each month.
+        {selected.cadence === "year" ? " Annual payment is charged upfront, with 12 monthly points issues. Points expire one month after the annual term ends." : " Monthly points expire two billing cycles after issue, so unused points roll over for one cycle."}
+        {" "}Unexpired paid points are suspended after the subscription ends and reactivate if you resubscribe before expiry. Prior paid balances are honored.
+      </p>
+      {terms ? <div aria-label="Workspace quote" className="flex flex-col gap-2 border-t border-border pt-3">
+        <strong>{offerLabel(terms.offer ?? selected)}</strong>
+        <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+          <dt>{terms.change === "schedule" ? "Charge now" : terms.change === "upgrade" ? "Prorated charge now" : "Due now"}</dt><dd>{usd(terms.amount)}</dd>
+          <dt>Points added now</dt><dd>{points(terms.credit)}</dd>
+          <dt>Recurring price</dt><dd>{usd(offerPrice(terms.offer ?? selected))}/{(terms.offer ?? selected).cadence === "year" ? "year" : "month"}</dd>
+          {terms.periodEnd ? <><dt>{terms.change === "schedule" ? "Change takes effect" : "Current term ends"}</dt><dd>{serviceDate.format(terms.periodEnd)}</dd></> : null}
+        </dl>
+        {terms.change === "upgrade" ? <p className="text-sm">The plan changes after payment is confirmed. Your existing unexpired points keep their expiry dates.</p> : null}
+        {canPay && phase === "quoted" ? <ApprovePlan key={JSON.stringify(terms)} where={where} revision={plan.revision} quote={terms}
+          onSubmitting={setSubmitting} refresh={() => void getQuote()}
+          onApproved={(matches, nextSequence) => setRequest(matches ? { quoteId: terms.quoteId, approved: true, sequence: nextSequence } : "uncertain")} /> : null}
+      </div> : null}
+      {status ? <p role="status" className="text-sm">{status}</p> : null}
+      {!canPay ? <p className="text-sm">An Owner or Billing member can approve subscription changes.</p> : null}
+      {canPay && mutable && !scheduled && !(phase === "quoted" && terms) ? <Button className="self-start" disabled={sameOffer(offer, selected) && phase === "ready" && !declined}
+        onClick={() => void getQuote()}>{plan.frozen ? "Review resubscription" : "Review workspace plan"}</Button> : null}
+      {canPay && !waiting && checkout ? <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button> : null}
+      {canPay && !waiting && payment ? <Button className="self-start" onClick={() => browserRedirect(payment)}>{declined ? "Pay renewal on Stripe" : "Complete payment on Stripe"}</Button> : null}
+      {canPay && mutable && offer && scheduled && phase !== "quoted" ? <Button className="self-start" variant="outline" onClick={() => void getQuote(offer)}>{plan.nextOffer ? "Keep current plan" : "Restore renewal"}</Button> : null}
+      {canPay && mutable && offer && paidThrough && plan.renewing > 0 && phase !== "ending" ? <StopRenewal where={where} offer={offer}
+        renewal={{ revision: plan.revision, periodEnd: paidThrough, renewing: plan.renewing }} onSubmitted={(matches) => setRequest(matches ? "stopping" : "uncertain")} /> : null}
+    </Card>
   )
 }
 
@@ -602,7 +776,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
   }
 
-  const terms = !waiting && quote && quote.builders === eligible && quote.added === additional &&
+  const terms = !waiting && quote && !quote.offer && quote.builders === eligible && quote.added === additional &&
     (phase === "quoted" || phase === "checkout" || phase === "pending" || phase === "starting") ? quote : undefined
   const checkout = phase === "checkout" && terms ? stripeCheckoutUrl(plan) : undefined
   const renewalDue = declined && phase === "pending" && !quote && !paidThrough
@@ -613,11 +787,11 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     : phase === "quoting" ? "Getting the price from Stripe…"
     : renewalDue && !canPay ? "An Owner or Billing member can pay the renewal invoice in an active workspace."
     : renewalDue && !payment ? "The renewal invoice is unavailable. Refresh billing or contact support."
-    : renewalDue ? "Generation and included credit resume when Stripe confirms payment."
+    : renewalDue ? "Generation and included points resume when Stripe confirms payment."
     : payment ? "Complete payment on Stripe to activate the new builder seats."
     : phase === "starting" || phase === "pending" ? "Waiting for Stripe to confirm payment. Paid access hasn’t changed."
     : phase === "updating" ? "Updating the renewal with Stripe…"
-    : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included credit last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
+    : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included points last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
     : phase === "review" ? "This subscription needs a support review. Check with support before paying again."
     : phase === "failed" ? "The plan change failed. Check your billing details and try again."
     : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh to check the subscription."
@@ -630,14 +804,14 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
       <CardTitle>Builder plan</CardTitle>
       {plan.adjustment ? (
         <Alert variant="warn">
-          {plan.adjustment === "dispute" ? "A payment is disputed. The affected builder seats and their unused credit are on hold."
+          {plan.adjustment === "dispute" ? "A payment is disputed. The affected builder seats and their unused points are on hold."
             : plan.adjustment === "review" ? "A partial subscription refund is under review. Contact support before changing the plan."
-            : "A payment was reversed. Its builder access and unused credit have been removed for this term."}
+            : "A payment was reversed. Its builder access and unused points have been removed for this term."}
           {" "}Your wallet deposits are unchanged.
         </Alert>
       ) : null}
       <p className="text-sm">
-        {usd(planPrice)} per builder each month adds {credits(purchasedCredits(planPrice))} for generation, internal compute and hosting.
+        {usd(planPrice)} per builder each month adds {points(purchasedCredits(planPrice))} for generation, internal compute and hosting.
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
         <ul className="space-y-1 text-sm">
@@ -656,10 +830,10 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
           {terms ? <>
             <dt>{terms.periodEnd ? "Prorated charge" : "First month"} · {terms.added} new</dt>
             <dd className="text-right font-semibold">{usd(terms.amount)}</dd>
-            <dt>Shared credit added</dt><dd className="text-right">{credits(terms.credit)}</dd>
+            <dt>Shared points added</dt><dd className="text-right">{points(terms.credit)}</dd>
             {terms.periodEnd && !paidThrough ? <><dt>Current term ends</dt><dd className="text-right">{new Date(terms.periodEnd).toLocaleDateString()}</dd></> : null}
             <dt>Renewal after payment · {terms.builders}</dt><dd className="text-right">{usd(planFee(terms.builders))}/mo</dd>
-            <dt>Shared credit at renewal</dt><dd className="text-right">{credits(purchasedCredits(planFee(terms.builders)))}</dd>
+            <dt>Shared points at renewal</dt><dd className="text-right">{points(purchasedCredits(planFee(terms.builders)))}</dd>
           </> : null}
         </dl>
       </div>
@@ -696,22 +870,24 @@ export function BillingScreen({ where }: { readonly where: Where }) {
   const meter = live.value
   const { spentCents, capCents, month, balanceCents: walletCents, cost } = meter
   const latestRefund = meter.refunds?.latest
+  const cash = meter.refunds?.refundableCents
   const capBadge = capAlertOf(spentCents, capCents)
   const active = walletActive(meter)
   const canTopUp = active && may(role, "topUp")
+  const legacy = meter.builderPlan && !meter.builderPlan.offer && (meter.builderPlan.renewing > 0 || meter.builderPlan.paidThrough !== undefined || (meter.paidFor ?? 0) > 0 || (meter.builderPlan.quote !== undefined && !meter.builderPlan.quote.offer))
   const canCaps = active && !where.orgFrame?.suspended && may(role, "caps")
 
   return (
     <div key={where.org} className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       {canCaps ? <DealKeyNotice where={where} /> : null}
-      <p className="text-sm text-muted-foreground">Credits pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 credits to Slop. GitHub may bill separately. Your own model key has no Slop generation charge. Surplus uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
-      {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero credits or a spending cap. {canTopUp ? "Top up to restore credits, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add credits, raise a reached cap, or pay a declined plan invoice."} A top-up does not change your cap or activate a Builder subscription.</p> : null}
+      <p className="text-sm text-muted-foreground">Points pay for Surplus generation and Slop runners, Boat compute and hosting across all operating systems. GitHub Actions costs 0 points to Slop. GitHub may bill separately. Your own model key has no Slop generation charge. Surplus uses 2.5× actual provider cost, which varies by model and request. Fractional charges carry forward.</p>
+      {active ? <p className="text-sm text-muted-foreground">Paid work pauses at zero points or a spending cap. {canTopUp ? "Top up to restore points, raise a reached cap, or pay a declined plan invoice to resume." : "Ask an Owner or Billing member to add points, raise a reached cap, or pay a declined plan invoice."} A top-up does not change your cap or activate a subscription.</p> : null}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{month} usage</span>
-              <strong className="text-3xl font-semibold tracking-tight tabular-nums">{credits(spentCents)}</strong>
+              <strong className="text-3xl font-semibold tracking-tight tabular-nums">{points(spentCents)}</strong>
             </div>
             <div className="flex items-center gap-2">
               <Badge variant={capBadge.variant} dot>{capBadge.label}</Badge>
@@ -721,41 +897,40 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           <Progress value={spentCents} max={Math.max(1, capCents)} aria-label="Organization spend cap progress" />
           <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
             <span>Alerts at 50%, 80%, 100%</span>
-            <span>{credits(spentCents)} of {credits(capCents)}</span>
+            <span>{points(spentCents)} of {points(capCents)}</span>
           </div>
           {meter?.domainHoldCents ? <p className="text-xs text-muted-foreground">
-            A pending domain order reserves another {credits(meter.domainHoldCents)} of the spending cap.
+            A pending domain order reserves another {points(meter.domainHoldCents)} of the spending cap.
           </p> : null}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
             {cost === undefined ? null : (
               <>
-                <dt>Base credits</dt><dd className="text-right">{credits(cost.providerCents)}</dd>
-                <dt>Markup</dt><dd className="text-right">{credits(cost.markupCents)}</dd>
+                <dt>Base points</dt><dd className="text-right">{points(cost.providerCents)}</dd>
+                <dt>Markup</dt><dd className="text-right">{points(cost.markupCents)}</dd>
                 {cost.machineAdjustmentCents === 0 ? null : (
                   <>
                     <dt>{cost.machineAdjustmentCents < 0 ? "Covered by Slop" : "Compute, model and device markup with rounding"}</dt>
-                    <dd className="text-right">{credits(cost.machineAdjustmentCents)}</dd>
+                    <dd className="text-right">{points(cost.machineAdjustmentCents)}</dd>
                   </>
                 )}
               </>
             )}
-            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{credits(meter.cashSpentCents)}</dd></>}
+            {meter.cashSpentCents === undefined ? null : <><dt>Usage paid from wallet</dt><dd className="text-right">{points(meter.cashSpentCents)}</dd></>}
           </dl>
         </Card>
 
         <Card className="gap-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">Prepaid wallet</span>
-              <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Wallet balance">{walletCents === undefined ? "—" : credits(walletCents)}</strong>
+              <span className="text-xs text-muted-foreground">Prepaid wallet · refundable cash</span>
+              <strong className="text-3xl font-semibold tracking-tight tabular-nums" aria-label="Refundable cash">{cash !== undefined && walletCents !== undefined && cash <= walletCents ? usd(cash) : "—"}</strong>
             </div>
-            {canTopUp ? (
-              <WalletPayment where={where} />
-            ) : null}
+            {canTopUp ? <WalletPayment where={where} /> : null}
           </div>
+          <p className="text-sm text-muted-foreground">Use cash to register domains. Infrastructure and other usage draw from your wallet after trial and subscription points.</p>
           {meter?.domainHoldCents ? (
             <p role="status" className="text-sm text-muted-foreground">
-              {credits(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
+              {points(meter.domainHoldCents)} reserved for a domain order. Refunds resume when the order settles or the hold is released.
             </p>
           ) : canTopUp && walletCents !== undefined && walletCents > 0 ? (
             <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
@@ -764,7 +939,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               ) : meter.refunds.refundableCents > 0 && meter.refunds.refundableCents <= walletCents ? (
                 <WalletPayment where={where} refundCents={meter.refunds.refundableCents} />
               ) : meter.refunds.refundableCents === 0 ? (
-                <p className="text-sm text-muted-foreground">No refundable cash remains. Bonus, trial and included credits are not refundable.</p>
+                <p className="text-sm text-muted-foreground">No refundable cash remains. Bonus, trial and included points are not refundable.</p>
               ) : (
                 <p className="text-sm text-muted-foreground">This balance needs support review before a refund can be requested.</p>
               )}
@@ -780,26 +955,30 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             </p>
           )}
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
+            <dt>Wallet value with bonus</dt><dd className="text-right" aria-label="Wallet balance">{walletCents === undefined ? "—" : points(walletCents)}</dd>
             {walletCents !== undefined && meter.trialCreditCents !== undefined && meter.includedCents !== undefined ? <>
-              <dt>Total credits remaining</dt><dd className="text-right" aria-label="Total credits remaining">{credits(walletCents + meter.trialCreditCents + meter.includedCents)}</dd>
+              <dt>Total points remaining</dt><dd className="text-right" aria-label="Total points remaining">{points(walletCents + meter.trialCreditCents + meter.includedCents)}</dd>
             </> : null}
             {meter.trialCreditCents === undefined ? null : <>
-              <dt>Trial credit remaining{meter.trialDaysLeft === undefined ? "" : ` · ${meter.trialDaysLeft}d left`}</dt>
-              <dd className="text-right">{credits(meter.trialCreditCents)}</dd>
+              <dt>Trial points remaining{meter.trialDaysLeft === undefined ? "" : ` · ${meter.trialDaysLeft}d left`}</dt>
+              <dd className="text-right">{points(meter.trialCreditCents)}</dd>
             </>}
-            {meter.includedCents === undefined ? null : <><dt>Included credits remaining</dt><dd className="text-right">{credits(meter.includedCents)}</dd></>}
-            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.paidFor === undefined ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
+            {meter.includedCents === undefined ? null : <><dt>Included points remaining</dt><dd className="text-right">{points(meter.includedCents)}</dd></>}
+            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.builderPlan?.offer || meter.paidFor === undefined ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
           </dl>
+          {canTopUp && !where.orgFrame?.suspended && (meter.builderPlan?.paidThrough || meter.builderPlan?.endingAt || (meter.planDeclined && meter.builderPlan?.offer)) ? <ManagePaymentMethod key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.endingAt])} where={where} /> : null}
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}
         </Card>
       </div>
-      {active && meter.builderPlan ? (
+      {active && meter.builderPlan && !legacy ? <WorkspacePlanCard key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.offer, meter.builderPlan.paidThrough])}
+        where={where} plan={meter.builderPlan} sequence={meter.sequence} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} /> : null}
+      {active && meter.builderPlan && legacy ? (
         <BuilderPlan key={JSON.stringify([
           where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.renewing, meter.planDeclined,
           meter.builderPlan.seats.map((seat) => seat.exclusion),
         ])}
           where={where} plan={meter.builderPlan} sequence={meter.sequence} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} />
-      ) : meter.builders !== undefined && meter.builders > 0 && active ? (
+      ) : !meter.builderPlan && (meter.paidFor ?? 0) > 0 && meter.builders !== undefined && active ? (
         <Card className="gap-3">
           <CardTitle>Builder plan</CardTitle>
           <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
@@ -807,11 +986,11 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             {meter.paidFor === undefined ? null : <><dt>Seats paid for this term</dt><dd className="text-right">{meter.paidFor}</dd></>}
             {meter.billers ? <><dt>Free Billing members</dt><dd className="text-right">{meter.billers}</dd></> : null}
             <dt>Monthly price if all builders subscribe</dt><dd className="text-right">{usd(planFee(meter.builders))}</dd>
-            <dt>Monthly credit if all builders subscribe</dt><dd className="text-right">{credits(purchasedCredits(planFee(meter.builders)))}</dd>
+            <dt>Monthly points if all builders subscribe</dt><dd className="text-right">{points(purchasedCredits(planFee(meter.builders)))}</dd>
           </dl>
           <p className="text-sm text-muted-foreground">
             {canTopUp ? "Builder checkout is unavailable right now. Try again later. Wallet top-ups are separate." :
-              meter.paidFor ? "An Owner or Billing member must approve the prorated price and credit for each new builder. Generation starts once payment clears." :
+              meter.paidFor ? "An Owner or Billing member must approve the prorated price and points for each new builder. Generation starts once payment clears." :
               "Ask an Owner or Billing member to review and approve a Builder quote. A wallet top-up won’t start a subscription."}
           </p>
         </Card>
