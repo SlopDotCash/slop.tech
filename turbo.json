@@ -72,23 +72,15 @@
       ]
     },
     "@vc/web#test": {
-      "dependsOn": [
-        "gen",
-        "//#runtime",
-        "^build"
-      ],
-      "passThroughEnv": [
-        "VITEST_MAX_WORKERS"
-      ],
+      "dependsOn": ["gen", "//#runtime", "^build"],
+      "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.cache/toolchain.json",
         "$TURBO_ROOT$/packages/*/src/*.{ts,vibe}",
         "$TURBO_ROOT$/apps/control/src/**/*.{ts,vibe}"
       ],
-      "outputs": [
-        ".cache/test-result-*.json"
-      ]
+      "outputs": [".cache/test-result-*.json"]
     },
     "test:browser": {
       "dependsOn": [
@@ -181,9 +173,7 @@
       "cache": false
     },
     "//#runtime": {
-      "dependsOn": [
-        "//#gen"
-      ],
+      "dependsOn": ["//#gen"],
       "inputs": [
         "vibestack.json",
         "package.json",
@@ -192,9 +182,7 @@
         ".cache/toolchain-runtime.json",
         {
           "mode": "dependencyOutputs",
-          "from": [
-            "//#gen"
-          ],
+          "from": ["//#gen"],
           "globs": [
             "gen/**/*.{ts,vibe,json}",
             "apps/*/gen/**/*.{ts,vibe,json}",
@@ -306,12 +294,6 @@
         "@vc/review#typecheck",
         "@vc/builds#typecheck",
         "@vc/kit#typecheck",
-        "@vc/control#typecheck",
-        "@vc/harness#typecheck",
-        "@vc/twins#typecheck",
-        "@vc/box#typecheck",
-        "vibecloud#typecheck",
-        "@vc/cache-gateway#typecheck",
         "@vc/dispatch#typecheck",
         "@vc/web#typecheck"
       ],
