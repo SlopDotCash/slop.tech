@@ -72,7 +72,7 @@ function appReply(title: string, changes?: {
     kind: "text",
     text: JSON.stringify({
       summary: `Implemented ${title}.`,
-      requirements: changes?.requirements,
+      requirements: changes?.requirements ?? null,
       listing: changes?.listing,
       files: [
         { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
@@ -1470,11 +1470,12 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: "  " },
       { ...appReply("Partial forecast"), stopReason: "max_tokens" },
       { kind: "text", text: "I made a dashboard without returning files." },
+      { kind: "text", text: JSON.stringify({ ...JSON.parse(appReply("Unexpected").text), unexpected: true }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
-    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "invalid file", "infrastructure write"]) {
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write"]) {
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])

@@ -479,7 +479,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   uses disposable services and never publishes.
 - Chat requests one action at a time. A new empty project has no files
   to inspect. The coordinator can propose a plan, start work or ask
-  a blocking question. It accepts omitted and null optional arguments
+  a blocking question. Only the latest proposed plan can be approved.
+  Ask before staging files. Once writing starts, the coordinator can
+  reread staged paths even before the first commit and finish the build.
+  It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
 - Chat reads the project's actual source, including imported workspaces.
