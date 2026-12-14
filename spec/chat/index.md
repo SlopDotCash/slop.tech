@@ -448,6 +448,16 @@ submitted revision, even if the saved files left it out. For backend
 failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
+Keep the compiler location on follow-up reads while the verified module
+is in context. Point out the relevant line from the builder's own files.
+For a missing property, compare the field with the declared type. In a
+new project the screen can use fetch with no props, or read the request
+phase from the supplied state.
+If a repair would submit the same source, discard that batch. Point the
+agent back to the failed check and ask for a concrete edit under the
+same single recovery limit as a repeated write. A new summary or a
+source read cannot spend another repair or reset this limit. Keep the
+failed revision until the agent produces a change.
 For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
@@ -507,6 +517,13 @@ pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrit
 pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
+
+pure def needsRepairEdit(repairing: bool, changedSource: bool): bool =
+  repairing and not(changedSource)
+
+pure def lawRepairNeedsChangedSource(changedSource: bool): bool =
+  (needsRepairEdit(true, changedSource) == not(changedSource)) and
+    not(needsRepairEdit(false, changedSource))
 
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies

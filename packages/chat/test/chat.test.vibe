@@ -1496,6 +1496,8 @@ it.live(`Edit an imported application across packages without replacing the fron
       focus: { file: fingerprint([broken.path]), code: "TS2322", line: 1, column: 14 },
     }, 30)
     try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "build", input: { summary: "Fixed the type.", files: [broken] } },
+      { kind: "tool_use", name: "inspect", input: { paths: [broken.path] } },
       { kind: "tool_use", name: "write", input: {
         files: [], edits: [{ path: broken.path, before: "topic: string", after: "topic: number" }], next: "Submit the fix.",
       } },
@@ -1522,6 +1524,9 @@ it.live(`Edit an imported application across packages without replacing the fron
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    const retry = history.messages.findLast(message => message.prompt.includes("last repair repeated"))?.prompt ?? ""
+    try check(retry.includes(broken.path) && retry.includes("TS2322") && retry.includes("Failing line") && retry.includes(broken.content),
+      "an unchanged repair and a new read keep the failing module and compiler location in the same attempt")
     try check(repair.includes("Check the result of the GET") && repair.includes("server/check.mjs"), "the failed journey reaches the repair request")
     const generation = chatSystemPrompt({ mode: "Build", phase: "staged", committed: false })
     try check(generation.includes("Preserve edits") && generation.includes("retry after a failed read"), "a pending load must not strand the user")
