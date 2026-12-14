@@ -37,23 +37,23 @@
       ],
       "Story: Know what a plan gives / Pro and Business have eleven monthly allowances and two billing intervals": [
         "114f6191cb1f",
-        "3a8debe40d1c",
+        "38b36fd44d69",
         "5fd70f883488"
       ],
       "Story: Know what a plan gives / Paid dollars grant 1.5 credits and the trial does not receive a bonus": [
         "17bfdb20fd87",
-        "a4164d7e8446",
-        "72ae7fad65b9"
+        "93d19725e2d2",
+        "d496dd44157e"
       ],
       "Story: Know what a plan gives / A built app keeps 100 MiB at each of its addresses on Free, 1 GiB on $20 and $25, 5 GiB on $100 and 10 GiB on $200": [
         "37ff070018ae",
         "838b5c5ba5c8",
-        "72ae7fad65b9"
+        "d496dd44157e"
       ],
       "Story: Know what a plan gives / Reservations are estimates; the provider receipt determines the charge": [
         "9bc36eadbfb0",
         "78f45ccf37e2",
-        "c20a744fc517"
+        "e4f315738441"
       ],
       "## Story: Count what the models cost": [
         "ccd3ed10a113"
@@ -166,74 +166,74 @@
         "401232e2264b"
       ],
       "Story: Choose a plan / An account holds its plan, Stripe subscription, credit ledger and reservations": [
-        "9876e8e4fd77",
-        "f7607248c063",
-        "006c44809077"
+        "216631e369e5",
+        "dce2f3dabba1",
+        "c76e90830a0a"
       ],
       "Story: Choose a plan / A person starts their first paid plan on Stripe's Checkout": [
         "18da3adce4c5",
         "aadc987bcbc1",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan / Changing the plan or the card, cancelling and reading receipts happen in Stripe's portal": [
         "8622c0e5167e",
         "5762acc90224",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan / A person cancels their paid plan from Plan and billing, and Stripe ends it at the end of the paid term": [
         "de04d1039ad8",
         "44e4b1f6faf5",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan / A person's plan is whatever their Stripe subscription says, and an event that matches no subscription leaves the plan as it is": [
-        "b166037569af",
-        "51bd295556f9",
-        "7843961a8aae"
+        "aaa0f36232e6",
+        "f2cbdd478e55",
+        "5b81a9c70523"
       ],
       "Story: Choose a plan / A larger plan changes access at once, and credits arrive only after payment": [
-        "90da7e95bed1",
-        "665edaf13e50",
-        "d4194869ef88"
+        "96d1ac5af596",
+        "2208a0d15b0e",
+        "99ac6c2a85c6"
       ],
       "Story: Choose a plan / Paid invoices add credits once and unused purchased credits carry over": [
-        "17f22990f83b",
-        "46accae1394a",
-        "b2289da72004"
+        "6ccfad26787e",
+        "864f2baacdca",
+        "283139e09994"
       ],
       "Story: Choose a plan / A failed subscription payment keeps the plan while Stripe retries": [
-        "5c1db85c2351",
-        "410c0c23722d",
-        "0ccb1d3f6a25"
+        "6a3dfe1deca8",
+        "c8743c9fb105",
+        "aa6ae04d3e7b"
       ],
       "Story: Choose a plan / When a subscription ends, the plan lapses to Free with Free's month": [
         "495ebf679c97",
-        "3358ab0ec538",
-        "015a11aea30c"
+        "5b39b9e96a98",
+        "c19ec2f744dd"
       ],
       "Story: Choose a plan / A second subscription Stripe starts beside the one the account holds is cancelled and refunded": [
         "cf2be607734f",
         "bfa647526b8b",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan / A Stripe event is taken once": [
         "e8683a8d91df",
-        "1b6760e00709",
-        "3ed6d8b12e97"
+        "81b229c3de53",
+        "ce5e6dc409d7"
       ],
       "Story: Choose a plan / Only Stripe changes the paid plan and confirmed payments carry forward until their expiry": [
         "e3b0c44298fc",
-        "31a3e8e15ae8",
-        "6d7ae6b2ec00"
+        "343649f9a014",
+        "af3897f16a9b"
       ],
       "Story: Choose a plan / Deleting the account cancels its subscription at once, and nothing new is held, bought or begun": [
         "6ad41caa68ce",
-        "e386abea6f05",
-        "71c7102416ef"
+        "50a8982eab2d",
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan / Each cancel the platform owes Stripe is tried until Stripe takes it": [
         "a1acfa618eb4",
-        "f495e409c99f",
-        "71c7102416ef"
+        "8f99aac834ab",
+        "1cc71c33f4cd"
       ],
       "## Story: Use credits": [
         "d5942b7faf03"
@@ -241,27 +241,27 @@
       "Story: Use credits / A send or a build checks access before its individual paid operations reserve credits": [
         "99209d080691",
         "9ab5ed3ed16e",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Use credits / Reservations cannot exceed available credits; an unexpected actual cost is recorded as debt": [
         "e3b0c44298fc",
         "0111704aaa87",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Use credits / Finishing work releases its entitlement hold but never refunds provider usage": [
         "86fe44681207",
         "82b0190142d7",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Use credits / A build's end is told by email to the person who started it, at the address Stripe holds for them, with a link that opens its project's App tab": [
         "b4e233e77aa0",
         "afa1e60eeac9",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Use credits / At zero credits sending stops, and nothing made is hidden": [
         "962003d43837",
         "dc0adda25034",
-        "0d732b279a49"
+        "9b943e30f6a7"
       ],
       "## Story: Keep published apps up after cancelling": [
         "8b57b95bd88a"
@@ -269,22 +269,22 @@
       "Story: Keep published apps up after cancelling / After a paid plan lapses, a reminder goes by email at once, at 14 days left and at 3 days left": [
         "ad09b3859fb4",
         "7f2db8958e56",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Keep published apps up after cancelling / Published apps are paused 30 days after the paid term ends, after the three reminders, and never while a paid plan runs": [
         "6834e902b212",
-        "b74080377ef6",
-        "04f61bda8af8"
+        "673fa066cc3f",
+        "4e252853ae8e"
       ],
       "Story: Keep published apps up after cancelling / The apps paused are each of the person's own published apps, and a new plan resumes the same ones": [
         "0cd368ee95aa",
-        "2a3f755a5c41",
-        "71c7102416ef"
+        "3545a16c88fe",
+        "1cc71c33f4cd"
       ],
       "Story: Keep published apps up after cancelling / Each of the person's own apps is told the plan whenever it moves, and an app that asks is told it": [
         "2550d779bef7",
         "c0b116ef9ed0",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "## Story: Settle provider usage in credits": [
         "c4aad558294b"
@@ -292,22 +292,22 @@
       "Story: Settle provider usage in credits / Only verified platform operations reserve and settle credits": [
         "2ecbd085dbbc",
         "017830dc006e",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Settle provider usage in credits / A verified paid invoice grants its received dollars once, including proration and top-ups": [
         "54724d447ff9",
         "a125593b0b25",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Settle provider usage in credits / Paid points roll over until their original expiry and lock when the plan lapses": [
         "e44b7d9fe96f",
         "8ac8ac497930",
-        "ee3710ec9754"
+        "0cb5980d4d1f"
       ],
       "Story: Settle provider usage in credits / Legacy balances migrate once at their remaining share of the old paid face value": [
         "6c21cf91b0bc",
         "5dd15713eded",
-        "c20a744fc517"
+        "e4f315738441"
       ],
       "## Story: Pay for a domain": [
         "e2917820c768"
@@ -315,22 +315,22 @@
       "Story: Pay for a domain / A domain is paid for on its own Checkout, apart from the plan": [
         "cd1089089704",
         "f3c36c26ad81",
-        "c1b0ba32a36b"
+        "2dfc9d420598"
       ],
       "Story: Pay for a domain / Only Stripe says an order was paid or went unpaid, and a payment for an order that already ended is refunded in full": [
         "0cb923fac94a",
         "211b4a3b04ac",
-        "a6195e473eb5"
+        "84238438645e"
       ],
       "Story: Pay for a domain / A paid order is refunded in full when Domains asks, and only a paid order": [
         "0d30908b5d4a",
-        "8684841e54ad",
-        "c5c825e34bf7"
+        "f8c119142d7d",
+        "52fe3d02a7a0"
       ],
       "Story: Pay for a domain / A domain's renewal reminder goes by email to its buyer, at the address Stripe holds for them, with the amount": [
         "059b1a256a49",
-        "3a277d41b585",
-        "71c7102416ef"
+        "47c716767c8b",
+        "1cc71c33f4cd"
       ],
       "## Story: Watch each person's margin": [
         "d30390a8d0cf"
@@ -402,7 +402,7 @@
       "Story: Create the app / Create app estimates 25 credits and Update app 5; every provider operation reserves separately": [
         "436a9629a7be",
         "ff3846859d22",
-        "6266584b0298"
+        "2ae71a80d6e4"
       ],
       "Story: Create the app / Nothing is planned or built before billing grants access and the provider operation reserves credits": [
         "e3b0c44298fc",
@@ -1869,37 +1869,37 @@
       "Story: Open the preview / An app has a preview, a published version and the one published before it, whether the published app is up, who may open the preview, and what billing or staff took down": [
         "71b066694d53",
         "0cab1b19b6e3",
-        "4ba46670e963"
+        "332e20916872"
       ],
       "Story: Open the preview / Only a sender whose role may build publishes, as the permission table says": [
         "e3b0c44298fc",
         "f9d3f1d65ed1",
-        "bc55917a15d8"
+        "f1847a876511"
       ],
       "Story: Open the preview / Every version that passed its checks becomes the preview": [
         "1dc1b44094c9",
         "92d1989ccfea",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Open the preview / A version goes live at the preview address once it is uploaded, and only a version that passed its checks": [
         "dfd8948fb0fb",
         "dfeb32a6d84c",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Open the preview / The preview answers only while it has a version, its project is not deleted, and staff have not taken it down": [
         "e3b0c44298fc",
         "06e7c68403b0",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Open the preview / Who opens the preview is chosen in the Share dialog: only the people invited, or anyone with the link": [
         "16cdca66928d",
         "d50ccdbeec77",
-        "618ff71df710"
+        "21fd2b9e3eba"
       ],
       "Story: Open the preview / A preview opens for anyone with the link": [
         "e3b0c44298fc",
         "222fadfd69dc",
-        "aa05276004e0"
+        "a9c2fafe61b1"
       ],
       "## Story: Publish and go back": [
         "a170fe3e15eb"
@@ -1907,57 +1907,57 @@
       "Story: Publish and go back / Publish makes the preview the published app, in one press, by someone who may build": [
         "7b469f3118ed",
         "63745635823b",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / The published app answers while it is online, its project is not deleted, and neither billing nor staff took it down": [
         "e3b0c44298fc",
         "d403a13cc07f",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / The published app is behind whenever the preview is newer": [
         "c9a718a52a03",
         "246ab479848e",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / Only a version that passed its checks is ever published, the version kept to go back to is older than it, and the published app is up only with a version": [
         "e3b0c44298fc",
         "99fa5bf04e30",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / Go back makes the version published before live again, in one press": [
         "509245c93435",
         "9c30d14ecb35",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / A builder can restore any published release while the site is up and the version they saw is still current": [
         "c011a0ef5e4c",
         "acbe88bfe702",
-        "8c15c8ccb60e"
+        "70bca026b269"
       ],
       "Story: Publish and go back / Exporting a version does not depend on the owner's plan, on a pause of the published app or on a paused account": [
         "6de2f6fd89ad",
         "3101d066081c",
-        "d6b0827ad33e"
+        "7181a3e0d595"
       ],
       "Story: Publish and go back / Stop publishing takes the published app offline, keeps its version, and publishing again brings that version back": [
         "e0457b546d38",
         "a09ea5f54979",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / Only a person who may build changes what is published": [
         "a930cd9cc766",
         "d5179e92891a",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / A version is published, a newer one replaces it, and the person goes back": [
         "e3b0c44298fc",
         "dda1230f2073",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Publish and go back / A published app is stopped and keeps its version": [
         "e3b0c44298fc",
         "5dde6c1c0462",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "## Story: Keep the app up": [
         "b1f8edc12cfd"
@@ -1965,32 +1965,32 @@
       "Story: Keep the app up / Billing pauses the published app once a cancelled plan's grace has ended, and resumes it on a new plan": [
         "66e61e59ddaf",
         "7e330eae255e",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Keep the app up / Deleting the project withdraws its preview and published app at once, and restoring it brings them back as they were": [
         "eb0a16286051",
         "4d9b31c44665",
-        "29039db5afea"
+        "059622e9714a"
       ],
       "Story: Keep the app up / Purging the project takes its preview and published app away for good": [
         "3f8ddad5a2e6",
         "b717a1b0289b",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Keep the app up / Staff take down a preview or a published app that breaks the rules, saying why, and only staff put it back": [
         "c2aa4d737cdc",
         "c7100fc5a5a8",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Keep the app up / Domains tells the app each time its domain moves, and hearing it changes nothing of the app": [
         "22c672b39e05",
         "9859eb6b9bd9",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Keep the app up / Billing tells the app its owner's plan whenever that plan changes and whenever the app asks, and the app asks until it has heard it": [
         "7a8bc95b825e",
         "bad290bd7dbd",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "## Story: Keep what my app's users save": [
         "3483e2ee379c"
@@ -1998,7 +1998,7 @@
       "Story: Keep what my app's users save / Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them": [
         "56390cbc7a7e",
         "116f0f4d4579",
-        "5bebceb5b804"
+        "b9d7138c2021"
       ],
       "Story: Keep what my app's users save / A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it": [
         "87b444d9ed5c",
@@ -2012,7 +2012,7 @@
       "Story: Keep what my app's users save / Makers see, download and tidy everything an address keeps on slop.tech's own page": [
         "4fc7d1ea73e3",
         "ab88fb638abb",
-        "d43e82f016b1"
+        "387125831a13"
       ],
       "Story: Keep what my app's users save / A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out": [
         "28e788acf4e2",
@@ -2032,22 +2032,22 @@
       ],
       "Story: Keep what my app's users save / An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up": [
         "e368f9517d3a",
-        "320252980fde",
-        "3d8fb26455d7"
+        "9fa1d98adca4",
+        "2ab9ee7c92a7"
       ],
       "Story: Keep what my app's users save / A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room": [
         "afa58d6c3c05",
         "77c479091237",
-        "b7f3ac770b51"
+        "18fcdff850ac"
       ],
       "Story: Keep what my app's users save / An address records how much it keeps when that moved by 1 MiB, a minute after it last recorded or when it fills or stops being full, once its answer has gone, and as nothing when the purge empties it": [
         "1dc338d64340",
         "2a07cf11a027"
       ],
       "Story: Keep what my app's users save / One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day": [
-        "71be31ec6554",
-        "b5bbac76bb1f",
-        "aa01046ec91d"
+        "40f155dabc56",
+        "02105529fb80",
+        "2d996a8c8e80"
       ],
       "## Story: Wire and tool bindings for hosting": [
         "6a5af5335622"
@@ -2386,7 +2386,7 @@
       "Story: Share the design / Someone invited to edit the design edits the whole project while they have a paid plan, and otherwise views and comments": [
         "476958beb688",
         "36057bbae39f",
-        "cb6899dfdf9b"
+        "14db5c971a03"
       ],
       "Story: Share the design / The owner chooses who may open each part, and choosing for one part leaves the other as it was": [
         "4d0ff9d926da",
@@ -2433,7 +2433,7 @@
       "Story: Take down what breaks the rules / Staff take a part down with the reason its owner is told, which closes it to everyone but its owner, and put it back": [
         "c84b889fd9a4",
         "3f86be83ff2d",
-        "b1a226f16998"
+        "3e86b1d2102c"
       ],
       "Story: Take down what breaks the rules / A published app can be reported": [
         "e3b0c44298fc",
@@ -2834,27 +2834,27 @@
         "901adcb7b10b"
       ],
       "## Story: Choose a plan and know what is left": [
-        "7d70c9bbb605"
+        "f6dccf7b25fb"
       ],
       "Story: Choose a plan and know what is left / Available points are shown to two decimal places, never below zero or above total grants": [
         "e3b0c44298fc",
         "4ad01a0acba7",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan and know what is left / The next renewal shows the next plan’s included points only while it renews": [
         "88f7f5ac814f",
         "a5ad6bb91f97",
-        "71c7102416ef"
+        "1cc71c33f4cd"
       ],
       "Story: Choose a plan and know what is left / A plan's button asks a signed-out person to sign in, takes a person with no subscription to Stripe's Checkout and one with a subscription to Stripe's portal": [
         "b926717050ec",
         "7e3361d775e8",
-        "b8325c5cbbfd"
+        "ba8845eff842"
       ],
       "Story: Choose a plan and know what is left / Plan and billing offers the card and receipts to a Stripe customer, Cancel plan only while a paid plan runs and is not already ending, and Keep my plan while it ends or moves": [
         "f52da8ee0fb1",
         "83bb149c2efa",
-        "482ca81ee24b"
+        "2e2ac792c7c4"
       ],
       "## Story: Send from the workspace": [
         "b199da819ce4"
@@ -2872,12 +2872,12 @@
       "Story: Send from the workspace / The size picker offers the sizes the plan sends at, and a size the plan does not allow is sent at Normal": [
         "0e32be16233c",
         "8a8e6f296ba4",
-        "a40ef746ffce"
+        "57d4a243751f"
       ],
       "Story: Send from the workspace / Send is offered only when billing would hold what it uses, and otherwise the composer says why": [
         "eeaf94362e68",
         "964ff22f5378",
-        "0d732b279a49"
+        "9b943e30f6a7"
       ],
       "## Story: Work with my teams": [
         "6893172ed708"
@@ -2923,7 +2923,7 @@
       "Story: Share a project and open what is shared / Shared with me lists the live projects others shared with the person, and someone invited to edit acts as a viewer until they have a paid plan": [
         "f8fc2e0cfd46",
         "f2128fad1f73",
-        "e9139203b18d"
+        "3cdeeb2cee87"
       ],
       "Story: Share a project and open what is shared / The owner and anyone who can edit download a copy of the design and its stories; someone who can view does not": [
         "e3b0c44298fc",
@@ -2951,12 +2951,12 @@
       "Story: Create the app, follow its build and publish it / The project's one button is Building while a build runs, then Create app before the app was first built, Update app while the design differs from what was built, Publish while hosting would publish the preview, Open app while the published app answers, and otherwise none": [
         "a84810781acf",
         "9b93d28d06f3",
-        "8a02e04d4797"
+        "bf0dfa1fe826"
       ],
       "Story: Create the app, follow its build and publish it / On a plan that builds no app, Create app and Update app are See plans, and a build's button is filled only while billing would hold what it uses": [
         "084c7f186157",
         "797d3d6260bd",
-        "ac89df0f2148"
+        "5a6d4cf604b4"
       ],
       "Story: Create the app, follow its build and publish it / A build shows four stages, Planning, Building, Checking and Preview ready: those before the current one done, the current one working or, for a build that failed, was stopped or was refused, where it stopped, and those after waiting": [
         "e3b0c44298fc",
@@ -2976,7 +2976,7 @@
       "Story: Create the app, follow its build and publish it / A finished build is told in the project until the person dismisses it, and the project's card says whether its app is building or its preview is ready": [
         "859fe2ab1371",
         "796f0d45e90f",
-        "7e6458494d57"
+        "5fda1a326f1a"
       ],
       "Story: Create the app, follow its build and publish it / Update app lists the versions of the design made since the one the app was built from, leaving out those undone": [
         "ce8cc80176cf",
@@ -2989,17 +2989,17 @@
       "Story: Create the app, follow its build and publish it / A takedown explains why the affected address cannot open, and a published takedown also prevents Go back": [
         "7f1bb2305570",
         "edae5953379f",
-        "0b755ecec49c"
+        "d4c96be7c4f3"
       ],
       "Story: Create the app, follow its build and publish it / An address that is full says so on App, with the room its owner's plan gives and what to do: remove what it no longer needs or, below the largest plan, move to a larger one": [
         "92135e444228",
         "5e68082d060e",
-        "04501d7677f5"
+        "d97a6593c725"
       ],
       "Story: Create the app, follow its build and publish it / An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection": [
         "f4280922d5e8",
         "31f6c107000d",
-        "a3c4018996a3"
+        "2d63be4aa43c"
       ],
       "## Story: Give the app a domain": [
         "ab8987eb4d83"
@@ -3007,17 +3007,17 @@
       "Story: Give the app a domain / Domain says where the app's domain stands in one of four words, and while staff took the published app down, that it is paused": [
         "e3b0c44298fc",
         "425a327cd5c4",
-        "3d3ee50d082e"
+        "4c6b196ed635"
       ],
       "Story: Give the app a domain / While its domain is Active, the app is named at its domain wherever the page says where it answers, and Domain says the app answers there only while it does": [
         "b1b4344ede96",
         "a96d7a015c07",
-        "3b24225f69bd"
+        "455b0db980a8"
       ],
       "Story: Give the app a domain / Only the project's owner is offered a way to connect or buy a domain, only on a paid plan, only once the app exists, and only while the app holds none": [
         "f5a77f20f4f7",
         "5ac9aa8965ea",
-        "b753220a4a6b"
+        "60cfd4270eed"
       ],
       "Story: Give the app a domain / The one record to add is shown only for a domain the person connected themselves, until it is disconnecting": [
         "e3b0c44298fc",
@@ -3027,12 +3027,12 @@
       "Story: Give the app a domain / A search offers only names no one holds, each at its price for a year, and buying one needs a paid plan": [
         "87dedc26ec52",
         "1219411eacdc",
-        "92da9defbd58"
+        "02795a474528"
       ],
       "Story: Give the app a domain / Disconnect, the renewal switch, Renew again and Move out are offered exactly when Domains would take them from the person, and Use on this app also only while the app holds no domain": [
         "e3b0c44298fc",
         "ad3014ead766",
-        "29f02c23fcca"
+        "8ddb4cf49088"
       ],
       "## Story: Choose what I see": [
         "eed7ad7f9c15"
@@ -3082,7 +3082,7 @@
       "Story: Look after slop.tech as staff / Staff take down a reported link, preview or published app only with the reason its owner is told, and put back only what is down": [
         "e9637ba6a91b",
         "6380c0fb7fc1",
-        "eaf702ffb371"
+        "4fd2da38a528"
       ],
       "Story: Look after slop.tech as staff / Staff reserve a name that could be an app's address, is not an app's and is not reserved yet, and free a reserved one": [
         "53cfedf206c4",

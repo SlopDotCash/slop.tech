@@ -136,15 +136,15 @@
       const currentRelease = Math.max(sub.startsAt || 0, ...model.pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= model.billingNow()).map((lot) => lot.releasesAt));
       const low = left <= points(plan) / 10;
       const notices = [
-        sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
-        next ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
+        sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your renewal for ${called(next || plan)} didn't go through. Your current plan stays in place until payment succeeds.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
+        next && !sub.payFailed ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
       return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
           <div class="stack tight"><span class="quiet">${esc(called(plan))}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">points available</span></p></div>
           ${ui.meter(left, Math.max(left, points(plan)), low ? "warn" : "", "Points available", `${left} points`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
+          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
           <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
           ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
           ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "pricing", size: "sm" })) : ""}
@@ -174,9 +174,11 @@
   VC.on("plan-cancel", () => {
     model.cancelPlan();
     VC.closeDialog();
-    VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
+    if (model.paid()) VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
+    else VC.toast("Cancelled. You're now on Free");
   });
   VC.on("plan-keep", () => {
+    if (VC.state.me.plan.payFailed) return;
     model.keepPlan();
     VC.toast(`You're keeping ${called(model.planOf())}`);
   });
@@ -517,14 +519,14 @@
       const on = model.renewsOn();
       const next = sub.next && planBy(sub.next);
       const to = planBy(r.params.plan);
-      const move = to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
+      const move = !sub.payFailed && to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
       const quote = move ? (view().quote?.id === move.id && view().quote.from === plan.id ? view().quote : (view().quote = model.planQuote(move.id))) : null;
-      const up = quote && quote.change !== "schedule";
+      const terms = quote?.change === "start" ? "for a new annual term" : "for the rest of this billing period";
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${up ? `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}` : `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.`}</p>
+          <p>${quote.change === "schedule" ? `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.` : `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} ${terms}. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
-      const others = model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
+      const others = sub.payFailed ? [] : model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
       return payPage("billing", "Back to slop.tech", `<h1>Card and receipts</h1>${moving}
         <section class="stack" aria-label="Plan"><h2>Plan</h2><ul class="card flush list">
           <li><span class="stack tight grow"><span>${esc(called(plan))}</span><span class="small quiet">${next ? (next.price ? `Moves to ${called(next)} on ${on}` : `Ends on ${on}`) : `Next payment ${ui.usd(plan.price * 100)} on ${on}`}</span></span>${mark("check", "Your plan")}</li>
@@ -583,7 +585,7 @@
   VC.afterRender(() => { drawn = 0; });
 
   VC.demo("no-calls", () => "Use up all my points", (s) => s.signedIn && model.creditsLeft() > 0, (s) => { s.me.plan.units = 0; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); VC.toast("No points left"); });
-  VC.demo("next-cycle", () => "Advance to the next billing release", (s, at) => s.signedIn && at === "billing", () => { model.nextCycle(); });
+  VC.demo("next-cycle", () => "Advance to the next billing release", (s, at) => s.signedIn && at === "billing", () => { if (!model.nextCycle()) VC.toast("Retry the failed renewal first"); });
   VC.demo("pay-decline", () => "The next payment is declined", (s, at) => at === "checkout" && !view().decline, () => { view().decline = true; VC.toast("The next payment will be declined"); });
-  VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "The monthly payment goes through" : "The monthly payment fails"), (s, at) => s.signedIn && model.paid() && (at === "billing" || at === "portal"), (s) => { s.me.plan.payFailed = !s.me.plan.payFailed; });
+  VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "Retry the failed renewal" : "The next renewal fails"), (s, at) => s.signedIn && model.paid() && s.me.plan.next !== "free" && (at === "billing" || at === "portal"), (s) => { model.renewPlan(!s.me.plan.payFailed); });
 })();

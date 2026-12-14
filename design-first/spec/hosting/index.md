@@ -914,6 +914,10 @@ pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(
 pure def stepAVersionGoingUpLeavesThePreviewUnnotedUntilItIsLive(before: App, via: str, after: App): bool =
   via == "passMainChecks" implies not(puzzleOnlyAt(after, ThePreview))
 
+pure def stepOnlyTheNewestLiveVersionCanTurnOnPreviewProtection(before: App, via: str, after: App): bool =
+  (not(puzzleOnlyAt(before, ThePreview)) and puzzleOnlyAt(after, ThePreview)) implies
+    ((via == "goLive" or via == "notePuzzleOnly") and after.live == after.preview and after.puzzleOnly.includes(after.live))
+
 pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
   before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
     (after.puzzleOnly.length() != before.puzzleOnly.length() implies via == "notePuzzleOnly")
@@ -1067,9 +1071,10 @@ first time at an address joins it; one place joins at most 10 new users to
 an address a day, and past that is told to try again tomorrow while the
 app's users go on signing in. What a user keeps counts until they remove it,
 delete themselves or a maker removes them. The app's makers are never held
-to it. Like the room, the half takes every change that leaves a record the
-same size or smaller, even while users together keep more than it, as after
-the owner moves to a smaller plan.
+to it. After the owner moves to a smaller plan, a user can still edit a
+record to the same size or smaller, even if that user exceeds their share
+or all users together exceed their half. Growing a record requires room
+under both limits.
 
 ```quint
 pure val userBytes = 67108864
@@ -1079,13 +1084,15 @@ pure val newUsersPerPlaceDay = 10
 
 pure def userShareOf(plan: Pr::Plan): int = if (allUsersBytes(plan) / 8 < userBytes) allUsersBytes(plan) / 8 else userBytes
 pure def userFits(bytes: int, userKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and userKept + bytes <= userShareOf(plan)
+pure def userChangeFits(bytes: int, was: int, userKept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or userFits(bytes, userKept - was, plan)
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
 pure def usersFit(bytes: int, usersKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes(plan)
 pure def usersChangeFit(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
   neverGrows(bytes, was) or usersFit(bytes, usersKept - was, plan)
 pure def mayJoin(joinedFromPlaceToday: int): bool = joinedFromPlaceToday < newUsersPerPlaceDay
 
-pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
+pure val userKeptValues = Set(0, 6553599, 6553600, 6553601, 67043328, 67108863, 67108864)
 pure val addedThisMinuteValues = Set(0, 59, 60, 61)
 pure val usersKeptValues = Set(0, 52363264, 52428799, 52428800, 536805376, 536870911, 536870912)
 pure val joinedFromPlaceTodayValues = Set(0, 9, 10, 11)
@@ -1094,6 +1101,10 @@ pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int, plan: Pr::Pla
   userFits(bytes, userKept, plan) implies userKept + bytes < Pr::addressBytesOf(plan)
 pure def lawOneUserLeavesTheUsersHalfToOthers(bytes: int, userKept: int, plan: Pr::Plan): bool =
   userFits(bytes, userKept, plan) implies 8 * (userKept + bytes) <= allUsersBytes(plan)
+pure def lawOneUserChangingWithoutGrowingAlwaysFits(bytes: int, was: int, userKept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies userChangeFits(bytes, was, userKept, plan)
+pure def lawOneUserGrowingARecordStaysWithinTheirShare(bytes: int, was: int, userKept: int, plan: Pr::Plan): bool =
+  (bytes > was and userChangeFits(bytes, was, userKept, plan)) implies userKept - was + bytes <= userShareOf(plan)
 pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
 pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int, plan: Pr::Plan): bool =

@@ -1726,14 +1726,17 @@ VC.model = (() => {
     const end = periodEnd();
     const start = me().plan.startsAt || addMonths(end, -1);
     const fraction = from.price ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 1;
-    const schedule = from.price > 0 && ((to.cadence || "month") !== (from.cadence || "month") || to.price < from.price || to.credits < from.credits);
-    const change = schedule ? "schedule" : !from.price ? ((me().plan.frozenUnits || pointLots().length) ? "resume" : "start") : "upgrade";
-    const cents = schedule ? 0 : Math.round((from.price ? Math.max(0, to.price - from.price) * fraction : to.price) * 100);
+    const sameInterval = (from.cadence || "month") === (to.cadence || "month");
+    const schedule = to.price < from.price || (sameInterval ? to.credits < from.credits : from.cadence === "year");
+    const prorate = !schedule && from.price > 0 && sameInterval;
+    const resume = !from.price && (me().plan.frozenUnits || pointLots().length);
+    const change = schedule ? "schedule" : prorate ? "upgrade" : resume ? "resume" : "start";
+    const cents = schedule ? 0 : Math.round((prorate ? (to.price - from.price) * fraction : to.price) * 100);
     const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
     const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
     const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
-    const units = schedule ? 0 : Math.round(from.price ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
-    const futureUnits = !schedule && from.cadence === "year" ? extra : 0;
+    const units = schedule ? 0 : Math.round(prorate ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
+    const futureUnits = prorate && from.cadence === "year" ? extra : 0;
     return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
   const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
@@ -1748,29 +1751,31 @@ VC.model = (() => {
     const to = PLANS.find((x) => x.id === id);
     if (!to || quote.id !== id || quote.from !== plan.id || id === plan.id) return plan;
     if (quote.change === "schedule") { plan.next = id; return plan; }
-    const wasPaid = paid();
+    const prorate = quote.change === "upgrade";
     const endsAt = periodEnd();
-    Object.assign(plan, { id, next: null, day: wasPaid ? plan.day : new Date(billingNow()).getDate() });
-    if (!wasPaid) {
+    Object.assign(plan, { id, next: null, day: prorate ? plan.day : new Date(quote.startsAt).getDate() });
+    if (!prorate) {
       plan.units += plan.frozenUnits || 0;
       plan.frozenUnits = 0;
-      releasePlan(to, billingNow(), quote.units);
+      releasePlan(to, quote.startsAt, quote.units);
     } else {
       plan.endsAt ||= endsAt;
       const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
       for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
       (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
     }
-    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
+    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
   };
-  const nextCycle = () => {
+  const renewPlan = (failed = false) => {
     const plan = me().plan;
-    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
-    const end = periodEnd();
-    plan.now = Math.min(end, future?.releasesAt || Infinity);
-    if (plan.now < end) return;
     const next = PLANS.find((p) => p.id === (plan.next || plan.id));
+    plan.now = periodEnd();
+    plan.payFailed = failed && next.price > 0;
+    if (plan.payFailed) {
+      plan.endsAt = plan.now;
+      return;
+    }
     if (!next.price) {
       plan.frozenUnits = (plan.frozenUnits || 0) + (paid() ? plan.units : 0);
       plan.units = PLANS[0].credits * CREDIT_UNITS;
@@ -1781,8 +1786,20 @@ VC.model = (() => {
       plan.receipts.unshift({ when: new Date(plan.now).toLocaleDateString("en-GB"), cents: next.price * 100, what: "Workspace plan renewal" });
     }
   };
+  const nextCycle = () => {
+    const plan = me().plan;
+    if (plan.payFailed) return false;
+    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
+    if (future && future.releasesAt < periodEnd()) plan.now = future.releasesAt;
+    else renewPlan();
+    return true;
+  };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
-  const cancelPlan = () => { me().plan.next = "free"; };
+  const cancelPlan = () => {
+    const plan = me().plan;
+    plan.next = "free";
+    if (plan.payFailed) renewPlan();
+  };
   const keepPlan = () => { me().plan.next = null; };
   const advanced = () => !!(S().signedIn && me().prefs.advanced);
   const setAdvanced = (on) => { me().prefs.advanced = !!on; };
@@ -1791,7 +1808,12 @@ VC.model = (() => {
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", units: PLANS[0].credits * 2000000, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
   const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
-  const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
+  const swapCard = () => {
+    const plan = me().plan;
+    plan.card = CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length];
+    if (plan.payFailed) renewPlan();
+    return plan.card;
+  };
   const suspend = (id, why) => { person(id).suspended = { why }; };
   const reinstate = (id) => { person(id).suspended = null; };
   const signIn = (email) => {
@@ -2944,7 +2966,7 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
@@ -3098,15 +3120,15 @@ const VC_SEED = VC.model.seed();
       const currentRelease = Math.max(sub.startsAt || 0, ...model.pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= model.billingNow()).map((lot) => lot.releasesAt));
       const low = left <= points(plan) / 10;
       const notices = [
-        sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
-        next ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
+        sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your renewal for ${called(next || plan)} didn't go through. Your current plan stays in place until payment succeeds.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
+        next && !sub.payFailed ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
       return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
           <div class="stack tight"><span class="quiet">${esc(called(plan))}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">points available</span></p></div>
           ${ui.meter(left, Math.max(left, points(plan)), low ? "warn" : "", "Points available", `${left} points`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
+          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
           <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
           ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
           ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "pricing", size: "sm" })) : ""}
@@ -3136,9 +3158,11 @@ const VC_SEED = VC.model.seed();
   VC.on("plan-cancel", () => {
     model.cancelPlan();
     VC.closeDialog();
-    VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
+    if (model.paid()) VC.toast(`Cancelled. Your plan ends on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
+    else VC.toast("Cancelled. You're now on Free");
   });
   VC.on("plan-keep", () => {
+    if (VC.state.me.plan.payFailed) return;
     model.keepPlan();
     VC.toast(`You're keeping ${called(model.planOf())}`);
   });
@@ -3479,14 +3503,14 @@ const VC_SEED = VC.model.seed();
       const on = model.renewsOn();
       const next = sub.next && planBy(sub.next);
       const to = planBy(r.params.plan);
-      const move = to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
+      const move = !sub.payFailed && to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
       const quote = move ? (view().quote?.id === move.id && view().quote.from === plan.id ? view().quote : (view().quote = model.planQuote(move.id))) : null;
-      const up = quote && quote.change !== "schedule";
+      const terms = quote?.change === "start" ? "for a new annual term" : "for the rest of this billing period";
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${up ? `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}` : `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.`}</p>
+          <p>${quote.change === "schedule" ? `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.` : `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} ${terms}. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
-      const others = model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
+      const others = sub.payFailed ? [] : model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
       return payPage("billing", "Back to slop.tech", `<h1>Card and receipts</h1>${moving}
         <section class="stack" aria-label="Plan"><h2>Plan</h2><ul class="card flush list">
           <li><span class="stack tight grow"><span>${esc(called(plan))}</span><span class="small quiet">${next ? (next.price ? `Moves to ${called(next)} on ${on}` : `Ends on ${on}`) : `Next payment ${ui.usd(plan.price * 100)} on ${on}`}</span></span>${mark("check", "Your plan")}</li>
@@ -3545,9 +3569,9 @@ const VC_SEED = VC.model.seed();
   VC.afterRender(() => { drawn = 0; });
 
   VC.demo("no-calls", () => "Use up all my points", (s) => s.signedIn && model.creditsLeft() > 0, (s) => { s.me.plan.units = 0; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); VC.toast("No points left"); });
-  VC.demo("next-cycle", () => "Advance to the next billing release", (s, at) => s.signedIn && at === "billing", () => { model.nextCycle(); });
+  VC.demo("next-cycle", () => "Advance to the next billing release", (s, at) => s.signedIn && at === "billing", () => { if (!model.nextCycle()) VC.toast("Retry the failed renewal first"); });
   VC.demo("pay-decline", () => "The next payment is declined", (s, at) => at === "checkout" && !view().decline, () => { view().decline = true; VC.toast("The next payment will be declined"); });
-  VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "The monthly payment goes through" : "The monthly payment fails"), (s, at) => s.signedIn && model.paid() && (at === "billing" || at === "portal"), (s) => { s.me.plan.payFailed = !s.me.plan.payFailed; });
+  VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "Retry the failed renewal" : "The next renewal fails"), (s, at) => s.signedIn && model.paid() && s.me.plan.next !== "free" && (at === "billing" || at === "portal"), (s) => { model.renewPlan(!s.me.plan.payFailed); });
 })();
 
 /*
@@ -3781,7 +3805,6 @@ const VC_SEED = VC.model.seed();
     #signin   GitHub, Google or a link by email. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=github|google stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
               ?invite=<id> says who invited the person and to what, and opens it once they are signed in with the invited address.
-              After sign-in: a kept prompt opens its new project; else a paid plan chosen while signed out (state.ui.wantPlan) opens its payment page; else Projects.
     #privacy  what is recorded, where it travels, who can read it, how to delete it.
   View state: state.ui.public = { email, problem, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
 */
@@ -3847,10 +3870,17 @@ const VC_SEED = VC.model.seed();
     const p = s.signedIn && s.ui.back && VC.project();
     return p ? `<a class="row tight small price-back" href="#${esc(s.ui.back)}" data-go="${esc(s.ui.back)}">${ui.icon("back", 14)}<span>Back to ${esc(p.name)}</span></a>` : "";
   };
+  const offerText = (plan) => `${plan.name} ${plan.points.toLocaleString("en-US")} points a month · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
+  const pendingOffer = (s, id) => {
+    const plan = s.signedIn && m.OFFERS.find((p) => p.id === id);
+    if (!plan || plan.id === m.planOf().id || plan.cadence !== s.ui.planCadence || plan.points !== Number(s.ui.planPoints)) return "";
+    return `<div class="card row wrap" role="status"><span class="grow">${esc(offerText(plan))}</span>${ui.btn("Continue to Stripe", null, { go: m.planRoute(id) })}</div>`;
+  };
   VC.screen("pricing", {
     shell: "public", signedIn: "app", title: "Pricing", ownPrimary: (s) => s.signedIn,
-    render: (s) => `<div class="page pricing">
+    render: (s, r) => `<div class="page pricing">
         <div class="stack tight">${backTo(s)}<h1 class="display">Pricing</h1></div>
+        ${pendingOffer(s, r.params.plan)}
         ${VC.parts.planCards(s, { current: s.signedIn ? m.planOf().id : null })}
         <div class="price-cols">
           <section class="card stack loose" aria-labelledby="price-call">
@@ -3919,12 +3949,15 @@ const VC_SEED = VC.model.seed();
     Object.assign(view(), { email: "", problem: "", sent: null, bad: null, filled: null });
     VC.toast(`Signed in as ${email}`);
     const inv = inviteId && m.invitation(inviteId);
-    const want = m.PLANS.find((x) => x.id === s.ui.wantPlan);
+    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
     s.ui.wantPlan = null;
     if (inv && works(inv) && inv.email === email) openInvite(inv);
     else if (inv) VC.go(`signin?invite=${inviteId}`);
     else if (first) VC.go("project/design");
-    else VC.go(want && want.id !== m.planOf().id ? m.planRoute(want.id) : "projects");
+    else if (want) {
+      Object.assign(s.ui, { planCadence: want.cadence, planPoints: want.points });
+      VC.go(`pricing?plan=${want.id}`);
+    } else VC.go("projects");
   };
   const sendLink = (email, invite) => {
     const v = view();
@@ -3939,10 +3972,10 @@ const VC_SEED = VC.model.seed();
   const doors = (s, r, inv) => {
     const v = view();
     const kept = s.ui.prompt.trim();
-    const want = m.PLANS.find((x) => x.id === s.ui.wantPlan);
+    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
     const head = inv ? `${inviteHead(inv)}<p class="quiet">Sign in as ${esc(inv.email)} to open it. ${inv.role === "edit" ? "Looking and commenting are free; editing needs a plan of your own." : "Looking and commenting are free."}</p>`
       : kept ? `<div class="stack signin-head"><h1>Sign in to make it</h1><blockquote class="well signin-kept">${esc(kept)}</blockquote></div>`
-      : want ? `<h1>Sign in to choose ${esc(want.name)}</h1>`
+      : want ? `<h1>Sign in</h1><p class="quiet">${esc(offerText(want))}</p>`
       : "<h1>Sign in</h1>";
     const keys = m.passkeys();
     return card(`${head}

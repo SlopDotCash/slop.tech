@@ -948,6 +948,27 @@ const JOURNEYS = [
     if (await w.page.evaluate(() => VC.state.me.plan.next) !== "pro-100-month") throw new Error("Smaller offer did not wait for renewal");
     await w.press("Keep my plan");
     if (await w.page.evaluate(() => VC.state.me.plan.next) !== null) throw new Error("Keep plan did not clear the scheduled change");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("100");
+    await w.press("Choose Business");
+    await w.press("Move to $50");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const lower = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (lower.id !== "pro-200-month" || lower.next !== "business-100-month" || lower.receipts[0].cents !== quote.cents) throw new Error("An equal-price switch reduced the monthly allowance before renewal");
+    await w.demo("pay-fail");
+    await w.demo("next-cycle");
+    await w.reload();
+    const overdue = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (!overdue.payFailed || overdue.id !== lower.id || overdue.next !== lower.next || overdue.receipts.length !== lower.receipts.length || overdue.lots.length !== lower.lots.length) throw new Error("A failed renewal changed the plan, payment history or points");
+    await w.press("Update card");
+    await w.press("Use another card");
+    await w.press("Use another card");
+    await w.press("Back to slop.tech");
+    await w.route("billing");
+    await w.gone("Update card");
+    const retried = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (retried.payFailed || retried.id !== lower.next || retried.next || retried.startsAt !== lower.endsAt || retried.receipts.length !== lower.receipts.length + 1 || retried.lots.length !== lower.lots.length + 1 || retried.lots.at(-1).units !== 60000000) throw new Error("Card recovery did not settle the scheduled renewal exactly once");
   }],
 
   ["Old call sessions migrate once without changing the design", "project/design", async (w) => {
@@ -1026,6 +1047,35 @@ const JOURNEYS = [
     await w.demo("next-cycle");
     const remaining = await w.page.evaluate(() => VC.model.pointLots());
     if (remaining.some((lot) => lot.expiresAt === initial.lots[0].expiresAt)) throw new Error("Expired annual points remained available");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("400");
+    await w.page.locator("#plan-cadence").selectOption("year");
+    await w.press("Choose Pro");
+    await w.press("Move to $1000");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const yearly = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    const releases = yearly.lots.slice(-12);
+    if (yearly.id !== "pro-400-year" || yearly.startsAt !== yearly.now || yearly.receipts[0].cents !== 100000 || releases.some((lot) => lot.units !== 240000000) || new Set(releases.map((lot) => lot.releasesAt)).size !== 12) throw new Error("Switching to annual billing did not start twelve new monthly releases at approval");
+    if (yearly.lots.at(-13).expiresAt !== remaining.at(-1).expiresAt) throw new Error("Switching to annual billing changed the prior monthly expiry");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("3000");
+    await w.page.locator("#plan-cadence").selectOption("month");
+    await w.press("Choose Business");
+    await w.press("Move to $1410");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    await w.see("3,000 points on");
+    const scheduled = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (scheduled.id !== yearly.id || scheduled.next !== "business-3000-month" || scheduled.receipts.length !== yearly.receipts.length || scheduled.lots.length !== yearly.lots.length) throw new Error("Shortening the billing interval charged or switched before renewal");
+    for (let i = 0; i < 11; i += 1) await w.demo("next-cycle");
+    await w.demo("pay-fail");
+    const failed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (!failed.payFailed || failed.id !== yearly.id || failed.next !== scheduled.next || failed.receipts.length !== yearly.receipts.length || failed.lots.length !== yearly.lots.length) throw new Error("A failed payment activated a scheduled higher allowance");
+    await w.demo("pay-fail");
+    const renewed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (renewed.payFailed || renewed.receipts.length !== yearly.receipts.length + 1 || renewed.lots.length !== yearly.lots.length + 1) throw new Error("The renewal retry did not settle once");
+    if (renewed.id !== scheduled.next || renewed.startsAt !== yearly.endsAt || renewed.receipts[0].cents !== 141000 || renewed.lots.at(-1).units !== 1800000000) throw new Error("Monthly billing did not start with the promised points at annual renewal");
   }],
 
   // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"
@@ -1033,12 +1083,21 @@ const JOURNEYS = [
     await w.account("Settings");
     await w.press("Add a passkey");
     await w.page.evaluate(() => { VC.model.signOut(); VC.go("pricing"); VC.render(); });
+    await w.page.locator("#plan-points").selectOption("200");
+    await w.page.locator("#plan-cadence").selectOption("year");
     await w.press("Choose Business");
     await w.demo("cancel-passkey");
     await w.press("Sign in with a passkey");
-    if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-100-month")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
+    if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-200-year")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
     await w.press("Sign in with a passkey");
-    await w.route("portal?plan=business-100-month");
+    await w.route("pricing?plan=business-200-year");
+    await w.value("#plan-points", "200");
+    await w.value("#plan-cadence", "year");
+    await w.page.locator("#plan-cadence").selectOption("month");
+    await w.gone("Continue to Stripe");
+    await w.page.locator("#plan-cadence").selectOption("year");
+    await w.press("Continue to Stripe");
+    await w.route("portal?plan=business-200-year");
     if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Signing in changed the plan before approval");
   }],
 

@@ -790,8 +790,11 @@ Choosing a first paid plan opens its Stripe Checkout. After checkout the
 person returns to the project they came from or to Plan and billing. New
 points appear only after confirmed payment. Pricing reached
 from a project offers a way back to it by name. A signed-out person choosing a paid plan
-signs in and comes back to Pricing with that plan ready to go on to its
-Checkout. If Stripe's page has not opened after half a minute, the person is
+signs in and comes back to Pricing with that offer's points and billing
+interval selected. Sign-in and Pricing both show the plan, monthly points
+and charge. Continuing opens Checkout for a new subscriber or Stripe's
+portal for a change. Selecting other terms clears the pending offer.
+If Stripe's page has not opened after half a minute, the person is
 told it did not open. If the account cannot be read, Pricing and Plan and
 billing say so and offer to try again. The account's rules are in
 [Billing](../billing/).

@@ -82,7 +82,9 @@ const restore = (storage: Storage | undefined): Kept => {
   const kept = { ...fresh, ...(parsed as unknown as Partial<Kept>) }
   for (const [id, account] of Object.entries(isRecord(parsed.accounts) ? parsed.accounts : {})) {
     if (!isRecord(account) || !isRecord(account.reminder)) continue
-    const restored = parseAccount({ told: noAccount.told, ...account, reminder: { failed: false, page: "", ...account.reminder } })
+    const restored = parseAccount({ told: noAccount.told, failedAt: account.pastDue === true ? account.heardAt ?? noAccount.failedAt : noAccount.failedAt,
+      reportedPlan: account.plan, planAt: account.heardAt ?? noAccount.planAt,
+      ...account, reminder: { failed: false, page: "", ...account.reminder } })
     if (restored !== undefined) kept.accounts[id] = restored
   }
   let issued = false
