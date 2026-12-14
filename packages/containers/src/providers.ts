@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Option, Schema } from "effect";
 import { Clock, ProviderInputs } from "@vc/kit";
+import { revisionCommand } from "./revision-jobs.vibe";
 import type { CellRef, ContainerId, Endpoints, OrgId, ProjectId } from "@vc/kit";
 
 const encoder = new TextEncoder();
@@ -109,6 +110,7 @@ interface BoatRequestFailure {
 }
 
 export interface BoatProviderShape {
+  readonly revisionCommand: ReturnType<typeof revisionCommand>;
   readonly createSandbox: (input: CreateSandboxInput) => Effect.Effect<BoatSandboxInfo, BoatRequestFailure>;
   readonly forkSandbox: (input: ForkSandboxInput) => Effect.Effect<BoatSandboxInfo, { readonly retryable: boolean }>;
   readonly extendSandbox: (sandboxId: string, ttlSeconds: number | null) => Effect.Effect<{ readonly id: string; readonly ttlSeconds: number | null }, { readonly retryable: boolean }>;
@@ -420,6 +422,7 @@ export function makeBoatProviderLayer(secrets: Readonly<Record<string, string>>,
       }
     }),
 
+    revisionCommand: revisionCommand(requestJson),
     execCommand: (input) =>
       requestJson("POST", `/sandboxes/${encodeURIComponent(input.sandboxId)}/commands`, {
         command: input.command,

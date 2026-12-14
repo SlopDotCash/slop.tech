@@ -1,5 +1,5 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"
-import { ids, publicGitHubRepo, type OrgId, type PersonId, type ProjectId, type Reply, type SurplusTier, type ThreadId, type ToolError } from "@vc/kit"
+import { ids, publicGitHubRepo, type ApiChecks, type OrgId, type PersonId, type ProjectId, type Reply, type SurplusTier, type ThreadId, type ToolError } from "@vc/kit"
 import { draftOwner, type PromptAttachment, toAttachmentInput } from "./attachments.ts"
 import { beginLaunch, finishLaunch, resolveFiles } from "./drafts.vibe"
 import { seedProject } from "./lists.vibe"
@@ -137,7 +137,7 @@ export async function createProjectAndThread(
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }
 
-export async function approvePlan(runtime: AppRuntime, person: PersonId, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string; readonly tier?: SurplusTier; readonly expectedPlan?: string }) {
+export async function approvePlan(runtime: AppRuntime, person: PersonId, target: { readonly org: OrgId; readonly project: ProjectId; readonly thread: string; readonly tier?: SurplusTier; readonly expectedPlan?: string; readonly expectedChecks?: typeof ApiChecks.Type }) {
   if (!target.expectedPlan?.trim()) return "Review a plan before building."
   const message = "Approved — proceed with building this plan."
   const answer = await attempt(runtime, launchTool(person, "chat_answer", { ...target, approvePlan: true, answer: message, message, attachments: [] }, ids.make("IdemKey")))

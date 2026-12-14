@@ -78,8 +78,8 @@ function appReply(title: string, changes?: {
         { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
 import { TodoItem } from "./components/TodoItem.tsx"
 import "./styles.css"
-export default function App({state,send}: AppProps) {
-  return <main><h1>${title}</h1><button type="button" onClick={() => void send({ type: "adjust", amount: 1 })}>{state.count}</button><TodoItem /></main>
+export default function App({state}: AppProps) {
+  return <main aria-busy={state.phase === "pending"}><h1>${title}</h1><TodoItem /></main>
 }` },
         { path: "src/components/TodoItem.tsx", content: "export function TodoItem() { return <ul><li>Buy bread</li></ul> }" },
         { path: "src/styles.css", content: "main { display: grid }" },
@@ -886,7 +886,7 @@ import { TodoItem } from "./components/TodoItem.tsx"
 import "./styles.css"
 export default function App({ state }: AppProps) {
   const dueDate = "Friday"
-  return <main><h1>Todo</h1><TodoItem /><p>Due {dueDate}</p><output>{state.count}</output></main>
+  return <main><h1>Todo</h1><TodoItem /><p>Due {dueDate}</p><output>{state.phase}</output></main>
 }` }],
       }) },
     )
@@ -1221,7 +1221,6 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       { kind: "tool_use", name: "plan", input: { requirements: "Track a daily goal and mark each completion." } },
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
-        requirements: "Track a daily goal and mark each completion.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
       } },
     )
@@ -1269,6 +1268,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
 
     const builtFromPlan = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread built from plan")
     try same(builtFromPlan.state.stage, "Review")
+    try same(builtFromPlan.buildState.requirements, planned.buildState.requirements)
     try same(builtFromPlan.buildState.phase, "checking")
     try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
     const replayedApproval = transport.tool("chat_answer", approval, ids.make("IdemKey")) catch (error) => error
@@ -1320,6 +1320,102 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
   }
 })
+
+it.live(`Edit an imported application across packages without replacing the frontend (${storyChat})`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, transport } = try editorSession()
+    const repository = try Schema.decodeUnknownEffect(ArtifactsRepoReply)((try Effect.tryPromise(() => sendHttp("GET", repo, { headers: repoHeaders }))).json)
+    const access = try Effect.tryPromise(() => sendHttp("POST", repo.slice(0, repo.lastIndexOf("/repos/")) + "/tokens", {
+      headers: repoHeaders, body: { repo: repository.result.name, scope: "write", ttl: 300 },
+    }))
+    const minted = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(access.json)
+    const seed = `set -eu
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+      git init -q -b main
+      mkdir -p apps/app/src/worker packages/feed/src server migrations
+      printf '%s' 'CREATE TABLE replies (id INTEGER PRIMARY KEY);' > migrations/0001_replies.sql
+      printf '%s' '{"name":"community","private":true}' > package.json
+      printf '%s' '<title>Community</title><script src="/custom.js"></script>' > apps/app/index.html
+      printf '%s' 'export { run } from "@community/feed"' > apps/app/src/worker/pages.vibe
+      printf '%s' 'export const maximumReplies = 10' > packages/feed/src/limits.vibe
+      printf '%s' 'export default async function check(request) { await request("/api/messages") }' > server/check.mjs
+      printf '%s' 'outside' > outside
+      ln -s ../../../outside packages/feed/src/private.ts
+      i=0
+      while [ "$i" -lt 160 ]; do
+        printf 'export const topic%s = "%s"' "$i" "$i" > "apps/app/src/link$i.ts"
+        i=$((i+1))
+      done
+      git add .
+      git -c user.name=Builder -c user.email=builder@example.org commit -qm Import
+      git -c credential.helper= -c "http.extraHeader=Authorization: Bearer $TOKEN" push -q "$REMOTE" main
+      git rev-parse HEAD`
+    const base = (try Effect.tryPromise(() => compare(seed, { REMOTE: repository.result.remote, TOKEN: minted.result.plaintext }))).trim()
+    const thread = ids.make("ThreadId")
+    const address = { org, project, thread }
+    const path = "packages/feed/src/limits.vibe"
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
+      { kind: "tool_use", name: "build", input: { server: true, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
+        { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
+        { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
+      ] } },
+    )
+    try done(try transport.tool("chat_startThread", { ...address, prompt: "Raise the reply limit to 25", mode: "Build" }, ids.make("IdemKey")), "Start the import")
+    try cells.deliverAll()
+    const snapshot = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the changes")
+    try same(snapshot.buildState.error, undefined)
+    try same(snapshot.buildState.diffFiles?.map(file => file.path).sort(), ["migrations/0002_author.sql", path, "server/check.mjs"])
+    const branch = `thread/${thread}`
+    try same((try tip(repo, branch))?.parents, [base])
+    effect function read(file: string) {
+      return try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${branch}&path=${file}`, { headers: repoHeaders }))
+    }
+    try same((try read(path)).text, "export const maximumReplies = 25")
+    try same((try read("migrations/0001_replies.sql")).text, "CREATE TABLE replies (id INTEGER PRIMARY KEY);")
+    try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
+    try same((try read("package.json")).text, '{"name":"community","private":true}')
+    try same((try read("apps/app/index.html")).text, '<title>Community</title><script src="/custom.js"></script>')
+    try same((try read("apps/app/src/link159.ts")).text, 'export const topic159 = "159"')
+    try same((try read("outside")).text, "outside")
+    try same((try read("src/Screen.tsx")).status, 404)
+    try same(try head(repo, "main"), base)
+    const before = try head(repo, branch)
+    const batch = (offset: number) => Array.from({ length: 20 }, (_, index) => ({
+      path: `packages/feed/src/filters/topic${offset + index}.ts`,
+      content: `export const topic = ${offset + index}\nexport const words = "${"discussion ".repeat(92)}${offset + index}🟠"`,
+    }))
+    const batches = Array.from({ length: 10 }, (_, index) => batch(20 * index))
+    try scriptReplies(endpoints.llm,
+      ...batches.map((files, index) => ({ kind: "tool_use", name: "write", input: { files, next: `Continue at group ${index + 2}` } })),
+      { kind: "tool_use", name: "inspect", input: { paths: [path] } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 25", after: "maximumReplies = 30" }], next: "Submit." } },
+      { kind: "tool_use", name: "build", input: { server: true, requirements: "Add filters and raise the limit.", summary: "Added the filters.", files: [] } },
+    )
+    try done(try transport.tool("chat_steer", { ...address, note: "Add all topic filters and show 30 replies" }, ids.make("IdemKey")), "Request filter modules")
+    try cells.deliverAll()
+    const large = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the filter modules")
+    try same(large.buildState.error, undefined)
+    try same((try tip(repo, branch))?.parents, [before])
+    try same(large.buildState.diffFiles?.length, 201)
+    for (const file of [batches[0][0], batches[4][12], batches[9][19]]) try same((try read(file.path)).text, file.content)
+    try same((try read(path)).text, "export const maximumReplies = 30")
+    try same(try head(repo, "main"), base)
+    const protectedHead = try head(repo, branch)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      requirements: "Add an author to each reply.", summary: "Update the schema.",
+      files: [{ path: "migrations/0001_replies.sql", content: "CREATE TABLE replies (author TEXT);" }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
+    try cells.deliverAll()
+    const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
+    try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
+  }
+}, 180_000)
 
 it.live(`Decide what waits on me: retry a failed response or push without losing the previous revision (${storyChat}; ${storyDecide})`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {

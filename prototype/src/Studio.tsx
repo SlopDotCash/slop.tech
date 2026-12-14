@@ -14,6 +14,7 @@ import { Showcase } from "../../apps/web/src/screens/public/Showcase.tsx"
 import "../../apps/web/src/main.css"
 
 export { modelName, spine }
+export { storageNames } from "../../apps/web/src/screens/ship/frames.ts"
 export {
   creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
   minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,

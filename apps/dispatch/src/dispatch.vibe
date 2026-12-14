@@ -7,6 +7,7 @@ import {
   flushTelemetry,
   invokeUserWorker,
   lookupRoute,
+  openApplication,
   meteringSinkFromEnv,
   requestPath,
   type DispatchEnv,
@@ -21,8 +22,11 @@ import {
   previewEmbeddableResponse,
   refusalResponse,
   sanitizeForwardRequest,
-  staticTenantRequest,
-  staticTenantResponse,
+  appMethods,
+  appPreflight,
+  sessionRequestAllowed,
+  tenantRequest,
+  tenantResponse,
 } from "./security.ts"
 
 export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike) {
@@ -52,10 +56,6 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   const path = asset ?? requestPath(request)
   const method = request.method.toUpperCase()
   const websocket = isWebSocketUpgrade(request)
-  if (parsed.mode !== "shared" && (request.headers.has("upgrade") || (method !== "GET" && method !== "HEAD"))) {
-    return refusalResponse(request, { status: 405, code: "method_not_allowed", title: "Method Not Allowed", detail: "This ingress serves static files." })
-  }
-
   const guard = evaluateLifecycleGuard(route, startedAt)
   if (!guard.allowed && guard.refusal !== undefined) {
     const refused = refusalResponse(request, guard.refusal)
@@ -75,13 +75,29 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     return refused
   }
 
-  const isolated = parsed.mode === "tenant" || parsed.mode === "private"
+  if (parsed.mode === "application" && parsed.entry) return openApplication(parsed)
+  const isolated = parsed.mode === "tenant" || parsed.mode === "private" || parsed.mode === "application"
+  const server = isolated && route.scriptName.endsWith(route.env === "preview" ? "-test" : "-live")
+  if (parsed.mode !== "shared" && (request.headers.has("upgrade") || request.headers.has("service-worker") ||
+      (server ? method !== "OPTIONS" && !appMethods.includes(method) : method !== "GET" && method !== "HEAD"))) {
+    return refusalResponse(request, { status: 405, code: "method_not_allowed", title: "Method Not Allowed", detail: "This deployment does not support that method." })
+  }
+  const dedicated = server && !("mount" in parsed)
+  const session = dedicated ? route.session : undefined
+  if (dedicated && !sessionRequestAllowed(request, parsed.host)) {
+    return refusalResponse(request, { status: 403, code: "origin_forbidden", title: "Forbidden", detail: "Open this app on its own domain." })
+  }
+  if (server && method === "OPTIONS") return appPreflight(request)
   const forwarded = isolated
-    ? staticTenantRequest(request, asset)
+    ? tenantRequest(request, asset, server, session)
     : sanitizeForwardRequest(request, parsed.host, route.env, parsed.mode === "exact")
   const result = (effect {
     const upstream = try tryPromise(() => invokeUserWorker(env, route, forwarded))
-    const response = isolated ? staticTenantResponse(upstream, parsed.host, route.revisionSha, method, parsed.mode === "private", "mount" in parsed ? parsed.mount : "") : upstream
+    const response = isolated ? tenantResponse(upstream, {
+      host: parsed.host, sha: route.revisionSha, method, dedicated, session,
+      mount: "mount" in parsed ? parsed.mount ?? "" : "",
+      preview: parsed.mode === "private" ? parsed.host : parsed.mode === "application" ? parsed.ingress : undefined,
+    }) : upstream
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)

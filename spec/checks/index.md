@@ -100,12 +100,59 @@ pure val fair_arrive = "weak"
 
 The report belongs to one accepted push. Download pinned tools over HTTPS,
 retry a transient transfer failure at most twice within the command deadline,
-and verify the archive digest before unpacking. Restoring dependencies and
-verifying the project happen on that commit. Public GitHub submodules are checked out
+and verify the archive digest before unpacking. Hosted checks and the
+GitHub workflow use the same verifier for a project's pinned dependency or
+vendored Vibestack version. An unsupported version stops verification.
+Restore the frozen lockfile without install scripts. If it needs the
+workspace hook that maps vendored Eliza packages to the project's
+Vibestack release, run only the reviewed hook with its pinned digest.
+For projects that pin the 0.4.7 fix for sealed record fields, install the
+same reviewed release variant in the isolated verifier. Require the
+patch digest from the frozen lockfile to match its reviewed bytes.
+Never run an arbitrary generator supplied by the project as the verifier.
+Restoring dependencies and verifying the project happen on that commit.
+Public GitHub submodules are checked out
 at the commit recorded in the parent repository without its credentials.
 When the workspace includes Eliza and declares its generation step, that
 step runs before the app dependencies build. The final stage also needs the built
-artifact uploaded. A report from an earlier push leaves the current run alone.
+artifact uploaded. Build the browser and any declared Worker from the same
+commit. Check the bundled server against disposable resources and exercise
+its HTTP journey. A missing Worker, an unmet binding or a failed server
+journey must stop the release. Report the kind of failure so the agent can
+repair source errors without retrying a missing provider indefinitely.
+Losing a build machine's lease interrupts its pending revision. Show a
+retry action and keep the previous published version unchanged.
+For each approved backend story check, observe a response to its expected
+method and path with its expected status. A named path parameter matches
+one segment. Never count an HTML page, a different method, or an unobserved
+request. If a check is missing, identify it by its number in the plan and
+report the expected method and status. For a failed API call, report the
+request number, method and status. Build links the expected backend
+checks to Plan. Chat uses the submitted plan to identify the story
+affected by a missing observation.
+Never copy a URL, credentials, request body or a stack trace from the app
+into the chat. Require a successful write followed by a separate read
+against the same disposable storage. Verify an actual row change in the
+application database or a stored object during the journey. Migrations
+and responses from memory alone do not count as application writes.
+An explicitly read-only API must
+demonstrate two successful reads and refuse writes in the runtime.
+Run probes with the same restricted headers and response visibility as
+the deployed app. Test separately signed-in users with isolated sessions.
+Read Worker requirements from the project and its deployment manifest.
+Build compatible Node modules for the Worker runtime. Use disposable
+PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
+requested schedules where present. Use isolated test values for credentials.
+A check may supply local settings for its own declared secret bindings,
+for example to route test delivery to an offline email inbox. It may
+also name its expected HTTPS origin for a server that restricts callers
+by hostname. Route all requests to the isolated Worker, with outbound
+network access disabled, even when the hostname names a public site.
+Discard test settings with the database. Never package them with the app.
+Do not count an HTML fallback as a working API. Check for provider grants
+after running the isolated tests and before publishing.
+Keep private modules outside both the public site and the native package.
+A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
 stage starts, the initial report fails the run with zero elapsed seconds.
@@ -114,6 +161,14 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
+Give a large revision up to three hours to run, including generation,
+verification and packaging. Stop the machine as soon as work finishes.
+Keep the actual stage durations even when one stage exceeds ten minutes.
+The ten-minute grace period for a billing pause applies separately.
+Polling an in-progress command does not complete a stage or start a new
+machine. Reduce a large verifier report to its required stage outcomes
+and elapsed times inside the sandbox. Require agreement between the
+verifier's exit status, every result row and the overall result.
 
 ```quint
 pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
@@ -673,7 +728,7 @@ pure val emitChecksReceiveMainPush: W::Wire = {
 }
 pure val acceptContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Accept, from: "containers",
-  after: Set("endRun", "destroy"), to: "checks",
+  after: Set("endRun", "destroy", "setStopped", "sleepStopped"), to: "checks",
   does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassHosting: W::Wire = {

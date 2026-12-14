@@ -703,7 +703,7 @@ const JOURNEYS = [
     at("delete the project"); await tap('[data-name="delete-project"]'); await passkey(); await toast("Harbor Booking deleted"); await route("projects"); await see("Deleted (1)");
     at("it can be restored"); await tap('.disclosure summary:has-text("Deleted (1)")'); await see("Restore", "30 days left");
   }],
-  ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has }) => {
+  ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
     at("edit a PRD section"); await tap("#prd-booking .prd-text"); await fill("#prd-body", "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits, and extend it by a night when the berth is free."); await press("Save"); await toast("out of date");
     at("its margin says so"); await see("2 stories out of date");
     at("send it to an agent"); await tap('#prd-booking .prd-note [data-act="prd-start"]'); await toast("Sent to an agent"); await expect("#prd-booking .prd-note", "the note does not show the thread");
@@ -711,13 +711,30 @@ const JOURNEYS = [
     at("the new rule is being checked"); await expect('#prd-booking .prd-story-title:has-text("Move a stay") [aria-label="Checking"]', "the story is not being checked"); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend"):has-text("Checking")', "the new rule is not waiting for its check");
     at("then proved"); await wait(70); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend") [aria-label="proved"]', "the new rule is not proved");
     if (!(await page.evaluate(() => location.hash.startsWith("#prd")))) throw new Error("the route changed");
+    at("inspect the daily report's expected backend checks");
+    await open("build?run=r-481");
+    await press("3 backend checks in Plan");
+    await route("prd");
+    await expect('#prd-report .prd-story:has-text("Deny non-staff access")');
+    await tap('.prd-index [data-go="prd/report"]');
+    await see("GET /api/arrivals · 403");
+    at("keep the checks visible after removing their section");
+    await tap("#prd-report .prd-text");
+    await press("Remove section");
+    await tap('.dialog [data-act="prd-remove"]');
+    await open("build?run=r-481");
+    await press("3 backend checks in Plan");
+    await expect('.prd-row li:has-text("Run the day"):has-text("GET /api/arrivals · 403")');
+    await see("GET /api/departures · 200", "GET /api/arrivals · 200");
   }],
   ["Ship and take it back", "chat", async ({ at, press, toast, see, tap, fill, route, thread, passkey, nav, has, page, dialog, wait }) => {
     at("merge from the thread"); await thread("t4"); await press("Merge"); await toast("Merged"); await see("Checking v42");
     at("main is checked"); await wait(50); await see("Production is behind");
-    at("then deploy it"); await press("Deploy to production"); await passkey(); await toast("Deployed v42 to production");
-    at("roll back on Ship"); await nav("ship"); await route("ship"); await tap('[data-act="ship-rollback"][data-v="v40"]'); if (await dialog().count()) await passkey(); await toast("Rolled back to v40. Data kept.");
+    at("then deploy it"); await press("Deploy to production"); await see("SQLite and private files", "Preview data stays separate"); await passkey(); await toast("Deployed v42 to production");
+    at("roll back on Ship"); await nav("ship"); await route("ship"); await see("v42 uses SQLite and private files."); await tap('[data-act="ship-rollback"][data-v="v40"]'); if (await dialog().count()) await passkey(); await toast("Rolled back to v40. Data kept.");
+    await see("v40 uses SQLite.", "Preview data stays separate");
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
+    await tap("#toasts .toast-undo"); await see("v42 uses SQLite and private files.");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
   ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity, passkey }) => {

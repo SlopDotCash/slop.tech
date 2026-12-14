@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/approvals/index.md, "Story: Step up for anything risky"
-import { type AskId, ids, type IdemKey, type OrgId, type PersonId, type ProjectId, SourceRevisionSchema } from "@vc/kit"
+import { type AskId, ids, type IdemKey, type OrgId, type PersonId, type ProjectId, RevisionArtifactSchema, SourceRevisionSchema } from "@vc/kit"
 import { type HostingCellFrame, WaitingRelease, watched } from "../../frames.vibe"
 import { observePageResume } from "../../shell/browser.ts"
 import { launchTool, notifyInvalidation, subscribeInvalidation } from "../../transport.vibe"
@@ -8,6 +8,9 @@ import { hostingOf } from "../chat/chatFrames.ts"
 const Revision = Schema.Struct({
   revisionId: SourceRevisionSchema.fields.id,
   sha: SourceRevisionSchema.fields.sha,
+  storage: RevisionArtifactSchema.fields.storage,
+  schedules: RevisionArtifactSchema.fields.schedules,
+  migrations: RevisionArtifactSchema.fields.migrations,
 })
 const Candidate = Schema.Struct({ ...Revision.fields, branch: Schema.Literal(0), version: Schema.Int })
 const Approval = Schema.Union([
@@ -24,6 +27,7 @@ const Production = Schema.Struct({
   version: Schema.Int,
   url: Schema.String,
   status: Schema.Literals(["live", "stopped"]),
+  failedJobs: Schema.optional(Schema.Int),
 })
 const Archived = Schema.Struct({ ...Revision.fields, version: Schema.Int })
 schema Release {

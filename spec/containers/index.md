@@ -26,6 +26,19 @@ The [wallet](../billing/index.md#internal-usage-receipts-debit-only-the-new-work
 takes only the increase since the last reading. A leased revision uses its
 existing container meter throughout.
 
+Long checks renew the same lease across deliveries. Save only the completed
+durations and the provider's process number with the original revision.
+When a start acknowledgement is lost, find the command in this sandbox by
+its revision, stage and command digest before attempting another start.
+An active process is still running. A missing, mismatched or lost process
+is never a pass. Confirm the final exit status before using its output.
+Recheck the original membership before and after every delivery and close
+the sandbox on cancellation, failure or completion.
+If a lease expires or the project halts while a check is in progress,
+send one interrupted result for the pending revision and remove its
+machine. Late results cannot replace the interruption. A restart while
+the lease is still active continues observing the existing command.
+
 ## Story: Start working in seconds
 
 > As a builder, I want the container my agent works in to be ready in
@@ -776,7 +789,7 @@ pure val acceptChecksBuildRevision: W::Wire = {
 }
 pure val emitContainersReportRevisionChecks: W::Wire = {
   name: "containersReportRevisionChecks", side: W::Emit, from: "containers",
-  after: Set("endRun", "destroy"), to: "checks",
+  after: Set("endRun", "destroy", "setStopped", "sleepStopped"), to: "checks",
   does: "reportRevisionChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptIdentityStopContainers: W::Wire = {

@@ -154,10 +154,10 @@ const VC_SEED = {
      A thread whose boxes are gone keeps the cents they were billed. */
   goal: { text: "Ship the Port of Astoria pilot by Friday", done: 2, total: VC_PILOT_THREADS.length, threads: VC_PILOT_THREADS },
   threads: [
-    { id: "t1", title: "Drag a stay to another berth", by: "mara@tidewater.example", state: "working", account: "a1", container: "hb-2", branch: "berth-drag", costCents: 0, startedMin: 46, summary: "Drag a stay on the calendar to a berth that fits; no stay can overlap after a move.", diff: [184, 22] },
+    { id: "t1", checkStory: "Move a stay", apiChecks: [["Save the new berth", "PATCH /api/stays/:id · 200"], ["Reject a double booking", "PATCH /api/stays/:id · 409"], ["Read the updated calendar", "GET /api/calendar · 200"]], title: "Drag a stay to another berth", by: "mara@tidewater.example", state: "working", account: "a1", container: "hb-2", branch: "berth-drag", costCents: 0, startedMin: 46, summary: "Drag a stay on the calendar to a berth that fits; no stay can overlap after a move.", diff: [184, 22] },
     { id: "t2", title: "Deposit and refund rules", by: "mara@tidewater.example", state: "waiting", account: "a2", container: "hb-3", branch: "deposits", costCents: 0, startedMin: 190, summary: "Needs your call: refund the deposit in full up to 48 hours before arrival, or prorate?", diff: [96, 8] },
     { id: "t3", title: "Get the iOS app ready for TestFlight", by: "mara@tidewater.example", state: "working", account: "a4", container: "hb-6", branch: "ios-testflight", costCents: 0, startedMin: 9, summary: "Icons, launch screen and the privacy answers for App Store Connect.", diff: [46, 3] },
-    { id: "t4", title: "Harbormaster daily report", by: "mara@tidewater.example", state: "review", account: "a1", container: "hb-4", branch: "daily-report", costCents: 0, startedMin: 260, endedMin: 24, summary: "Arrivals, departures and unpaid deposits on one page, with a print view.", diff: [312, 40] },
+    { id: "t4", checkStory: "Run the day", apiChecks: [["Read arrivals", "GET /api/arrivals · 200"], ["Read departures", "GET /api/departures · 200"], ["Deny non-staff access", "GET /api/arrivals · 403"]], title: "Harbormaster daily report", by: "mara@tidewater.example", state: "review", account: "a1", container: "hb-4", branch: "daily-report", costCents: 0, startedMin: 260, endedMin: 24, summary: "Arrivals, departures and unpaid deposits on one page, with a print view.", diff: [312, 40] },
     { id: "t7", title: "Get the Android app ready for Play testing", by: "mara@tidewater.example", state: "working", account: "a4", container: "hb-5", branch: "android-play", costCents: 0, startedMin: 6, summary: "Adaptive icon, the Play listing text and an emulator smoke test.", diff: [38, 2] },
     { id: "t8", title: "Reminder texts before arrival", by: "mara@tidewater.example", state: "review", account: "a2", container: null, branch: "reminders", costCents: 0, startedMin: 150, endedMin: 32, summary: "Texts each boater the day before arrival with the berth and the tide.", diff: [88, 6], checksFailed: true },
     { id: "t10", title: "Berth photos on each booking", by: "priya@tidewater.example", state: "waiting", account: "a7", container: null, branch: "berth-photos", costCents: 0, startedMin: 95, summary: "Needs Priya's call: show the berth photo to boaters, or to staff only?", diff: [64, 2] },
@@ -342,9 +342,9 @@ const VC_SEED = {
   traffic: [4270, 4640, 4430, 4350, 4860, 3650, 3410, 4870, 5440, 5410, 5090, 5460, 4290, 4100, 5510, 6090, 6400, 5970, 6020, 4830, 4850, 6280, 6630, 7270, 6990, 6670, 5250, 5560, 7220, 7190],
   /* A deploy with a migration takes a restore point of the production database first. */
   deploys: [
-    { v: "v41", what: "Import NOAA tide tables", minutesAgo: 1440, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v40", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
-    { v: "v39", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
+    { v: "v41", storage: "databaseAndFiles", what: "Import NOAA tide tables", minutesAgo: 1440, by: "Mara Okafor", state: "live", migration: true },
+    { v: "v40", storage: "database", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
+    { v: "v39", storage: "database", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
   ],
   secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 12000 }, { name: "STRIPE_WEBHOOK_SECRET", env: "Production", setMin: 12000 }, { name: "NOAA_TOKEN", env: "Both", setMin: 1600 }],
   targets: [
@@ -777,9 +777,9 @@ VC_SEED.records.ledgerline = {
   ],
   traffic: [410, 388, 402, 395, 120, 96, 430, 445, 418, 409, 391, 102, 88, 452, 470, 433, 421, 407, 110, 94, 468, 480, 455, 437, 902, 1210, 640, 470, 452, 461],
   deploys: [
-    { v: "v12", what: "Moorage statements as PDF", minutesAgo: 4380, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v11", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
-    { v: "v10", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
+    { v: "v12", storage: "databaseAndFiles", what: "Moorage statements as PDF", minutesAgo: 4380, by: "Mara Okafor", state: "live", migration: true },
+    { v: "v11", storage: "database", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
+    { v: "v10", storage: "database", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
   ],
   secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 26000 }],
   targets: [{ id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "ledger.tidewater.example", needs: [] }],

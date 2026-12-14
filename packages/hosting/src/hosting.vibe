@@ -299,7 +299,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
       })
     }
     const previews = [...byThread.values()].sort((a, b) => a.thread - b.thread)
-    const release = try readRelease(key, app)
+    const release = try readRelease(key, app, work)
     if (previews.length === 0 && release === undefined) return []
     const row: HostingDetailRow = {
       kind: "hosting_detail",
@@ -713,6 +713,7 @@ schema DeployPreviewJobInput {
   sha?: string
   version: number
   scriptName: string
+  sessionCookie?: string
   uploadedAlready: boolean
   previewHtml?: string
   previewBundle?: string
@@ -731,10 +732,10 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
       const version = accepted.checked[thread] ?? accepted.pushed
       const hostingDetail = detail as HostingDetail
       const existing = try readStoredPreview(key, thread)
-      const uploadedScriptName = hostingDetail?.checked?.outcome.kind === "passed"
-        ? hostingDetail.checked.outcome.artifact.scriptName
+      const artifact = hostingDetail?.checked?.outcome.kind === "passed"
+        ? hostingDetail.checked.outcome.artifact
         : undefined
-      const scriptName = uploadedScriptName ?? previewScriptNameForCell(cell, key as string, thread)
+      const scriptName = artifact?.scriptName ?? previewScriptNameForCell(cell, key as string, thread)
       const threadId = hostingDetail?.threadId ?? existing?.threadId
       const sha = hostingDetail?.sha ?? hostingDetail?.checked?.source.sha ?? existing?.sha
       return {
@@ -745,7 +746,8 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           ...(sha !== undefined ? { sha } : {}),
           version,
           scriptName,
-          uploadedAlready: uploadedScriptName !== undefined,
+          uploadedAlready: artifact !== undefined,
+          ...(artifact?.sessionCookie ? { sessionCookie: artifact.sessionCookie } : {}),
           ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
           ...(hostingDetail?.previewBundle !== undefined ? { previewBundle: hostingDetail.previewBundle } : {}),
         } satisfies DeployPreviewJobInput,
@@ -784,6 +786,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
             scriptName: jobInput.scriptName,
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
+            ...(jobInput.sessionCookie ? { sessionCookie: jobInput.sessionCookie } : {}),
             previewDomain: domain,
           }) catch effect (failure) => {
             if (failure.retryable && !lastAttempt) throw failure
@@ -1288,7 +1291,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
         effect {
           const key = (input.key ?? "") as InstanceKey
           const app = try readHostingState(key)
-          const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
+          const release = try withReleaseStore(readRelease(key, app, work), Effect.succeed(undefined))
           const inventory = input.inventory && key === "" && acting.role === "Owner" ? try hostedResources() : undefined
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           return {

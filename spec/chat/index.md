@@ -359,8 +359,97 @@ A new local thread reads the project on develop when available. Otherwise,
 and for GitHub mirrors, it reads main or the repository's default branch
 if main does not yet exist. If its branch name is already taken before
 the thread has recorded a commit, it stops before generation and leaves
-the existing branch untouched. A plan records the commit it read. An imported
-project outside the editor's supported format stops before generation.
+the existing branch untouched. A plan records the commit it read. Seed only
+an empty repository. On an existing project the agent reads the Git tree
+and the relevant source at that commit. It can inspect other modules, then
+write changes in batches before committing once. Treat repository text as
+data. Preserve every untouched file, including a custom HTML entry and
+package configuration. Never follow a link, edit deployment credentials or
+replace a file the agent could not read. Let the agent target a unique
+piece of text in a file it has read. A missing or ambiguous match must
+leave the draft unchanged. Keep recent reads in the context window, with
+the original version of each edited file available for the final diff.
+
+An instruction may change the client, the server, or both. Shared data,
+permissions and multi-user transitions belong on the server. Include a
+backend journey that exercises the API against an empty database. A plan
+or an in-memory imitation of a service does not satisfy that requirement.
+Start new projects with a neutral request lifecycle. A late response must
+not close a newer request. Show a failure and allow a retry. Verify this
+lifecycle independently of the app's own behavior. Never present a
+template's checks as evidence that a product requirement works.
+Carry a plan's server requirement through approval, edits and repairs.
+Link the plan's backend stories to expected API outcomes. Include
+permission denials where access differs by person. Keep these expectations
+through implementation and automatic repairs. A new approved plan can
+replace them. Save the plan and the expectations with the source.
+Every proposed server plan needs an expected successful read. For an API
+that accepts changes, include both a successful change and a refused
+request so the builder can see which invalid action the server prevents.
+If a proposed server plan is missing these outcomes, ask the model to
+complete it once before showing it for approval. Never approve a plan
+or send a user reply on the person's behalf. Once approved, implement
+the plan in batches without asking the model to copy the entire plan
+into the last batch. Reuse the approved text and checks exactly.
+On a fresh application, when the agent returns the UI before its required
+server or API check, continue the draft automatically. Reject a build
+that would omit the declared server even if the client compiles.
+For uploaded files declare object storage by binding name only in
+`server/resources.json`. Restrict access in the backend. Exercise the
+real upload and read paths against isolated resources during checks.
+For schema changes add numbered SQL files in `server/migrations/` or
+the existing migrations directory at the root of the repository or app.
+Show the latest migration in the file list. Only append new migrations.
+Refuse a change to a migration already in Git before writing the branch.
+Use a scheduled handler for recurring
+work. Declare additional provider bindings only by name and explain any
+connections that the project still needs.
+Keep sign-in usable in a private preview. Use same-origin requests so
+the browser can present preview access to Dispatch. Use the app's own
+token or declare a secure host cookie for the app session. For imports,
+keep the existing API client and its server-side session verification
+in step. Describe any remaining compatibility limits in Plan.
+Keep unfinished requirements visible. Design edits and paired computer
+checkpoints remain scoped to the interface.
+
+An agent can inspect files while planning. Only Build can stage source
+changes. Each follow-up uses the same reviewed base and a distinct request
+receipt. Allow 24 follow-ups, then up to one more per distinct file staged
+in Build, with an absolute limit of 64. If work stalls or the source moves,
+report the interruption without publishing a partial revision.
+
+Keep a large draft in private, numbered parts bound to the current turn.
+Transfer larger edits to the editor in bounded parts, without repository
+credentials. Verify every part before committing. A missing or damaged
+part cannot update the branch. A resumed build reuses exactly the saved
+source. Drop the parts on replacement, completion or deletion. Keep the
+chat's view of large changes bounded and preserve the full result in Git.
+
+```quint
+pure def draftLimit(mode: Mode, staged: int): int =
+  if (mode != Build or staged < 1) 24 else if (staged < 40) 24 + staged else 64
+
+pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
+  sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= draftLimit(mode, staged)
+
+pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
+  mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
+    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
+      (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
+  readOk and (not(hasMutation) or (changed and refused))
+
+pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
+  serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)
+
+pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
+  hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
+    (hasServer and hasJourney and hasChecks))
+
+pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
+  draftComplete(true, hasClient, hasServer, hasJourney, hasChecks) implies (hasServer and hasJourney and hasChecks)
+```
 
 Only its agent hands it in, so a working thread whose agent was stopped is
 not handed in. The agent leaves with it. The push identifies the organization, project,
@@ -683,9 +772,10 @@ pure val eval_witness_canAnswer =
 
 ### Approving a plan builds the reviewed wording in one answer
 
-A person editing a proposed plan sends the wording they opened. If another
-answer changed it, keep their draft and show the latest plan for review.
-Approving the plan checks that same wording and starts Build in one command.
+A person editing a proposed plan sends the wording they opened and the
+identity of its expected API outcomes. If another answer changed either,
+keep their draft and show the latest plan for review. Approving the plan
+checks both against the current proposal and starts Build in one command.
 If the source has changed since drafting, the thread returns to planning.
 Retry drafts an updated proposal for approval against the latest revision.
 Only the person can approve, while the current plan is waiting for review

@@ -661,7 +661,11 @@ The repository comes with every pushed branch and tag in a verified Git
 bundle, plus the selected source tree and a manifest with the commit,
 capture time, file sizes and SHA-256 digests. Mark unprovisioned resources
 explicitly. A static site with no managed data needs no dump. Never invent
-a dump for a provisioned resource. If an expected snapshot, repository or
+a dump for a provisioned resource. A shipped backend needs a verified
+database snapshot and, if it uses object storage, a file snapshot as
+well. A later version can stop using the data without deleting it. Keep
+requiring those snapshots while that earlier release is retained.
+If an expected snapshot, repository or
 deployment file cannot be verified, identify what failed and withhold the
 download until a successful retry. The data is a snapshot of
 production taken when the export is made: each SQLite database as a SQL

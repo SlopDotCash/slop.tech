@@ -1,4 +1,4 @@
-import { ids, threadNumberOf } from "@vc/kit"
+import { AppCookie, ids, RevisionArtifactSchema, threadNumberOf } from "@vc/kit"
 import { Schema } from "effect"
 import { PREVIEW_TTL_MS } from "./security.ts"
 
@@ -16,6 +16,9 @@ export interface RouteRecord {
   readonly projectId: string
   readonly scriptName: string
   readonly revisionSha?: string
+  readonly schedules?: readonly string[]
+  readonly sessionCookie?: string
+  readonly session?: { readonly app: string; readonly browser: string }
   readonly env: RouteEnv
   readonly status: RouteStatus
   readonly threadId?: string
@@ -116,6 +119,9 @@ function isRouteStatus(value: unknown): value is RouteStatus {
 }
 
 /** @throws {never} */
+const isSchedules = Schema.is(RevisionArtifactSchema.fields.schedules)
+const isAppCookie = Schema.is(AppCookie)
+
 export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   let obj: unknown = raw
   if (typeof raw === "string") {
@@ -131,6 +137,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   if (typeof rec.projectId !== "string" || rec.projectId === "") return undefined
   if (typeof rec.scriptName !== "string" || rec.scriptName === "") return undefined
   if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
+  if (rec.schedules !== undefined && !isSchedules(rec.schedules)) return undefined
+  if (rec.sessionCookie !== undefined && !isAppCookie(rec.sessionCookie)) return undefined
   const limitsRaw = typeof rec.limits === "object" && rec.limits !== null && !Array.isArray(rec.limits)
     ? (rec.limits as Record<string, unknown>)
     : undefined
@@ -144,6 +152,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     orgId: rec.orgId,
     projectId: rec.projectId,
     scriptName: rec.scriptName,
+    ...(rec.schedules ? { schedules: rec.schedules } : {}),
+    ...(rec.sessionCookie ? { sessionCookie: rec.sessionCookie } : {}),
     ...(typeof rec.revisionSha === "string" ? { revisionSha: rec.revisionSha } : {}),
     env: rec.env,
     status: rec.status,
@@ -233,7 +243,7 @@ const projectAllowed = (payload: string, suffix = "Id") => `EXISTS (SELECT 1 FRO
 export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
   const alias = "domain" in key
   const match = await db.prepare(
-    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id" : ""}
+    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id, a.claim_id" : ""}
      FROM dispatch_routes r
      LEFT JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
      ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')
@@ -241,11 +251,23 @@ export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: s
        AND length(trim(a.claim_id)) > 0 AND length(trim(a.custom_hostname_id)) > 0
        AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}
        AND ${projectAllowed("r.payload")}`,
-  ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
+  ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly claim_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
   if (!match) return undefined
   const route = decodeRouteRecord(match.payload)
   if (!route || (alias && (route.orgId !== match.org_id || route.projectId !== match.project_id))) return undefined
-  return match.allowed === 1 || route.status !== "active" ? route : { ...route, status: "stopped" as const }
+  if (match.allowed !== 1 && route.status === "active") return { ...route, status: "stopped" as const }
+  if (!alias || !route.sessionCookie || typeof match.claim_id !== "string") return route
+  return withAppSession(route, key.domain, match.claim_id)
+}
+
+async function scopeDigest(parts: readonly string[]) {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)))))
+}
+
+export async function withAppSession(route: RouteRecord, host: string, claim: string) {
+  if (!route.sessionCookie) return route
+  const digest = await scopeDigest([host, route.orgId, route.projectId, claim, route.sessionCookie])
+  return { ...route, session: { app: route.sessionCookie, browser: "__Host-app-" + digest } }
 }
 
 const grantWindow = 30 * 60_000
@@ -254,16 +276,29 @@ const Preview = Schema.fromJsonString(Schema.Struct({
   org: Schema.String, project: Schema.String, thread: Schema.Int, threadId: Schema.String,
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   sha: Schema.String, scriptName: Schema.String, deployedAt: Schema.Int,
+  sessionCookie: Schema.optionalKey(AppCookie),
   secret: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 }))
 type StoredPreview = typeof Preview.Type
 export type PreviewHost = StoredPreview["host"]
-type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId">>
+type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId" | "sessionCookie">>
+
+export async function previewAppHost(ingress: PreviewHost, review: boolean, token: string, sha: string) {
+  const key = await scopeDigest([ingress, review ? "review" : "preview", token.slice(0, 32), sha])
+  const suffix = ingress === "tenant.slop.tech" ? "preview" : "stage"
+  return `app-${key.slice(0, 32)}--${suffix}.slop.tech`
+}
+
+async function previewEntry(preview: StoredPreview, review: boolean, token: string) {
+  const host = preview.scriptName.endsWith("-test") ? await previewAppHost(preview.host, review, token, preview.sha) : preview.host
+  return `https://${host}/_slop/${review ? "review" : "preview"}/${token}/${preview.sha}/`
+}
 
 /** @throws {never} */
-export function verifiedArtifact(sha: string | undefined, scriptName: string): boolean {
-  return !!sha && /^[a-f0-9]{40}$/.test(sha) && /^tenant-[a-f0-9]{12}-[a-f0-9]{36}$/.test(scriptName) &&
-    scriptName.startsWith(`tenant-${sha.slice(0, 12)}-`)
+export function verifiedArtifact(sha: string | undefined, scriptName: string, env?: RouteEnv): boolean {
+  return !!sha && /^[a-f0-9]{40}$/.test(sha) && /^tenant-[a-f0-9]{12}-[a-f0-9]{36}(?:-live|-test)?$/.test(scriptName) &&
+    scriptName.startsWith(`tenant-${sha.slice(0, 12)}-`) &&
+    !(env === "preview" && scriptName.endsWith("-live")) && !(env === "production" && scriptName.endsWith("-test"))
 }
 
 function hex(bytes: Uint8Array): string {
@@ -273,7 +308,7 @@ function hex(bytes: Uint8Array): string {
 function verifiedPreview(payload: unknown) {
   const row = Schema.decodeUnknownSync(Preview)(payload)
   if (!ids.parse("OrgId", row.org) || !ids.parse("ProjectId", row.project) || !ids.parse("ThreadId", row.threadId) ||
-      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName)) throw new Error("Invalid preview receipt")
+      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName, "preview")) throw new Error("Invalid preview receipt")
   return row
 }
 
@@ -294,7 +329,7 @@ export async function registerPrivatePreview(
     .bind(key, preview.version).first<{ readonly handle: string; readonly payload: string }>()
   if (!row) throw new Error("Superseded preview")
   const current = verifiedPreview(row.payload)
-  if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host ||
+  if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host || current.sessionCookie !== preview.sessionCookie ||
       current.org !== preview.org || current.project !== preview.project || current.threadId !== preview.threadId) throw new Error("Conflicting preview receipt")
   return row.handle
 }
@@ -336,7 +371,7 @@ export async function issuePrivatePreview(
   const preview = await previewAt(db, host, target.registration, now)
   if (!preview || preview.thread !== target.thread || preview.threadId !== target.threadId ||
       preview.sha !== target.sha || preview.scriptName !== target.scriptName) throw new Error("No current preview")
-  return `https://${host}/_slop/preview/${await previewGrant(preview, target.registration, now)}/${preview.sha}/`
+  return previewEntry(preview, false, await previewGrant(preview, target.registration, now))
 }
 
 export async function lookupPrivatePreview(
@@ -399,7 +434,7 @@ export async function lookupReviewPublication(
   if ("token" in key && !sameGrant(grant, key.token) &&
       (!passwordProtected || !sameGrant(await previewGrant(preview, row.token, now - grantWindow), key.token))) return undefined
   return {
-    url: `https://${host}/_slop/review/${grant}/${preview.sha}/`,
+    url: await previewEntry(preview, true, grant),
     passwordProtected,
     route: previewRecord(preview),
     expiresAt: row.expires_at ?? undefined,
@@ -409,6 +444,7 @@ export async function lookupReviewPublication(
 function previewRecord(preview: StoredPreview): RouteRecord {
   return {
     env: "preview", status: "active", orgId: preview.org, projectId: preview.project,
+    ...(preview.sessionCookie ? { sessionCookie: preview.sessionCookie } : {}),
     scriptName: preview.scriptName, threadId: preview.threadId, revisionSha: preview.sha, deployedAt: preview.deployedAt,
   }
 }
