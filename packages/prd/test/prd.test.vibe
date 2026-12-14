@@ -131,9 +131,15 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     try same(afterReuse.standings[1]?.readAt, version)
     try done(try transport.tool("prd_removeSection", base, ids.make("IdemKey")), "removeSection")
     const removed = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    try same(removed[0]?.rows, [])
+    const stories = afterReuse.standings.map(({ id, specVersion }) => ({ story: String(id), specVersion }))
+    try same(removed[0]?.rows, [{ kind: "orphan", id: section, stories }])
     const restored = try done<SectionSnapshot>(try transport.tool("prd_writeSection", { ...base, body: "New ordering flow" }, ids.make("IdemKey")), "writeSection")
     try same([restored.body, restored.standings[0]?.standing], ["New ordering flow", "PrdAhead"])
+    const relinked = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    try same(relinked[0]?.rows, [{
+      kind: "section", id: section, title: section, body: restored.body, version: restored.state.prdVersion,
+      stories: stories.map((story) => ({ ...story, spec: section, title: `Story ${story.story}`, drift: "prd", rules: [] })),
+    }])
 
     const previous = { ...threadCell, thread: second }
     try rt.command({ kind: "signal", signal: wireSignal(previous, projectCell, key, "chatMergePrd", { section, id: 2, version }, 4) })

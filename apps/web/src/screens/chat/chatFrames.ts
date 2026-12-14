@@ -174,9 +174,13 @@ export function workerTask(thread: Thread) {
   }
 }
 
-export const planReady = (thread: Thread): boolean =>
-  !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
-  !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim())
+export function planReady(thread: Thread): boolean {
+  const last = thread.messages?.at(-1)
+  return !thread.savedBuild && thread.mode === "plan" && thread.state === "waiting" && thread.need === "Question" &&
+    !thread.paused && !thread.error && thread.buildState?.phase === "waiting" && Boolean(thread.buildState.requirements?.trim()) &&
+    last?.from === "agent" && last.mode === "plan" && last.kind === "question" && last.text === thread.buildState.requirements
+}
+
 export type ChatMessage = Schema.Schema.Type<typeof MessageSchema>
 export type ChatFrame = Schema.Schema.Type<typeof ChatFrameSchema>
 export type BuildStep = Schema.Schema.Type<typeof BuildStepSchema>

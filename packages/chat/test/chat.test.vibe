@@ -72,7 +72,7 @@ function appReply(title: string, changes?: {
     kind: "text",
     text: JSON.stringify({
       summary: `Implemented ${title}.`,
-      requirements: changes?.requirements,
+      requirements: changes?.requirements ?? null,
       listing: changes?.listing,
       files: [
         { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
@@ -1374,8 +1374,8 @@ it.live(`Edit an imported application across packages without replacing the fron
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "inspect", input: { match: "maximumReplies", paths: [] } },
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
-      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
-      { kind: "tool_use", name: "build", input: { server: true, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: null } },
+      { kind: "tool_use", name: "build", input: { server: true, listing: null, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
         { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
       ] } },
@@ -1443,11 +1443,19 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(broken.path)).text, "export const topic: number = 199")
     try same((try tip(repo, branch))?.parents, [large.buildState.sha])
     const protectedHead = try head(repo, branch)
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },
+      { kind: "text", text: "{}" },
+    )
+    try done(try transport.tool("chat_steer", { ...address, note: "Allow forty replies." }, ids.make("IdemKey")), "Stage a new reply limit")
+    try cells.deliverAll()
+    const incomplete = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect an unfinished batch")
+    try same([incomplete.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       requirements: "Add an author to each reply.", summary: "Update the schema.",
       files: [{ path: "migrations/0001_replies.sql", content: "CREATE TABLE replies (author TEXT);" }],
     } })
-    try done(try transport.tool("chat_steer", { ...address, note: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
+    try done(try transport.tool("chat_answer", { ...address, answer: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
@@ -1485,11 +1493,12 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: "  " },
       { ...appReply("Partial forecast"), stopReason: "max_tokens" },
       { kind: "text", text: "I made a dashboard without returning files." },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
     ]
     try scriptReplies(endpoints.llm, ...malformed, appReply("Weather"), appReply("Planner"), appReply("Today's forecast"))
-    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "invalid file", "infrastructure write"]) {
+    for (const failure of ["delayed error", "empty message", "truncation", "invalid JSON", "unexpected field", "invalid file", "infrastructure write"]) {
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])

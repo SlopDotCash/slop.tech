@@ -3785,6 +3785,16 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   setInput(area, "Guests pay a 30% deposit and may extend by one night when free.")
   await clickButton("Save")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_editPrd")))
+  await page.shows("Saved Deposits and refunds")
+
+  act(() => page.srv.publish("project:tidewater/harbor/prd/", {}, [
+    { kind: "orphan", id: "deposits", stories: [{ story: "4", specVersion: 3 }] },
+  ]))
+  await page.shows("Stories with no PRD section")
+  await page.shows("Story 4")
+  await page.shows("Former section deposits · Version 3")
+  assert.notInclude(page.text(), "Update story")
+  assert.notInclude(page.text(), "Refund a cancelled stay")
 
   act(() => {
     page.srv.publish("project:tidewater/harbor/prd/", {
@@ -3812,6 +3822,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   })
   await page.shows("PRD ahead")
   await page.shows("2 proved")
+  assert.notInclude(page.text(), "Stories with no PRD section")
   await clickButton("Quint")
   await page.shows("noOverRefund")
   await clickButton("Update story")

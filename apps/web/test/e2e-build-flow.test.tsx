@@ -1036,6 +1036,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows(problem)
   assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
+    turns: [{ id: "clarify", role: "assistant", kind: "question", mode: "Build", text: "Which tasks should sync?", createdAt: 2 }],
+    buildState: { phase: "waiting", requirements: "Older plan", currentStep: "Waiting on your answer", steps: [] } }]))
+  await page.shows("Which tasks should sync?")
+  assert.notInclude(document.body.textContent ?? "", "Approve plan & build")
+  act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "a1", role: "assistant", kind: "question", mode: "Plan", text: "Should todos sync to cloud?", createdAt: 2 }],
     buildState: { phase: "waiting", requirements: "Should todos sync to cloud?", currentStep: "Waiting for plan confirmation", steps: [] } }]))
   await page.shows("Approve plan & build")
@@ -1099,7 +1104,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 403 },
   ]
-  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
+    turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text: revised, createdAt: 6 }],
     buildState: { phase: "waiting", requirements: revised, apiChecks, currentStep: "Waiting for plan confirmation", steps: [] } }]))
   publishRevised()
   await page.shows("This section changed")

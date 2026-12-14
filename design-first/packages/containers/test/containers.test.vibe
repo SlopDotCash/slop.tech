@@ -355,22 +355,33 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       })
       for (const container of group) try queueSwarm("swarmReleasePool", { container })
       try cells.settle()
-      const poolStopAck = try pRuntime.command({
-        kind: "signal",
-        signal: {
-          id: `proj:stop:${ids.make("IdemKey")}`,
-          from: projectRef,
-          to: projectRef,
-          key: project as unknown as InstanceKey,
-          body: { kind: "wire", wire: "projectsStopPool", msg: { stopped: true } },
-          cause: { cell: projectRef, area: "projects", key: "" as InstanceKey, seq: 1 },
-        },
-      })
-      try Effect.try(() => assert.strictEqual(poolStopAck.kind, "ack"))
-      try cells.settle()
+      const setPoolStopped = (stopped: boolean) => effect {
+        const poolStopAck = try pRuntime.command({
+          kind: "signal",
+          signal: {
+            id: `proj:stop:${ids.make("IdemKey")}`,
+            from: projectRef,
+            to: projectRef,
+            key: project as unknown as InstanceKey,
+            body: { kind: "wire", wire: "projectsStopPool", msg: { stopped } },
+            cause: { cell: projectRef, area: "projects", key: "" as InstanceKey, seq: stopped ? 1 : 2 },
+          },
+        })
+        try Effect.try(() => assert.strictEqual(poolStopAck.kind, "ack"))
+        try cells.settle()
+      }
+      try setPoolStopped(true)
       const poolStopped = try readPool(cells, projectRef, project)
       const whileStopped = try sandboxesOf("task")
       try Effect.try(() => assert.deepStrictEqual([poolStopped.stopped, poolStopped.held.map((h) => h.container), whileStopped], [true, [secondTask], []]))
+      try fromSwarm("swarmReleasePool", { container: secondTask })
+      try cells.advance(60_000)
+      try setPoolStopped(false)
+      const restart = (task: number) => effect {
+        try fromSwarm("swarmStartPool", { container: secondTask, goal: "g2", task })
+        return (try sandboxesOf("task")).find((s) => s.labels?.container === secondTask)?.id ?? assert.fail("Missing replacement task sandbox")
+      }
+      const replacementId = try restart(0)
 
       const body = JSON.stringify({
         type: "sandbox.ready",
@@ -382,7 +393,7 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const timestamp = String(nowSec)
       const staleTs = String(nowSec - 301)
       const boatSecret = "whsec_live_boat_test"
-      const boatInputs = { secrets: { BOAT_WEBHOOK_SECRET: boatSecret }, endpoints: cells.endpoints }
+      const boatInputs = { secrets: { ...secrets, BOAT_WEBHOOK_SECRET: boatSecret }, endpoints: cells.endpoints }
       const validSig = try Effect.tryPromise(() => hmacSha256Hex(boatSecret, `${delivery}.${timestamp}.${body}`))
       const staleSig = try Effect.tryPromise(() => hmacSha256Hex(boatSecret, `${delivery}.${staleTs}.${body}`))
       const unsignedRes = try (
@@ -425,14 +436,14 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         assert.strictEqual(signedRes.accepted, 1)
       })
 
-      const lostTask = tasks.find((s) => s.labels?.container === secondTask)
+      const lostTask = tasks.find((s) => s.labels?.container === secondTask) ?? assert.fail("Missing original task sandbox")
       const lostBody = JSON.stringify({
         type: "sandbox.archived",
-        sandboxId: lostTask?.id,
-        sandbox: { id: lostTask?.id, state: "archived", labels: lostTask?.labels },
+        sandboxId: lostTask.id,
+        sandbox: { id: lostTask.id, state: "archived", labels: lostTask.labels },
       })
       const lostSig = try Effect.tryPromise(() => hmacSha256Hex(boatSecret, `del_boat_2.${timestamp}.${lostBody}`))
-      const lostRes = try (
+      const late = try (
         cells.receiveWebhook(
           "boat",
           try Effect.try(() => toWebHeaders({ "x-ascii-delivery": "del_boat_2", "x-ascii-timestamp": timestamp, "x-ascii-signature": `v1=${lostSig}` })),
@@ -441,10 +452,29 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
           |> Effect.provideService(%, ProviderInputs, boatInputs)
           |> Effect.provideService(%, Clock, cells.clock)
       )
-      try cells.settle()
-      const poolAfterLoss = try readPool(cells, projectRef, project)
-      const afterLoss = try sandboxesOf("task")
-      try Effect.try(() => assert.deepStrictEqual([lostRes.status, poolAfterLoss.held, afterLoss], [200, [], []]))
+      const afterLate = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([late.status, late.accepted, afterLate.map((s) => s.id)], [200, 0, [replacementId]]))
+      const failSandbox = (type: "sandbox.archived" | "sandbox.error", sandboxId: string) => effect {
+        const lostRes = try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/webhook`, { namespace, body: { type, sandboxId } }))
+        try cells.settle()
+        const poolAfterLoss = try readPool(cells, projectRef, project)
+        const afterLoss = try sandboxesOf("task")
+        try Effect.try(() => assert.deepStrictEqual([lostRes.status, poolAfterLoss.held, afterLoss], [200, [], []]))
+        return cells.webhookDeliveries().find((d) => d.vendor === "boat" && d.accepted === 1 && d.body.includes(sandboxId)) ?? assert.fail("Missing signed Boat delivery")
+      }
+      const archive = try failSandbox("sandbox.archived", replacementId)
+      const retriedId = try restart(1)
+      const replay = try cells.receiveWebhook("boat", try Effect.try(() => toWebHeaders(archive.headers)), archive.body)
+      const afterReplay = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([replay.status, replay.accepted, afterReplay.map((s) => s.id)], [200, 0, [retriedId]]))
+      try failSandbox("sandbox.error", retriedId)
+      try cells.advance(600_000)
+      const deletedId = try restart(2)
+      try (BoatProvider.use((boat) => boat.deleteSandbox(deletedId)) |> Effect.provide(%, boatLayer))
+      try cells.advance(60_000)
+      const afterDelete = try readPool(cells, projectRef, project)
+      const remainingTasks = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([afterDelete.held, remainingTasks], [[], []]))
 
       const swept = try Effect.try(() => sweepOrphanProviders([
         { provider: "boat", owned: true, running: true, hours: 48, cents: 200, listed: false },
