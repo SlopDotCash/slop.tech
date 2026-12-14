@@ -85,7 +85,7 @@ const VC_SEED = {
   },
 
   me: { ...VC_MARA, signedIn: true },
-  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder" },
+  org: { name: "Tidewater Studio", slug: "tidewater", plan: "Builder", domainPilotOrders: [] },
 
   vendors: VC_VENDORS,
 

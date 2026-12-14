@@ -334,7 +334,14 @@
     </section>`;
   };
 
+  const domainStatus = (s) => {
+    const orders = s.org.domainPilotOrders;
+    if (!orders) return "unavailable";
+    if (orders.some((order) => ["reserved", "checking", "review"].includes(order.status))) return "held";
+    return Studio.liveRegistrationUsed(orders) ? "used" : "ready";
+  };
   const refundable = (s) => {
+    if (domainStatus(s) === "held") return { legacy: 0, amount: 0 };
     const wallet = VC.wallet(s);
     const legacy = Math.max(0, wallet.legacy ?? wallet.balance);
     let remaining = legacy;
@@ -351,10 +358,17 @@
   };
   const domainCard = (s) => {
     const { amount } = refundable(s);
+    const status = domainStatus(s);
+    const detail = {
+      ready: `Pilot simulation · One domain per organization. Deposits of ${usd(Studio.minimumTopUp)} to ${usd(Studio.liveRegistrationLimitCents)} only pay for registration. No real charges.`,
+      held: "Funds are reserved for a domain order. Deposits and refunds resume when the hold is released. A successful registration ends the pilot.",
+      used: "This organization has used its one pilot registration. Unused deposits are refundable.",
+      unavailable: "Domain registration is unavailable for this organization.",
+    };
     return `<section class="card stack" aria-label="Domain funds">
       <div class="row between wrap"><strong>Refundable cash</strong><span class="big" data-tick="refundable">${usd(amount)}</span></div>
-      <p class="small quiet">New deposits only pay for domain registration. Unused cash from earlier purchases is included here.</p>
-      ${canPay(s) ? `<div class="row wrap">${ui.btn("Add domain funds", "open-top-up")}${amount ? ui.btn("Request refund", "open-dialog", { kind: "ghost", data: { name: "refund" } }) : ""}</div>` : ""}
+      <p class="small quiet">${detail[status]}</p>
+      ${canPay(s) && (status === "ready" || amount) ? `<div class="row wrap">${status === "ready" ? ui.btn("Add domain funds", "open-top-up") : ""}${amount ? ui.btn("Request refund", "open-dialog", { kind: "ghost", data: { name: "refund" } }) : ""}</div>` : ""}
     </section>`;
   };
   const startCard = (s) => `<section class="card row between wrap" aria-label="Plan"><span class="row">${ui.dot("wait", "paused")}<strong>Add a card to start building</strong></span>
@@ -651,21 +665,21 @@
   });
 
   VC.on("open-top-up", () => {
-    if (!canPay(VC.state)) return;
+    if (!canPay(VC.state) || domainStatus(VC.state) !== "ready") return;
     VC.state.ui.topUp = { amount: String(Studio.minimumTopUp / 100), note: null };
     VC.state.ui.dialog = "top-up";
   });
   VC.on("top-up", (el) => {
     const s = VC.state;
-    if (!canPay(s)) return;
+    if (!canPay(s) || domainStatus(s) !== "ready") return;
     const amount = cents(s.ui.topUp.amount);
-    if (amount < Studio.minimumTopUp || amount > 99999999) {
-      s.ui.topUp.note = `Enter ${usd(Studio.minimumTopUp)} to $999,999.99`;
+    if (amount < Studio.minimumTopUp || amount > Studio.liveRegistrationLimitCents) {
+      s.ui.topUp.note = `Enter ${usd(Studio.minimumTopUp)} to ${usd(Studio.liveRegistrationLimitCents)}`;
       return;
     }
     const title = `Add ${usd(amount)} for domains`;
-    if (VC.ask("spend", "top-up", { ...el.dataset, amount }, { title, detail: "Simulated payment. No points will be added.", verb: "Approve with passkey" }, () => true)) return;
-    if (amount !== Number(el.dataset.amount)) return;
+    if (VC.ask("spend", "top-up", { ...el.dataset, amount, org: s.org.slug, purpose: "domain" }, { title, detail: "Simulated payment. No points will be added.", verb: "Approve with passkey" }, () => true)) return;
+    if (amount !== Number(el.dataset.amount) || el.dataset.org !== s.org.slug || el.dataset.purpose !== "domain") return;
     if (s.billing.declineNext) {
       s.billing.declineNext = false;
       Object.assign(s.ui.topUp, { note: "Payment declined. Nothing was charged.", declined: true });
@@ -682,9 +696,9 @@
     render: (s) => {
       const t = s.ui.topUp;
       return `<form class="stack loose" data-submit="top-up">
-        <div class="stack tight">${ui.amount({ model: "ui.topUp.amount", presets: [10, 15, 25, 50], id: "usage-top-up", label: "Amount in dollars", live: true, invalid: !!t.note })}
+        <div class="stack tight">${ui.amount({ model: "ui.topUp.amount", presets: [Studio.minimumTopUp / 100, 15, Studio.liveRegistrationLimitCents / 100], id: "usage-top-up", label: "Amount in dollars", live: true, invalid: !!t.note })}
           ${t.note ? `<span class="small tone-fail" role="alert">${esc(t.note)}</span>` : ""}</div>
-        <p role="status">For domain registration only. Unused dollars are refundable and never expire. You approve each purchase separately.</p>
+        <p role="status">This simulates the one-domain pilot. Enter ${usd(Studio.minimumTopUp)} to ${usd(Studio.liveRegistrationLimitCents)} for registration only. No money will be charged. Unused dollars are refundable and never expire. You approve each purchase separately.</p>
         ${t.declined ? `<div>${ui.btn("Use another card", "open-replace-card", { kind: "ghost", size: "sm", data: { then: "top-up" } })}</div>` : ""}
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Simulate payment of ${esc(usd(cents(t.amount)))}</button></div>
       </form>`;

@@ -563,7 +563,22 @@ const JOURNEYS = [
     await fill("#usage-top-up", "8.20");
     await press("Simulate payment of $8.20");
     await see("Enter $10.00");
+    await expect('.dialog [role="alert"]', "an underfunded deposit reached approval");
+    await fill("#usage-top-up", "25.01");
+    await press("Simulate payment of $25.01");
+    await expect('.dialog [role="alert"]', "a deposit over the pilot limit reached approval");
     await press("Cancel", dialog());
+    at("a pending domain order blocks deposits and refunds, even during passkey approval");
+    const deposits = () => page.evaluate(() => VC.state.billing.ledger.filter((payment) => payment.domain).length);
+    const beforeHold = await deposits();
+    await press("Add domain funds");
+    await fill("#usage-top-up", "25");
+    await press("Simulate payment of $25.00");
+    await page.evaluate(() => VC.state.org.domainPilotOrders.push({ status: "checking", sandbox: false }));
+    await passkey();
+    if (await deposits() !== beforeHold || await has('[data-act="open-top-up"],[data-name="refund"]')) throw new Error("a pending domain order allowed a wallet change");
+    await page.evaluate(() => { VC.state.org.domainPilotOrders[0].status = "released"; VC.render(); });
+    await expect('[data-act="open-top-up"]', "a released hold still prevents deposits");
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
     at("the spending cap also locks the Projects model picker");
     const chooseModel = await offlinePicker();
@@ -686,6 +701,7 @@ const JOURNEYS = [
     await see("A paid workspace subscription is required to generate apps.");
     await press("Open billing");
     await see("Review workspace price");
+    if (await has('[data-act="open-top-up"]')) throw new Error("a workspace outside the pilot can deposit domain funds");
   }],
   ["A deal key", "usage", async ({ at, press, toast, see, fill, tap }) => {
     at("open the deal key field"); await press("Have a deal key?"); await fill("#usage-key", "VC-LAUNCH-0051"); await press("Apply");
@@ -1361,6 +1377,9 @@ const JOURNEYS = [
     await press("Add domain funds"); await press("Simulate payment of $10.00"); await passkey();
     deepStrictEqual(await snapshot(), afterPack);
     if (!await page.evaluate(() => VC.state.billing.ledger[0].domain && VC.state.billing.ledger[0].cashCents === 1000)) throw new Error("workspace domain payment was not kept separately");
+    at("a completed pilot keeps refunds and point packs available");
+    await page.evaluate(() => { VC.state.org.domainPilotOrders.push({ status: "registered", sandbox: false }); VC.render(); });
+    if (await has('[data-act="open-top-up"]') || !await has('[data-name="refund"]') || !await has('[data-act="workspace-top-up"]')) throw new Error("a completed registration disabled the wrong payments");
     at("the previous monthly issue rolls over, then expires");
     await demo("workspace-cycle");
     let rolled = await snapshot();

@@ -17,7 +17,7 @@ export { modelName, spine }
 export { storageNames } from "../../apps/web/src/screens/ship/frames.ts"
 export {
   creditGrant, freeBuildSeconds, freePromptLimit, hourSeconds, includedPerBuilder,
-  minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
+  liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, planPrice, pointUnits, trialGrant, trialLength, workspaceTiers,
 } from "@vc/billing"
 export { agentLaunchers } from "../../apps/web/src/screens/public/agentLinks.ts"
 
