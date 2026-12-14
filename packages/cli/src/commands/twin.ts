@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { Schema } from "effect";
 import { defineCommand, type CliContext, type CommandResult } from "../runner.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
@@ -197,10 +198,16 @@ async function websites(sites: readonly string[], run: string | undefined, brows
   if (!root || !path.isAbsolute(root)) {
     return { ok: false, message: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout.", exitCode: 2 };
   }
-  const client: {
-    websiteCommand(options: { sites: readonly string[]; run: string | undefined; browse: boolean }): Promise<CommandResult>;
-  } = await import(pathToFileURL(path.join(root, "qa/consumer.mjs")).href);
-  return client.websiteCommand({ sites, run, browse });
+  const options = { sites, run, browse };
+  const Client = Schema.Struct({
+    websiteCommand: Schema.declare((fn): fn is (input: typeof options) => unknown => typeof fn === "function"),
+  });
+  const Result = Schema.Struct({
+    ok: Schema.Literal(true), data: Schema.Record(Schema.String, Schema.Unknown), lines: Schema.Array(Schema.String),
+  });
+  const source: unknown = await import(pathToFileURL(path.join(root, "qa/consumer.mjs")).href);
+  const { websiteCommand } = Schema.decodeUnknownSync(Client)(source);
+  return Schema.decodeUnknownSync(Result)(await websiteCommand(options));
 }
 
 export const twinCommand = defineCommand({

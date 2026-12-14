@@ -19,7 +19,7 @@ import { parsePersonId } from "./lists.vibe"
 import { ProjectHistory, removedSince, WalletStatus, wholeOrg, projectAdmission } from "./policies.vibe"
 import { matchesWorkflow, type ActionsAccess } from "./github-actions.vibe"
 import { transferRef } from "./git-transfer.vibe"
-import { bootstrapRevisionSandbox, revisionEnvironment, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
+import { bootstrapRevisionSandbox, revisionEnvironment, revisionLifetime, revisionSeconds, type BuildRepository } from "./revision.build.vibe"
 import { downloadArtifact } from "./revision.platform.ts"
 
 type Project = Extract<CellRef, { readonly kind: "project" }>
@@ -153,7 +153,7 @@ const appSetup = "GitHub App credentials are missing or invalid. Check the app I
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
 const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
-const sandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
+const exportSandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
 const requestLifetimeMs = 24 * 60 * 60 * 1000
 const archiveLimit = 32 * 1024 * 1024
 
@@ -553,13 +553,14 @@ effect function execute(
   const provider = makeBoatProviderLayer({ BOAT_API_KEY: boatConfig.apiKey }, { ...config.endpoints, boat: boatConfig.apiUrl })
   provide provider {
     const boat = try BoatProvider
+    const ttlSeconds = operation.kind === "export" ? exportSandboxSeconds : revisionLifetime
     const sandbox = boat.createSandbox({
       name: "source-" + ids.make("IdemKey").slice(-12),
       noEnv: true,
-      ttlSeconds: sandboxSeconds,
+      ttlSeconds,
     }) catch effect () => { throw unavailable }
     const meter = config.boatMeter
-    if (meter) meter.open({ org: cell.org, project: cell.project, sandbox: sandbox.id, ttlSeconds: sandboxSeconds }) catch effect () => {
+    if (meter) meter.open({ org: cell.org, project: cell.project, sandbox: sandbox.id, ttlSeconds }) catch effect () => {
       boat.deleteSandbox(sandbox.id) catch () => undefined
       throw unavailable
     }
@@ -611,7 +612,11 @@ effect function execute(
       })
       return { kind: "archive" as const, archive: result, bytes: try checkedBytes(bytes, result) }
     }, effect {
-      try Effect.ignore(meter ? meter.close(sandbox.id) : boat.deleteSandbox(sandbox.id))
+      const close = meter ? meter.close(sandbox.id) : boat.deleteSandbox(sandbox.id)
+      Effect.retry(close, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
+        try Effect.ignore(boat.stopSandbox(sandbox.id))
+        try Effect.logWarning("Source sandbox cleanup could not be confirmed.")
+      }
     })
   }
 }
@@ -1043,7 +1048,7 @@ effect function prepareExport(
     return saved.receipt
   }
   if (saved.ticket !== ticket) {
-    if (!saved.ticket || now - saved.started >= sandboxSeconds * 1000) throw "This export did not finish. Prepare a new copy."
+    if (!saved.ticket || now - saved.started >= exportSandboxSeconds * 1000) throw "This export did not finish. Prepare a new copy."
     throw retryExport
   }
   const prepared = try Effect.result(effect {
