@@ -49,7 +49,7 @@ import { stubCredentials } from "./stub.vibe"
 module node {
   import { createHash, createHmac } from "node:crypto"
   import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
-  import type { StackExecutionContext, WorkerFetchHandler } from "@vc/harness"
+  import type { WorkerFetchHandler } from "@vc/harness"
 
   /** @throws {never} */
   export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string) {
@@ -57,7 +57,10 @@ module node {
       ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
       ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
       DISPATCHER: { get: (script) => ({
-        fetch: (request) => fetch(`${prefix}/${script}${new URL(request.url).pathname}`, { headers: { "x-vibestack-namespace": namespace } }),
+        fetch: async (request) => {
+          const response = await fetch(`${prefix}/${script}${new URL(request.url).pathname}`, { headers: { "x-vibestack-namespace": namespace } })
+          return new Response(response.body === null ? null : await response.arrayBuffer(), response)
+        },
       }) },
     })
   }
@@ -93,13 +96,15 @@ module node {
     return {
       list: async ({ prefix }: { readonly prefix: string }) => {
         const response = await fetch(url + "?" + new URLSearchParams({ prefix, "max-keys": "2" }))
+        const contents = await response.text()
         if (!response.ok) throw new Error("Could not list test files")
-        const objects = Array.from((await response.text()).matchAll(/<Key>([^<]+)<\/Key>/g), ([, key]) => ({ key }))
+        const objects = Array.from(contents.matchAll(/<Key>([^<]+)<\/Key>/g), ([, key]) => ({ key }))
         return { objects, truncated: objects.length === 2 }
       },
       delete: async (keys: ReadonlyArray<string>) => {
         for (const key of keys) {
           const reply = await fetch(`${url}/${key}`, { method: "DELETE" })
+          await reply.arrayBuffer()
           if (!reply.ok) throw new Error("Could not delete test file")
         }
       },
@@ -107,12 +112,13 @@ module node {
         const bytes = body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
         if (checksum?.sha256 && sha256Of(bytes) !== checksum.sha256) return undefined
         const response = await fetch(`${url}/${key}`, { method: "PUT", body: bytes, headers })
+        await response.arrayBuffer()
         return response.ok ? { size: bytes.byteLength } : undefined
       },
       get: async (key: string) => {
         const response = await fetch(`${url}/${key}`, { headers })
-        if (!response.ok) return undefined
         const bytes = await response.arrayBuffer()
+        if (!response.ok) return undefined
         return { size: bytes.byteLength, arrayBuffer: async () => bytes, text: async () => new TextDecoder().decode(bytes), body: new Response(bytes).body }
       },
     }
@@ -130,7 +136,7 @@ module node {
     readonly strippedHeaders: Array<{ readonly cookie: string | null; readonly auth: string | null }>
   }): WorkerFetchHandler {
     const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
-    return async (request: Request, ctx: StackExecutionContext): Promise<Response> => {
+    return async (request: Request): Promise<Response> => {
       if (opts.isSuspended()) {
         return new Response(JSON.stringify({ error: "organization suspended" }), {
           status: 451,
@@ -160,7 +166,6 @@ module node {
       const target = `${opts.cloudflareUrl}/__control/serve/${encodeURIComponent(opts.accountId)}/${encodeURIComponent(opts.dispatchNamespace)}/${encodeURIComponent(scriptName)}${pathname}`
       const upstream = await fetch(target, { method: request.method, headers: forwardHeaders })
       const body = await upstream.text()
-      ctx.waitUntil(Promise.resolve())
       return new Response(body, {
         status: upstream.status,
         headers: { "content-type": upstream.headers.get("content-type") ?? "text/plain", "x-vc-dispatched": scriptName },
@@ -170,7 +175,7 @@ module node {
 
   /** @throws {never} */
   export function makeCacheWorker(opts: { readonly r2Url: string; readonly bucket: string; readonly namespace: string }): WorkerFetchHandler {
-    return async (request: Request, ctx: StackExecutionContext): Promise<Response> => {
+    return async (request: Request): Promise<Response> => {
       const url = new URL(request.url)
       const orgHeader = request.headers.get("x-vc-org") ?? "public"
       if (url.pathname === "/health") {
@@ -192,12 +197,12 @@ module node {
           },
           body: bytes,
         })
-        ctx.waitUntil(Promise.resolve())
+        await putRes.arrayBuffer()
         return Response.json({ stored: putRes.ok, digest, bytes: bytes.byteLength }, { status: putRes.ok ? 201 : 500 })
       }
       const getRes = await fetch(objectUrl, { method: "GET", headers: { "x-vibestack-namespace": opts.namespace } })
-      if (!getRes.ok) return Response.json({ error: "miss" }, { status: 404 })
       const bytes = new Uint8Array(await getRes.arrayBuffer())
+      if (!getRes.ok) return Response.json({ error: "miss" }, { status: 404 })
       return new Response(bytes, { status: 200, headers: { "content-type": "application/octet-stream", "x-vc-sha256": sha256Of(bytes) } })
     }
   }
