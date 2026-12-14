@@ -259,8 +259,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page + "<script></script></body></html>");
     });
     const verify = () => execCli(["deploy", "--verify", "--url", server.url, "--json"]);
-    const probe = Schema.Struct({ url: Schema.String, ok: Schema.Boolean, status: Schema.Number, error: Schema.optional(Schema.String) });
-    const receipt = Schema.Struct({ ok: Schema.Literal(false), probes: Schema.Array(probe) });
+    const probe = Schema.Struct({ url: Schema.String, ok: Schema.Boolean, status: Schema.Number, attempts: Schema.Int, error: Schema.optional(Schema.String) });
+    const probes = Schema.Array(probe);
+    const receipt = Schema.Struct({ ok: Schema.Literal(false), probes });
     const failures = async () => {
       const result = await verify();
       expect(result.code).toBe(1);
@@ -301,9 +302,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       fault = "propagating";
       const propagated = await verify();
       expect(propagated.code).toBe(0);
-      expect(propagated.json).toMatchObject({ data: { receipt: { probes: expect.arrayContaining([
-        expect.objectContaining({ url: server.url + "/api/v1/health", attempts: 2, ok: true }),
-      ]) } } });
+      const success = Schema.Struct({ ok: Schema.Literal(true), data: Schema.Struct({ receipt: Schema.Struct({ ok: Schema.Literal(true), probes }) }) });
+      const { data } = Schema.decodeUnknownSync(success)(propagated.json);
+      expect(data.receipt.probes.find(item => item.url === server.url + "/api/v1/health")).toMatchObject({ attempts: 2, ok: true });
       fault = "none";
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {
