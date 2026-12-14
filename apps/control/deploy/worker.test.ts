@@ -29,6 +29,7 @@ import { prebuild } from "./build.ts";
 import { control, verifyControl } from "./control.ts";
 import { Authenticator } from "./spikes/webauthn.ts";
 
+const stubMain = Effect.runSync(Effect.cached(Effect.promise(() => prebuild("stub.ts"))));
 const twinScope = Effect.runSync(Scope.make());
 const endpoints = await Effect.runPromise(checkoutTestEndpoints(twinScope));
 process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
@@ -65,7 +66,7 @@ const ControlStack = Alchemy.Stack(
         STRIPE_WEBHOOK_SECRET: Redacted.make("whsec_workerd_stage_test"),
       },
     });
-    const main = yield* Effect.promise(() => prebuild("stub.ts"));
+    const main = yield* stubMain;
     const reports = yield* Cloudflare.D1.Database("StubDb", {});
     const stubbed = yield* Cloudflare.Worker("ControlStub", { main, env: { STORAGE: storage, DB: reports } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
@@ -1238,7 +1239,7 @@ test("Work runs only while the organization may pay for it: in workerd every cel
 }));
 
 test.provider("Work as a team: a deploy with a tool whose needs names no permission is refused while Alchemy plans it, before any Worker is uploaded (spec/identity/index.md, \"Each role may do what its row of the permission table says, and nothing else\")", (scratch) => Effect.gen(function* () {
-  const main = yield* Effect.promise(() => prebuild("stub.ts"));
+  const main = yield* stubMain;
   const planned = yield* Effect.exit(scratch.plan(Cloudflare.Worker("ControlMisnamed", { main }, controlWorker([...stubAreas, misnamed], stubCredentials))));
   expect(Exit.isFailure(planned)).toBe(true);
   if (Exit.isFailure(planned)) expect(String(Cause.squash(planned.cause))).toMatch(/misnamed_build needs "build"/);

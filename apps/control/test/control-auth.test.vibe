@@ -616,6 +616,24 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       for (const _ of [1, 2]) try drainSurplus(mem.db, reopenUsage(), request.base, request.apiKey)
       assert.deepStrictEqual(try charges(), [[300_000, 75, true, 0], [200_000, 50, true, 0], [100_000, 25, true, 0]])
       assert.isNull(try promise(() => mem.db.prepare("SELECT key FROM control_surplus_usage WHERE retryAt IS NOT NULL").first()))
+      const outage = { ...generation, operation: ids.make("IdemKey") }
+      try fault({ method: "POST", path: messages, status: 503, headers: { "x-request-id": "busy" },
+        body: { type: "error", error: { type: "overloaded_error" } } })
+      try fault({ method: "GET", path: "/llm/v1/requests/busy", status: 200, body: { request_id: "busy", buyer_cost_micro: 0 } })
+      const unavailable = try Effect.result(generateSurplus(outage, request))
+      assert.isTrue(Result.isFailure(unavailable) && !unavailable.failure.retryable)
+      assert.deepStrictEqual((try charges())[0], [0, 0, true, 0])
+      assert.isTrue(Result.isFailure(try Effect.result(generateSurplus(outage, request))))
+      try drainSurplus(mem.db, reopenUsage(), endpoints.llm, request.apiKey)
+      assert.lengthOf(try charges(), 4)
+      const after = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
+      const calls = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(after.json)
+      assert.lengthOf(calls.requests, 3)
+      try fault({ method: "POST", path: messages, status: 503, headers: { "x-request-id": "billed" },
+        body: { id: "message-billed", usage: { input_tokens: 10, output_tokens: 0, buyer_cost_micro: 40_000 } } })
+      const partial = try Effect.result(generateSurplus({ ...generation, operation: ids.make("IdemKey") }, request))
+      assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable)
+      assert.deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
       provide makeSwarmProviders(cells.secrets, endpoints) {
         const path = "/harness/codex/v1/handoff"
         const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")
