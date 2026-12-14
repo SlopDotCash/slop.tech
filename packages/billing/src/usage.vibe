@@ -144,6 +144,9 @@ export effect function usageRows(key: InstanceKey) {
         select id, 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
         from row where area = 'billing' and kind = 'machineUsage'
         union all
+        select json_extract(id, '$[1]'), 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
+        from row where area = 'billing' and kind = 'runtimeUsage'
+        union all
         select json_extract(id, '$[0]'), 0, 0, 0, 0, 1 from row where area = 'billing' and kind in ('freePrompt','paidPrompt')
       ) group by project order by project`)
     return try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportUsage))(rows))
@@ -165,7 +168,12 @@ export effect function monthlyReport(store: Pick<SqlDriver, "rows">, invoices: R
        count(*) as receipts, sum(json_extract(body, '$.charged')) as charged
      from row where area='billing' and kind='usageReceipt'
        and json_extract(body, '$.at') >= ? and json_extract(body, '$.at') < ?
-     group by project, meter order by project, meter`, start, end,
+     group by project, meter
+     union all
+     select json_extract(id, '$[1]') as project, json_extract(id, '$[2]') as meter,
+       json_extract(body, '$.receipts') as receipts, json_extract(body, '$.charged') as charged
+     from row where area='billing' and kind='runtimeUsage' and json_extract(id, '$[0]') = ?
+     order by project, meter`, start, end, month,
   )
   return try orDie(Schema.decodeUnknownEffect(BusinessReport)({
     available: true, month, asOf, usage,

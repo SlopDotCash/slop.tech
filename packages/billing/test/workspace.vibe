@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids, type Acting, type CellRef, type InstanceKey } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids, type Acting, type CellRef, type InstanceKey } from "@vc/kit"
 import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { personActing } from "./acting.auth.vibe"
@@ -220,17 +220,35 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
         body: { org, project, receipt: id, ...reading } })
       try Effect.try(() => assert.strictEqual(result.kind, "ack"))
     }
+    const machine: CellRef = { kind: "container", org, project, container: ids.make("ContainerId") }
+    const device: CellRef = { kind: "project", org, project }
+    effect function runtime(from: CellRef, seq: number, seconds: number, delivery = seq) {
+      const testing = from.kind === "project"
+      const result = try (try h.env.at(h.cell)).command({ kind: "signal", signal: {
+        id: `${cellName(from)}:${delivery}`, from, to: h.cell, key: "" as InstanceKey,
+        body: { kind: "wire", wire: testing ? "buildsChargeBilling" : "containersChargeBilling",
+          msg: testing ? { platform: "Ios", seconds } : { seconds } },
+        cause: { cell: from, area: testing ? "builds" : "containers", key: (testing ? "Ios" : "") as InstanceKey, seq },
+      } })
+      try Effect.try(() => assert.strictEqual(result.kind, "ack"))
+    }
     for (let index = 0; index < 101; index++) {
       try usage({ kind: "surplus", model: "gpt-6.2-sol", buyerCostMicro: 4000, inputTokens: 1, outputTokens: 1 })
     }
     const run = { kind: "runner", receipt: "runner-jan", seconds: 25, platform: "Ios" }
     try usage(run)
     try usage(run)
+    try runtime(machine, 1, 514)
+    try runtime(machine, 2, 3086)
+    try runtime(device, 1, 60)
     try h.env.freezeClock(boundary)
     const cap = try h.command("billing_changeCap", { org, cap: 4 })
+    try runtime(machine, 1, 514, 3)
+    try runtime({ ...machine, project: other }, 1, 1)
     try usage({ project: other, kind: "boat", seconds: 3600 })
     try h.refund(first.paymentIntent, 500)
     try h.env.crash(h.cell)
+    try runtime(device, 1, 60, 2)
     const frame = try ((try h.env.at(h.cell)).watch("billing", "" as InstanceKey, h.owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
     const access = try Schema.decodeUnknownEffect(BusinessReports)(frame[0]?.rows?.find(Schema.is(BusinessReports)))
     const recent = frame[0]?.rows?.filter(Schema.is(UsageReceiptSchema)) ?? []
@@ -251,13 +269,15 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
       assert.deepStrictEqual([recent.length, recent[0]?.meter, recent[1]?.meter, recent.at(-1)?.meter], [100, "boat", "runner", "surplus"])
       assert.deepStrictEqual(owner, jan)
       assert.deepStrictEqual(jan.usage, [
+        { project, meter: "device", receipts: 1, charged: 18 },
+        { project, meter: "machine", receipts: 2, charged: 7 },
         { project, meter: "runner", receipts: 1, charged: 6 },
         { project, meter: "surplus", receipts: 101, charged: 101 },
       ])
       assert.deepStrictEqual(jan.invoices.map((row) => [row.id, row.totalCents, row.refundedCents, row.status]), [[first.invoice, 5000, 500, "partial"]])
       assert.strictEqual(cap.kind, "done")
       assert.deepStrictEqual(feb, { available: true, month: "2028-02", asOf: boundary,
-        usage: [{ project: other, meter: "boat", receipts: 1, charged: 4 }], invoices: [] })
+        usage: [{ project: other, meter: "boat", receipts: 1, charged: 4 }, { project: other, meter: "machine", receipts: 1, charged: 0 }], invoices: [] })
       assert.isTrue([...invalid, expired].every((reply) => reply.kind === "refused"))
       assert.deepStrictEqual(standard.kind === "done" && standard.value, { available: true, invoices: jan.invoices })
     })

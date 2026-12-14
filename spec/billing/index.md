@@ -26,8 +26,12 @@ month. Turning off renewal keeps reports available through the paid term.
 Suspended workspaces cannot generate reports. The report groups all
 metered receipts in that month by project ID and service, counting receipts
 and summing actual debits, including those outside the recent list.
-Reports cover model and runtime usage. They do not assign costs to people
-or include domain orders and other fixed fees. The invoice section uses
+Reports cover model calls, runner and cloud runtime, machine time and
+device time. Each accepted reading counts once, at the time of settlement,
+for the project that incurred it. The debit is the actual change in spend
+after included seconds, rounding and caps. Lifetime totals without dated
+readings cannot be attributed to a month. Reports do not assign costs to
+people or include domain orders and other fixed fees. The invoice section uses
 the service start date and reflects all verified adjustments. The member
 can download both sections as spreadsheets with the same data. Switching
 workspaces or losing access clears the report. On returning to the page,

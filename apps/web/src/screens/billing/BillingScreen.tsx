@@ -315,7 +315,10 @@ function InvoiceTable({ label, invoices }: { readonly label: string; readonly in
   )
 }
 
-const services = { surplus: "Model usage", boat: "Boat containers", runner: "Slop runners" }
+const services = {
+  surplus: "Model usage", boat: "Boat containers", runner: "Slop runners",
+  machine: "Machine time", device: "Device sessions",
+} satisfies Record<BusinessReport["usage"][number]["meter"], string>
 
 function csv(rows: ReadonlyArray<ReadonlyArray<string | number>>) {
   const cell = (value: string | number) => {
@@ -409,7 +412,7 @@ function ReportForm({ where, currentMonth }: { readonly where: Where; readonly c
           </Button>
         </div>
       </div>
-      <p className="px-4 text-sm text-muted-foreground">Model and runtime usage by project, plus subscription invoices for service starting in the selected month. Excludes domains and other fixed fees.</p>
+      <p className="px-4 text-sm text-muted-foreground">Model and runtime usage by project, plus subscription invoices for service starting in the selected month. Excludes fixed fees and older machine or device usage without settlement dates.</p>
       {value === "failed" ? <Alert variant="destructive">Could not load the report. Check your billing access and try again.</Alert> : null}
       {report ? <ReportDetails report={report} /> : null}
     </Card>
