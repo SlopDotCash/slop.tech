@@ -175,7 +175,8 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       const before = status();
       const result = await execCli(["app-check", "--json", "--case", "feed", "--directory", dir]);
       expect(result.code).toBe(1);
-      expect(result.json).toMatchObject({ ok: false, data: { stage: expect.stringMatching(/[0-9a-f]{40}/) } });
+      expect(result.json).toMatchObject({ ok: false });
+      expect(result.json).toHaveProperty("data.stage", expect.stringMatching(/[0-9a-f]{40}/));
       expect(result.out + result.err).not.toContain(dir);
       expect(result.out + result.err).not.toContain("uncommitted-token");
       expect(status()).toEqual(before);
