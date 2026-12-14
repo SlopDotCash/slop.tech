@@ -742,7 +742,7 @@ const billingListens = [
   stripeListener("customer.subscription.created", (m) => [subscribedBy(m), { type: "strayed", eventId: m.eventId, sub: m.sub }]),
   stripeListener("customer.subscription.updated", (m) => [
     subscribedBy(m),
-    m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub,
+    m.paidFor !== true || m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub,
       plan: m.plan, nextPlan: m.next ?? m.plan, ending: m.ending ?? false, made: m.made },
   ]),
   stripeListener("invoice.paid", (m) =>

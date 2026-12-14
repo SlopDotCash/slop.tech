@@ -948,6 +948,14 @@ const JOURNEYS = [
     if (await w.page.evaluate(() => VC.state.me.plan.next) !== "pro-100-month") throw new Error("Smaller offer did not wait for renewal");
     await w.press("Keep my plan");
     if (await w.page.evaluate(() => VC.state.me.plan.next) !== null) throw new Error("Keep plan did not clear the scheduled change");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("100");
+    await w.press("Choose Business");
+    await w.press("Move to $50");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const lower = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (lower.id !== "pro-200-month" || lower.next !== "business-100-month" || lower.receipts[0].cents !== quote.cents) throw new Error("An equal-price switch reduced the monthly allowance before renewal");
   }],
 
   ["Old call sessions migrate once without changing the design", "project/design", async (w) => {
@@ -1026,6 +1034,30 @@ const JOURNEYS = [
     await w.demo("next-cycle");
     const remaining = await w.page.evaluate(() => VC.model.pointLots());
     if (remaining.some((lot) => lot.expiresAt === initial.lots[0].expiresAt)) throw new Error("Expired annual points remained available");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("400");
+    await w.page.locator("#plan-cadence").selectOption("year");
+    await w.press("Choose Pro");
+    await w.press("Move to $1000");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    const yearly = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    const releases = yearly.lots.slice(-12);
+    if (yearly.id !== "pro-400-year" || yearly.startsAt !== yearly.now || yearly.receipts[0].cents !== 100000 || releases.some((lot) => lot.units !== 240000000) || new Set(releases.map((lot) => lot.releasesAt)).size !== 12) throw new Error("Switching to annual billing did not start twelve new monthly releases at approval");
+    if (yearly.lots.at(-13).expiresAt !== remaining.at(-1).expiresAt) throw new Error("Switching to annual billing changed the prior monthly expiry");
+    await w.press("Change plan");
+    await w.page.locator("#plan-points").selectOption("3000");
+    await w.page.locator("#plan-cadence").selectOption("month");
+    await w.press("Choose Business");
+    await w.press("Move to $1410");
+    await w.press("Approve with passkey");
+    await w.route("billing");
+    await w.see("3,000 points on");
+    const scheduled = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (scheduled.id !== yearly.id || scheduled.next !== "business-3000-month" || scheduled.receipts.length !== yearly.receipts.length || scheduled.lots.length !== yearly.lots.length) throw new Error("Shortening the billing interval charged or switched before renewal");
+    for (let i = 0; i < 12; i += 1) await w.demo("next-cycle");
+    const renewed = await w.page.evaluate(() => structuredClone(VC.state.me.plan));
+    if (renewed.id !== scheduled.next || renewed.startsAt !== yearly.endsAt || renewed.receipts[0].cents !== 141000 || renewed.lots.at(-1).units !== 1800000000) throw new Error("Monthly billing did not start with the promised points at annual renewal");
   }],
 
   // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"

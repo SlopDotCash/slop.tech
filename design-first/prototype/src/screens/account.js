@@ -144,7 +144,7 @@
           <div class="stack tight"><span class="quiet">${esc(called(plan))}</span>
             <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">points available</span></p></div>
           ${ui.meter(left, Math.max(left, points(plan)), low ? "warn" : "", "Points available", `${left} points`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
+          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(next || plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
           <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
           ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
           ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "pricing", size: "sm" })) : ""}
@@ -519,9 +519,9 @@
       const to = planBy(r.params.plan);
       const move = to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
       const quote = move ? (view().quote?.id === move.id && view().quote.from === plan.id ? view().quote : (view().quote = model.planQuote(move.id))) : null;
-      const up = quote && quote.change !== "schedule";
+      const terms = quote?.change === "start" ? "for a new annual term" : "for the rest of this billing period";
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${up ? `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}` : `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.`}</p>
+          <p>${quote.change === "schedule" ? `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.` : `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} ${terms}. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
       const others = model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);

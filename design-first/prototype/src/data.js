@@ -128,14 +128,17 @@ VC.model = (() => {
     const end = periodEnd();
     const start = me().plan.startsAt || addMonths(end, -1);
     const fraction = from.price ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 1;
-    const schedule = from.price > 0 && ((to.cadence || "month") !== (from.cadence || "month") || to.price < from.price || to.credits < from.credits);
-    const change = schedule ? "schedule" : !from.price ? ((me().plan.frozenUnits || pointLots().length) ? "resume" : "start") : "upgrade";
-    const cents = schedule ? 0 : Math.round((from.price ? Math.max(0, to.price - from.price) * fraction : to.price) * 100);
+    const sameInterval = (from.cadence || "month") === (to.cadence || "month");
+    const schedule = to.price < from.price || (sameInterval ? to.credits < from.credits : from.cadence === "year");
+    const prorate = !schedule && from.price > 0 && sameInterval;
+    const resume = !from.price && (me().plan.frozenUnits || pointLots().length);
+    const change = schedule ? "schedule" : prorate ? "upgrade" : resume ? "resume" : "start";
+    const cents = schedule ? 0 : Math.round((prorate ? (to.price - from.price) * fraction : to.price) * 100);
     const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
     const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
     const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
-    const units = schedule ? 0 : Math.round(from.price ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
-    const futureUnits = !schedule && from.cadence === "year" ? extra : 0;
+    const units = schedule ? 0 : Math.round(prorate ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
+    const futureUnits = prorate && from.cadence === "year" ? extra : 0;
     return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
   const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
@@ -150,20 +153,20 @@ VC.model = (() => {
     const to = PLANS.find((x) => x.id === id);
     if (!to || quote.id !== id || quote.from !== plan.id || id === plan.id) return plan;
     if (quote.change === "schedule") { plan.next = id; return plan; }
-    const wasPaid = paid();
+    const prorate = quote.change === "upgrade";
     const endsAt = periodEnd();
-    Object.assign(plan, { id, next: null, day: wasPaid ? plan.day : new Date(billingNow()).getDate() });
-    if (!wasPaid) {
+    Object.assign(plan, { id, next: null, day: prorate ? plan.day : new Date(quote.startsAt).getDate() });
+    if (!prorate) {
       plan.units += plan.frozenUnits || 0;
       plan.frozenUnits = 0;
-      releasePlan(to, billingNow(), quote.units);
+      releasePlan(to, quote.startsAt, quote.units);
     } else {
       plan.endsAt ||= endsAt;
       const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
       for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
       (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
     }
-    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
+    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
   };
   const nextCycle = () => {
