@@ -342,7 +342,7 @@ const stageGuidance: Readonly<Record<Stage, string>> = {
   Types: "Parts of the app disagree on the data they exchange. Check the changed fields and their callers.",
   Proofs: "A rule could not be verified. Review the failing case and prove the rule still holds.",
   Tests: "A test failed. Reproduce the failing scenario, fix the behavior and run it again.",
-  Exploration: "The browser could not complete a journey. Check the initial page, controls and navigation.",
+  Exploration: "The browser could not complete a journey. Check that the initial page has a usable action, even if loading is slow or fails. Check navigation and recovery.",
   Preview: "The site could not be built. Check the web build and verify its output includes index.html.",
 }
 

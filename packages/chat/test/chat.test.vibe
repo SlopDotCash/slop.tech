@@ -1443,7 +1443,9 @@ it.live(`Edit an imported application across packages without replacing the fron
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
     try check(repair.includes("Check the result of the GET") && repair.includes("server/check.mjs"), "the failed journey reaches the repair request")
-    for (const prompt of [chatSystemPrompt({ mode: "Build", phase: "staged", committed: false }), repair]) {
+    const generation = chatSystemPrompt({ mode: "Build", phase: "staged", committed: false })
+    try check(generation.includes("Preserve edits") && generation.includes("retry after a failed read"), "a pending load must not strand the user")
+    for (const prompt of [generation, repair]) {
       try check(prompt.includes("only site.page and site.open()") && prompt.includes("Neither site nor request exposes env"), "checks cannot read Worker bindings")
       try check(prompt.includes("Cache-Control is unavailable") && prompt.includes("fresh GET") && prompt.includes("reload"), "verify saved content through HTTP and the UI")
       try check(prompt.includes("separate accounts only when the plan requires them"), "public workflows need no invented accounts")
