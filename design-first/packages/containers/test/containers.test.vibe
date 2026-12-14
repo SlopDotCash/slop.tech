@@ -468,6 +468,13 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const afterReplay = try sandboxesOf("task")
       try Effect.try(() => assert.deepStrictEqual([replay.status, replay.accepted, afterReplay.map((s) => s.id)], [200, 0, [retriedId]]))
       try failSandbox("sandbox.error", retriedId)
+      try cells.advance(600_000)
+      const deletedId = try restart(2)
+      try (BoatProvider.use((boat) => boat.deleteSandbox(deletedId)) |> Effect.provide(%, boatLayer))
+      try cells.advance(60_000)
+      const afterDelete = try readPool(cells, projectRef, project)
+      const remainingTasks = try sandboxesOf("task")
+      try Effect.try(() => assert.deepStrictEqual([afterDelete.held, remainingTasks], [[], []]))
 
       const swept = try Effect.try(() => sweepOrphanProviders([
         { provider: "boat", owned: true, running: true, hours: 48, cents: 200, listed: false },
