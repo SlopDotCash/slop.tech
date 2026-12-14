@@ -402,14 +402,18 @@ export async function deleteDispatchWorker(config: DispatchConfig, scriptName: s
   return true;
 }
 
-export async function inspectDispatchWorker(config: DispatchConfig, scriptName: string) {
+async function readDispatchWorker(config: DispatchConfig, scriptName: string) {
   const response = await fetch(scriptBaseUrl(config, scriptName), { headers: cfHeaders(config), redirect: "manual" });
   if (response.status === 404) {
-    Schema.decodeUnknownSync(Schema.Struct({
+    const missing = Schema.is(Schema.Struct({
       success: Schema.Literal(false),
       errors: Schema.Tuple([Schema.Struct({ code: Schema.Literal(10007) })]),
-    }))(await response.json());
-    return undefined;
+    }));
+    return missing(await response.json().catch(() => undefined)) ? "missing" as const : "refused" as const;
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 409) {
+    await response.body?.cancel().catch(() => undefined);
+    return "refused" as const;
   }
   const result = await parseEnvelope<unknown>(response, "inspect worker");
   return Schema.decodeUnknownSync(Schema.Struct({
@@ -421,8 +425,28 @@ export async function inspectDispatchWorker(config: DispatchConfig, scriptName: 
   }))(result).script;
 }
 
-export async function verifyDispatchWorker(config: DispatchConfig, artifact: { readonly scriptName: string; readonly etag: string }): Promise<boolean> {
-  return (await inspectDispatchWorker(config, artifact.scriptName))?.etag === artifact.etag;
+export async function inspectDispatchWorker(config: DispatchConfig, scriptName: string) {
+  const worker = await readDispatchWorker(config, scriptName);
+  if (worker === "refused") throw new Error("Cloudflare refused Worker inspection");
+  return worker === "missing" ? undefined : worker;
+}
+
+type WorkerIdentity = Pick<WorkerUploadResult, "scriptName" | "etag">;
+
+async function matchDispatchWorker(config: DispatchConfig, artifact: WorkerIdentity) {
+  const worker = await readDispatchWorker(config, artifact.scriptName);
+  if (worker === "missing") return "missing";
+  return worker !== "refused" && worker.etag === artifact.etag ? "matched" : "refused";
+}
+
+export async function verifyDispatchWorker(config: DispatchConfig, artifact: WorkerIdentity): Promise<boolean> {
+  return await matchDispatchWorker(config, artifact) === "matched";
+}
+
+export async function verifyUploadedWorker(config: DispatchConfig, artifact: WorkerIdentity): Promise<boolean> {
+  const result = await matchDispatchWorker(config, artifact);
+  if (result === "missing") throw new Error("Uploaded Worker is not visible yet");
+  return result === "matched";
 }
 
 export async function rollbackDispatchWorker(
