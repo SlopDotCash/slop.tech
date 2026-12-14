@@ -170,6 +170,14 @@ export default Alchemy.Stack(
     const vaultKey = process.env.LLM_VAULT_SECRET?.trim();
     const artifactsToken = process.env.SLOP_ARTIFACTS_API_TOKEN?.trim();
     const wfpToken = process.env.SLOP_WFP_RUNTIME_TOKEN?.trim();
+    const storageToken = process.env.SLOP_APP_STORAGE_TOKEN?.trim();
+    delete controlConfig.APP_STORAGE_TOKEN;
+    if (storageToken) {
+      if (!wfpToken || storageToken === wfpToken || storageToken === artifactsToken || storageToken === process.env.CLOUDFLARE_API_TOKEN?.trim()) {
+        throw new Error("Managed app storage requires a dedicated SLOP_APP_STORAGE_TOKEN and a separate SLOP_WFP_RUNTIME_TOKEN.");
+      }
+      controlConfig.APP_STORAGE_TOKEN = Redacted.make(storageToken);
+    }
     const hostnameToken = process.env.SLOP_CUSTOM_HOSTNAMES_TOKEN?.trim();
     const hostnameZone = process.env.SLOP_CUSTOM_HOSTNAMES_ZONE_ID?.trim();
     delete controlConfig.CUSTOM_HOSTNAMES_TOKEN;
@@ -194,8 +202,8 @@ export default Alchemy.Stack(
     delete controlConfig.ANTHROPIC_API_KEY;
     if (stageTarget.kind === "staging" || stageTarget.kind === "production") {
       if (!surplusKey || !vaultKey) throw new Error(`Set SURPLUS_API_KEY and LLM_VAULT_SECRET in the ${stageTarget.kind} GitHub environment.`);
-      if (!revisionBoatKey || !artifactsToken || !wfpToken) {
-        throw new Error(`Set BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN and SLOP_WFP_RUNTIME_TOKEN in the ${stageTarget.kind} GitHub environment for customer builds.`);
+      if (!revisionBoatKey || !artifactsToken || !wfpToken || !storageToken) {
+        throw new Error(`Set BOAT_API_KEY, SLOP_ARTIFACTS_API_TOKEN, SLOP_WFP_RUNTIME_TOKEN and SLOP_APP_STORAGE_TOKEN in the ${stageTarget.kind} GitHub environment for customer builds.`);
       }
     }
     if (surplusKey) {
@@ -254,6 +262,13 @@ export default Alchemy.Stack(
     const controlStorage = yield* retainStateful(Cloudflare.R2.Bucket("ControlStorage", {}));
     const controlQueue = yield* Cloudflare.Queues.Queue("ControlQueue", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
     const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
+    const dispatchNamespace = ctx.dev
+      ? undefined
+      : yield* retainStateful(
+          Cloudflare.WorkersForPlatforms.DispatchNamespace("Tenants", {
+            name: dispatchNamespaceName,
+          }),
+        );
     const controlWorker = yield* control(assets, {
       db: controlDb,
       ...controlRouting,
@@ -266,6 +281,7 @@ export default Alchemy.Stack(
         STORAGE: controlStorage,
         CONTROL_QUEUE: controlQueue,
         DISPATCH_ROUTES_DB: dispatchRoutesDb,
+        ...(dispatchNamespace ? { DISPATCHER: dispatchNamespace } : {}),
       },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
     yield* Cloudflare.Queues.Consumer("ControlQueueConsumer", {
@@ -275,13 +291,6 @@ export default Alchemy.Stack(
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const dispatchRoutes = yield* retainStateful(Cloudflare.KV.Namespace("DispatchRoutes", {}));
-    const dispatchNamespace = ctx.dev
-      ? undefined
-      : yield* retainStateful(
-          Cloudflare.WorkersForPlatforms.DispatchNamespace("Tenants", {
-            name: dispatchNamespaceName,
-          }),
-        );
     const dispatchUsage = yield* Cloudflare.AnalyticsEngine.Dataset("DispatchUsage", {
       dataset: `vibecloud_dispatch_${stageTarget.stage.replaceAll("-", "_")}`,
     });

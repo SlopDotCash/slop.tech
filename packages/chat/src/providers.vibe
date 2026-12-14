@@ -1,10 +1,10 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, ids, generateSurplus, viewPath, type Generation } from "@vc/kit"
+import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import type { Mode } from "../gen/chat.ts"
-import { chatSystemPrompt, coordinatorTools, entryWithListing, type GeneratedAppFile } from "./scaffold.ts"
+import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, sourcePath, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
 import starter from "./starter.json" with { type: "json" }
 
 export interface LlmReply {
@@ -37,26 +37,31 @@ interface EditorOperation {
 
 const StudioContext = Schema.Struct({
   format: Schema.Literal("slop.tech/1"),
+  server: Schema.optional(Schema.Boolean),
+  apiChecks: Schema.optional(ApiChecks),
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   listing: Schema.optional(ListingSchema),
 })
 type WorkspaceRead = Workspace & EditorOperation & {
+  readonly query?: Extract<ParsedCodePlan, { kind: "inspect" }>["query"]
   readonly preferDevelop?: boolean
   readonly reviewSource?: typeof ReviewSource.Type
   readonly threadSha?: string
   readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
 }
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
-  files: Schema.Record(Schema.String.check(Schema.isPattern(viewPath)), Schema.String),
-  entry: Schema.String,
+  files: Schema.Record(Schema.String.check(Schema.isPattern(readablePath)), Schema.String),
+  paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))),
+  omitted: Schema.Int,
   project: Schema.optionalKey(StudioContext),
 }))
 type WorkspaceSeed =
   | { readonly kind: "empty" }
   | { readonly kind: "blocked"; readonly message: string }
-  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type }
+  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number }
 
 export interface WorkspaceExecInput extends Workspace {
+  readonly batched?: true
   readonly preferDevelop?: boolean
   readonly reviewSource?: typeof ReviewSource.Type
   readonly baseSha?: string | null
@@ -66,6 +71,7 @@ export interface WorkspaceExecInput extends Workspace {
   readonly files: ReadonlyArray<GeneratedAppFile>
   readonly commitMessage: string
   readonly previousEntry?: string
+  readonly readPaths?: readonly string[]
 }
 
 export type WorkspaceExecResult =
@@ -83,7 +89,7 @@ export type WorkspaceMergeResult =
   | { readonly merged: false; readonly conflict: boolean; readonly detail: string }
 
 export service ChatProviders {
-  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, repair: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string }
+  coordinate(generation: Generation, prompt: string, attachments: ReadonlyArray<PromptAttachment>, mode: Mode, implementing: boolean): LlmReply!{ readonly retryable: boolean; readonly message?: string }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
   dispatchHarness(vendor: "codex" | "grok", prompt: string, threadKey: string): HarnessDispatch!{ readonly retryable: boolean }
   readWorkspace(input: WorkspaceRead): WorkspaceSeed!{ readonly retryable: boolean }
@@ -148,8 +154,8 @@ interface ProviderFailure {
   readonly paymentRequired?: boolean
 }
 
-const projectCapacity = "This change exceeds the editor limit of 100 source files or 192 KiB of project context. Reduce the change or continue with Git."
-const unsupportedProject = "The built-in editor can only update Slop starter projects. Your files are unchanged. Push edits with Git."
+const projectCapacity = "This edit is too large for one commit. Split it into smaller changes. No files were published."
+const unsupportedProject = "I could not verify the project files. Check the package manifest, file paths and project metadata. Your files are unchanged."
 const retryable = { retryable: true } as const
 const terminal = { retryable: false } as const
 schema Creating { code: "idempotency_in_progress" }
@@ -251,10 +257,7 @@ effect function decodeSnapshot(command: unknown, sha: string): WorkspaceSeed!Pro
   if (!result?.success || result.exitCode !== 0) throw retryable
   const snapshot = Schema.decodeUnknownOption(EditorSnapshot)(result.stdout)
   if (Option.isNone(snapshot)) return unsupported
-  const { files, project, entry } = snapshot.value
-  const expected = Effect.try(() => entryWithListing(project?.listing)) catch () => undefined
-  if (entry !== expected || !files["src/App.tsx"]) return unsupported
-  return { kind: "ready" as const, sha, files: { ...files, "index.html": entry }, ...(project ? { project } : {}) }
+  return { kind: "ready" as const, sha, ...snapshot.value }
 }
 
 const editorPath = 'export PATH="$PWD/.slop-editor/bin:$PATH"'
@@ -290,6 +293,7 @@ const editorBootstrap = [
 const gitSetup = [
   "set -eu",
   editorPath,
+  'export SLOP_INPUT="$PWD"',
   'work="$(mktemp -d)"',
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
@@ -329,39 +333,74 @@ const publishCheckedHead = (createOnly: boolean) => [
   ...verifyHead,
 ]
 
-const inspectStarter = `node --input-type=module -e '
+const inspectSource = `node --input-type=module -e '
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-const { files, starter, previousEntry, baseSha, context } = JSON.parse(fs.readFileSync(0, "utf8"));
-const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const { files, batched, starter, previousEntry, readPaths, baseSha, context, query } = payload.parts ? JSON.parse(payload.parts.map(digest => {
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("SLOP_INVALID_EDIT");
+  const data = fs.readFileSync(path.join(process.env.SLOP_INPUT, ".slop-part-" + digest));
+  if (createHash("sha256").update(data).digest("hex") !== digest) throw new Error("SLOP_INVALID_EDIT");
+  return JSON.parse(data)[0];
+}).join("")) : payload;
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const tracked = new Map();
 for (const entry of git("ls-files", "--stage", "-z").split("\\0")) {
   if (entry) tracked.set(entry.slice(entry.indexOf("\\t") + 1), entry.slice(0, 6));
 }
 const reject = () => { throw new Error("SLOP_FOREIGN_PROJECT"); };
 const ordinary = name => tracked.get(name) === "100644" || tracked.get(name) === "100755";
-const matches = name => ordinary(name) && git("show", ":" + name) === starter[name];
 const projectPath = "slop.project.json";
-const base = ["package.json", "src/main.tsx", "src/Screen.tsx", "src/workspace.vibe"];
-if (tracked.size && !base.every(matches)) reject();
-const snapshot = (writes = new Map()) => {
-  const read = name => {
-    if (writes.has(name)) return writes.get(name);
-    if (!ordinary(name)) reject();
-    return git("show", ":" + name);
-  };
-  const names = new Set([...tracked.keys(), ...writes.keys()]);
-  const entries = [...names].filter(name => ${viewPath}.test(name));
-  if (!entries.includes("src/App.tsx")) reject();
-  if (entries.length > 100) throw new Error("SLOP_CAPACITY");
-  const encoded = JSON.stringify({
-    entry: read("index.html"),
-    files: Object.fromEntries(entries.map(name => [name, read(name)])),
-    project: names.has(projectPath) ? JSON.parse(read(projectPath)) : undefined,
-  });
-  if (Buffer.byteLength(encoded) > 192 * 1024) throw new Error("SLOP_CAPACITY");
-  return encoded;
+if (tracked.size && !ordinary("package.json")) reject();
+const snapshot = () => {
+  const names = [...tracked.keys()].filter(name => ordinary(name) && ${readablePath}.test(name));
+  const requested = query?.paths ?? [];
+  const match = query?.match?.trim().toLowerCase();
+  const hits = new Set();
+  if (match) {
+    const result = spawnSync("git", ["grep", "--cached", "-l", "-z", "-I", "-i", "-F", "-e", match, "--", "src", "server", "migrations", "test", "apps", "packages"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    if (result.status === 0) for (const name of result.stdout.split("\\0")) hits.add(name);
+  }
+  const primary = /^(?:(?:apps\\/app\\/)?(?:src\\/(?:App\\.tsx|main\\.tsx|server\\/(?:index|worker)\\.vibe)|server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)|index\\.html|package\\.json))$/;
+  const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
+  const rank = name => requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
+    hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
+  names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
+  const project = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
+  const files = {};
+  const paths = [];
+  let bytes = Buffer.byteLength(JSON.stringify({ project }));
+  if (bytes > 136 * 1024) throw new Error("SLOP_CAPACITY");
+  let indexBytes = 0;
+  for (const name of names) {
+    if (indexBytes + name.length + 3 > 20000) break;
+    indexBytes += name.length + 3;
+    paths.push(name);
+  }
+  const batch = (names, mode) => names.length ? execFileSync("git", ["cat-file", mode], {
+    input: names.map(name => ":" + name + "\\n").join(""), maxBuffer: 8 * 1024 * 1024,
+  }) : Buffer.alloc(0);
+  const candidates = paths.slice(0, 60).filter(name => !query || rank(name) <= 2);
+  const sizes = batch(candidates, "--batch-check=%(objectsize)").toString().split("\\n").map(Number);
+  const readable = candidates.filter((_, i) => sizes[i] <= 128 * 1024);
+  const content = batch(readable, "--batch");
+  let offset = 0;
+  for (const name of readable) {
+    if (bytes >= 166 * 1024) break;
+    const start = content.indexOf(10, offset) + 1;
+    const sizeInGit = Number(content.toString("utf8", offset, start - 1).split(" ")[2]);
+    if (!start || !Number.isSafeInteger(sizeInGit) || start + sizeInGit >= content.length) reject();
+    const text = content.toString("utf8", start, start + sizeInGit);
+    offset = start + sizeInGit + 1;
+    if (text.includes("\\0") || text.includes("\\ufffd")) continue;
+    const size = Buffer.byteLength(JSON.stringify({ [name]: text }));
+    if (bytes + size > 168 * 1024) continue;
+    files[name] = text;
+    bytes += size;
+  }
+  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length });
 };`
 
 const readSnapshotScript = [
@@ -369,7 +408,7 @@ const readSnapshotScript = [
   'upstream fetch --quiet --depth=1 --no-tags "$SLOP_REPO_URL" "$SLOP_REF"',
   'test "$(git rev-parse FETCH_HEAD)" = "$SLOP_SHA"',
   "git read-tree FETCH_HEAD",
-  `${inspectStarter}
+  `${inspectSource}
 process.stdout.write(snapshot());
 '`,
 ].join("\n")
@@ -389,9 +428,12 @@ const writeFilesScript = ({ createOnly, preferDevelop, expectedSha, reviewSource
     '  if hasRef "$base"; then upstream fetch --no-tags "$SLOP_REPO_URL" "$base"; git reset --mixed -q FETCH_HEAD; break; fi',
     "done",
   ]),
-  `${inspectStarter}
+  `${inspectSource}
 if (baseSha !== undefined && (tracked.size ? git("rev-parse", "HEAD").trim() : null) !== baseSha) throw new Error("SLOP_BASE_CHANGED");
 const writes = new Map();
+if (files.length > (batched ? 1024 : 99) || Buffer.byteLength(JSON.stringify(files)) > (batched ? 4 * 1024 : 192) * 1024 ||
+    files.some(file => Buffer.byteLength(file.content) > 128 * 1024)) throw new Error("SLOP_CAPACITY");
+if (!tracked.size && !files.some(file => file.path === "src/App.tsx")) reject();
 if (!tracked.size) {
   for (const [name, content] of Object.entries(starter)) writes.set(name, content);
 }
@@ -400,6 +442,12 @@ if (context) {
   writes.set(projectPath, JSON.stringify(context, null, 2) + "\\n");
 }
 for (const { path: name, content } of files) {
+  if (name !== "index.html" && !${sourcePath}.test(name)) reject();
+  if (tracked.has(name) && ${migrationPath}.test(name)) {
+    if (ordinary(name) && git("show", ":" + name) === content) continue;
+    throw new Error("SLOP_MIGRATION");
+  }
+  if (tracked.has(name) && readPaths && !readPaths.includes(name)) throw new Error("SLOP_UNREAD");
   if (name === "index.html" && tracked.size > 0) {
     if (!ordinary(name)) reject();
     const entry = git("show", ":" + name);
@@ -408,7 +456,6 @@ for (const { path: name, content } of files) {
   }
   writes.set(name, content);
 }
-snapshot(writes);
 for (const [name, content] of writes) {
   const parts = name.split("/");
   if (parts.some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) reject();
@@ -458,8 +505,7 @@ const rebaseScript = [
   'git checkout -q --detach FETCH_HEAD',
   'git rebase "$base"',
   'git merge-base --is-ancestor "$base" HEAD',
-  `${inspectStarter}
-snapshot();
+  `${inspectSource}
 '`,
   'upstream push --force-with-lease="$target:$SLOP_SHA" "$SLOP_REPO_URL" "HEAD:$target"',
   ...verifyHead,
@@ -572,12 +618,53 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
     return endpoint
   }
 
-  return { editorFor, startEditor, authorization, deleteSandbox }
+  effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
+    const data = JSON.stringify({ files: input.files, batched: input.batched, starter: input.baseSha ? { "index.html": starter["index.html"] } : starter,
+      previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
+    if (new TextEncoder().encode(data).length <= 192 * 1024) return data
+    const parts: string[] = []
+    for (let start = 0; start < data.length; start += 48 * 1024) {
+      if (!(try authorized)) return undefined
+      const piece = [data.slice(start, start + 48 * 1024)]
+      const digest = fingerprint(piece)
+      const reply = editorRequest(postJson(endpoint, boatHeaders, {
+        command: `umask 077; cat > .slop-part-${digest}`,
+        timeoutSeconds: 10,
+        stdin: JSON.stringify(piece),
+      })) catch () => undefined
+      const sent = finishedCommand(reply)
+      if (!sent?.success || sent.exitCode !== 0) return undefined
+      parts.push(digest)
+    }
+    return JSON.stringify({ parts })
+  }
+
+  return { editorFor, startEditor, authorization, deleteSandbox, transfer }
 }
 
 const missingRepo = { pushed: false as const, message: "Could not access the project repository. Check repository permissions and retry." }
 const noEditor = { pushed: false as const, message: "Could not start a build machine. Check Boat availability and retry." }
 const blocked = { pushed: false as const, message: "Work stopped. Check your membership, project and billing status before retrying." }
+
+effect function currentSource(input: WorkspaceRead, remote: string, token: string) {
+  const branch = `refs/heads/${input.branch}`
+  const source = input.reviewSource
+  if (source && (input.threadSha || !ids.parse("ThreadId", source.threadId))) throw terminal
+  const refs = source ? [branch, `refs/heads/thread/${source.threadId}`] : input.threadSha ? [branch] : [branch, ...baseRefs(input.preferDevelop)]
+  const head = input.threadSha !== undefined && !input.cache
+    ? { ref: branch, sha: input.threadSha }
+    : try editorRequest(workspaceHead(remote, token, refs))
+  if (input.threadSha === undefined && head?.ref === branch) {
+    return { kind: "blocked" as const, message: "This branch already exists outside the chat. Start a new thread to use the current project." }
+  }
+  if (!head && input.threadSha) return { kind: "blocked" as const, message: "The thread branch is unavailable. Check the repository before continuing." }
+  if (source && head?.sha !== source.sha) return { kind: "blocked" as const, message: "This review no longer matches the project. Share the current version and send new feedback." }
+  if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
+    return { kind: "blocked" as const, message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }
+  }
+  if (!head) return { kind: "empty" as const }
+  return { kind: "head" as const, ...head }
+}
 
 export function makeChatProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints, activeBuilds?: ActiveBuilds) {
   const llmBase = trimSlash(endpoints.llm)
@@ -596,7 +683,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
   const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
 
-  const { editorFor, startEditor, authorization, deleteSandbox } = boatEditors(sandboxes, boatHeaders, activeBuilds)
+  const { editorFor, startEditor, authorization, deleteSandbox, transfer } = boatEditors(sandboxes, boatHeaders, activeBuilds)
 
   effect function artifactsRemoteFor(org: string, project: string) {
     if (artifactsBase === "" || cfAccountId === "" || artifactsToken === "") return undefined
@@ -619,25 +706,11 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (!(try input.canPublish)) throw terminal
     const token = try mintToken(repo.name, "read")
     if (input.branch !== `thread/${input.thread}` || (input.threadSha !== undefined && !Schema.is(SourceRevisionSchema.fields.sha)(input.threadSha))) throw terminal
-    const branch = `refs/heads/${input.branch}`
-    const source = input.reviewSource
-    if (source && (input.threadSha || !ids.parse("ThreadId", source.threadId))) throw terminal
-    const refs = source ? [branch, `refs/heads/thread/${source.threadId}`] : input.threadSha ? [branch] : [branch, ...baseRefs(input.preferDevelop)]
-    const head = input.threadSha !== undefined && !input.cache
-      ? { ref: branch, sha: input.threadSha }
-      : try editorRequest(workspaceHead(repo.remote, token, refs))
-    if (input.threadSha === undefined && head?.ref === branch) {
-      return { kind: "blocked", message: "This branch already exists outside the chat. Start a new thread to use the current project." }
-    }
-    if (!head && input.threadSha) return { kind: "blocked", message: "The thread branch is unavailable. Check the repository before continuing." }
-    if (source && head?.sha !== source.sha) return { kind: "blocked", message: "This review no longer matches the project. Share the current version and send new feedback." }
-    if (input.cache?.kind === "repair" && (!input.threadSha || head?.sha !== input.threadSha)) {
-      return { kind: "blocked", message: "The branch changed after checks ran. Send a new instruction to use its latest revision." }
-    }
-    if (!head) return { kind: "empty" }
+    const head = try currentSource(input, repo.remote, token)
+    if (head.kind !== "head") return head
     const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
-    if (input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
+    if (!input.query && input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
       return { kind: "ready", sha, files: input.cache.files }
     }
     return try Effect.acquireUseRelease(
@@ -649,7 +722,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         const command = try Effect.timeoutOrElse(postJson(endpoint, boatHeaders, {
           command: readSnapshotScript,
           timeoutSeconds: 120,
-          stdin: JSON.stringify({ starter }),
+          stdin: JSON.stringify({ query: input.query }),
           env: {
             SLOP_REPO_URL: repo.remote, SLOP_REPO_AUTH: token, SLOP_BRANCH: input.branch,
             SLOP_REF: ref, SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",
@@ -668,10 +741,13 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (!endpoint) return noEditor
     const sandbox = editor.sandbox.id
     if (!(try authorized)) return blocked
+    const writing = "files" in input
+    const stdin = writing ? try transfer(input, endpoint, authorized) : undefined
+    if (writing && !stdin) return { pushed: false, message: "Could not transfer all project files. The branch is unchanged. Retry to resume." }
+    if (!(try authorized)) return blocked
     const token = mintToken(repo.name, "write") catch () => undefined
     if (!token) return missingRepo
     if (!(try authorized)) return blocked
-    const writing = "files" in input
     const recovering = "recovery" in input
     const rebasing = "operation" in input && input.operation === "rebase"
     const rechecking = "operation" in input && input.operation === "recheck"
@@ -679,7 +755,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
       command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rechecking ? recheckScript : rebasing ? rebaseScript : mergeScript(target),
       timeoutSeconds: 120,
-      ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: JSON.stringify({ starter }) } : {}),
+      ...(writing ? { stdin } : rebasing ? { stdin: "{}" } : {}),
       env: {
         SLOP_REPO_URL: repo.remote,
         SLOP_REPO_AUTH: token,
@@ -716,8 +792,14 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         return { pushed: false, message: "No new edit was ready to publish. Describe a different change." }
       }
       if (!success && stderr?.includes("SLOP_CAPACITY")) return { pushed: false, invalid: true, message: projectCapacity }
+      if (!success && stderr?.includes("SLOP_MIGRATION")) {
+        return { pushed: false, invalid: true, message: "The change would rewrite an existing migration. Add a new numbered SQL file instead." }
+      }
+      if (!success && stderr?.includes("SLOP_UNREAD")) {
+        return { pushed: false, invalid: true, message: "An edit would replace a file outside the reviewed source. The repository is unchanged." }
+      }
       if (!success && stderr?.includes("SLOP_FOREIGN_PROJECT")) {
-        return { pushed: false, message: unsupportedProject }
+        return { pushed: false, invalid: true, message: unsupportedProject }
       }
       if (!success && !writing && (exitCode === 1 || exitCode === 128) && /CONFLICT|Automatic merge failed|refusing to merge unrelated histories/i.test(`${stdout}\n${stderr}`)) {
         return { pushed: false, conflict: true, message: rebasing
@@ -798,8 +880,8 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   }
 
   return Layer.succeed(ChatProviders, {
-    coordinate: (generation, prompt, attachments, mode, repair) => generateSurplus(generation, {
-      base: llmBase, apiKey: llmKey, maxTokens: 8192, system: chatSystemPrompt(mode), tools: coordinatorTools(mode, repair),
+    coordinate: (generation, prompt, attachments, mode, implementing) => generateSurplus(generation, {
+      base: llmBase, apiKey: llmKey, maxTokens: 8192, system: chatSystemPrompt(mode), tools: coordinatorTools(mode, implementing),
       content: attachments.length === 0 ? prompt : buildCoordinateBlocks(prompt, attachments),
     }),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {

@@ -4047,7 +4047,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       body: JSON.stringify({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: JSON.stringify({
         summary,
         files: [
-          { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"${item}"})}>${item}</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }` },
+          { path: "src/App.tsx", content: `import { useState } from "react"\nexport default function App() { const [items, setItems] = useState<string[]>([]); return <main><button onClick={() => setItems([...items, "${item}"])}>${item}</button><ul>{items.map((text, i) => <li key={i}>{text}</li>)}</ul></main> }` },
         ],
       }) } }),
     }))

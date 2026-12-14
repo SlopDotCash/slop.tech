@@ -1,19 +1,282 @@
-import { execFile, execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign, verify, X509Certificate } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { snapshotHost } from "@repo/cli";
+import { createServer } from "node:https";
+import { buffer } from "node:stream/consumers";
+import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
+import { ApiChecks } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
 import { Schema } from "effect";
+import { chromium } from "playwright";
+import { build } from "esbuild";
+
+export const discussionProject = {
+  requirements: "Members publish a post, follow each other and reply. Contributors upload private evidence. Only the owner can approve a submitted bounty.",
+  apiChecks: [
+    { story: "Publish a post", method: "POST", path: "/api/posts", status: 200 },
+    { story: "Reject anonymous posts", method: "POST", path: "/api/posts", status: 401 },
+    { story: "Follow another member", method: "POST", path: "/api/follow", status: 200 },
+    { story: "Read the feed", method: "GET", path: "/api/feed", status: 200 },
+    { story: "Attach evidence", method: "PUT", path: "/api/evidence", status: 204 },
+    { story: "Keep evidence private", method: "GET", path: "/api/evidence", status: 404 },
+    { story: "Submit work", method: "POST", path: "/api/submit", status: 200 },
+    { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
+    { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
+  ] satisfies typeof ApiChecks.Type,
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], origins: ["PUBLIC_SITE_URL"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, origin TEXT NOT NULL);",
+  client: `import { useState } from "react"
+    export default function App() {
+      const [posts, update] = useState<string[]>([])
+      async function refresh() {
+        const result = await fetch("/api/posts?limit=10")
+        update(await result.json())
+      }
+      async function publish() {
+        const { token } = await (await fetch("/api/join", { method: "POST" })).json()
+        await fetch("/api/posts", { method: "POST", headers: { "X-App-Token": token, "Content-Type": "application/json" }, body: JSON.stringify({ text: "First post" }) })
+        await refresh()
+      }
+      return <main><button onClick={publish}>Publish</button><button onClick={refresh}>Read</button>{posts.map((text,i) => <p key={i}>{text}</p>)}</main>
+    }`,
+  schema: `export const schema = [
+    "CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, author INTEGER, text TEXT, parent INTEGER)",
+    "CREATE TABLE IF NOT EXISTS follows (reader INTEGER, author INTEGER, PRIMARY KEY (reader, author))",
+    "CREATE TABLE IF NOT EXISTS bounty (id INTEGER PRIMARY KEY, owner INTEGER, contributor INTEGER, approved INTEGER NOT NULL DEFAULT 0)"
+  ]`,
+  server: `import { schema } from "./schema.mjs"
+    export default {
+      async scheduled({ scheduledTime, cron }, { DB, PUBLIC_SITE_URL }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,PUBLIC_SITE_URL).run())
+      },
+      async fetch(request,{DB, EVIDENCE, APP_KEY}) {
+      const url = new URL(request.url)
+      if (!APP_KEY) return new Response(null,{status:503})
+      const cookie = request.headers.get("cookie")
+      if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
+          url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
+      const path = url.pathname.slice(5)
+      if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
+      await DB.batch(schema.map(sql => DB.prepare(sql)))
+      const sql = (text,...values) => DB.prepare(text).bind(...values)
+      if (path === "join" && request.method === "POST") {
+        const token = crypto.randomUUID()
+        const member = await sql("INSERT INTO members(token) VALUES (?) RETURNING id", token).first()
+        return Response.json({ token, id: member.id }, { headers: { "Set-Cookie": "__Host-discussion=" + token + "; HttpOnly; Secure; Path=/" } })
+      }
+      if (path === "posts" && request.method === "GET") {
+        const limit = Number(url.searchParams.get("limit"))
+        return Response.json((await sql("SELECT text FROM posts ORDER BY id LIMIT ?", limit).all()).results.map(p => p.text))
+      }
+      const member = await sql("SELECT id FROM members WHERE token=?",request.headers.get("x-app-token") ?? cookie?.split("=")[1] ?? "").first()
+      if (!member) return new Response(null,{status:401})
+      const actor = member.id
+      if (path === "me" && request.method === "GET") return Response.json(actor)
+      if (path === "me" && request.method === "DELETE") {
+        await sql("DELETE FROM members WHERE id=?", actor).run()
+        return new Response(null, { status: 204, headers: { "Set-Cookie": "__Host-discussion=; Max-Age=0; HttpOnly; Secure; Path=/" } })
+      }
+      if (path === "evidence") {
+        const key = "private/" + actor
+        if (request.method === "PUT") {
+          const body = await request.text()
+          if (!body || body.length > 4096) return new Response(null,{status:400})
+          await EVIDENCE.put(key,body)
+          return new Response(null, { status:204 })
+        }
+        const record = await EVIDENCE.get(key)
+        return record ? new Response(record.body) : new Response(null,{status:404})
+      }
+      if (path === "feed" && request.method === "GET") {
+        const rows = await sql("SELECT text FROM posts JOIN follows USING (author) WHERE reader=? ORDER BY id",actor).all()
+        return Response.json(rows.results)
+      }
+      if (request.method !== "POST") return new Response(null,{status:405})
+      const data = await request.json()
+      if (path === "posts") return Response.json(await sql("INSERT INTO posts(author,text,parent) VALUES (?,?,?) RETURNING id",actor,data.text,data.parent ?? null).first())
+      if (path === "follow") return Response.json(await sql("INSERT INTO follows VALUES (?,?) RETURNING reader",actor,data.author).first())
+      if (path === "offer") return Response.json(await sql("INSERT INTO bounty(owner) VALUES (?) RETURNING id",actor).first())
+      if (path === "submit" || path === "approve") {
+        const row = path === "submit"
+          ? await sql("UPDATE bounty SET contributor=? WHERE id=? AND owner!=? AND contributor IS NULL RETURNING id",actor,data.id,actor).first()
+          : await sql("UPDATE bounty SET approved=1 WHERE id=? AND owner=? AND contributor IS NOT NULL AND approved=0 RETURNING id",data.id,actor).first()
+        return row ? Response.json(row) : new Response(null,{status:409})
+      }
+      return new Response(null,{status:404})
+    } }`,
+  check: `import assert from "node:assert/strict"
+    export default async function check(request) {
+      assert.deepEqual(await (await request("/api/ticks")).json(), [])
+      const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
+      const writer = await (await post("join")).json()
+      const reader = await (await post("join")).json()
+      const browser = request.session()
+      const registration = await browser("/api/join", {method:"POST"})
+      assert.equal(registration.headers.get("set-cookie"), null)
+      assert.equal(await (await browser("/api/me")).json(), (await registration.json()).id)
+      assert.equal((await request.session()("/api/me")).status,401)
+      assert.equal((await browser("/api/me",{method:"DELETE"})).status,204)
+      assert.equal((await browser("/api/me")).status,401)
+      const entry = await (await post("posts",writer.token,{ text: "Hello" })).json()
+      assert.equal((await post("posts",null,{ text: "Spoof" })).status, 401)
+      await post("follow", reader.token, { author: writer.id })
+      await post("posts", reader.token, { text: "Hi", parent: entry.id })
+      assert.deepEqual(await (await request("/api/feed", { headers: { "x-app-token": reader.token } })).json(), [{ text: "Hello" }])
+      assert.deepEqual(await (await request("/api/posts?limit=2")).json(), ["Hello","Hi"])
+      const bounty = await (await post("offer",writer.token,{})).json()
+      const headers = { "x-app-token": reader.token }
+      assert.equal((await request("/api/evidence",{ method:"PUT", headers, body: "review attachment" })).status,204)
+      assert.equal((await request("/api/evidence",{ headers: { "x-app-token": writer.token } })).status,404)
+      assert.equal(await (await request("/api/evidence",{ headers })).text(),"review attachment")
+      assert.equal((await post("submit",reader.token,bounty)).status,200)
+      assert.equal((await post("approve",reader.token,bounty)).status,409)
+      assert.deepEqual((await Promise.all([post("approve",writer.token,bounty),post("approve",writer.token,bounty)])).map(r => r.status).sort(), [200,409])
+    }`,
+};
+
+export async function packageCommit(remote: string, branch: string, sha: string, token: string, pack: (output: string, tools: string) => string) {
+  const cwd = mkdtempSync(join(tmpdir(), "slop-branch-"));
+  const env = { PATH: process.env.PATH, SLOP_DIST: "dist" };
+  const run = (program: string, args: string[]) => promisify(execFile)(program, args, { cwd, env });
+  try {
+    await run("git", ["init", "-q"]);
+    await run("git", ["-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer " + token,
+      "fetch", "--no-tags", "--depth=1", remote, branch]);
+    await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
+    assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ apiChecks: ApiChecks, requirements: Schema.String })))(
+      readFileSync(join(cwd, "slop.project.json"), "utf8"),
+    );
+    assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
+    assert.equal(plan.requirements, discussionProject.requirements);
+    mkdirSync(join(cwd, "dist"));
+    writeFileSync(join(cwd, "dist/index.html"), '<main id="root"></main><script type="module" src="/app.js"></script>');
+    await build({
+      absWorkingDir: cwd, nodePaths: [join(import.meta.dirname, "../../web/node_modules")],
+      stdin: { contents: 'import App from "./src/App.tsx";import {createRoot} from "react-dom/client";createRoot(document.querySelector("#root")).render(<App/>)', loader: "tsx", resolveDir: cwd },
+      jsx: "automatic", format: "esm", minify: true, bundle: true, outfile: "dist/app.js",
+    });
+    await run("sh", ["-ec", pack("app.bin", import.meta.dirname)]);
+    const body = new Response(readFileSync(join(cwd, "app.bin"))).body;
+    assert.isNotNull(body);
+    return body;
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+type Site = (address: string, init: RequestInit) => Promise<Response>;
+
+async function localBrowser(hosts: readonly string[], serve: Site) {
+  const dir = mkdtempSync(join(tmpdir(), "slop-browser-"));
+  const tls = await deviceCertificate(dir, hosts).finally(() => rmSync(dir, { recursive: true, force: true }));
+  const key = new X509Certificate(tls.cert).publicKey.export({ type: "spki", format: "der" });
+  const thumbprint = createHash("sha256").update(key).digest("base64");
+  const server = createServer(tls, (req, res) => {
+    const respond = async () => {
+      const host = req.headers.host;
+      if (!host || !hosts.includes(host)) return res.writeHead(404).end();
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const body = req.method === "HEAD" || req.method === "GET" ? undefined : new Uint8Array(await buffer(req));
+      const response = await serve("https://" + host + req.url, { method: req.method, headers, body });
+      response.headers.forEach((value, name) => res.setHeader(name, value));
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) res.setHeader("set-cookie", cookies);
+      return res.writeHead(response.status).end(Buffer.from(await response.arrayBuffer()));
+    };
+    void respond().catch(() => res.destroy());
+  });
+  await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing local application endpoint");
+  try {
+    const browser = await chromium.launch({ args: [
+      "--no-proxy-server", "--host-resolver-rules=MAP * 127.0.0.1:" + address.port,
+      "--ignore-certificate-errors-spki-list=" + thumbprint,
+    ] });
+    return { browser, close: () => browser.close().finally(() => server.close()) };
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
+
+export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>, ownDomain = false, revoke?: () => Promise<void>) {
+  const root = new URL(url).origin + "/";
+  const studio = "https://slop.tech/";
+  const { browser, close } = await localBrowser([new URL(url).host, "slop.tech"], (address, init) => {
+    if (revoke && address === studio) return Promise.resolve(new Response(
+      `<iframe sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer" src="${url}"></iframe>`,
+      { headers: { "content-type": "text/html" } },
+    ));
+    return request(address, init);
+  });
+  try {
+    const open = async () => {
+      const page = await browser.newPage();
+      const response = await page.goto(revoke ? studio : url);
+      assert.strictEqual(response?.status(), 200, "The application loads on its published host");
+      if (!revoke) assert.strictEqual(page.url(), root);
+      if (ownDomain) assert.ok(response?.headers()["content-security-policy"]?.includes("allow-same-origin"));
+      return page;
+    };
+    const author = await open();
+    if (revoke) {
+      const frame = author.frame({ url: root }) ?? assert.fail("The review did not open the app");
+      await frame.getByRole("button", { name: "Read" }).click();
+      await frame.getByText("First post").waitFor();
+      assert.equal(await frame.evaluate<string>("document.cookie"), "");
+      await frame.evaluate<void>("history.pushState(null, '', '/posts/1')");
+      assert.equal(frame.url(), root + "posts/1");
+      const detail = await frame.goto(root + "posts/1");
+      assert.strictEqual(detail?.status(), 200);
+      await frame.getByRole("button", { name: "Read" }).click();
+      await frame.getByText("First post").waitFor();
+      await revoke();
+      assert.equal(await frame.evaluate(async () => (await fetch("/api/posts?limit=1")).status), 404);
+      return;
+    }
+    if (ownDomain) {
+      const registration = await author.evaluate(async () => {
+        const reply = await fetch("./api/join", { method: "POST" });
+        if (!reply.ok) throw new Error("Join failed with HTTP " + reply.status);
+        return reply.json();
+      });
+      const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Int }))(registration);
+      await author.reload();
+      const cookie = (await author.context().cookies()).find(item => item.name.startsWith("__Host-app-"));
+      assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Lax");
+      assert.strictEqual(await author.evaluate(async () => (await fetch("./api/me")).json()), id);
+      const outsider = await open();
+      assert.strictEqual(await outsider.evaluate(async () => (await fetch("./api/me")).status), 401);
+      assert.strictEqual(await author.evaluate(async () => (await fetch("./api/me", { method: "DELETE" })).status), 204);
+      assert.strictEqual((await author.context().cookies()).some(item => item.name.startsWith("__Host-app-")), false);
+      return;
+    }
+    await author.getByRole("button", { name: "Publish" }).click();
+    await author.getByText("First post").waitFor();
+    const reader = await open();
+    await reader.getByRole("button", { name: "Read" }).click();
+    await reader.getByText("First post").waitFor();
+  } finally {
+    await close();
+  }
+}
 
 const BoatCommand = Schema.Struct({
   command: Schema.String,
-  timeoutSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
+  timeoutSeconds: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
+  detached: Schema.optionalKey(Schema.Literal(true)),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const BoatCreate = Schema.Struct({
@@ -23,7 +286,7 @@ const BoatCreate = Schema.Struct({
   ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
-export function packWorkspace(prepare: string, command: string) {
+export function packWorkspace(prepare: string, pack: (outputPath: string, tools: string) => string) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-pack-"));
   const env = { PATH: process.env.PATH, SLOP_DIST: "apps/app/dist/web" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -40,10 +303,85 @@ export function packWorkspace(prepare: string, command: string) {
     execFileSync("sh", ["-ec", prepare], { cwd, env });
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
-    writeFileSync(join(dist, "_worker.js"), "private worker");
-    writeFileSync(join(dist, "notify.js"), "private worker");
-    execFileSync("sh", ["-ec", command], { cwd, env });
-    return { sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")) };
+    writeFileSync(join(dist, "_worker.js"), `import { publish } from "./notify.js";
+      export default { async fetch(request, { DB }) {
+        await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
+        if (request.method === "POST") await publish(DB, await request.text());
+        return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
+      } }`);
+    writeFileSync(join(dist, "notify.js"), `export const publish = (db, text) => db.prepare("INSERT INTO posts VALUES (?)").bind(text).run()`);
+    mkdirSync(join(cwd, "server"));
+    writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
+      export default async function check(request) {
+        await request("/api/posts", { method: "POST", body: "Published" });
+        assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
+      }`);
+    execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
+    const failed = (check: string) => {
+      writeFileSync(join(cwd, "server/check.mjs"), check);
+      const result = spawnSync("sh", ["-ec", pack("failed.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /SLOP_SERVER:serverJourney/);
+      return result.stderr;
+    };
+    failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
+    failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
+    const requirements = join(cwd, "slop.project.json");
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+      { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
+    ] }));
+    const missing = failed(`export default async request => {
+      await request("/api/posts",{ method:"POST", body:"Published" })
+      await request("/api/posts")
+      await request("/api/posts/7",{ method:"PATCH" })
+    }`);
+    assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    rmSync(requirements);
+    const diagnostic = failed(`import { strict as assert } from "node:assert";
+      export default async request => {
+        await request("/api/posts", {method:"POST",body:"private text"})
+        assert.equal((await request("/api/posts?token=private")).status, 401)
+      }`);
+    writeFileSync(join(dist, "_worker.js"), `const posts = [];
+      export default { async fetch(request) {
+        if (request.method === "POST") posts.push(await request.text());
+        return Response.json(posts);
+      } }`);
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export default async request => {
+        await request("/api/posts", { method:"POST", body:"A post" });
+        assert.deepEqual(await (await request("/api/posts")).json(), ["A post"]);
+      }`);
+    const transient = spawnSync("sh", ["-ec", pack("memory.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
+    assert.notEqual(transient.status, 0);
+    assert.match(transient.stderr, /SLOP_SERVER:serverPersistence/);
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
+    writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
+      export default { async fetch(request, env) {
+        if (env.SITE !== "https://journal.example.org" || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
+        await client.connect();
+        try {
+          if (request.method === "POST") {
+            await client.query("CREATE TABLE posts (body TEXT NOT NULL)");
+            await client.query("INSERT INTO posts VALUES ($1)", [await request.text()]);
+            return Response.json({saved:true}, { status:201 });
+          }
+          return Response.json((await client.query("SELECT * FROM posts")).rows);
+        } finally { await client.end() }
+      } }`);
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export const testOrigin = "https://journal.example.org";
+      export default async request => {
+        assert.equal((await request("/api/posts", {method:"POST", body:"A post"})).status, 201);
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"A post"}]);
+      }`);
+    execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
+    return {
+      sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
+      postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic,
+    };
   } finally {
     rmSync(cwd, { force: true, recursive: true });
   }
@@ -255,6 +593,9 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    generating?: boolean;
+    loseGenerationStart?: boolean;
+    serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: string;
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
@@ -277,6 +618,7 @@ export function stubBoatRevision(
     statuses: Array<{ sha: string; state: string }>;
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
+  const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
@@ -442,9 +784,38 @@ export function stubBoatRevision(
       length.writeUInt32BE(index.length);
       return new Response(Buffer.concat([length, index, html]));
     }
+    if (box && path.endsWith("/command-history")) {
+      const q = new URL(request.url).searchParams.get("q");
+      const matches = Array.from(processes.values()).filter(item => item.sandboxId === id && q && item.command.includes(q));
+      return Response.json({ ok: true, type: "command.list", commands: matches, nextCursor: null });
+    }
+    const processId = Number(/\/commands\/(\d+)$/.exec(path)?.[1]);
+    if (box && processId) {
+      const current = processes.get(processId);
+      if (!current || current.sandboxId !== id) return Response.json({}, { status: 404 });
+      const running = Boolean(current.generation && observations.generating);
+      const started = Date.now() - (current.generation && observations.generating === false ? 46 * 60_000 : 500);
+      return Response.json({
+        type: "command.status", known: true, processId, command: current.command, startedAt: new Date(started).toISOString(),
+        status: running ? "running" : "exited", running, success: true, stdout: "", stderr: "",
+        ...running ? { exitCode: null } : { exitCode: 0, finishedAt: new Date().toISOString(), ...current.output },
+      });
+    }
     if (box && path.endsWith("/commands")) {
       const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
+      assert.isTrue(Boolean(command.timeoutSeconds) !== Boolean(command.detached));
       commands.push(command);
+      function respond(output: Record<string, unknown>) {
+        if (!command.detached || !id) return Response.json(output);
+        const processId = commands.length;
+        const generation = command.command.includes("spec.js gen");
+        processes.set(processId, { processId, mode: "detached", sandboxId: id, command: command.command, generation, output });
+        if (generation && observations.loseGenerationStart) {
+          observations.loseGenerationStart = false;
+          return Response.json({}, { status: 503 });
+        }
+        return Response.json({ type: "command.started", success: true, processId });
+      }
       if (repository?.workspace && command.env?.SLOP_TASK) {
         assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
         const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
@@ -481,32 +852,33 @@ export function stubBoatRevision(
           return Response.json({ success: false, exitCode: 1, stdout: error.stdout });
         }
       }
-      box.remainingSeconds -= command.timeoutSeconds;
+      box.remainingSeconds -= command.timeoutSeconds ?? 1;
       if (observations.failNextCommand || box.remainingSeconds <= 0) {
         observations.failNextCommand = false;
-        return Response.json({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
+        return respond({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
       }
       if (command.command.includes("check --frozen --json --timings")) {
         const during = observations.duringCheck;
         observations.duringCheck = undefined;
         await during?.(commands.length);
         const ok = observations.typeError === undefined;
-        const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]
-          .map((stage) => stage === "types" && !ok ? { stage, ok, summary: observations.typeError } : { stage, ok: true });
-        const stderr = ["generation", "simulation", "types", "proof", "tests", "explore"]
-          .map((phase) => `  ${phase} 0.05s`).join("\n");
+        const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
+          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, summary: observations.typeError } : { phase, ok: true, seconds: 1 });
         if (observations.failure === "invalidReport") {
-          return Response.json({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: stderr + "\nTS2307" });
+          return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }
-        return Response.json({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }), stderr });
+        return respond({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }) });
+      }
+      if (command.command.includes("SLOP_PACK") && observations.serverFailure) {
+        return respond({ success: false, exitCode: 65, stderr: observations.serverFailure });
       }
       if (command.command.includes("SLOP_PACK") && observations.failure) {
         if (observations.failure === "transport") return Response.json({ error: "refused" }, { status: 403 });
-        return Response.json({
+        return respond({
           success: false, exitCode: 1, timedOut: observations.failure === "timeout", egressBlocked: observations.failure === "network",
         });
       }
-      return Response.json({ success: true, exitCode: 0 });
+      return respond({ success: true, exitCode: 0 });
     }
     if (id && request.method === "DELETE") {
       sandboxes.delete(id);

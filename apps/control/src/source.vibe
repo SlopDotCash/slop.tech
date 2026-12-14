@@ -3,7 +3,7 @@ import { nativeWorkflow } from "@vc/builds"
 import { archivePath, repositoryCommand } from "@vc/chat"
 import { checksWorkflow } from "@vc/checks"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
-import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, boatAcceptsCommands, builderPerson, ids } from "@vc/kit"
+import { ExportReceipt, ProviderInputs, RevisionArtifactSchema, SourceRequest, SourceResult, SourceRevisionSchema, boatAcceptsCommands, builderPerson, ids } from "@vc/kit"
 import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
 import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, mirrorRefusalMessage, projectOperations } from "@vc/projects"
 import { builds, parseState as organizationOf } from "../gen/identity.effect.vibe"
@@ -68,7 +68,8 @@ const Output = Schema.fromJsonString(Schema.Union([SourceResult, Plan, Synced, V
 const Failure = Schema.fromJsonString(Schema.Struct({ error: Schema.String }))
 const ProjectState = Schema.Struct({ phase: Schema.Literal("Active"), mirrored: Schema.Boolean })
 const Meta = Schema.Struct({ githubRepo: repoName, githubCI: Schema.optional(Schema.Boolean), workflowId: Schema.optional(Schema.Int), mirrorAuthority: Schema.optional(MirrorAuthority) })
-const Production = Schema.Struct({ release: Schema.Struct({ production: Schema.Struct({ sha }) }) })
+const Published = Schema.Struct({ sha, storage: RevisionArtifactSchema.fields.storage })
+const Production = Schema.Struct({ release: Schema.Struct({ production: Published, history: Schema.optional(Schema.Array(Published)) }) })
 const names = Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/)))
 const Hosting = Schema.Struct({
   production: Schema.Int, database: Schema.Int, engine: Schema.Literals(["Sqlite", "Postgres"]),
@@ -683,7 +684,8 @@ effect function exportOptions(cell: Project, input: typeof Selection.Type, viewe
   })
   if (result.kind !== "done") throw "Could not read the project's live revision. Prepare a new copy."
   const hosted = result.value
-  const live = Schema.is(Production)(hosted) ? hosted.release.production.sha : undefined
+  const published = Schema.is(Production)(hosted) ? hosted.release : undefined
+  const live = published?.production.sha
   if (!complete) {
     return {
       kind: "export", selected: input.selected ?? live, scope: "source" as const,
@@ -708,11 +710,17 @@ effect function exportOptions(cell: Project, input: typeof Selection.Type, viewe
   if (Option.isNone(decoded)) throw "Could not verify the production snapshot bindings."
   const snapshot = decoded.value[cell.org + "/" + cell.project]
   const managed = snapshot?.resources ?? []
+  const stores = published ? [published.production, ...(published.history ?? [])].map(release => release.storage) : []
+  const primary = managed.find(item => item.key === "")
+  const postgres = stores.some(store => store === "postgres" || store === "postgresAndFiles")
+  if (stores.some(store => store === "database" || store === "databaseAndFiles") && !primary?.sqlite) throw "The production database snapshot is unavailable. Export source instead."
+  if (postgres && !primary?.postgres) throw "The production PostgreSQL snapshot is unavailable. Export source instead."
+  if (stores.some(store => store?.endsWith("AndFiles")) && !primary?.files) throw "The application file snapshot is unavailable. Export source instead."
   if (new Set(managed.map((item) => item.key)).size !== managed.length || new Set(managed.map((item) => item.id)).size !== managed.length ||
       managed.some((item) => !resources.some((resource) => resource.key === item.key))) throw "The registered data sources no longer match the project."
   for (const resource of resources) {
     const bound = managed.find((item) => item.key === resource.key)
-    if ((resource.engine === "Postgres") !== !!bound?.postgres || (resource.engine === "Sqlite" && resource.database > 0 && !bound?.sqlite)) {
+    if ((resource.engine === "Postgres" || (resource.key === "" && postgres)) !== !!bound?.postgres || (resource.engine === "Sqlite" && resource.database > 0 && !bound?.sqlite)) {
       throw "The " + resource.engine + " snapshot is unavailable. Export source instead."
     }
     if ((resource.service !== "NoService") !== !!bound?.service) throw "The service's Dockerfile is unavailable. Export source instead."

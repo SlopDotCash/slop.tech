@@ -76,7 +76,7 @@
   const runDot = (r) => (r.cancelled ? ui.dot("off", "cancelled") : ui.dot(r.state, WORD[r.state]));
   const TARGET = { ios: "iOS", android: "Android", web: "Web", macos: "macOS", windows: "Windows" };
   const DEVICE_TARGET = { ios: "ios", android: "android", browser: "web", desktop: "macos" };
-  const GOAL_PIECES = ["Stories and rules", "Screens", "Checks and preview"];
+  const GOAL_PIECES = ["Stories and rules", "Screens and backend", "Checks and preview"];
   const STARTED = "Just started.";
   const SPLIT_WORDS = 9;
   const FIRST_PIECES = ["PRD and first spec", "First screen"];
@@ -527,7 +527,7 @@
   const deployWhat = (s, t) => {
     const e = merged(t) ? mainOf(s) : previewOf(s, t);
     const v = e && e.state === "ok" && !s.deploys.some((d) => d.v === e.version) ? e.version : `v${Math.max(0, ...s.deploys.map((d) => parseInt(String(d.v).slice(1), 10) || 0)) + 1}`;
-    return { v, title: ui.deployTitle(v, merged(t), VC.project().name), detail: `${t.title}, checks passed`, verb: merged(t) ? "Deploy" : "Merge and deploy" };
+    return { v, title: ui.deployTitle(v, merged(t), VC.project().name), detail: ui.deployDetail(s, t.title), verb: merged(t) ? "Deploy" : "Merge and deploy" };
   };
   const deployAsk = (s, t) => s.inbox.find((i) => !i.done && i.kind === "deploy" && i.project === VC.project().id && (i.thread === t.id || i.v === deployWhat(s, t).v));
   const shipping = (s, t) => merged(t) && !t.deployed && !s.deploys.some((d) => d.what === t.title);
@@ -911,6 +911,7 @@
       return `<div class="page"><div class="build-work">
         <section class="stack loose">
           <div class="stack tight"><span class="quiet">${esc(label)}</span><h1 role="status">${title}</h1></div>
+          ${t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} backend checks in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
           ${issue ? `<div class="well stack" role="alert">${esc(trace?.rule || issue[3] || STAGE[issue[0]])}${t?.checksFailed ? "<span>Waiting to retry this change.</span>" : ""}</div>` : ""}
           <div class="row wrap">
             ${publish ? ui.btn("Review release", null, { go: "ship?version=" + encodeURIComponent(s.envs.find((e) => e.id === r.env)?.version || ""), kind: "primary" }) : ""}

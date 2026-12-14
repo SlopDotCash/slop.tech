@@ -17,6 +17,8 @@ export { checkedSource, hasPendingMainRequest, pendingMainRelease } from "./rele
 export type { DomainClaim, DomainService, PreviewRouteTarget, PublicationCandidate, PublicationWork } from "./release.vibe";
 export type { DeployPreviewOptions, HostingDeployInfo, HostingDetailRow, PreviewRecord } from "./hosting.vibe";
 export {
+  AppStorageUnavailable,
+  appBookmark,
   checkCustomHostname,
   createCustomHostname,
   createHyperdriveConfig,
@@ -25,6 +27,10 @@ export {
   deleteWorkerSecret,
   ensureDispatchNamespace,
   listCustomHostnameIds,
+  provisionAppDatabase,
+  retireAppDatabase,
+  provisionAppBucket,
+  retireAppBucket,
   putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,
@@ -44,8 +50,8 @@ export type {
   WorkerUploadInput,
   WorkerUploadResult,
 } from "./cloudflare.ts";
-export { retireRevision, revisionUploadMs, uploadRevision } from "./revision.vibe";
-export type { BuiltRevision, RevisionAsset, RevisionTarget, UploadedRevision } from "./revision.vibe";
+export { currentConnections, prepareDatabase, retireRevision, RevisionUploadFailed, revisionUploadMs, uploadRevision } from "./revision.vibe";
+export type { BuiltRevision, RevisionTarget, UploadedRevision } from "./revision.vibe";
 export {
   createRailwayBackup,
   createRailwayProject,

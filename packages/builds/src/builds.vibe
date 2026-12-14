@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Each native platform offers its own store channels"; spec/builds/index.md, "Story: Reach the store"; spec/builds/index.md, "Story: Try it on a device I don't own"
 import {
-  BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown,
+  BuildOwnerSchema, BuildRequester, CellStore, Channel, nativeChannels, SourceRevisionSchema, accept, bindTools, cellName, defineArea, emit, host, ids, parseCellName, shown, stagingAppOrigin,
   type SendIn, type Acting, type AreaModule, type CellRef, type GenMachine, type InstanceKey, type Instant, type TimerTicks, type Job, type OrgId, type ProjectId, type ToolError, type UsageSink,
 } from "@vc/kit"
 import {
@@ -289,7 +289,7 @@ effect function browserRelease(meta: Pick<TargetMetadata, "org" | "project">) {
   if (version <= 0 || version !== active || stopped !== 0) return undefined
   const slug = `${org.toLowerCase().replace("_", "-")}--${project.toLowerCase().replace("_", "-")}`
   const staging = "https://tenant-stage.slop.tech"
-  return url === `https://${slug}.slop.tech` || url === `${staging}/_slop/app/${slug}/` || url === staging ? url : undefined
+  return url === `https://${slug}.slop.tech` || url === stagingAppOrigin(org, project) || url === `${staging}/_slop/app/${slug}/` || url === staging ? url : undefined
 }
 
 effect function deviceSource(state: StoreTarget, meta: TargetMetadata, platform: Platform) {

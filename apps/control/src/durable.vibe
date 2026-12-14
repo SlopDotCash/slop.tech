@@ -28,12 +28,13 @@ import { ListsService, persistentListsStore, organizationListHosts, projectAfter
 import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
-import { SmokeTarget, customerDomains, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
+import { SmokeTarget, customerDomains, publicationStage, runApplicationSchedules, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
+import { tenantInvoker } from "./revision.platform.ts"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
 import { githubActions } from "./github-actions.vibe"
 import { actionsAccess, isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
-import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
+import { dispatchQueue, dispatchScheduled, usageCron, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
 export interface CellShape {
@@ -107,6 +108,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "VC_STAGING_TENANT_SMOKE",
   "WFP_ACCOUNT_ID",
   "WFP_RUNTIME_TOKEN",
+  "APP_STORAGE_TOKEN",
   "CUSTOM_HOSTNAMES_TOKEN",
   "CUSTOM_HOSTNAMES_ZONE_ID",
   "BOAT_API_KEY",
@@ -118,6 +120,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "ARTIFACTS_NAMESPACE",
   "ARTIFACTS_TOKEN",
   "SNAPSHOT_BINDINGS",
+  "APP_CONNECTIONS",
   "PUSH_BODY_LIMIT",
   "RUNNERS_URL",
   "DEVICES_URL",
@@ -344,27 +347,25 @@ export function lower(def: CellDef<CellKind>, wired: Wiring, reach: Reach, lists
   }
 }
 
+const readSmoke = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  target: SmokeTarget,
+  boatKey: Schema.NonEmptyString,
+})))
+
 function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
   return Layer.unwrap(effect {
     const wired = try wiring(areas)
     const { secrets, endpoints } = wired.inputs
-    const smoke = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
-      target: SmokeTarget,
-      boatKey: Schema.NonEmptyString,
-    })))(secrets.VC_STAGING_TENANT_SMOKE)
+    const smoke = readSmoke(secrets.VC_STAGING_TENANT_SMOKE)
     const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const lists = isD1Like(env?.DB) ? persistentListsStore(env.DB) : undefined
     const git = isD1Like(env?.DB) ? buildGitConfig(wired, env.DB) : undefined
     const routes = env?.DISPATCH_ROUTES_DB
     const boatKey = secrets.BOAT_API_KEY?.trim() || (Option.isSome(smoke) ? smoke.value.boatKey : "")
     const accountId = secrets.WFP_ACCOUNT_ID?.trim() || secrets.CLOUDFLARE_ACCOUNT_ID?.trim() || secrets.CF_ACCOUNT_ID?.trim()
-    const token = secrets.WFP_RUNTIME_TOKEN?.trim() || secrets.CLOUDFLARE_API_TOKEN?.trim()
+    const token = secrets.WFP_RUNTIME_TOKEN?.trim()
     const dispatchNamespace = secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim()
-    const publicationTarget = dispatchNamespace === "vibecloud-tenants-production"
-      ? "production" as const
-      : dispatchNamespace === "vibecloud-tenants-staging"
-        ? { stage: "staging" as const, ...(Option.isSome(smoke) ? { smoke: smoke.value.target } : {}) }
-        : undefined
+    const publicationTarget = publicationStage(dispatchNamespace, Option.getOrUndefined(smoke)?.target)
     const readCell: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
       if ((ref.kind !== "project" && ref.kind !== "org") || !reach.namespaces) return undefined
       const { name, stub } = try stubOf(reach.namespaces, ref)
@@ -410,7 +411,11 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
       : undefined
     const dispatch = publicationTarget && accountId && token && dispatchNamespace
-      ? { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
+      ? {
+          apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", r2ApiUrl: endpoints.r2 || undefined, accountId, dispatchNamespace, token,
+          storageToken: secrets.APP_STORAGE_TOKEN?.trim(),
+          connections: secrets.APP_CONNECTIONS, invoke: try sure(() => tenantInvoker(env?.DISPATCHER)),
+        }
       : undefined
     if (git && isD1Like(routes) && publicationTarget && dispatch) {
       const target = trackedDispatch(routes, dispatch)
@@ -547,9 +552,15 @@ export function controlWorker(
         if (!Cloudflare.Workers.isWorkerEvent(event)) return
         if (event.type === "scheduled") {
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
+          const smoke = readSmoke(inputs.secrets.VC_STAGING_TENANT_SMOKE)
+          const target = publicationStage(inputs.secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim(), Option.getOrUndefined(smoke)?.target)
+          const applications = controller.cron === usageCron && routes && target
+            ? runApplicationSchedules(routes, workerEnv?.DISPATCHER, controller.scheduledTime, target).pipe(
+                Effect.catch(() => Effect.logWarning("The application scheduler could not complete its sweep.")))
+            : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus)),
+              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), applications], { concurrency: 2, discard: true }),
               Cells,
               cells,
             ),

@@ -757,6 +757,7 @@ const setupLabels: Readonly<Record<RevisionSetupFailure, string>> = {
   capacity: "No build capacity available",
   provision: "Build machine unavailable",
   startupTimeout: "Build machine startup timed out",
+  interrupted: "Build stopped before verification finished",
   bootstrap: "Build tools failed to install",
   checkout: "Could not check out the revision",
   network: "Network request blocked during setup",

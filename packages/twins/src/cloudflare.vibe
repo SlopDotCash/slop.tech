@@ -45,8 +45,50 @@ module node {
 
   export interface Runtime {
     readonly port: number
+    readonly dispatch?: (url: string, init: { method: string; headers: Record<string, string>; body?: Uint8Array<ArrayBuffer>; redirect: "manual" }) => Promise<Forwarded>
     readonly state: { log: string; exited: boolean }
     readonly kill: () => void
+  }
+
+  export async function serveApplication(root: string, script: {
+    readonly name: string
+    readonly main: string
+    readonly modules: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>
+    readonly compatibilityDate: string
+    readonly compatibilityFlags: ReadonlyArray<string>
+    readonly bindings: ReadonlyArray<Readonly<Record<string, unknown>>>
+  }, assets: string): Promise<Runtime> {
+    const { Miniflare, convertV4MiniflareOptions } = await import("miniflare")
+    const modules = [script.main, ...script.modules.map(m => m.name).filter(name => name !== script.main)].map(path => {
+      const mod = script.modules.find(m => m.name === path)
+      if (!mod) throw new Error("Missing Worker module")
+      return { type: "ESModule" as const, path, contents: mod.bytes }
+    })
+    const databases = script.bindings.filter(b => b.type === "d1").map(b => [String(b.name), String(b.database_id)])
+    const buckets = script.bindings.filter(b => b.type === "r2_bucket").map(b => [String(b.name), String(b.bucket_name)])
+    const worker = new Miniflare(convertV4MiniflareOptions({
+      cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
+      workers: [{
+        name: script.name, modules, compatibilityDate: script.compatibilityDate, compatibilityFlags: [...script.compatibilityFlags],
+        bindings: Object.fromEntries(script.bindings.filter(b => b.type === "secret_text").map(b => [String(b.name), String(b.text)])),
+        d1Databases: Object.fromEntries(databases), r2Buckets: Object.fromEntries(buckets), serviceBindings: { ASSETS: "assets" },
+        outboundService: () => new Response(null, { status: 503 }),
+      }, { name: "assets", modules: true, script: assets, compatibilityDate: script.compatibilityDate }],
+    }))
+    try {
+      const address = await worker.ready
+      const state = { log: "", exited: false }
+      return { port: Number(address.port), state, dispatch: async (url, init) => {
+        const response = await worker.dispatchFetch(url, init)
+        return { status: response.status, headers: [...response.headers.entries()].filter(([name]) => name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding"), body: new Uint8Array(await response.arrayBuffer()) }
+      }, kill: () => {
+        state.exited = true
+        void worker.dispose().catch(() => undefined)
+      } }
+    } catch (error) {
+      await worker.dispose()
+      throw error
+    }
   }
 
   const watchdog = `"$0" "$@" & w=$!; trap 'kill -9 $w 2>/dev/null' EXIT; while kill -0 $w 2>/dev/null && kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; kill -9 $w 2>/dev/null; wait $w`
@@ -89,8 +131,16 @@ module node {
     readonly body: Uint8Array
   }
 
-  export async function forward(url: string, method: string, headers: Readonly<Record<string, string>>, body: Uint8Array): Promise<Forwarded> {
-    const response = await fetch(url, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual" })
+  export async function forward(runtime: Runtime, path: string, method: string, headers: Record<string, string>, body: Uint8Array): Promise<Forwarded> {
+    const init = { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body: new Uint8Array(body) }), redirect: "manual" as const }
+    if (runtime.dispatch) {
+      const origin = headers["x-vibestack-app-origin"] ?? "https://app.invalid"
+      if (headers["x-vibestack-same-origin"] === "1") headers.origin = origin
+      delete headers["x-vibestack-app-origin"]
+      delete headers["x-vibestack-same-origin"]
+      return runtime.dispatch(origin + path, init)
+    }
+    const response = await fetch(`http://127.0.0.1:${runtime.port}${path}`, init)
     return { status: response.status, headers: [...response.headers.entries()].filter(([name]) => name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding"), body: new Uint8Array(await response.arrayBuffer()) }
   }
 
@@ -113,7 +163,7 @@ module node {
     return [...found]
   }
 }
-import { answers, extractExportedClasses, forward, freePort, halt, serve, unstarted, workerd } from node
+import { answers, extractExportedClasses, forward, freePort, halt, serve, serveApplication, unstarted, workerd } from node
 import type { Runtime, Workerd } from node
 
 const workerName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/
@@ -1287,6 +1337,13 @@ function assetsModule(w: CfWorld, script: Script) {
 }
 
 effect function cfBoot(w: CfWorld, script: Script) {
+  const databases = script.bindings.filter(binding => binding.type === "d1")
+  if (databases.length > 0) {
+    if (!databases.every(binding => w.d1Databases.get(String(binding.database_id))?.account === script.account)) return unstarted("Database unavailable")
+    const runtime = tryPromise(() => serveApplication(w.root, script, assetsModule(w, script))) catch (error) => unstarted(String(error))
+    script.runtime = runtime
+    return runtime
+  }
   const dir = `${w.root}/${randomToken(8)}`
   const port = try promise(() => freePort())
   const files = (runner: Workerd) => ({
@@ -1343,7 +1400,7 @@ effect function cfServed(w: CfWorld, request: HttpServerRequest.HttpServerReques
   const headers = Object.fromEntries(Object.entries(request.headers).filter(([k]) => k !== "host" && k !== "connection" && k !== "content-length"))
   const body = try bodyBytes(request)
   const host = header(request, "x-forwarded-host") ?? `${script.name}.twin.workers.dev`
-  const answered = (tryPromise(() => forward(`http://127.0.0.1:${runtime.port}${path}`, request.method, { ...headers, "x-forwarded-host": host }, body)) catch () => ({ status: 502, headers: [] as ReadonlyArray<readonly [string, string]>, body: new TextEncoder().encode(runtime.state.log) }))
+  const answered = (tryPromise(() => forward(runtime, path, request.method, { ...headers, "x-forwarded-host": host }, body)) catch () => ({ status: 502, headers: [] as ReadonlyArray<readonly [string, string]>, body: new TextEncoder().encode(runtime.state.log) }))
   try record(answered.status)
   return HttpServerResponse.uint8Array(answered.body, { status: answered.status, headers: Object.fromEntries(answered.headers) })
 }
@@ -1370,7 +1427,8 @@ effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerReque
       const blob = w.stored.get(`${found.account}/${meta.hash}`)
       if (blob !== undefined) assetsMap[file] = base64(blob.bytes)
     }
-    return try reply({ account: found.account, namespace: found.namespace, script: found.name, etag: found.etag, classes: found.exportedClasses, migratedClasses: found.migratedClasses, migrationTag: found.migrationTag, bindings: found.bindings, tags: found.tags, assets: assetsMap, activeVersionId: found.activeVersionId })
+    const bindings = found.bindings.map(b => b.type === "secret_text" ? { type: b.type, name: b.name } : b)
+    return try reply({ account: found.account, namespace: found.namespace, script: found.name, etag: found.etag, classes: found.exportedClasses, migratedClasses: found.migratedClasses, migrationTag: found.migrationTag, bindings, tags: found.tags, assets: assetsMap, activeVersionId: found.activeVersionId })
   }
   if (name === "script" && request.method === "POST") {
     const input = try bodyJson(request)

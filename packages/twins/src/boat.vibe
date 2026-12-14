@@ -262,6 +262,7 @@ module node {
   }
 
   export interface Launched {
+    readonly pid: number
     readonly done: Promise<Finished>
     readonly expire: () => void
     readonly kill: () => void
@@ -275,6 +276,7 @@ module node {
   function launched(child: ReturnType<typeof spawn>, watched: Watched, done: Promise<Finished>): Launched {
     const group = child.pid ?? 0
     return {
+      pid: group,
       done,
       expire: () => {
         if (watched.closed) return
@@ -303,14 +305,14 @@ module node {
     jobs.clear()
   }
 
-  export function finished(command: Command): Launched {
+  export function finished(command: Command, limit = Infinity): Launched {
     const child = start(command)
     const watched: Watched = { timedOut: false, closed: false }
     const done = new Promise<Finished>((resolve) => {
       let stdout = ""
       let stderr = ""
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk })
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk })
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(-limit) })
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-limit) })
       child.on("error", (error) => {
         watched.closed = true
         resolve({ exitCode: 127, stdout, stderr: `${stderr}${String(error)}`, timedOut: false, signal: null })
@@ -358,13 +360,6 @@ module node {
     return { stream, launched: launched(child, watched, done) }
   }
 
-  export function detached(command: Command): number {
-    const child = spawn("sh", ["-c", command.command], { cwd: command.cwd, env: sandboxEnv(command), detached: true, stdio: "ignore" })
-    owned(command, child)
-    child.unref()
-    return child.pid ?? 0
-  }
-
   export interface Proxied {
     readonly status: number
     readonly type: string
@@ -380,8 +375,8 @@ import { base64, base64url, discard, formParts, fromBase64, hmacHex, inside, par
 import type { FormPart, Posted, Ran, SigningKey } from node
 export { base64, base64url, discard, formParts, fromBase64, hmacHex, parseJson, randomFrom, randomToken, run, sameText, scratch, segments, send, sha256Base64url, sha256Hex, signingKey, utf8, writeTree }
 export type { FormPart, Posted, Ran, SigningKey }
-import { detached, endJobs, expire, finished, frames, kill, proxy, pruneJobs } from node
-import type { Command, Launched } from node
+import { endJobs, expire, finished, frames, kill, proxy, pruneJobs } from node
+import type { Command, Finished, Launched } from node
 
 export type Json = Readonly<Record<string, unknown>>
 
@@ -556,6 +551,13 @@ interface Interval {
   readonly multiplier: number
 }
 
+interface Background {
+  readonly command: string
+  readonly commandId: string
+  readonly startedAt: string
+  done?: Finished & { readonly finishedAt: string }
+}
+
 interface Sandbox {
   readonly id: string
   name: string
@@ -578,6 +580,7 @@ interface Sandbox {
   hydratedAt: number | undefined
   deleted: boolean
   readonly jobs: Set<number>
+  readonly commands: Map<number, Background>
   readonly hosted: Map<number, "public" | "private">
   readonly egressLogs: Array<EgressLogEntry>
 }
@@ -1042,6 +1045,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
       hydratedAt: undefined,
       deleted: false,
       jobs: new Set(),
+      commands: new Map(),
       hosted: new Map(),
       egressLogs: [],
     }
@@ -1098,6 +1102,7 @@ function boatLifecycleOps(controls: Controls, world: BoatWorld) {
       hydratedAt: undefined,
       deleted: false,
       jobs: new Set(),
+      commands: new Map(),
       hosted: new Map(),
       egressLogs: [],
     }
@@ -1247,7 +1252,14 @@ function boatExecOps(controls: Controls, world: BoatWorld) {
     }
     const spec: Command = { command: input.command, cwd, env: effectiveEnv(world, sandbox, strings(input.env)), stdin: typeof input.stdin === "string" ? input.stdin : undefined, timeoutSeconds, jobs: sandbox.jobs }
     if (input.detached === true) {
-      const pid = try Effect.try(() => detached(spec))
+      const launched = try Effect.try(() => finished(spec, 8 * 1024 * 1024))
+      const { pid } = launched
+      const job: Background = { command: input.command, commandId, startedAt }
+      sandbox.commands.set(pid, job)
+      try fork.in(lifetime) effect {
+        const done = try promise(() => launched.done)
+        job.done = { ...done, finishedAt: iso(try controls.now) }
+      }
       return try reply({ ok: true, type: "command.started", success: true, processId: pid, pid, command: input.command, startedAt, commandId, cwd })
     }
     if (input.stream === true) {
@@ -1410,6 +1422,29 @@ effect function boatRunning(controls: Controls) {
     if (route === "POST extend") return try lifeOps.extend(request, sandbox, base)
     if (route === "GET usage") return try execOps.usage(request, sandbox)
     if (route === "POST commands") return try execOps.command(request, sandbox)
+    if (route === "GET command-history") {
+      const term = query(request).get("q")?.toLowerCase() ?? ""
+      const commands = [...sandbox.commands].filter(([, job]) => job.command.toLowerCase().includes(term))
+        .map(([processId, job]) => ({
+          sandboxId: sandbox.id, processId, commandId: job.commandId, command: job.command, mode: "detached",
+          status: job.done ? "exited" : "running", startedAt: job.startedAt,
+        }))
+      return try reply({ ok: true, type: "command.list", commands, nextCursor: null })
+    }
+    if (method === "GET" && parts[2] === "commands" && parts.length === 4) {
+      const processId = Number(parts[3])
+      const job = sandbox.commands.get(processId)
+      if (!job) return try fail(404, "not_found", "Unknown command")
+      const done = job.done
+      const tail = Number(query(request).get("tailBytes") ?? 8388608)
+      if (!Number.isSafeInteger(tail) || tail < 1) return try fail(400, "invalid_query", "Invalid log limit")
+      return try reply({
+        ok: true, type: "command.status", processId, pid: processId, command: job.command, known: true,
+        success: !done || done.exitCode === 0, running: !done, status: done ? "exited" : "running",
+        exitCode: done?.exitCode ?? null, startedAt: job.startedAt, finishedAt: done?.finishedAt ?? null,
+        stdout: done?.stdout.slice(-tail) ?? "", stderr: done?.stderr.slice(-tail) ?? "",
+      })
+    }
     if (route === "POST host") return try execOps.host(request, sandbox, base)
     if (route === "POST egress-check") return try execOps.egressCheck(request, sandbox)
     if (route === "GET egress-logs") return try reply({ ok: true, sandboxId: sandbox.id, logs: sandbox.egressLogs })

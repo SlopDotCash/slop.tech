@@ -20,6 +20,11 @@ schema ReleaseRef {
   revisionId: string
   sha: string
   version: number
+  storage?: "database" | "databaseAndFiles" | "postgres" | "postgresAndFiles"
+  schedules?: ReadonlyArray<string>
+  migrations?: boolean
+  script?: string
+  etag?: string
 }
 
 schema Activation {
@@ -44,6 +49,7 @@ export interface PreviewRouteTarget {
   readonly thread: number
   readonly threadId?: string
   readonly scriptName: string
+  readonly sessionCookie?: string
   readonly sha?: string
   readonly previewDomain?: string
 }
@@ -61,6 +67,7 @@ export interface DomainService {
 }
 
 export interface PublicationWork {
+  readonly jobFailures?: (script: string) => number!{ readonly retryable: boolean }
   readonly activate: (candidate: PublicationCandidate, generation: number, rollback: boolean) => string!{ readonly retryable: boolean }
   readonly registerPreview?: (target: PreviewRouteTarget) => string!{ readonly retryable: boolean }
   readonly issuePreview?: (target: Pick<PreviewRouteTarget, "thread" | "threadId" | "sha" | "scriptName"> & { readonly registration: string }) => string!{ readonly retryable: boolean }
@@ -93,11 +100,18 @@ effect function keep(key: InstanceKey, kind: ReleaseKind, value: unknown) {
 }
 
 function releaseRef(candidate: PublicationCandidate) {
-  return { revisionId: candidate.source.id, sha: candidate.source.sha, version: candidate.version }
+  return {
+    revisionId: candidate.source.id, sha: candidate.source.sha, version: candidate.version,
+    ...(candidate.artifact.storage ? { script: candidate.artifact.scriptName, etag: candidate.artifact.etag } : {}),
+    ...(candidate.artifact.storage ? { storage: candidate.artifact.storage } : {}),
+    ...(candidate.artifact.schedules?.length ? { schedules: candidate.artifact.schedules } : {}),
+    ...(candidate.artifact.migrations ? { migrations: true } : {}),
+  }
 }
 
 function sameRelease(first: ReleaseRef, second: ReleaseRef) {
-  return first.revisionId === second.revisionId && first.sha === second.sha && first.version === second.version
+  return first.revisionId === second.revisionId && first.sha === second.sha && first.version === second.version &&
+    first.script === second.script && first.etag === second.etag
 }
 
 export effect function currentMainRevision(key: InstanceKey) {
@@ -291,7 +305,7 @@ effect function mainApproval(key: InstanceKey, app: App, candidate: PublicationC
   return { status: activation ?? (approved ? "approved" as const : "requested" as const), request: identity }
 }
 
-export effect function readRelease(key: InstanceKey, app: App) {
+export effect function readRelease(key: InstanceKey, app: App, work?: PublicationWork) {
   const candidate = try currentCandidate(key, app)
   const production = Schema.decodeUnknownOption(StoredProduction)(try stored(key, "production"))
   const pending = Schema.decodeUnknownOption(StoredActivation)(try stored(key, "activation"))
@@ -301,10 +315,14 @@ export effect function readRelease(key: InstanceKey, app: App) {
     const retained = try retainedRelease(key, version)
     if (retained) history.push(releaseRef(retained))
   }
+  const current = Option.isSome(production) ? production.value.release : undefined
+  const failedJobs = current?.schedules?.length && current.script && work?.jobFailures
+    ? (work.jobFailures(current.script) catch () => undefined) : undefined
   const productionFields = Option.isNone(production) ? undefined : {
     history,
     ...(Option.isSome(pending) && pending.value.rollback ? { rollback: pending.value } : {}),
-    production: { ...production.value.release, url: production.value.url, status: app.stopped ? "stopped" as const : "live" as const },
+    production: { ...production.value.release, ...(failedJobs === undefined ? {} : { failedJobs }),
+      url: production.value.url, status: app.stopped ? "stopped" as const : "live" as const },
   }
   if (candidate === undefined || candidate.version <= app.production) return productionFields
   const release = releaseRef(candidate)
