@@ -66,7 +66,9 @@ up. What an empty wallet cannot pay is not owed later. A stage already
 running when its project pauses may finish
 ([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
 the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Only calls on the user's key or subscription have no usage charge. Metered inference costs 2.5 times actual provider cost.
+container but charged nothing, here or later. Calls on the user's key
+or subscription and prompts reserved as free have no usage charge.
+Metered inference costs 2.5 credits per dollar of actual provider cost.
 While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
@@ -123,7 +125,7 @@ pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, in
 
 Each default machine reports seconds. Free build time is applied before
 adding billable seconds to that project's machine meter. Its price already includes markup, so the
-wallet pays whole cents directly, using the same funding order as builds.
+wallet pays in hundredths of a credit, using the same funding order as builds.
 If the wallet runs out or either spending cap is reached, the rest
 of that debit is forgiven. A default
 machine costs one thousandth of a cent per accepted second before markup.

@@ -1233,7 +1233,7 @@ Check pending records automatically and periodically recheck active names.
 Only display Live when ownership, the certificate, the route and production
 are all active. Never serve another project's release on a name.
 
-For a new domain Slop is the registrant and pays Cloudflare. Show the exact
+For a new domain Eliza Labs Inc is the registrant and Slop pays Cloudflare. Show the exact
 name, term, initial price, renewal price and expiry of the offer before
 requesting approval. Show the registration separately from monthly hosting.
 An authorized wallet holder confirms the purchase and the registration

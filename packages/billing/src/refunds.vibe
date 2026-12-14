@@ -295,7 +295,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     }
     if (key === "" && prior.projectPaused !== accepted.projectPaused) try recordDevicePause(now, accepted.projectPaused)
     if (event.type === "settleUsage") try recordUsage(context.cell, key, event, detail, prior, accepted, now)
-    if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail, prior)
+    if (event.type === "chargeMachine" || event.type === "chargeDevice") try recordMachineCharge(context.cell, key, event, detail, prior, accepted)
     if (event.type === "charge" && detail !== undefined) {
       const parsed = Schema.decodeUnknownOption(DomainReading)(detail)
       if (Option.isNone(parsed) || key !== "" || context.cell.kind !== "org" || context.cell.org !== parsed.value.source.org ||

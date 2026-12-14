@@ -37,7 +37,7 @@ does signed in
 > for, signed in by me through the vendor's own flow, so that I pay nothing
 > twice and my logins stay mine.
 
-Hosted generation uses the workspace's credits at the
+Outside a free prompt reservation, hosted generation uses the workspace's credits at the
 [chat model rate](../chat/index.md#story-talk-to-one-chat-per-project).
 Adding a personal account offers my computer, my cloud box or my own
 API key where supported. Vendor subscriptions and personal keys stay

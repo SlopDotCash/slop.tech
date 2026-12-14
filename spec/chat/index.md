@@ -41,7 +41,9 @@ an order. Slop requests at least 80% off the direct reference rate when
 available. Otherwise it requires the best healthy, available offer's
 discount rounded down to a whole percent, with a hard minimum of 50%.
 
-The workspace pays 2.5 times the actual Surplus cost in credits. A provider
+Free prompt reservations cover retries and repairs for that prompt.
+For metered generation, the workspace pays 2.5 credits per dollar of
+actual Surplus cost. A provider
 receipt counts once, including a paid response that ends early or is no
 longer needed. Missing prices or an unavailable wallet stop work. A new
 attempt at the same job reuses its Surplus idempotency key. If a model

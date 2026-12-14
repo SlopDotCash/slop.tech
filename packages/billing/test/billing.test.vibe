@@ -9,6 +9,7 @@ import {
   StripeBilling,
   BuilderPlanSchema,
   InvoiceSummary,
+  SupportUsage,
   UsageReceiptSchema,
   supportUsageKey,
   accrueDailyMillicents,
@@ -50,7 +51,7 @@ module node {
 }
 import { liveStripeTwin } from node
 
-it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, staff margin sorting, and Passkey step-up on topUp/refund (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
+it.live(`Know what everything costs, never be surprised by a bill, try before paying, watch org margin: Stripe twin Checkout/PaymentIntent/Refund + HMAC webhook verification, trial $5/30d, auto top-up decline turns off auto top-up, caps and 50/80/100% alerts, millicent daily carry-over, 72h prod-stop grace, staff margin sorting, and Passkey step-up on topUp/refund (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded")`, () => effect {
   provide startTwins(["clock", "stripe"]) {
     const twins = try Twins
     const env = try inCells([billing], {
@@ -179,8 +180,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     assert.strictEqual((try settle("repair-bill", repair)).kind, "ack")
     assert.strictEqual((try settle("repair-replay", repair)).kind, "ack")
     const repaired = try wallet(payee, paying)
-    const usage = try (receipts.watch("billing", supportUsageKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
-    assert.deepEqual(usage[0]?.rows, [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
+    const supportRows = (ref: CellRef, viewer: Acting) => effect {
+      const live = try env.at(ref)
+      const frames = try (live.watch("billing", supportUsageKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
+      return try Schema.decodeUnknownEffect(Schema.Array(SupportUsage))(frames[0]?.rows)
+    }
+    assert.deepEqual(try supportRows(payee, paying), [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
     assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000])
     assert.strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
     const checkoutDelivery = env.receiveWebhook(
@@ -288,7 +293,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const machine = (scope = project): CellRef => ({ kind: "container", org, project: scope, container: ids.make("ContainerId") })
     const first = machine()
     const replacement = machine()
-    const second = machine(ids.make("ProjectId"))
+    const otherProject = ids.make("ProjectId")
+    const second = machine(otherProject)
     const reading = (from: CellRef, seq: number, seconds: number, delivery = seq) => effect {
       const live = try env.at(orgCell)
       return try live.command({
@@ -336,6 +342,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try reading(replacement, 4, 3600)
     const capped = try spending()
     try Effect.try(() => assert.strictEqual(capped, 601))
+    const machineUsage = try supportRows(orgCell, owner)
+    assert.deepEqual(machineUsage.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 318858, charged: 600, prompts: 0 })
+    assert.deepEqual(machineUsage.find((row) => row.project === otherProject), { project: otherProject, calls: 0, tokens: 0, seconds: 515, charged: 1, prompts: 0 })
 
     const hour = 3_600_000
     const day = 24 * hour
@@ -389,6 +398,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try projectCap(minute.projectCap)
     try device(devices, 10, "Ios", 3, 60)
     const afterCapLifted = try walletAt(0)
+    const deviceUsage = try supportRows(trialCell, trialOwner)
+    assert.deepEqual(deviceUsage.find((row) => row.project === devices.project), { project: devices.project, calls: 0, tokens: 0, seconds: 1320, charged: 20, prompts: 0 })
     try Effect.try(() => {
       assert.deepStrictEqual([atLimit, afterCapLifted].map((w) => [w.spent, w.machinePaid, w.machineProviderMilli, w.trialCredit, w.projectPaused]), [
         [20, 20, 20600, 480, true], [20, 20, 20600, 480, false],
@@ -415,6 +426,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try restarted.command({ kind: "alarm", now: boundary })
     const replayed = try wallet(orgCell, owner)
     try Effect.try(() => assert.deepStrictEqual([replayed.spent, replayed.balance], [1, 2898]))
+    const rolledOver = try supportRows(orgCell, owner)
+    assert.deepEqual(rolledOver.find((row) => row.project === project), { project, calls: 0, tokens: 0, seconds: 319578, charged: 601, prompts: 0 })
     const roster = (revision: number, builders: number, billers: number) => effect {
       const live = try env.at(orgCell)
       return try live.command({

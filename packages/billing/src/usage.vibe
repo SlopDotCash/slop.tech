@@ -1,4 +1,5 @@
 // spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"
+// spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
 import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey } from "@vc/kit"
 import { billableSeconds, freePlan, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
@@ -138,6 +139,9 @@ export effect function usageRows(key: InstanceKey) {
                coalesce(json_extract(body, '$.inputTokens') + json_extract(body, '$.outputTokens'), 0) as tokens,
                coalesce(json_extract(body, '$.seconds'), 0) as seconds, json_extract(body, '$.charged') as charged, 0 as prompts
         from row where area = 'billing' and kind = 'usageReceipt'
+        union all
+        select id, 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
+        from row where area = 'billing' and kind = 'machineUsage'
         union all
         select json_extract(id, '$[0]'), 0, 0, 0, 0, 1 from row where area = 'billing' and kind in ('freePrompt','paidPrompt')
       ) group by project order by project`)
