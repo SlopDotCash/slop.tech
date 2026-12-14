@@ -389,13 +389,15 @@ export interface ResolvedChecks {
   readonly shows: string | undefined
 }
 
+const checkDetails = (log?: string) => log?.split("\n").filter((line) => !line.includes(legacySetupFailure)).join("\n").trim() || undefined
+
 const mapCheckRow = (row: CheckStageRow): CheckStage => ({
   name: row.name,
   ...(row.label !== undefined ? { label: row.label } : {}),
   state: row.state,
   ...(row.secs !== undefined ? { secs: row.secs } : {}),
   ...(row.cached !== undefined ? { cached: row.cached } : {}),
-  ...(row.log && !row.log.includes(legacySetupFailure) ? { log: row.log } : {}),
+  log: checkDetails(row.log),
 })
 
 export const resolveChecks = (checksState: ChecksCellFrame | undefined): ResolvedChecks => {
@@ -407,7 +409,7 @@ export const resolveChecks = (checksState: ChecksCellFrame | undefined): Resolve
     .filter((s) => typeof s.log === "string" && s.log.trim() !== "")
     .map((s) => `[${s.label ?? s.name}]\n${s.log}`)
     .join("\n\n")
-  const checkLog = checksState?.checkLog?.split("\n").filter((line) => !line.includes(legacySetupFailure)).join("\n").trim() || stageLogs || undefined
+  const checkLog = checkDetails(checksState?.checkLog) || stageLogs || undefined
   return {
     stages,
     checkLog,

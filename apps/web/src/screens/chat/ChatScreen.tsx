@@ -135,9 +135,10 @@ function Conversation({ messages, active, undo }: {
   readonly undo: ReactNode
 }) {
   const lastRequest = messages.findLast((message) => message.from === "user")
+  const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
   return messages.map((msg) => {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
-    if (msg.kind === "error" && (msg.text === active.error || msg.text === active.buildState?.mergeError || msg.text === active.buildState?.developError)) return null
+    if (msg.kind === "error" && currentErrors.includes(msg.text)) return null
     const user = msg.from === "user"
     const plan = !user && msg.mode === "plan" && msg.text === active.buildState?.requirements
     return (
@@ -631,7 +632,8 @@ function createChatActions(args: {
   const runAction = async (tool: string, input: Record<string, unknown>, successMessage: string | ((receipt: unknown) => string | undefined), after?: () => void) => {
     const message = tool === "chat_answer" || tool === "chat_steer"
     if (message && draftFiles.attachments.length) {
-      draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
+      if (where.route.place === "build") toast({ title: "Send or remove your draft files in Chat before retrying checks.", variant: "danger" })
+      else draftFiles.update({ attachError: "Send or remove your draft files first so they aren't submitted with this action." })
       return
     }
     setBusy(true)
@@ -811,6 +813,7 @@ function useThreadWorkspace(where: Where) {
   const working = active.state === "working" && !active.stopped && (active.workerGoal !== undefined || active.agents !== 0)
   const failure = buildProblem(active) ?? active.buildState?.mergeError ?? active.buildState?.developError
     ?? (active.checksFailed || checks.result === "Failed" ? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "Checks failed.") : undefined)
+    ?? (active.state === "waiting" && !active.savedBuild && active.buildState?.phase === "failed" ? "Build stopped." : undefined)
   const pendingReview = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure &&
     checkFrame.kind !== "failed" && (checks.result === "Running" || (
       !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" &&
@@ -997,7 +1000,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   ) : null
   const next = workspace.resumeThread
   if (next && !busy && !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry && !messages.length) {
-    return <Settle runtime={where.runtime} id={`conversation/${here.href}/${next}`}
+    return <Settle runtime={where.runtime} id={`conversation/${where.viewer.id}/${here.href}/${next}`}
       facts={() => Stream.succeed({ conversation: { from: here.href, thread: next } })} />
   }
   if (stale && !showLoadingSkeleton) {
