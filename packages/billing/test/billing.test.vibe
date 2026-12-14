@@ -103,7 +103,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       kind: "tool",
       tool: "billing_topUp",
       acting: owner,
-      input: { org, amount: 2000 },
+      input: { org, amount: 2000, purpose: "domain" },
       idem: "topup-stepup-1" as IdemKey,
     })
 
@@ -553,6 +553,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       const stripe = try StripeBilling
       const cust = try stripe.createCustomer({ email: "owner@slop.tech", orgId: org })
       const sess = try stripe.createCheckoutSession({
+        purpose: "domain",
         amount: 2000,
         orgId: org,
       })
@@ -663,7 +664,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         ] as const) {
           const blocked = try (effect {
             const provider = try StripeBilling
-            const topUp = try Effect.result(provider.createCheckoutSession({ orgId: org, amount: 2000 }))
+            const topUp = try Effect.result(provider.createCheckoutSession({ orgId: org, amount: 2000, purpose: "domain" }))
             try Effect.try(() => assert.isTrue(topUp._tag === "Failure" && topUp.failure.status === 503 && !topUp.failure.retryable))
             const refund = try Effect.result(provider.createRefund({ paymentIntent: intentOf(first.paymentIntent), amount: 100, idempotencyKey: "refund:disabled" }))
             try Effect.try(() => assert.isTrue(refund._tag === "Failure" && refund.failure.status === 503 && !refund.failure.retryable))
@@ -674,9 +675,9 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const order = { ...plan, orgId: ids.make("OrgId"), attempt: ids.make("IdemKey") }
         const invoice = try (effect {
           const provider = try StripeBilling
-          const topUp = try provider.createCheckoutSession({ orgId: order.orgId, amount: 2000 })
+          const topUp = try provider.createCheckoutSession({ orgId: order.orgId, amount: 2000, purpose: "domain" })
           const mixedWallet = try Effect.try(() => liveStripeTwin(base, production.STRIPE_SECRET_KEY, "checkout.session"))
-          const rejected = try Effect.result(Effect.provideService(provider.createCheckoutSession({ orgId: order.orgId, amount: 2000 }), FetchHttpClient.Fetch, mixedWallet))
+          const rejected = try Effect.result(Effect.provideService(provider.createCheckoutSession({ orgId: order.orgId, amount: 2000, purpose: "domain" }), FetchHttpClient.Fetch, mixedWallet))
           try Effect.try(() => {
             assert.match(topUp.id, /^cs_live_/)
             assert.strictEqual(topUp.url, `https://checkout.stripe.com/g/pay/${topUp.id}`)
@@ -1322,7 +1323,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         const viewer = personActing("Owner", orgId, ownerPerson)
         const live = try env.at(recipient)
         try live.command({ kind: "outside", type: "billing.makeOrganization", id: "wallet-make", body: { hadTrial: true } })
-        const paidWallet = try stripe.createCheckoutSession({ orgId, amount: 2000 })
+        const paidWallet = try stripe.createCheckoutSession({ orgId, amount: 2000, purpose: "domain" })
         try promise(() => sendHttp("POST", paidWallet.url, {
           headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
         }))
@@ -1332,10 +1333,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           const fresh = try env.at(recipient)
           const frames = try (fresh.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
           const data = try Schema.decodeUnknownEffect(Schema.Struct({
-            balance: Schema.Int, buildsPaused: Schema.Boolean, projectPaused: Schema.Boolean, spent: Schema.Int,
+            balance: Schema.Int, domainCash: Schema.Int, buildsPaused: Schema.Boolean, projectPaused: Schema.Boolean, spent: Schema.Int,
           }))(frames[0]?.state)
           const row = frames[0]?.rows?.find(Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), refundableCents: Schema.Int })))
-          return [data.balance, data.spent, row?.refundableCents, data.buildsPaused, data.projectPaused]
+          return [data.balance, data.domainCash, data.spent, row?.refundableCents, data.buildsPaused, data.projectPaused]
         }
         try externalRefund(101, "evt_wallet_before_checkout", payment_intent)
         try deliver("checkout.session.completed", result.json, "evt_paid_wallet_reordered")
@@ -1349,8 +1350,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         try externalRefund(1899, "evt_wallet_fully_refunded", payment_intent)
         const reversed = try funds
         try Effect.try(() => {
-          assert.deepStrictEqual(available, [2848, 0, 1899, false, false])
-          assert.deepStrictEqual(during, [0, 0, 0, true, true])
+          assert.deepStrictEqual(available, [0, 2848, 0, 1899, true, true])
+          assert.deepStrictEqual(during, [0, 0, 0, 0, true, true])
           assert.deepStrictEqual(restored, available)
           assert.deepStrictEqual(reversed, during)
         })

@@ -4,10 +4,10 @@ import { belowStripeMinimum, invoiceBase, planCredit, planFee, type Event, type 
 import { atMost, bundleCredits, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
   Approval, BuilderDiscount, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
-  PlanAdjustment, CreditGrant, GrantAdjustment, type BuilderPlanSchema, type BusinessReports, type InvoiceSummary, type Reduction, type Seat,
+  PlanAdjustment, CreditGrant, GrantAdjustment, TopUpAmount, type BuilderPlanSchema, type BusinessReports, type InvoiceSummary, type Reduction, type Seat,
 } from "./plan.ts"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
-import { StripeBilling, StripePaymentIntentId, TopUpAmount, type WalletAdjustment, planTotal } from "./providers.vibe"
+import { StripeBilling, StripePaymentIntentId, type WalletAdjustment, planTotal } from "./providers.vibe"
 import { checkoutAllowed, trackCash } from "./refunds.vibe"
 
 const second = 1000

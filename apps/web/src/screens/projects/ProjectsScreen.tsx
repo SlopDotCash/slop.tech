@@ -24,7 +24,7 @@ import { useState } from "react"
 import { AttachmentChips } from "../../AttachmentChips.tsx"
 import { clearSubmittedDraft, saveHomeDraft } from "../../attachments.ts"
 import { useHomeDraft, useHomeFiles } from "../public/useProjectDraft.tsx"
-import type { ProjectRow, Watch } from "../../frames.vibe"
+import { committedCents, type ProjectRow, type Watch } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { waitingKey } from "../../lists.vibe"
 import { navigate, trackVisit } from "../../location.ts"
@@ -211,7 +211,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
 
   const projects = where.projects ?? []
   const stopped = meter?.stop?.stopped === true
-  const capReached = meter !== undefined && meter.capCents > 0 && meter.spentCents >= meter.capCents
+  const capReached = meter !== undefined && meter.capCents > 0 && committedCents(meter) >= meter.capCents
   const pauseReason = meter && !walletActive(meter) ? "The wallet is inactive. Check Billing before starting a new project."
     : stopped ? "Production is stopped."
     : capReached ? "Paused at the spend cap. New projects start when builds resume."

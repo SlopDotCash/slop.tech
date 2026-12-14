@@ -1,6 +1,7 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, shown } from "@vc/kit"
-import { Schema } from "effect"
+import { Schema, Tuple } from "effect"
+import { minimumTopUp } from "../gen/billing.ts"
 import { WorkspaceOffer } from "./offers.ts"
 
 export const PaymentPortalUrl = Schema.String.check(Schema.makeFilter((href) => {
@@ -12,6 +13,17 @@ export const PaymentPortalUrl = Schema.String.check(Schema.makeFilter((href) => 
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const identifier = Schema.String.check(Schema.makeFilter((id) => ids.parse("IdemKey", id) !== undefined))
+
+export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+export const WalletPurchase = Schema.Union([
+  Schema.Struct({ purpose: Schema.Literal("domain"), plan: Schema.optionalKey(Schema.Never), points: Schema.optionalKey(Schema.Never) }),
+  Schema.Struct({ purpose: Schema.optionalKey(Schema.Never), plan: shown(WorkspaceOffer.fields.plan), points: shown(positive) }),
+]).mapMembers(Tuple.map(Schema.fieldsAssign({ amount: shown(TopUpAmount) })))
+export type WalletPurchase = typeof WalletPurchase.Type
+export const TopUpInput = WalletPurchase.mapMembers(Tuple.map(Schema.fieldsAssign({ org: shown(Schema.String) })))
+export const WalletCheckoutIntent = TopUpInput.mapMembers(Tuple.map(Schema.fieldsAssign({
+  kind: Schema.Literal("walletCheckout"), approvedAt: Schema.Int,
+})))
 
 export const PromotionId = Schema.String.check(Schema.isPattern(/^promo_[a-zA-Z0-9_]+$/))
 export const InviteCode = Schema.String.check(Schema.isPattern(/^[A-Z0-9]{3,32}$/))

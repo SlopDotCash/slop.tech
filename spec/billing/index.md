@@ -51,7 +51,8 @@ the usage left in the current plan, its builders and Billing members, the paid t
 against its invoices, what it charged to the card, whether the plan is due to
 be charged, whether the plan charge was
 declined, variable-price markup, machine payments and machine provider
-cost in thousandths of a cent, the paid amount reserved for a domain,
+cost in thousandths of a cent, cash restricted to domain purchases,
+the combined amount reserved for a domain and the restricted part of that hold,
 one project's spend and cap,
 whether builds are paused for everyone and for that project, whether production is up, how long it has been empty,
 whether its production was deleted, whether it tops itself up, how many
@@ -74,7 +75,7 @@ type Wallet = {
   balance: int, made: bool, trialGranted: bool, trialCredit: int, trialDays: int, included: int, heldIncluded: int, builders: int, billers: int,
   freePromptsUsed: int, freeSecondsUsed: int,
   paidFor: int, paidThroughMs: int, subscriptionIssued: int, planCharged: int, planDiscount: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
-  machinePaid: int, machineProviderMilli: int, domainHold: int,
+  machinePaid: int, machineProviderMilli: int, domainCash: int, domainHold: int, domainCashHeld: int,
   buildsPaused: bool, projectPaused: bool, productionUp: bool, emptyHours: int, productionDeleted: bool,
   autoTopUp: bool, declinedTopUps: int, fee: Fee, feeCost: int, card: int, chargedCard: int, recorded: int,
   dormantNoticeSent: bool, dormantClosed: bool
@@ -92,7 +93,8 @@ the seconds its container stays busy after the pause are counted on the
 container but charged nothing, here or later. Calls on the user's key
 or subscription and prompts reserved as free have no usage charge.
 Metered inference costs 2.5 credits per dollar of actual provider cost.
-While a domain order
+Only legacy prepaid funds can cover usage after trial and included credits.
+Domain deposits never increase the service budget. While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
 remaining project cap.
@@ -104,6 +106,7 @@ and refund ledger use the actual amounts paid, independently of that
 comparison.
 
 ```quint
+pure def paidBalance(w: Wallet): int = w.balance + w.domainCash
 pure def funds(w: Wallet): int = w.balance + w.trialCredit + w.included
 pure def committed(w: Wallet): int = w.spent + w.domainHold
 pure def projectCommitted(w: Wallet): int = w.projectSpent + w.domainHold
@@ -276,7 +279,8 @@ pure def lawOwnInferenceIsFree(w: Wallet, cost: int, inProject: bool): bool =
 ### The balance, the trial credit and the month's spend are never negative
 
 ```quint
-pure def alwaysNothingIsNegative(w: Wallet): bool = w.balance >= 0 and w.trialCredit >= 0 and w.spent >= 0
+pure def alwaysNothingIsNegative(w: Wallet): bool =
+  w.balance >= 0 and w.domainCash >= 0 and w.trialCredit >= 0 and w.spent >= 0
 ```
 
 ### The month's spend grows by exactly what charges took from the wallet
@@ -375,8 +379,8 @@ a new quote. Downgrades and cadence changes take effect at renewal.
 Monthly points expire after two billing cycles. Annual points expire one
 calendar month after the paid year. Extra bundles provide 50 points for
 $15 on Pro or $30 on Business and last twelve months. Spend uses trial
-credit first, then the unspent grants expiring soonest, then the prepaid
-balance. A dispute preserves the original expiry of each affected grant.
+credit first, then the unspent grants expiring soonest, then any legacy
+prepaid balance. A dispute preserves the original expiry of each affected grant.
 The same invoice and release cannot fund two grants. A reversal never
 restores previously spent points.
 
@@ -664,18 +668,17 @@ pure def sometimesPlanPaidWithBillingMembers(w: Wallet): bool = w.paidFor > 0 an
 > wallet that only I or my own setting can refill, so that no bill is ever a
 > surprise.
 
-While builds are paused or the wallet is empty, each waiting thread shows
-the one action that lifts it: raise the cap, top up or, after a declined
-plan charge, Use another card. To a member who may not, raising the cap
-becomes Ask to raise the cap, a request sent to the Owners and Billing
-members, an empty wallet says that an Owner or a Billing member tops up, and
-a declined plan charge says that one of them replaces the card. While
-production is stopping or stopped, every screen of the organization says so,
-with a top-up. Billing opens Stripe Checkout for a top-up and shows whether
-a requested refund is pending, paid, or needs support review. Checkout does
-not enroll a saved payment method. Saved-card replacement and automatic
-top-up enrollment require Slop to bind a verified Stripe payment method to
-the organization.
+When builds pause, each waiting thread shows how to resume them. An Owner
+or Billing member can raise the cap, buy points or, after a declined plan
+charge, use another card. Other members can send a cap increase request
+to the Owners and Billing members or see who can add points or replace
+the card.
+
+While production is stopping or stopped, every screen of the organization
+says so and directs the payer to replenish usage. Billing opens Stripe
+Checkout for point packs and domain deposits. It shows whether a requested
+refund is pending, paid or needs support review. Checkout does not save the
+card. New saved-card and automatic top-ups are unavailable.
 
 ### Only an Owner or a Billing member tops up, refunds or changes a cap
 
@@ -697,18 +700,28 @@ pure def lawRoleHelpersMatchIdentity(by: Role): bool =
   (restoresProject(by) iff I::may(roleOf(by), I::DeleteProject))
 
 pure def lawOnlyOwnersAndBillingMembersTopUpRefundOrChangeACap(w: Wallet, amount: int, wanted: bool, cap: int, by: Role): bool =
-  (canTopUp(w, amount, by) or canCreditCheckout(w, amount, 0, by) or canChooseAutoTopUp(w, wanted, by) or canRefund(w, by) or
+  (canTopUp(w, amount, by) or canCreditCheckout(w, amount, 0, wanted, by) or canChooseAutoTopUp(w, wanted, by) or canRefund(w, by) or
    canChangeCap(w, cap, by) or canChangeProjectCap(w, cap, by) or canQuoteDomain(w, by) or
    canReserveDomain(w, amount, by)) implies (by == Owner or by == Billing)
 ```
 
 ### A top-up is at least $10
 
-An Owner or Billing member approves a top-up, then pays by card through
-Stripe Checkout. The wallet credits the completed payment without saving the
-Checkout card, or returns the payment if the wallet closed before it could
-be credited. The wallet keeps the last saved-card charge. A saved-card
-top-up records the card on file as the card charged.
+An Owner or Billing member approves a domain deposit, then pays by card
+through Stripe Checkout. New cash deposits can only pay for registrations
+or be refunded. They never restart production or replenish usage. To buy
+more workspace points, choose a pack at the current plan's price.
+
+The request and its passkey approval must both specify either domain
+funds or a point pack with a plan and point count. If an older tab or
+pending approval lists only an amount, refresh Billing and choose again
+before opening Stripe Checkout.
+
+Checkout records the purpose when Slop creates the session. An earlier
+prepaid session keeps its original terms even if Stripe confirms it later.
+Existing prepaid balances can still pay for usage or domains. The wallet
+credits a payment once without saving the card, or returns the payment if
+the wallet closed before it could be credited.
 
 ```quint
 pure val minimumTopUp = 1000
@@ -720,26 +733,31 @@ pure def paidIn(amount: int, w: Wallet): Wallet =
 pure def canTopUp(w: Wallet, amount: int, by: Role): bool =
   movesMoney(by) and not(w.dormantClosed) and amount >= minimumTopUp and w.card > 0
 pure def topUp(w: Wallet, amount: int, by: Role): Wallet = paidIn(amount, w)
-pure def canCreditCheckout(w: Wallet, amount: int, reversedCredit: int, by: Role): bool =
+pure val domainOnlyValues = Set(false, true)
+pure def applyPayment(change: int, w: Wallet, domainOnly: bool): Wallet =
+  reckoned(w.emptyHours, { ...w, balance: w.balance + (if (domainOnly) 0 else change),
+    domainCash: w.domainCash + (if (domainOnly) change else 0), recorded: w.recorded + 1 })
+pure def canCreditCheckout(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): bool =
   movesMoney(by) and w.made and not(w.dormantClosed) and amount >= minimumTopUp and
     reversedCredit >= 0 and reversedCredit <= creditGrant(amount)
-pure def creditCheckout(w: Wallet, amount: int, reversedCredit: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: w.balance + creditGrant(amount) - reversedCredit, recorded: w.recorded + 1 })
-pure def lawCheckoutCreditsTheAmountPaidWithoutChangingSavedCard(w: Wallet, amount: int, reversedCredit: int, by: Role): bool = {
-  val after = creditCheckout(w, amount, reversedCredit, by)
-  canCreditCheckout(w, amount, reversedCredit, by) implies
-    (after.balance == w.balance + creditGrant(amount) - reversedCredit and after.card == w.card and
+pure def creditCheckout(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): Wallet =
+  applyPayment(creditGrant(amount) - reversedCredit, w, domainOnly)
+pure def lawCheckoutCreditsTheAmountPaidWithoutChangingSavedCard(w: Wallet, amount: int, reversedCredit: int, domainOnly: bool, by: Role): bool = {
+  val after = creditCheckout(w, amount, reversedCredit, domainOnly, by)
+  canCreditCheckout(w, amount, reversedCredit, domainOnly, by) implies
+    (paidBalance(after) == paidBalance(w) + creditGrant(amount) - reversedCredit and after.card == w.card and
+     (if (domainOnly) funds(after) == funds(w) and after.balance == w.balance else after.domainCash == w.domainCash) and
      after.chargedCard == w.chargedCard and movesMoney(by))
 }
 ```
 
 ### Automatic top-up charges $25 and grants 37.5 credits below five credits, only if turned on
 
-Trial credit and included usage count as held, so turning it on during the
-trial charges nothing until the credit runs down. A domain reservation
-still counts toward this threshold until it settles. Merely placing a
-hold never triggers a card charge. Automatic top-up uses the card on file,
-so it is turned on only while there is one.
+For legacy automatic top-ups, trial credit and included usage count toward
+the threshold. The portion of a domain reservation drawn from a legacy
+balance still counts until it settles. Restricted domain deposits never
+count. Placing a hold alone cannot trigger a charge. Automatic top-up
+requires a card on file.
 
 ```quint
 pure val autoTopUpAmount = 2500
@@ -747,7 +765,7 @@ pure val autoTopUpBelow = 500
 pure def canChooseAutoTopUp(w: Wallet, wanted: bool, by: Role): bool =
   movesMoney(by) and not(w.dormantClosed) and w.autoTopUp != wanted and (wanted implies w.card > 0)
 pure def chooseAutoTopUp(w: Wallet, wanted: bool, by: Role): Wallet = { ...w, autoTopUp: wanted }
-pure def refillBalance(w: Wallet): int = funds(w) + w.domainHold
+pure def refillBalance(w: Wallet): int = funds(w) + w.domainHold - w.domainCashHeld
 pure def canTopUpAutomatically(w: Wallet): bool = w.autoTopUp and not(w.dormantClosed) and refillBalance(w) < autoTopUpBelow
 pure def topUpAutomatically(w: Wallet): Wallet = paidIn(autoTopUpAmount, w)
 pure def leadsToRefilled(w: Wallet, later: Wallet): bool =
@@ -863,8 +881,9 @@ cash value and stay as they were. A refund turns automatic top-up off, so the
 wallet does not refill straight away.
 
 The wallet records each paid Checkout PaymentIntent with its original USD
-cents, credit grant and remaining credits, spending grants in their original
-order. Unused cash is the original payment times remaining credits divided
+cents, purpose, credit grant and remaining credits. Usage draws from legacy
+payments in their original order. A refund covers both the remaining legacy
+balance and unused domain deposits. Unused cash is the original payment times remaining credits divided
 by granted credits, rounded down to USD cents. Refunding removes all remaining
 credits including their bonus; Stripe receives only the unused original cash.
 Legacy payment allocations migrate one to one, preserving existing balances
@@ -895,15 +914,15 @@ pure def canReturnCheckoutPayment(w: Wallet, by: Role): bool = by == Owner
 pure def returnCheckoutPayment(w: Wallet, by: Role): Wallet = w
 pure def canRecordRefundReceipt(w: Wallet, by: Role): bool = by == Staff
 pure def recordRefundReceipt(w: Wallet, by: Role): Wallet = w
-pure def canRefund(w: Wallet, by: Role): bool = movesMoney(by) and w.domainHold == 0 and w.balance > 0
+pure def canRefund(w: Wallet, by: Role): bool = movesMoney(by) and w.domainHold == 0 and paidBalance(w) > 0
 pure def refund(w: Wallet, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false, recorded: w.recorded + 1 })
-pure def canRefundAtPurge(w: Wallet): bool = w.domainHold == 0 and w.balance > 0
-pure def refundAtPurge(w: Wallet): Wallet = reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false })
+  reckoned(w.emptyHours, { ...w, balance: 0, domainCash: 0, autoTopUp: false, recorded: w.recorded + 1 })
+pure def canRefundAtPurge(w: Wallet): bool = w.domainHold == 0 and paidBalance(w) > 0
+pure def refundAtPurge(w: Wallet): Wallet = reckoned(w.emptyHours, { ...w, balance: 0, domainCash: 0, autoTopUp: false })
 pure def refunds(via: str): bool = via == "refund" or via == "refundAtPurge" or via == "closeDormantAndRefund"
 pure def stepRefundKeepsCredit(before: Wallet, via: str, after: Wallet): bool =
   refunds(via) implies
-    (after.balance == 0 and not(after.autoTopUp) and after.trialCredit == before.trialCredit and
+    (after.balance == 0 and after.domainCash == 0 and not(after.autoTopUp) and after.trialCredit == before.trialCredit and
      after.included == before.included and after.spent == before.spent)
 ```
 
@@ -915,21 +934,30 @@ it or a loss removes it. Each notice identifies its original completed USD
 Checkout session. A reversal delivered before Checkout completion reduces
 the initial grant. The same refund or dispute cannot apply twice. A refund
 requested in Slop already removed those credits when it reserved the cash.
-A debit that conflicts with a pending domain hold waits for its release or
-settlement. Trial and subscription credits and recorded spend stay intact.
+The wallet has already deducted any pending domain hold from available
+funds. Before applying an adjustment, verify the reservation against the
+original payments and both held totals. An adjustment to a payment funding
+the order waits for release or settlement, even if some of that payment is
+unused. Adjustments to other payments proceed immediately. If the reservation
+or its backing records are missing or inconsistent, adjustments wait for
+reconciliation. Each reversal or restored payment changes only its original
+balance. Trial and subscription credits and recorded spend stay intact.
 
 ```quint
-pure def canAdjustCheckout(w: Wallet, amount: int, availableChange: int, by: Role): bool =
+pure def canAdjustCheckout(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): bool =
   by == Staff and w.made and amount >= minimumTopUp and
     availableChange >= -creditGrant(amount) and availableChange <= creditGrant(amount) and
-    w.balance + availableChange >= 0 and (w.domainHold == 0 or availableChange >= 0) and
+    (if (domainOnly) w.domainCash else w.balance) + availableChange >= 0 and
     (not(w.dormantClosed) or availableChange == 0)
-pure def adjustCheckout(w: Wallet, amount: int, availableChange: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: w.balance + availableChange, recorded: w.recorded + 1 })
-pure def lawCheckoutAdjustmentsOnlyAffectPaidCredits(w: Wallet, amount: int, availableChange: int, by: Role): bool = {
-  val changed = adjustCheckout(w, amount, availableChange, by)
-  canAdjustCheckout(w, amount, availableChange, by) implies
-    changed.balance == w.balance + availableChange and changed.balance >= 0 and
+pure def adjustCheckout(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): Wallet =
+  applyPayment(availableChange, w, domainOnly)
+pure def lawCheckoutAdjustmentsOnlyAffectPaidCredits(w: Wallet, amount: int, availableChange: int, domainOnly: bool, by: Role): bool = {
+  val changed = adjustCheckout(w, amount, availableChange, domainOnly, by)
+  canAdjustCheckout(w, amount, availableChange, domainOnly, by) implies
+    paidBalance(changed) == paidBalance(w) + availableChange and
+    (if (domainOnly) changed.balance == w.balance and changed.domainCash >= 0
+     else changed.domainCash == w.domainCash and changed.balance >= 0) and
+    changed.domainHold == w.domainHold and changed.domainCashHeld == w.domainCashHeld and
     changed.included == w.included and changed.heldIncluded == w.heldIncluded and
     changed.trialCredit == w.trialCredit and changed.spent == w.spent
 }
@@ -962,8 +990,14 @@ to the buyer, who explicitly accepts the applicable Cloudflare registration
 agreement including section 1.3. Approval binds the offer to the same account,
 contact and terms. The registration runs for one year without automatic
 renewal. Show that confirmed registrations are nonrefundable before approval.
-After confirmation, the wallet refuses further live quotes and
-orders, including quotes obtained earlier for another project.
+Before opening Stripe for a domain deposit, check the wallet and
+registration eligibility again. Only the approved organization with
+a live registrar can deposit real money for domains. Each live deposit
+is capped at the $25 first-year limit. Simulated payments carry no value.
+After confirmation, the wallet refuses further live deposits, quotes
+and orders, including quotes obtained earlier for another project.
+An outstanding order blocks new deposits until it settles or is released.
+Losing access to registration never prevents refunds of unused cash.
 
 One order at a time can hold this wallet's money. New quotes wait while
 an order holds funds. The full amount has to fit the paid balance and
@@ -972,7 +1006,8 @@ Stripe payments cover the paid balance and that the price fits both caps.
 Registration and renewal quotes use USD cents. The wallet balance, hold
 and caps use hundredths of a credit. Show the buyer both amounts and
 bind approval to both. Recompute the hold before reserving any money.
-Use the oldest payments first, at each payment's original grant rate.
+Use restricted domain deposits first, then legacy payments. Within each
+group use the oldest payments first, at each payment's original grant rate.
 For each payment, leave the smallest credit balance that preserves its
 remaining refundable cash after reversals, using the same rounding as
 `reversedGrant`. The decrease in refundable cash must equal the quote.
@@ -980,7 +1015,7 @@ For example, a $10 deposit that granted 15 credits pays $8.20 for a name
 by reserving 12.30 credits. That leaves 2.70 credits worth $1.80 in cash.
 
 Reserve each payment's share with the wallet. Usage may spend only the
-remainder. Stripe adjustments against a reserved payment wait until its
+legacy remainder. Stripe adjustments against a reserved payment wait until its
 release or settlement, even when no free credit remains on that payment.
 Release returns credits to the same payments. If usage continued during
 the hold, recompute refundable cents from the reunited credits and book
@@ -1003,33 +1038,38 @@ pure def canQuoteDomain(w: Wallet, by: Role): bool =
 pure def quoteDomain(w: Wallet, by: Role): Wallet = w
 pure def canReserveDomain(w: Wallet, amount: int, by: Role): bool =
   w.made and movesMoney(by) and w.domainHold == 0 and not(w.dormantClosed) and not(w.dormantNoticeSent) and amount > 0 and
-  w.balance >= amount and amount <= budgetFor(w, true)
+  w.domainCashHeld == 0 and w.domainCash >= 0 and w.balance >= 0 and paidBalance(w) >= amount and amount <= budgetFor(w, true)
 pure def reserveDomain(w: Wallet, amount: int, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: w.balance - amount, domainHold: amount, recorded: w.recorded + 1 })
+  val restricted = atMost(amount, w.domainCash)
+  reckoned(w.emptyHours, { ...w, balance: w.balance - (amount - restricted), domainCash: w.domainCash - restricted,
+    domainHold: amount, domainCashHeld: restricted, recorded: w.recorded + 1 })
 pure def canSettleDomain(w: Wallet, by: Role): bool = by == Staff and w.domainHold > 0
 pure def settleDomain(w: Wallet, by: Role): Wallet =
-  reckoned(w.emptyHours, { ...w, domainHold: 0, spent: w.spent + w.domainHold,
+  reckoned(w.emptyHours, { ...w, domainHold: 0, domainCashHeld: 0, spent: w.spent + w.domainHold,
     projectSpent: w.projectSpent + w.domainHold, cashSpent: w.cashSpent + w.domainHold, recorded: w.recorded + 1 })
 pure def canReleaseDomain(w: Wallet, by: Role): bool = by == Staff and w.domainHold > 0
 pure def releaseDomain(w: Wallet, by: Role): Wallet =
-  reckoned(0, { ...w, balance: w.balance + w.domainHold, domainHold: 0, recorded: w.recorded + 1 })
+  reckoned(w.emptyHours, { ...w, balance: w.balance + w.domainHold - w.domainCashHeld,
+    domainCash: w.domainCash + w.domainCashHeld, domainHold: 0, domainCashHeld: 0, recorded: w.recorded + 1 })
 pure def alwaysDomainHoldIsPaid(w: Wallet): bool =
-  w.domainHold >= 0 and (w.domainHold > 0 implies and {
+  w.domainCashHeld >= 0 and w.domainCashHeld <= w.domainHold and (w.domainHold > 0 implies and {
     w.made, not(w.dormantClosed), committed(w) <= w.cap, projectCommitted(w) <= w.projectCap,
   })
 pure def domainMoney(via: str): bool =
   via == "reserveDomain" or via == "settleDomain" or via == "releaseDomain"
 pure def stepDomainCashIsConserved(before: Wallet, via: str, after: Wallet): bool =
   if (domainMoney(via))
-    before.balance + before.domainHold + before.cashSpent == after.balance + after.domainHold + after.cashSpent and
+    paidBalance(before) + before.domainHold + before.cashSpent == paidBalance(after) + after.domainHold + after.cashSpent and
     before.trialCredit == after.trialCredit and before.included == after.included and
     (if (via == "reserveDomain") before.domainHold == 0 and after.domainHold > 0
      else before.domainHold > 0 and after.domainHold == 0)
-  else before.domainHold == after.domainHold
+  else before.domainHold == after.domainHold and before.domainCashHeld == after.domainCashHeld
 pure def lawDomainOrderUsesOnlyAvailablePaidCash(w: Wallet, amount: int, by: Role): bool =
   val held = reserveDomain(w, amount, by)
   canReserveDomain(w, amount, by) implies and {
-    held.domainHold == amount, held.balance == w.balance - amount, held.balance >= 0,
+    held.domainHold == amount, held.domainCashHeld == atMost(amount, w.domainCash),
+    paidBalance(held) == paidBalance(w) - amount, held.balance >= 0, held.domainCash >= 0,
+    held.balance == w.balance - amount + held.domainCashHeld,
     held.trialCredit == w.trialCredit, held.included == w.included,
     held.spent == w.spent, held.cashSpent == w.cashSpent, held.projectSpent == w.projectSpent,
     refillBalance(held) == refillBalance(w), committed(held) <= w.cap, projectCommitted(held) <= w.projectCap,
@@ -1042,18 +1082,20 @@ pure def lawDomainResolutionIsFinalAndAtCost(w: Wallet, by: Role): bool =
   val released = releaseDomain(w, by)
   (canSettleDomain(w, by) or canReleaseDomain(w, by)) implies and {
     by == Staff, w.domainHold > 0, paid.domainHold == 0, released.domainHold == 0,
-    paid.balance == w.balance, paid.cashSpent == w.cashSpent + w.domainHold,
+    paid.domainCashHeld == 0, released.domainCashHeld == 0,
+    paid.balance == w.balance, paid.domainCash == w.domainCash, paid.cashSpent == w.cashSpent + w.domainHold,
     paid.spent == committed(w), paid.projectSpent == projectCommitted(w),
     paid.markupSpent == w.markupSpent, providerCostOf(paid) == providerCostOf(w) + w.domainHold,
     marginOf(paid) == marginOf(w),
-    released.balance == w.balance + w.domainHold, released.cashSpent == w.cashSpent,
+    released.balance == w.balance + w.domainHold - w.domainCashHeld,
+    released.domainCash == w.domainCash + w.domainCashHeld, released.cashSpent == w.cashSpent,
     released.spent == w.spent, released.projectSpent == w.projectSpent, marginOf(released) == marginOf(w),
     not(canSettleDomain(paid, by)), not(canReleaseDomain(paid, by)),
     not(canSettleDomain(released, by)), not(canReleaseDomain(released, by)),
   }
 pure def sometimesDomainHold(w: Wallet): bool = w.domainHold > 0
 pure val eval_witness_sometimesDomainHold = (
-  ("makeOrganization", false, Owner), ("creditCheckout", 1000, 0, Owner), ("reserveDomain", 1000, Billing)
+  ("makeOrganization", false, Owner), ("creditCheckout", 1000, 0, true, Owner), ("reserveDomain", 1000, Billing)
 )
 ```
 
@@ -1064,7 +1106,9 @@ pure def refills(via: str): bool = via == "topUp" or via == "creditCheckout" or 
 pure def stepBalanceMovesOnlyByChargeOrTopUp(before: Wallet, via: str, after: Wallet): bool =
   (after.balance < before.balance implies
     (via == "charge" or via == "chargeMachine" or via == "chargeDevice" or via == "settleUsage" or via == "chargeFee" or via == "reserveDomain" or via == "adjustCheckout" or refunds(via))) and
-  (after.balance > before.balance implies (refills(via) or via == "adjustCheckout" or via == "releaseDomain"))
+  (after.balance > before.balance implies (refills(via) or via == "adjustCheckout" or via == "releaseDomain")) and
+  (after.domainCash != before.domainCash implies
+    (via == "creditCheckout" or via == "adjustCheckout" or via == "reserveDomain" or via == "releaseDomain" or refunds(via)))
 ```
 
 ### Every top-up, automatic top-up, card replaced, refund, cap change and trial started is recorded once
@@ -1130,9 +1174,10 @@ pure def sometimesProjectPausedWhileOthersBuild(w: Wallet): bool = w.projectPaus
 
 ### Production stays up until the wallet is empty and for 72 hours after, then stops
 
-Every change to the money sets the pauses, production and the hours empty
-again from what the wallet then holds. Until production is deleted, it is up
-exactly while the wallet holds something or has been empty under 72 hours.
+Every change to funding sets pauses, production and the hours empty
+from the funds available for usage. Domain deposits do not reset this clock.
+Until production is deleted, it is up exactly while the wallet has usage
+funds or has been out of them for less than 72 hours.
 
 ```quint
 pure val graceHours = 72
@@ -1155,6 +1200,7 @@ pure def sometimesProductionStopped(w: Wallet): bool = not(w.productionUp) and n
 
 ### Stopped production is kept for 30 days, a top-up in that time brings it back, and after that the project is deleted
 
+Here a top-up means a release of usable points or a legacy prepaid payment.
 Its data, domains and secrets are kept, and it is charged no fixed fee.
 Thirty days after it stopped, VibeCloud deletes the project, and
 [Projects](../projects/) keeps it 30 more days before the purge, as it keeps
@@ -1183,11 +1229,10 @@ pure def sometimesProductionDeleted(w: Wallet): bool = w.productionDeleted
 
 ### A warning is due when the wallet empties and each day after: three before production stops
 
-While the wallet stays empty the warnings due only add up. Each goes to the
-Owners and Billing members on their channels. While the wallet is empty the
-warning also stands in Waiting on you for the Owners and Billing members,
-with Top up, until the wallet holds money again. In quiet hours they are one
-kind, Wallet warnings, which a person may mark urgent.
+Warnings accumulate while funds for usage are empty. Owners and Billing
+members receive them on their channels and see a reminder with an option
+to add points in Waiting on you until usage funds return. In quiet hours
+these reminders belong to Wallet warnings, which a person may mark urgent.
 
 ```quint
 pure def warningsDue(w: Wallet): int = if (funds(w) > 0) 0 else atMost(w.emptyHours / 24 + 1, 3)
@@ -1201,7 +1246,7 @@ pure def sometimesLastWarning(w: Wallet): bool = w.productionUp and warningsDue(
 
 ### A new calendar month resets organization and project spend and makes a paid fee due again
 
-It resumes builds paused at a cap if the wallet still holds something,
+It resumes builds paused at a cap if the wallet still has funds for usage,
 no plan charge is declined and a pending domain hold leaves room under
 the cap. The hold is carried intact until the order is resolved.
 The wallet clock crosses the first of the month at midnight UTC. If it
@@ -1315,7 +1360,7 @@ pure def generationIncluded(w: Wallet): bool =
      (w.paidFor > 0 and not(w.planDeclined) and not(w.planDue)))
 pure val initial: Wallet = {
   freePromptsUsed: 0, freeSecondsUsed: 0,
-  balance: 0, domainHold: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, heldIncluded: 0, builders: 1, billers: 0, paidFor: 0, paidThroughMs: 0, subscriptionIssued: -1,
+  balance: 0, domainCash: 0, domainHold: 0, domainCashHeld: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, heldIncluded: 0, builders: 1, billers: 0, paidFor: 0, paidThroughMs: 0, subscriptionIssued: -1,
   planCharged: 0, planDiscount: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,
   buildsPaused: true, projectPaused: true, productionUp: true, emptyHours: 0, productionDeleted: false,
   autoTopUp: false, declinedTopUps: 0, fee: Unquoted, feeCost: 0, card: 0, chargedCard: 0, recorded: 0,
@@ -1515,16 +1560,16 @@ pure def noticeDormant(w: Wallet): Wallet = { ...w, dormantNoticeSent: true }
 
 pure def canCloseDormantAndRefund(w: Wallet): bool = w.made and w.domainHold == 0 and w.dormantNoticeSent and not(w.dormantClosed)
 pure def closeDormantAndRefund(w: Wallet): Wallet =
-  reckoned(w.emptyHours, { ...w, balance: 0, autoTopUp: false, dormantClosed: true })
+  reckoned(w.emptyHours, { ...w, balance: 0, domainCash: 0, autoTopUp: false, dormantClosed: true })
 
 pure def alwaysDormantCloseNeedsNotice(w: Wallet): bool =
-  w.dormantClosed implies (w.dormantNoticeSent and w.balance == 0 and not(w.autoTopUp))
+  w.dormantClosed implies (w.dormantNoticeSent and w.balance == 0 and w.domainCash == 0 and not(w.autoTopUp))
 
 pure def stepDormantCloseRefundsOnlyAfterNotice(before: Wallet, via: str, after: Wallet): bool =
-  (via == "closeDormantAndRefund" implies (before.dormantNoticeSent and after.balance == 0 and not(after.autoTopUp))) and
+  (via == "closeDormantAndRefund" implies (before.dormantNoticeSent and after.balance == 0 and after.domainCash == 0 and not(after.autoTopUp))) and
   (before.dormantClosed implies after.dormantClosed)
 
-pure def sometimesDormantClosedAndRefunded(w: Wallet): bool = w.dormantClosed and w.balance == 0
+pure def sometimesDormantClosedAndRefunded(w: Wallet): bool = w.dormantClosed and w.balance == 0 and w.domainCash == 0
 
 pure val eval_witness_sometimesDormantClosedAndRefunded = (
   ("makeOrganization", false, Owner), ("replaceCard", 4242, Owner), ("topUp", 1000, Owner),
