@@ -19,7 +19,7 @@ import { cacheGateway } from "./apps/cache-gateway/deploy/cache-gateway.ts";
 import { dispatch } from "./apps/dispatch/deploy/dispatch.ts";
 
 await import("vibelang/register");
-const { control, verifyControl } = await import("./apps/control/deploy/control.ts");
+const { control, verifyControl, validApplicationGrants } = await import("./apps/control/deploy/control.ts");
 
 const webDist = path.resolve(import.meta.dirname, "apps/web/dist");
 
@@ -31,6 +31,10 @@ function runtimeConfig(name: "SLOP_CONTROL_CONFIG" | "SLOP_CACHE_CONFIG", requir
   const decoded = Schema.decodeUnknownOption(WorkerConfig)(raw || "{}");
   if (Option.isNone(decoded)) throw new Error(`${name} must be a JSON object with string values.`);
   if (!decoded.value.AUTH_SECRET?.trim()) throw new Error(`${name} must include an AUTH_SECRET.`);
+  const connections = decoded.value.APP_CONNECTIONS;
+  if (name === "SLOP_CONTROL_CONFIG" && connections !== undefined && !validApplicationGrants(connections)) {
+    throw new Error("Invalid application connections. Check grant scopes, distinct resources and binding names.");
+  }
   return Object.fromEntries(Object.entries(decoded.value).map(([key, value]) => [key, Redacted.make(value)]));
 }
 

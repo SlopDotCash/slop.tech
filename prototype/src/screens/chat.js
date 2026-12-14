@@ -892,6 +892,36 @@
     const selected = thread(s, VC.route().seg || s.ui.thread);
     return chosen || (selected && !merged(selected) && runOf(s, selected)) || s.runs.find((r) => r.state === "run") || s.runs.find((r) => !r.cancelled);
   };
+  const retryable = (s, r) => VC.may("build") && r.state === "fail" && !r.cancelled && (r.trigger === "merge" || r.imported) &&
+    r.env === "preview-root" && s.runs.find((item) => item.thread === "root") === r;
+  VC.on("demo-mail-access", () => {
+    const s = VC.state;
+    if (s.repo.pendingMail) {
+      delete s.repo.pendingMail;
+      return VC.toast("Email connected. Retry checks to verify the same version.");
+    }
+    const run = checkMain(s, s, VC.project(), "Send email updates", { stage: "preview", note: "The mail sender is not connected." });
+    run.sha = crypto.getRandomValues(new Uint8Array(20)).toHex();
+    run.access = { org: s.org.slug, project: s.here, ref: "refs/heads/main", sha: run.sha, requirements: [{ kind: "send_email", name: "MAIL" }] };
+    s.repo.pendingMail = run.sha;
+    VC.go("build?run=" + run.id);
+  });
+  VC.on("retry-checks", (el) => {
+    const s = VC.state;
+    const run = buildRun(s);
+    const env = mainOf(s);
+    if (!run || run.id !== el.dataset.id || !env || !retryable(s, run)) return;
+    const connected = run.access && s.repo.pendingMail !== run.sha;
+    const next = VC.startRun(s, { title: run.title, thread: run.thread, trigger: run.trigger, env: run.env,
+      note: env.url.replace(".slop.tech", ""), plan: connected ? undefined : run.plan });
+    next.sha = run.sha;
+    next.imported = run.imported;
+    if (run.access && !connected) next.access = run.access;
+    if (s.runTraces[run.id]) s.runTraces[next.id] = s.runTraces[run.id];
+    env.state = "run";
+    hold(s, VC.project(), next);
+    VC.go("build?run=" + next.id);
+  });
   VC.screen("build", {
     shell: "project", title: "Build",
     render: (s) => {
@@ -906,7 +936,8 @@
       const publish = latest && r.trigger === "merge" && r.state === "ok" && !r.cancelled;
       const merge = VC.may("build") && !VC.project().capPaused && !s.repo.mirror.on && latest && checked.includes(t);
       const selected = s.runs.filter((item) => !item.cancelled && s.runs.find((now) => now.thread === item.thread && !now.cancelled) === item);
-      const title = r.cancelled ? "Build cancelled" : issue ? "Checks failed" : publish ? "Ready to review" : r.state === "ok" ? "Checks passed" : "Running checks";
+      const retry = retryable(s, r);
+      const title = retry && r.access ? "Production needs access" : r.cancelled ? "Build cancelled" : issue ? "Checks failed" : publish ? "Ready to review" : r.state === "ok" ? "Checks passed" : "Running checks";
       const label = r.trigger === "merge" ? "Main" : r.title;
       return `<div class="page"><div class="build-work">
         <section class="stack loose">
@@ -914,6 +945,7 @@
           ${t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} backend checks in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
           ${issue ? `<div class="well stack" role="alert">${esc(trace?.rule || issue[3] || STAGE[issue[0]])}${t?.checksFailed ? "<span>Waiting to retry this change.</span>" : ""}</div>` : ""}
           <div class="row wrap">
+            ${retry ? ui.btn("Retry checks", "retry-checks", { data: { id: r.id } }) : ""}
             ${publish ? ui.btn("Review release", null, { go: "ship?version=" + encodeURIComponent(s.envs.find((e) => e.id === r.env)?.version || ""), kind: "primary" }) : ""}
             ${merge ? checked.length > 1 ? ui.btn(`Merge all ready (${checked.length})`, "merge-ready", { kind: "primary" }) : VC.mergeButton(s, t, "primary", "sm") : ""}
             ${ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" })}
@@ -941,7 +973,7 @@
       VC.chatDraft(s, t.id).draft.mark = { run: run.id, label };
       VC.go(`chat/${t.id}`);
     } : undefined;
-    view.inspection = Studio.inspect({ ...run, stages }, preview, run.id, mark);
+    view.inspection = Studio.inspect({ ...run, access: retryable(s, run) ? run.access : undefined, stages }, preview, run.id, mark);
   });
 
   VC.screen("chat", {
@@ -1647,7 +1679,7 @@
   const imported = (s, rec, p, repo, from) => {
     const r = rec.runs[0];
     const source = from === "github" ? `github.com/${s.github.account}/${repo.name}` : (s.bridges.find((b) => b.owner === s.me.email) || { name: "your computer" }).name;
-    Object.assign(r, { title: from === "github" ? "Imported from GitHub" : "Pushed", trigger: "push", state: "run", secs: 0, costCents: 0,
+    Object.assign(r, { title: from === "github" ? "Imported from GitHub" : "Pushed", imported: true, trigger: "push", state: "run", secs: 0, costCents: 0,
       plan: r.stages.map(([, , secs, note]) => ({ secs, end: "ok", note })), stages: r.stages.map(([name], i) => [name, i ? "wait" : "run", 0, ""]) });
     rec.envs[0].state = "run";
     Object.assign(rec.repo, { files: repo.tree, sizes: repo.sizes, commits: [{ id: "4e1b9c2", what: from === "github" ? `Imported from ${source}` : `Pushed from ${source}`, by: s.me.name, thread: null, minutesAgo: 0 }] });

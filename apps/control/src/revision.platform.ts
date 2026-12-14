@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { AppResources, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { fetchWithoutRedirect } from "./fetch.platform.ts";
@@ -32,6 +32,40 @@ const Index = Schema.fromJsonString(Schema.Struct({
 type Manifest = { readonly assets: RevisionAsset[]; readonly server?: RevisionServer };
 
 export class InvalidManifest extends Error {}
+
+const CheckReceipt = Schema.fromJsonString(Schema.Struct({
+  request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
+  seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
+  issue: Schema.optional(RevisionServerIssue),
+  probe: Schema.optional(ServerProbe),
+  compiler: Schema.optional(CompilerFinding),
+}));
+
+export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected: {
+  readonly request: string; readonly sha: string; readonly branch: string; readonly conclusion: "success" | "failure";
+}) {
+  const end = bytes.indexOf(10);
+  if (end < 1 || end > 4096) throw new InvalidManifest("Invalid check receipt size");
+  const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
+  const { seconds, failedSeconds, issue, probe, compiler } = receipt;
+  if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
+    throw new InvalidManifest("Unexpected check revision");
+  }
+  if (failedSeconds !== undefined) {
+    if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
+        (compiler && (seconds.length !== 5 || issue))) {
+      throw new InvalidManifest("Invalid failure report");
+    }
+    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}) };
+  }
+  if (issue || probe || compiler || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
+  const manifest = bytes.subarray(end + 1);
+  const bundle = await readManifest(new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) {
+    controller.enqueue(manifest);
+    controller.close();
+  } }), receipt.sha);
+  return { kind: "passed" as const, seconds, manifest, bundle };
+}
 
 function callable(value: unknown): value is (input: unknown) => unknown {
   return typeof value === "function";
@@ -100,13 +134,15 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (chunk.length > 0 || !(await reader.read()).done) throw new InvalidManifest("Unexpected trailing data");
     if (!server || !code) return { assets };
     if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
-    const { database, buckets, postgres, services, secrets, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
-    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []), ...(origins ?? [])].filter(Boolean);
+    const { database, buckets, postgres, services, secrets, settings, generatedKeys, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
+    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []),
+      ...(settings ?? []), ...(generatedKeys ?? []), ...(origins ?? [])].filter(Boolean);
     if (new Set(names).size !== names.length || new Set(schedules).size !== (schedules?.length ?? 0) ||
         Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
     return { assets, server: {
       code, mode, database, buckets, ...(postgres && { postgres }), ...(services && { services }),
       ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
+      ...(settings?.length && { settings }), ...(generatedKeys?.length && { generatedKeys }),
       ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),
     } };
   } finally {

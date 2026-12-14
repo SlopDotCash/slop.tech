@@ -3,16 +3,17 @@ import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
-import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
+import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
-import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
+import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
+import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { ArtifactsTokenReply, CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { applicationSession } from "./application.vibe"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -120,7 +121,17 @@ module node {
   /** @throws {never} */
   export function attachmentBucket(url: string, namespace?: string) {
     const headers = namespace ? { "x-vibestack-namespace": namespace } : undefined
+    let hold: (() => Promise<void>) | undefined
     return {
+      holdNextUpload: () => {
+        const started = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        hold = () => {
+          started.resolve()
+          return release.promise
+        }
+        return { started: started.promise, resume: () => release.resolve() }
+      },
       list: async ({ prefix }: { readonly prefix: string }) => {
         const response = await fetch(url + "?" + new URLSearchParams({ prefix, "max-keys": "2" }), { headers })
         const contents = await response.text()
@@ -136,6 +147,9 @@ module node {
         }
       },
       put: async (key: string, body: Uint8Array | string | ReadableStream<Uint8Array>, checksum?: { readonly sha256?: string }) => {
+        const wait = hold
+        hold = undefined
+        if (wait) await wait()
         const bytes = body instanceof Uint8Array ? new Uint8Array(body) : new Uint8Array(await new Response(body).arrayBuffer())
         if (checksum?.sha256 && sha256Of(bytes) !== checksum.sha256) return undefined
         const response = await fetch(`${url}/${key}`, { method: "PUT", body: bytes, headers })
@@ -586,25 +600,8 @@ effect function grantStorage(endpoint: string, dispatch: { namespace: string; ac
 
 it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely" — a hosted discussion and bounty app isolates preview data and keeps posts across server edits`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "r2"]) {
-    const { endpoints } = try Twins
-    const org = ids.make("OrgId")
-    const project = ids.make("ProjectId")
-    const thread = ids.make("ThreadId")
-    const accountId = "00000000000000000000000000000001"
+    const { endpoints, org, project, thread, accountId, token, cells, tools, remote, access: authorize, script } = try applicationSession()
     const namespace = ids.make("RunId")
-    const token = "cf_twin_token"
-    const secrets = {
-      CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: token, ARTIFACTS_NAMESPACE: "default",
-      LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
-    }
-    const cells = try inCells([chat], { secrets })
-    const tools = cells.transport(releaseOwner(org, ids.make("PersonId")))
-    const repos = `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/default/repos`
-    const created = try promise(() => sendHttp("POST", repos, {
-      headers: { authorization: `Bearer ${token}` }, body: { name: artifactsRepoName({ org, project }), default_branch: "main" },
-    }))
-    try same(created.status, 200)
-    const { result } = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Struct({ remote: Schema.String }) }))(created.json)
     const { requirements, schema, server, client, resources, migration, check: journey } = discussionProject
     const backend = { path: "server/index.mjs", content: server }
     const replies = [
@@ -630,10 +627,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       { kind: "tool_use", name: "build", input: { summary: "Limit the feed to ten posts.", requirements, files: [] } },
       { kind: "tool_use", name: "build", input: { summary: "Migrate the job history.", requirements, files: [
         { path: "server/migrations/0002_normalize.sql", content: "UPDATE jobs SET cron = 'changed';" },
-        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,origin FROM jobs;" },
+        { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,site FROM jobs;" },
       ] } },
     ]
-    try same((try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))).status, 200)
+    try script(replies)
     const branch = `refs/heads/thread/${thread}`
     effect function submit(change: "create" | "limit" | "migrate") {
       const edit = change !== "create"
@@ -659,11 +656,8 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(),
         change === "migrate" ? ["server/migrations/0002_normalize.sql", "server/migrations/0003_import.sql"] : edit ? [backend.path] :
         ["server/check.mjs", "server/index.mjs", "server/migrations/0001_jobs.sql", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
-      const credentials = try promise(() => sendHttp("POST", repos.replace(/\/repos$/, "/tokens"), {
-        headers: { authorization: `Bearer ${token}` }, body: { repo: artifactsRepoName({ org, project }), scope: "read", ttl: 300 },
-      }))
-      const access = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(credentials.json)
-      const bundle = try promise(async () => readManifest(await packageCommit(result.remote, branch, sha, access.result.plaintext, packCommand), sha))
+      const readToken = try authorize("read")
+      const bundle = try promise(async () => readManifest(await packageCommit(remote, branch, sha, readToken, packCommand), sha))
       try same(bundle.assets.map(asset => asset.path).sort(), ["/app.js", "/index.html"])
       try same(bundle.server?.mode, "api")
       return { sha, bundle }
@@ -674,12 +668,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const dispatcher = publishedDispatcher(prefix, namespace)
     const invoke = try Effect.try(() => tenantInvoker(dispatcher))
     if (!invoke) return try Effect.die("Missing tenant invoker")
-    const connections = JSON.stringify([branch, "refs/heads/main"].map(ref => ({
-      accountId, namespace: "hosted-apps", org, project, ref, bindings: [{ name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") }],
-    })))
+    const grants = [branch, "refs/heads/main"].map(ref => ({
+      accountId, namespace: "hosted-apps", org, project, ref, bindings: [
+        { name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") },
+        { name: "RUN_MODE", type: "plain_text", text: "discussion" },
+      ],
+    }))
+    const connections = JSON.stringify(grants)
     const dispatch = {
       apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps",
-      storageToken: ids.make("IdemKey"), invoke, connections,
+      storageToken: ids.make("IdemKey"), invoke, connections, signingKey: ids.make("IdemKey"),
     }
     try grantStorage(endpoints.cloudflare, dispatch)
     try grantStorage(endpoints.r2, dispatch)
@@ -695,15 +693,44 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
     }))
     try same(Result.isFailure(refused) ? refused.failure.issue : "uploaded", "serverSecret")
+    try same(Result.isFailure(refused) ? refused.failure.missing : [], [
+      { kind: "secret_text", name: "APP_KEY" }, { kind: "plain_text", name: "RUN_MODE" },
+    ])
     effect function upload(input: typeof first, ref: string, version: number) {
       const source = { org, project, sha: input.sha, ref, id: pushId({ org, project }, ref, input.sha) }
       const artifact = try uploadRevision(tracked, { revision: source, ...input.bundle })
       return { source, version, artifact }
     }
-    const draft = try upload(first, branch, 1)
-    const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha: first.sha, version: 1,
-      scriptName: draft.artifact.scriptName, sessionCookie: draft.artifact.sessionCookie }
-    const registration = try promise(() => registerPrivatePreview(db, ingress, preview, Date.now()))
+    effect function uploadPreview(input: typeof first, version: number) {
+      const { artifact } = try upload(input, branch, version)
+      return { org, project, threadId: thread, thread: threadNumberOf(thread), sha: input.sha, version,
+        orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
+        scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
+    }
+    const preview = try uploadPreview(first, 1)
+    const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
+    const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+      ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
+    }))) })
+    const sharedMail = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+      ...grant, bindings: [...grant.bindings, { name: "MAIL", type: "send_email",
+        allowed_sender_addresses: [grant.ref === branch ? "writer@example.com" : "Writer@example.com"],
+        allowed_destination_addresses: [grant.ref === branch ? "preview@example.com" : "readers@example.com"] }],
+    }))) })
+    if (!revoked.registerPreview || !extended.registerPreview || !sharedMail.registerPreview) return try Effect.die("No preview registration")
+    try same(try sharedMail.registerPreview(preview), "")
+    try same(try revoked.registerPreview(preview), "")
+    try same(try extended.registerPreview({ ...preview, etag: undefined }), "")
+    const registration = try extended.registerPreview(preview)
+    const original = grants.map(grant => ({ ...grant, bindings: grant.bindings.filter(binding => binding.type === "secret_text") }))
+    const originalPublication = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(original) })
+    const [previewGrant] = original
+    if (!previewGrant || !originalPublication.registerPreview) return try Effect.die("Missing original preview grant")
+    const digest = sha256Of(JSON.stringify(previewGrant.bindings.map(({ name, type, text }) => ({ type, name, text }))))
+    const stored = try Schema.decodeUnknownEffect(RevisionArtifactSchema)({ ...preview, connections: digest })
+    try same(try originalPublication.registerPreview({ ...preview, ...stored }), registration)
+    try same(try extended.registerPreview({ ...preview, ...stored }), "")
+    try same(try revoked.registerPreview({ ...preview, ...stored }), "")
     const entry = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
     const root = new URL(entry).origin
     const url = "https://" + ingress + new URL(entry).pathname
@@ -734,13 +761,15 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => publishInBrowser(review.url, serve, false, () => storeReviewPublication(db, { ...share, seq: 2, active: false, revoked: true })))
     try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).status, 200)
     const main = try upload(first, "refs/heads/main", 1)
-    try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
-    const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
+    try check(main.artifact.scriptName !== preview.scriptName, "Identical source needs distinct databases")
     try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
     const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
     const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
     try same(Result.isFailure(blockedMigration) ? blockedMigration.failure : "published", { retryable: false })
     const live = try publication.activate(main, 1, false)
+    const sessionProof = (base: string) => promise(async () => (await serve(base + "api/session-proof")).text())
+    const signing = try sessionProof(live + "/")
+    try check(signing.length === 64 && signing !== (try sessionProof(url)), "A preview key cannot sign production sessions")
     const minute = Math.ceil(Date.now() / 120_000) * 120_000
     const tick = (at: number) => runApplicationSchedules(db, dispatcher, at, "production")
     const ticks = (base: string) => promise(async () => (await serve(base + "api/ticks", {
@@ -750,7 +779,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try tick(minute)
     try tick(minute)
     try tick(minute + 60_000)
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     provide TestClock.layer() {
       const stalled = stalledDispatcher()
       if (!publication.jobFailures) return try Effect.die("Missing scheduler")
@@ -762,7 +791,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       try same(try publication.jobFailures(main.artifact.scriptName), 1)
     }
     try tick(minute + 120_000)
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     try same(try ticks(url), [])
     try check(!!(try promise(() => db.prepare("SELECT bookmark FROM dispatch_restore_point WHERE script=?").bind(main.artifact.scriptName).first())), "The prior database can be recovered")
     const posts = () => promise(async () => (await serve(live + "/api/posts?limit=2")).json())
@@ -802,8 +831,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => publishInBrowser(live + "/", serve))
     try promise(() => publishInBrowser(live + "/", serve, true))
     const second = try submit("limit")
+    const replaced = try uploadPreview(second, 2)
+    try promise(() => uploadDispatchWorker(dispatch, {
+      scriptName: replaced.scriptName, mainModule: "index.mjs",
+      modules: [{ name: "index.mjs", content: 'export default { fetch() { return new Response("Unchecked") } }' }],
+    }))
+    try same(try extended.registerPreview(replaced), "")
+    try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).headers.get("x-slop-revision"), first.sha)
     const changed = try upload(second, "refs/heads/main", 2)
     try same(try publication.activate(changed, 2, false), live)
+    try same(try sessionProof(live + "/"), signing)
     const receipt = try evidence(live + "/", member.token)
     try same(try promise(() => receipt.text()), "Private receipt")
     try same(try posts(), ["First post"])
@@ -818,7 +855,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(Result.isFailure(try Effect.result(publication.activate(invalid, 4, false))), "Migrations cannot rewrite history")
     const conflicting = try upload(try submit("migrate"), "refs/heads/main", 5)
     try check(Result.isFailure(try Effect.result(publication.activate(conflicting, 5, false))), "A migration can fail against existing data")
-    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", origin: live }])
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *", site: live }])
     try same(try posts(), ["First post"])
     try same((try promise(() => serve(live + "/api/ticks"))).headers.get("x-slop-revision"), first.sha)
     try promise(() => storeProjectPolicy(db, org, project, 2, false))
@@ -907,7 +944,8 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
       const installation = try Effect.tryPromise(() => checksInstallation(endpoints, checksWorkflow))
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const owner = releaseOwner(org, ids.make("PersonId"))
+      const person = ids.make("PersonId")
+      const owner = { ...releaseOwner(org, person), owner: { person, tenure: "active" } }
       const ref = { kind: "project" as const, org, project }
       const dispatch = { apiUrl: endpoints.cloudflare, accountId: "00000000000000000000000000000001", token: "cf_twin_token", dispatchNamespace: "actions-tenants" }
       try Effect.promise(() => ensureDispatchNamespace(dispatch))
@@ -935,20 +973,34 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           db.close()
         })
         try connect("one")
-        for (const branch of ["main", "thread/one", "thread/two", "thread/three"]) {
+        const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
+          "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
+        const requests = new Set<string>()
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/three"]) {
+          const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
           const id = pushId(source, source.ref, sha)
-          const key = checksRunKey(source.ref, sha)
+          const original = checksRunKey(source.ref, sha)
+          let key = original
           const active = try cells.at(ref)
           const push = { kind: "outside" as const, type: "repo.pushed", id, body: { ...source, id, thread: branch, via: "edge" } }
-          try active.command(push)
+          if (scenario === "main") {
+            const reply = try retry(original)
+            if (reply.kind !== "done") return try Effect.die("Expected an Actions retry")
+            const attempt = try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(reply.value)
+            key = attempt.runKey as InstanceKey
+          } else {
+            try active.command(push)
+          }
           try cells.settle()
           const prior = try Effect.promise(() => installation.runs())
           const run = prior[0]
           if (!run) return try Effect.die("Expected an Actions workflow dispatch")
           try same(run.head_sha, installation.main)
           const request = run.display_title.slice("Slop checks ".length)
+          try same(requests.has(request), false)
+          requests.add(request)
           const box = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
           try active.command({ kind: "signal", signal: {
             id: "attempt-" + id, from: box, to: ref, key,
@@ -962,15 +1014,16 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           try reopened.command(push)
           try cells.advance(15_000)
           try same((try Effect.promise(() => installation.runs())).length, prior.length)
-          const read = () => effect {
-            const frame = try firstFrame(reopened.watch("checks", key, owner))
+          const read = (selected = key) => effect {
+            const frame = try firstFrame(reopened.watch("checks", selected, owner))
             return try Schema.decodeUnknownEffect(Schema.Struct({
               external: Schema.Boolean, position: Schema.Int, billed: Schema.Int, result: Schema.String,
             }))(frame?.state)
           }
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
-          const fails = branch === "thread/two"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2), ...(fails ? { failedSeconds: 3 } : {}) }
+          const fails = scenario === "first" || branch === "thread/two"
+          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2),
+            ...(fails ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
           const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
@@ -982,9 +1035,20 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
-          try same(try read(), { external: true, position: branch === "main" ? 10 : fails ? 5 : 0,
-            billed: 0, result: branch === "main" ? "Passed" : "Failed" })
+          try same(try read(), { external: true, position: scenario === "main" ? 10 : fails ? 5 : 0,
+            billed: 0, result: scenario === "main" ? "Passed" : "Failed" })
+          if (scenario === "main") {
+            try same(try read(original), { external: true, position: 5, billed: 0, result: "Failed" })
+            try same(try read(source.ref as InstanceKey), try read())
+          } else if (branch === "thread/two") {
+            const refused = retry(original) catch (why) => why
+            try same(refused.kind, "NotAnInput")
+          }
           const result = try firstFrame(reopened.watch("checks", key, owner))
+          if (fails) {
+            const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
+            try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
+          }
           const detail = try Schema.decodeUnknownEffect(Schema.Struct({
             github: Schema.Struct({ runId: Schema.Int, mainSha: Schema.String, evidence: Schema.optional(Schema.Struct({
               artifactId: Schema.Int, digest: Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
@@ -1241,7 +1305,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try same(try status(stale), { result: "Failed", billed: 0 })
         try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
         const next = "e".repeat(40)
-        const first = observations.commands.length
+        const generations = observations.generations
         observations.generating = true
         observations.loseGenerationStart = true
         try same((try push(next)).result, "Running")
@@ -1257,7 +1321,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         const resumed = try status(next)
         try same(resumed.result, "Passed")
         try check(resumed.billed >= 46 * 60, "A long generation retains its duration after a restart")
-        try same(observations.commands.slice(first).filter(item => item.command.includes("spec.js gen")).length, 1)
+        try same(observations.generations - generations, 1)
         observations.generating = undefined
         try same([observations.created, observations.disposed], [2, 2])
         const scripts = try tenants()
@@ -2065,7 +2129,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             const ref = `refs/heads/thread/${broken}`
             const rejected = "d".repeat(40)
             observations.sha = rejected
-            observations.typeError = "TS2307: Cannot find module private-module. Token=private-token"
+            observations.typeError = {
+              summary: "TS2307: Cannot find module private-module. Token=private-token",
+              compiler: { file: "a".repeat(64), line: 17, column: 5, code: "TS2307" },
+            }
             try projectCell.command({
               kind: "outside", type: "repo.pushed", id: "broken-preview",
               body: { id: "broken-preview", org, project, thread: broken, ref, sha: rejected, via: "edge" },
@@ -2079,6 +2146,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
             }))(diagnostics[0]?.rows?.[0])
             const failure = diagnostic.stages.find((entry) => entry.status === "fail")
             try same([failure?.name, failure?.log?.includes("dependency"), diagnostic.checkLog.includes("private-")], ["Types", true, false])
+            try same([diagnostic.checkLog.includes("TS2307"), diagnostic.checkLog.includes("a".repeat(64))], [true, false])
             try check(diagnostic.checkLog.length < 320 && (try serve(preview.previewUrl)).status === 200, "show a short explanation and keep the working preview available")
             const cancelled = "e".repeat(40)
             const brokenUpdate = "f".repeat(40)
@@ -4451,14 +4519,26 @@ it.live(`Journey 13: Leaving slop.tech — GitHub App mirror non-empty refusal +
         try env.seatMember(org, developer, "Developer")
         const selectionKey = ids.make("IdemKey")
         const sourceInput = { org, project, selected: workspace.changed, scope: "source" }
-        const source = try env.apiTool("projects_exportProject", "session:" + developer, sourceInput, selectionKey)
+        const exportSource = () => env.apiTool("projects_exportProject", "session:" + developer, sourceInput, selectionKey)
+        const beforeSource = observations.created
+        const upload = try Effect.try(() => env.storage.holdNextUpload())
+        const preparing = fork exportSource()
+        const pending = try ensuring(effect {
+          try Effect.promise(() => upload.started)
+          try env.stack.cells.advance(8 * minuteMs)
+          return try exportSource()
+        }, Effect.sync(() => upload.resume()))
+        try expectStatus(pending, 409, "retry during archive upload")
+        try same(pending.json.why, { kind: "NotAnInput", issues: "This export is still being prepared. Retry shortly.", retryable: true })
+        const source = try Fiber.join(preparing)
         try expectStatus(source, 200, "builder source export")
         const sourceReceipt = try Schema.decodeUnknownEffect(ExportReceipt)(source.json.value)
         try same(sourceReceipt.sha, workspace.changed)
         try same(observations.disposed, observations.created)
-        const sourceRetry = try env.apiTool("projects_exportProject", "session:" + developer, sourceInput, selectionKey)
+        const sourceRetry = try exportSource()
         try expectStatus(sourceRetry, 200, "builder source export retry")
         try same(sourceRetry.json.value, source.json.value)
+        try same(observations.created, beforeSource + 1)
         const copy = try env.stack.fetchControl(sourceReceipt.href, { headers: { authorization: "Bearer session:" + developer } })
         try expectStatus(copy, 200, "source archive")
         try Effect.try(() => workspace.verifySource(copy.bytes))

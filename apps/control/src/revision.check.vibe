@@ -1,17 +1,20 @@
 // spec/checks/index.md, "Story: Check every change"
 import { BoatProvider, type BoatCommandResult, type RevisionProgress } from "@vc/containers"
 import { applicationVerificationSource } from "@vc/checks"
-import { stageSeconds, type RevisionIssue } from "@vc/kit"
+import { CompilerFinding, stageSeconds, type RevisionIssue } from "@vc/kit"
 import { RevisionBuildFailed, buildCommand, commandIssue, installApplicationTools, prepareWorkspace, revisionEnvironment } from "./revision.build.vibe"
 
 const phases = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"] as const
 const CheckReport = Schema.fromJsonString(Schema.Struct({
   ok: Schema.Boolean,
-  results: Schema.Array(Schema.Struct({ phase: Schema.String, ok: Schema.Boolean, seconds: stageSeconds, summary: Schema.optionalKey(Schema.String) })),
+  results: Schema.Array(Schema.Struct({
+    phase: Schema.String, ok: Schema.Boolean, seconds: stageSeconds,
+    summary: Schema.optionalKey(Schema.String), compiler: Schema.optionalKey(CompilerFinding),
+  })),
 }))
 
 const tools = "/tmp/slop-verifier"
-const verifier = tools + "/node_modules/vibestack/dist/spec.js"
+const verifier = tools + "/spec.mjs"
 
 const setup = [
   [installApplicationTools(true), `node ${verifier} doctor --install`, "rm -rf -- .spec-cache"].join("\n"),
@@ -29,20 +32,21 @@ SLOP_VERIFY`,
 type CheckedRevision =
   | RevisionProgress
   | { readonly kind: "checked"; readonly seconds: ReadonlyArray<number>; readonly built: BoatCommandResult; readonly duration: number }
-  | { readonly kind: "failed"; readonly seconds: ReadonlyArray<number>; readonly failedSeconds: number; readonly issue?: RevisionIssue }
+  | { readonly kind: "failed"; readonly seconds: ReadonlyArray<number>; readonly failedSeconds: number; readonly issue?: RevisionIssue; readonly compiler?: typeof CompilerFinding.Type }
 
-function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, failedSeconds: number, summary = ""): CheckedRevision {
-  const text = summary.slice(0, 2048) + "\n" + outcome.stderr.slice(-8192) + "\n" + outcome.stdout.slice(-8192)
+function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, failedSeconds: number, summary = "", compiler?: typeof CompilerFinding.Type): CheckedRevision {
+  const text = compiler?.code ?? (summary.slice(0, 2048) + "\n" + outcome.stderr.slice(-8192) + "\n" + outcome.stdout.slice(-8192))
   const problem = commandIssue(outcome) ?? (summary === "invalidReport" ? "invalidReport" : undefined)
   if (problem) return { kind: "failed", seconds, failedSeconds, issue: problem }
   let issue: RevisionIssue | undefined
-  if (/Unsupported Vibestack release/.test(text)) issue = "unsupportedToolchain"
+  if (text.includes("SLOP_SERVER:serverBrowserSetup")) issue = "serverBrowserSetup"
+  else if (/Unsupported (?:vendored )?Vibestack release/.test(text)) issue = "unsupportedToolchain"
   else if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)/.test(text)) issue = "staleLockfile"
   else if (/unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(text)) issue = "unproved"
   else if (/spec\/lock\.json.*(?:stale|changed)|would update.*spec\/lock\.json/i.test(text)) issue = "staleSpec"
   else if (/ERR_(?:PNPM_WORKSPACE_PKG_NOT_FOUND|MODULE_NOT_FOUND)|TS2307\b/.test(text)) issue = "missingDependency"
   else if (/TS(?:2322|2345|2339)\b/.test(text)) issue = "incompatibleTypes"
-  return { kind: "failed", seconds, failedSeconds, ...(issue ? { issue } : {}) }
+  return { kind: "failed", seconds, failedSeconds, ...(issue ? { issue } : {}), ...(compiler ? { compiler } : {}) }
 }
 
 export effect function checkRevisionInSandbox(sandboxId: string, sha: string, progress?: RevisionProgress): CheckedRevision!RevisionBuildFailed!BoatProvider {
@@ -64,10 +68,11 @@ export effect function checkRevisionInSandbox(sandboxId: string, sha: string, pr
     }
     const report = Option.getOrUndefined(Schema.decodeUnknownOption(CheckReport)(outcome.stdout.trim()))
     if (!report || report.ok !== outcome.success || report.ok !== report.results.every(row => row.ok) ||
-        report.results.length > phases.length || report.results.some((row, index) => row.phase !== phases[index]) ||
+        report.results.length > phases.length || report.results.some((row, index) => row.phase !== phases[index] ||
+          row.compiler && (row.ok || row.phase !== "types") || !row.ok && index !== report.results.length - 1) ||
         report.ok && report.results.length !== phases.length) return failure(outcome, seconds, duration, "invalidReport")
     for (const row of report.results) {
-      if (!row.ok) return failure(outcome, seconds, row.seconds, row.summary)
+      if (!row.ok) return failure(outcome, seconds, row.seconds, row.summary, row.compiler)
       seconds.push(row.seconds)
     }
   }

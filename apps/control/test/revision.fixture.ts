@@ -8,7 +8,7 @@ import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
-import { ApiChecks } from "@vc/kit";
+import { ApiChecks, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -29,8 +29,9 @@ export const discussionProject = {
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
   ] satisfies typeof ApiChecks.Type,
-  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], origins: ["PUBLIC_SITE_URL"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
-  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, origin TEXT NOT NULL);",
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], origins: ["SITE"],
+    generatedKeys: ["SESSION_KEY"], settings: ["RUN_MODE"], sessionCookie: "__Host-discussion" }),
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, site TEXT NOT NULL);",
   client: `import { useState } from "react"
     export default function App() {
       const [posts, update] = useState<string[]>([])
@@ -53,17 +54,27 @@ export const discussionProject = {
   ]`,
   server: `import { schema } from "./schema.mjs"
     export default {
-      async scheduled({ scheduledTime, cron }, { DB, PUBLIC_SITE_URL }, ctx) {
-        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,PUBLIC_SITE_URL).run())
+      async scheduled({ scheduledTime, cron }, { DB, SITE }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,SITE).run())
       },
-      async fetch(request,{DB, EVIDENCE, APP_KEY}) {
+      async fetch(request,{DB, EVIDENCE, APP_KEY, SESSION_KEY, RUN_MODE, SITE}) {
       const url = new URL(request.url)
-      if (!APP_KEY) return new Response(null,{status:503})
+      if (!APP_KEY || SESSION_KEY?.length !== 64 || !RUN_MODE || !SITE) return new Response(null,{status:503})
       const cookie = request.headers.get("cookie")
       if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
       const path = url.pathname.slice(5)
+      if (path === "session-proof") {
+        const enc = new TextEncoder()
+        const key = await crypto.subtle.importKey("raw",enc.encode(SESSION_KEY),{name:"HMAC",hash:"SHA-256"},false,["sign"])
+        const proof = await crypto.subtle.sign("HMAC",key,enc.encode("discussion"))
+        return new Response(Array.from(new Uint8Array(proof),n => n.toString(16).padStart(2,"0")).join(""))
+      }
+      if (path === "mode") return new Response(RUN_MODE)
       if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
+      if (path === "events") return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode("data: connected\\n\\n")) }
+      }), { headers: { "content-type": "text/event-stream" } })
       await DB.batch(schema.map(sql => DB.prepare(sql)))
       const sql = (text,...values) => DB.prepare(text).bind(...values)
       if (path === "join" && request.method === "POST") {
@@ -112,7 +123,9 @@ export const discussionProject = {
       return new Response(null,{status:404})
     } }`,
   check: `import assert from "node:assert/strict"
-    export default async function check(request) {
+    export const testBindings = { RUN_MODE: "discussion" }
+    export default async function check(request, site) {
+      assert.equal(await (await request("/api/mode")).text(), "discussion")
       assert.deepEqual(await (await request("/api/ticks")).json(), [])
       const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
       const writer = await (await post("join")).json()
@@ -138,6 +151,23 @@ export const discussionProject = {
       assert.equal((await post("submit",reader.token,bounty)).status,200)
       assert.equal((await post("approve",reader.token,bounty)).status,409)
       assert.deepEqual((await Promise.all([post("approve",writer.token,bounty),post("approve",writer.token,bounty)])).map(r => r.status).sort(), [200,409])
+      const visitor = await site.open()
+      const subscription = await visitor.evaluateHandle(async () => {
+        const events = new EventSource("/api/events")
+        const first = await new Promise((resolve, reject) => {
+          events.onmessage = event => resolve(event.data)
+          events.onerror = () => reject(new Error("Could not subscribe"))
+        })
+        if (first !== "connected") throw new Error("Unexpected subscriber response")
+        return events
+      })
+      await site.page.getByRole("button", {name:"Publish"}).click()
+      await site.page.getByText("First post", {exact:true}).waitFor()
+      await subscription.evaluate(events => events.close())
+      await visitor.reload()
+      await visitor.getByRole("button", {name:"Read"}).click()
+      await visitor.getByText("First post", {exact:true}).waitFor()
+      assert.equal(await visitor.evaluate(async () => (await fetch("/api/me")).status), 401)
     }`,
 };
 
@@ -304,7 +334,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
     writeFileSync(join(dist, "_worker.js"), `import { publish } from "./notify.js";
-      export default { async fetch(request, { DB }) {
+      export default { async fetch(request, { DB, ASSETS }) {
+        if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
@@ -317,11 +348,11 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
       }`);
     execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
-    const failed = (check: string) => {
+    const failed = (check: string, issue: "serverJourney" | "serverInteraction" | "serverClient" = "serverJourney") => {
       writeFileSync(join(cwd, "server/check.mjs"), check);
       const result = spawnSync("sh", ["-ec", pack("failed.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /SLOP_SERVER:serverJourney/);
+      assert.ok(result.stderr.includes("SLOP_SERVER:" + issue), result.stderr.slice(-500));
       return result.stderr;
     };
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
@@ -337,6 +368,27 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+      { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
+    ] }));
+    failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        await request("/api/posts", { method:"POST", body:"Written" })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+        const status = await site.page.evaluate(async () => (await fetch("/api/activity", {method:"POST", body:"Visited"})).status)
+        assert.equal(status, 200)
+      }`, "serverInteraction");
+    writeFileSync(requirements, JSON.stringify({ server: true }));
+    const submit = `export default async (request, site) => {
+      await request("/api/posts", { method:"POST", body:"Written" })
+      await request("/api/posts")
+      await site.page.evaluate(() => fetch("/api/posts", {method:"POST",credentials:"omit"}))
+    }`;
+    failed(submit, "serverInteraction");
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1><script>throw Error('private diagnostic')</script>");
+    assert.ok(!failed(submit, "serverClient").includes("private diagnostic"));
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1>");
     rmSync(requirements);
     const diagnostic = failed(`import { strict as assert } from "node:assert";
       export default async request => {
@@ -344,7 +396,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.equal((await request("/api/posts?token=private")).status, 401)
       }`);
     writeFileSync(join(dist, "_worker.js"), `const posts = [];
-      export default { async fetch(request) {
+      export default { async fetch(request, env) {
+        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
         if (request.method === "POST") posts.push(await request.text());
         return Response.json(posts);
       } }`);
@@ -359,7 +412,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
     writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
       export default { async fetch(request, env) {
-        if (env.SITE !== "https://journal.example.org" || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        if (!/^app-[a-f0-9]{32}--preview\\.slop\\.tech$/.test(new URL(env.SITE).host) || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
         const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
         await client.connect();
         try {
@@ -590,11 +644,12 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    generations: number;
     generating?: boolean;
     loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
-    typeError?: string;
+    typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
@@ -613,7 +668,7 @@ export function stubBoatRevision(
     githubDefaultBranch: string;
     githubCreates: number;
     statuses: Array<{ sha: string; state: string }>;
-  } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
+  } = { commands, sha, disposed: 0, created: 0, generations: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
   const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
@@ -805,7 +860,8 @@ export function stubBoatRevision(
       function respond(output: Record<string, unknown>) {
         if (!command.detached || !id) return Response.json(output);
         const processId = commands.length;
-        const generation = command.command.includes("spec.js gen");
+        const generation = /^node \S+ gen$/m.test(command.command);
+        if (generation) observations.generations += 1;
         processes.set(processId, { processId, mode: "detached", sandboxId: id, command: command.command, generation, output });
         if (generation && observations.loseGenerationStart) {
           observations.loseGenerationStart = false;
@@ -860,7 +916,8 @@ export function stubBoatRevision(
         await during?.(commands.length);
         const ok = observations.typeError === undefined;
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
-          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, summary: observations.typeError } : { phase, ok: true, seconds: 1 });
+          .slice(0, ok ? 7 : 4)
+          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
         if (observations.failure === "invalidReport") {
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }

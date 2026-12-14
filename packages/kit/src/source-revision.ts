@@ -1,6 +1,7 @@
 // spec/checks/index.md, "Checks declares its cross-area wires and read tool"
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
+import { ids } from "./ids.ts"
 
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
@@ -88,6 +89,20 @@ export const checksRunKey: (thread: string, runId: string | number) => InstanceK
 }
 
 /** @throws {never} */
+export function revisionChecksKey(ref: string, sha: string) {
+  return checksRunKey(checksRunKey(ref, sha), "latest")
+}
+
+/** @throws {never} */
+export function matchesCheckRun(key: string | undefined, ref: string, sha: string) {
+  const first = checksRunKey(ref, sha)
+  if (key === first) return true
+  if (!key?.startsWith(first + ":")) return false
+  const attempt = key.slice(first.length + 1)
+  return Boolean(ids.parse("RunId", attempt) || ids.parse("ContainerId", attempt))
+}
+
+/** @throws {never} */
 export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string, sha: string) => string = (repo, ref, sha) => {
   return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
 }
@@ -119,6 +134,8 @@ export const AppResources = Schema.Struct({
   postgres: Schema.optionalKey(AppBinding),
   services: Schema.optionalKey(Schema.Array(AppService).check(Schema.isMaxLength(16))),
   secrets: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(32))),
+  settings: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(16))),
+  generatedKeys: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   email: Schema.optionalKey(AppBinding),
   schedules: Schema.optionalKey(Schema.Array(AppSchedule).check(Schema.isMaxLength(8))),
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
@@ -137,11 +154,36 @@ export type RevisionServer = typeof AppResources.Type & {
   readonly mode: "api" | "worker"
 }
 
+export const AppRequirements = Schema.Array(Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("service"), ...AppService.fields }),
+  Schema.Struct({ kind: Schema.Literals(["secret_text", "plain_text", "hyperdrive", "send_email", "generated"]), name: AppBinding }),
+])).check(Schema.isBetweenLength(1, 74))
+
+export const AppAccessRequest = Schema.Struct({
+  org: SourceRevisionSchema.fields.org,
+  project: SourceRevisionSchema.fields.project,
+  ref: SourceRevisionSchema.fields.ref,
+  sha: SourceRevisionSchema.fields.sha,
+  requirements: AppRequirements,
+})
+export type AppAccessRequest = typeof AppAccessRequest.Type
+
+export const connectionLabel = {
+  hyperdrive: "PostgreSQL", service: "Worker services", send_email: "Email",
+  secret_text: "Secrets", plain_text: "Settings", generated: "Signing keys",
+} as const
+
+export const AppConnectionPin = Schema.Struct({
+  ref: SourceRevisionSchema.fields.ref,
+  requirements: AppRequirements,
+  stamp: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+})
+
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
   storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles", "postgres", "postgresAndFiles"])),
-  connections: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  connections: Schema.optionalKey(Schema.Union([AppConnectionPin, AppConnectionPin.fields.stamp])),
   schedules: AppResources.fields.schedules,
   sessionCookie: AppResources.fields.sessionCookie,
   migrations: AppResources.fields.migrations,
@@ -150,7 +192,16 @@ export const RevisionArtifactSchema = Schema.Struct({
 export const RevisionServerIssue = Schema.Literals([
   "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
   "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
+  "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
+const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
+export const CompilerFinding = Schema.Struct({
+  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  code: Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)),
+  line: coordinate,
+  column: coordinate,
+})
+export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literal("backend")])
 export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -179,7 +230,9 @@ export const RevisionChecksSchema = Schema.Struct({
       seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
       failedSeconds: stageSeconds,
       issue: Schema.optionalKey(revisionIssue),
+      compiler: Schema.optionalKey(CompilerFinding),
       probe: Schema.optionalKey(ServerProbe),
+      missing: Schema.optionalKey(AppRequirements),
     }),
     Schema.Struct({
       kind: Schema.Literal("failed"),

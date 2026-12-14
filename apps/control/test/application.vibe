@@ -1,0 +1,92 @@
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"
+import { chat } from "@vc/chat"
+import { inCells, sendHttp } from "@vc/harness"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, ids } from "@vc/kit"
+import { Twins, startTwins } from "@vc/twins"
+import { releaseOwner } from "./revision.auth.vibe"
+
+module local {
+  import { execFile } from "node:child_process"
+  import { promisify } from "node:util"
+
+  export async function transfer(dir: string, remote: string, token: string, op: "push" | "fetch", ref: string) {
+    const args = ["-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", `http.extraHeader=Authorization: Bearer ${token}`]
+    const command = op === "push" ? ["push", "--quiet", remote, `${ref}:refs/heads/main`]
+      : ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote, ref]
+    await promisify(execFile)("git", [...args, ...command], { cwd: dir })
+  }
+}
+import { transfer } from local
+
+export effect function applicationSession() {
+  const { endpoints } = try Twins
+  const org = ids.make("OrgId")
+  const project = ids.make("ProjectId")
+  const thread = ids.make("ThreadId")
+  const accountId = "00000000000000000000000000000001"
+  const token = "cf_twin_token"
+  const secrets = {
+    CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: token, ARTIFACTS_NAMESPACE: "default",
+    LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
+  }
+  const cells = try inCells([chat], { secrets })
+  const tools = cells.transport(releaseOwner(org, ids.make("PersonId")))
+  const base = `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/default`
+  const headers = { authorization: `Bearer ${token}` }
+  const name = artifactsRepoName({ org, project })
+  const created = try Effect.tryPromise(() => sendHttp("POST", base + "/repos", { headers, body: { name, default_branch: "main" } }))
+  if (created.status !== 200) throw "Could not start the disposable repository"
+  const { result } = try Schema.decodeUnknownEffect(ArtifactsRepoReply)(created.json)
+  const access = (scope: "read" | "write") => effect {
+    const reply = try Effect.tryPromise(() => sendHttp("POST", base + "/tokens", { headers, body: { repo: name, scope, ttl: 300 } }))
+    return (try Schema.decodeUnknownEffect(ArtifactsTokenReply)(reply.json)).result.plaintext
+  }
+  const script = (replies: readonly unknown[]) => effect {
+    const answer = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))
+    if (answer.status !== 200) throw "Could not install the response script"
+  }
+  return { endpoints, org, project, thread, accountId, token, tools, cells, remote: result.remote, access, script }
+}
+
+const Scenario = Schema.Struct({
+  requirements: Schema.NonEmptyString, apiChecks: ApiChecks, resources: Schema.Record(Schema.String, Schema.Unknown),
+  edits: Schema.Array(Schema.Struct({ path: Schema.NonEmptyString, before: Schema.NonEmptyString, after: Schema.String })),
+  check: Schema.NonEmptyString,
+})
+
+export effect function replayApplication(directory: string, seed: string, data: unknown) {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { requirements, apiChecks, resources, edits, check } = try Schema.decodeUnknownEffect(Scenario)(data)
+    const { org, project, thread, tools, cells, remote, access, script } = try applicationSession()
+    const write = try access("write")
+    try Effect.tryPromise(() => transfer(directory, remote, write, "push", seed))
+    const paths = [...new Set(edits.map(edit => edit.path))]
+    try script([
+      { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks } },
+      { kind: "tool_use", name: "inspect", input: { paths } },
+      { kind: "tool_use", name: "write", input: { edits, files: [
+        { path: "server/resources.json", content: JSON.stringify(resources, null, 2) + "\n" },
+      ], next: "Check the imported app in the browser and exercise its API." } },
+      { kind: "tool_use", name: "build", input: { summary: "Ported the app and added its checks.", files: [
+        { path: "server/check.mjs", content: check },
+      ] } },
+    ])
+    const address = { org, project, thread }
+    const start = try tools.tool("chat_startThread", { ...address, prompt: requirements }, ids.make("IdemKey"))
+    if (start.kind !== "done") throw "Could not start the plan"
+    try cells.deliverAll()
+    const approved = try tools.tool("chat_answer", {
+      ...address, approvePlan: true, expectedPlan: requirements, expectedChecks: apiChecks, answer: "Build it",
+    }, ids.make("IdemKey"))
+    if (approved.kind !== "done") throw "Could not approve the plan"
+    try cells.deliverAll()
+    const read = try tools.tool("chat_readThread", address, ids.make("IdemKey"))
+    const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
+      buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha }),
+    }))(read.kind === "done" ? read.value : null)
+    const branch = `thread/${thread}`
+    const token = try access("read")
+    try Effect.tryPromise(() => transfer(directory, remote, token, "fetch", "refs/heads/" + branch))
+    return { sha: snapshot.buildState.sha, branch, expectations: apiChecks.length }
+  }
+}

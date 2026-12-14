@@ -14,6 +14,8 @@
     "rootDirs": [
       "..",
       "../.vibe/declarations",
+      "../../../packages/hosting",
+      "../../../packages/hosting/.vibe/declarations",
       "../../../packages/kit",
       "../../../packages/kit/.vibe/declarations"
     ]

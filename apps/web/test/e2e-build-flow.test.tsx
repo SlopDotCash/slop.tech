@@ -442,7 +442,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       previewUrl,
       ...fields,
     }]
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, state, detail)
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}${main ? ":latest" : ""}`, state, detail)
     if (!main) srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${owner}`, state, detail)
   }
   act(() => {
@@ -790,7 +790,37 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   act(() => checked(merged, { sha }, true))
   await page.shows("Checking merged revision")
   assert.isNull(releaseLink())
-  act(() => checked(merged, {}, true))
+  const mainRun = `refs/heads/main:${merged}`
+  const mainHead = `project:${srv.orgId}/${projectId}/checks/refs/heads/main`
+  const failedMain = { trigger: "Merge", result: "Failed", position: 9, opened: true }
+  const failedDetails = [{
+    kind: "checks_detail", thread: "main", sha: merged, runKey: mainRun,
+    stages: [{ name: "Preview", status: "fail", access: {
+      org: srv.orgId, project: projectId, ref: "refs/heads/main", sha: merged,
+      requirements: [{ kind: "secret_text", name: "APP_KEY" }],
+    } }],
+  }]
+  act(() => {
+    srv.publish(`${mainHead}:${merged}:latest`, failedMain, failedDetails)
+    srv.publish(mainHead, failedMain, failedDetails)
+  })
+  await page.shows("Production needs access")
+  assert.isNull(releaseLink())
+  const setupRequest = () => document.querySelector<HTMLAnchorElement>('main a[download="request.json"]')
+  assert.isNotNull(setupRequest())
+  const newer = "c".repeat(40)
+  act(() => srv.publish(mainHead, failedMain, [{ ...failedDetails[0], sha: newer, runKey: `refs/heads/main:${newer}` }]))
+  await waitForUi(() => {
+    assert.isNull(setupRequest())
+    assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Retry checks"))
+  })
+  await page.shows("Checks failed at Preview.")
+  act(() => srv.publish(mainHead, failedMain, failedDetails))
+  await clickButton("Retry checks")
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter(c => c.tool === "checks_retryRevision").map(c => c.input), [{
+    org: srv.orgId, project: projectId, expectedRun: mainRun,
+  }]))
+  act(() => checked(merged, { runKey: `${mainRun}:${ids.make("ContainerId")}` }, true))
   await page.shows("Ready for release review")
   assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(releaseLink()?.search)), { thread: threadId, revision: merged })
   const allChecks = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "2 backend checks in Plan") ?? assert.fail("Missing plan checks")
@@ -872,6 +902,21 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const latestBuild = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${buildPath}"]`) ?? assert.fail("No latest build"))
   act(() => latestBuild.click())
   await page.shows("Lockfile mismatch")
+  const access = {
+    org: srv.orgId, project: projectId, ref: `refs/heads/thread/${restored}`, sha: failed,
+    requirements: [{ kind: "secret_text", name: "AUTH_DIGEST_KEY" }, { kind: "service", name: "INDEX", entrypoint: "Index" }],
+  }
+  const needsAccess = (commit: string) => act(() => srv.publish(latest, {
+    trigger: "Push", result: "Failed", position: 9,
+  }, [{
+    kind: "checks_detail", thread: restored, sha: failed, runKey: runKey(failed, restored),
+    stages: [{ name: "Preview", status: "fail", access: { ...access, sha: commit, private: "private-token" } }],
+  }]))
+  needsAccess(failed)
+  const download = await waitForUi(() => document.querySelector<HTMLAnchorElement>('a[download="request.json"]') ?? assert.fail("Missing connection request"))
+  assert.deepStrictEqual(JSON.parse(decodeURIComponent(download.href.split(",")[1] ?? "")), access)
+  needsAccess(previous)
+  await waitForUi(() => assert.isNull(document.querySelector('a[download="request.json"]')))
   act(() => checked(next, { thread: threadId }, false, "Passed", restored))
   await page.shows("Waiting for branch checks")
   noPreview()

@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { BuildOwnerSchema, cellName, ids, threadNumberOf } from "@vc/kit"
+import { BuildOwnerSchema, cellName, ids, revisionChecksKey, threadNumberOf } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, RevisionIssue } from "@vc/kit"
 import { inCells, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -375,14 +375,14 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.result, "Cancelled")
         const checking = try callReadChecks(cells, org, project, thread)
         try same([checking.run.trigger, checking.run.position, checking.run.result], ["Push", 0, "Running"])
-        const pass = (source: typeof first, seq: number) => runtime.command({
+        const pass = (source: typeof first, seq: number, fromBox = boxRef, key = checksRunKey(source.ref, source.sha)) => runtime.command({
           kind: "signal",
           signal: {
-            id: `checked-${seq}`, from: boxRef, to: ref, key: checksRunKey(source.ref, source.sha),
+            id: `checked-${seq}`, from: fromBox, to: ref, key,
             body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
               source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
             } },
-            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq },
+            cause: { cell: fromBox, area: "containers", key: "" as InstanceKey, seq },
           },
         })
         try pass(current, 2)
@@ -391,10 +391,11 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try push(merged)
         try cells.settle()
         try result(merged)
+        try cells.settle()
         const checked = try callReadChecks(cells, org, project, thread)
         const main = try callReadChecks(cells, org, project, "main")
-        try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result],
-          ["Passed", 10, 20, "Merge", "Failed"])
+        try same([checked.run.result, checked.run.position, checked.run.billed, main.run.trigger, main.run.result, main.run.opened],
+          ["Passed", 10, 20, "Merge", "Failed", true])
         const frames = try (runtime.watch("checks", thread as unknown as InstanceKey, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const receipt = frames[0]?.rows?.[0] as ChecksDetailRow | undefined
         try same([receipt?.runKey, receipt?.sha], [checksRunKey(current.ref, current.sha), current.sha])
@@ -413,10 +414,49 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try review(merged, 6)
         const replayedMain = { ...failedMain, seq: failedMain.seq + 1 }
         try same(try frame(merged), replayedMain)
+        const expectedRun = checksRunKey(merged.ref, merged.sha)
+        const builder = { ...builderOf(org, "Developer", editor.person), owner: editor }
+        const retry = (run: string, idem = ids.make("IdemKey")) => cells.transport(builder).tool(
+          "checks_retryRevision", { org, project, expectedRun: run }, idem)
+        const rejected = (run: string) => effect {
+          const result = retry(run) catch (why) => why
+          try same(result.kind, "NotAnInput")
+        }
+        const originalRequest = ids.make("IdemKey")
+        const retried = try retry(expectedRun, originalRequest)
+        if (retried.kind !== "done") return try Effect.die("A builder must be able to retry failed main checks")
+        const { runKey: attempt } = try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(retried.value)
+        const container = ids.parse("ContainerId", attempt.split(":").at(-1))
+        if (!container) return try Effect.die("A fresh check must use its own container")
+        try same(try retry(expectedRun, originalRequest), retried)
+        try rejected(expectedRun)
+        try rejected(attempt)
+        try pass(merged, 12, boxRef, attempt as InstanceKey)
+        try pass(merged, 13)
+        try push(merged)
+        try cells.settle()
+        const view = revisionChecksKey(merged.ref, merged.sha)
+        try same((try callReadChecks(cells, org, project, view)).run.result, "Running")
+        try pass(merged, 14, { ...boxRef, container }, attempt as InstanceKey)
+        try cells.settle()
+        const retriedMain = try callReadChecks(cells, org, project, view)
+        try same([retriedMain.run.result, retriedMain.run.billed], ["Passed", 20])
+        try same(try frame(merged), replayedMain)
+        try rejected(attempt)
+        const superseded = commit("9", true)
+        const olderRun = checksRunKey(superseded.ref, superseded.sha)
+        try push(superseded)
+        try result(superseded)
+        try cells.settle()
+        const older = try callReadChecks(cells, org, project, olderRun)
+        try same([older.run.result, older.run.opened], ["Failed", true])
         const published = commit("8", true)
         try handIn(published, 9)
         try cells.settle()
         const runningMain = try frame(published)
+        try rejected(olderRun)
+        try same((try callReadChecks(cells, org, project, published.ref)).run.result, "Running")
+        try same(try callReadChecks(cells, org, project, revisionChecksKey(superseded.ref, superseded.sha)), older)
         try review(published, 7)
         try same(try frame(published), runningMain)
         try pass(published, 3)
@@ -428,6 +468,7 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same([try frame(merged), try frame(published)], [replayedMain, { ...passedMain, seq: passedMain.seq + 1 }])
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
         const issued = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ runKey: Schema.String, owner: BuildOwnerSchema })))(requests)
+        try same(issued.filter(item => item.runKey === attempt), [{ runKey: attempt, owner: editor }])
         for (const source of [first, other, next, prior, current, merged, published]) {
           const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])
@@ -490,6 +531,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["serverPostgres", 9, "Preview", false],
           ["serverBinding", 9, "Preview", false],
           ["serverStorage", 9, "Preview", false],
+          ["serverBrowser", 9, "Preview", true],
+          ["serverClient", 9, "Preview", true],
+          ["serverInteraction", 9, "Preview", true],
+          ["serverBrowserSetup", 9, "Preview", false],
           ["network", 9, "Preview", false],
           [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],
@@ -511,6 +556,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
                   kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
                   ...(issue === "serverJourney" ? { probe: { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
+                  ...(issue === "serverBinding" ? { missing: [
+                    { name: "WEATHER", kind: "secret_text", text: "private-token" },
+                    { name: "PIPELINE", kind: "service", service: "private-token" },
+                  ] } : {}),
                 },
               } },
               cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
@@ -529,6 +578,16 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
+          if (issue === "serverBinding") {
+            try check(report.diagnostic.includes("WEATHER") && report.diagnostic.includes("PIPELINE"), "list all missing grants without credentials")
+            const [frame] = try (runtime.watch("checks", key, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+            const detail = frame?.rows?.[0] as ChecksDetailRow | undefined
+            try same(detail?.stages.find(stage => stage.status === "fail")?.access, {
+              org, project, ref: `refs/heads/thread/${thread}`, sha: (seq + 1).toString(16).padStart(40, "0"),
+              requirements: [{ kind: "secret_text", name: "WEATHER" }, { kind: "service", name: "PIPELINE" }],
+            })
+            try check(!JSON.stringify(frame).includes("private-token"), "never pass provider values through the setup request")
+          }
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
         const startup = try fail(failures.length, undefined, 0, "checkout")
@@ -697,7 +756,7 @@ it.live(`${storyWires} — record complete runs and refuse invalid stage reports
   effect {
     try same(checks.emits.length, 7)
     try same(checks.accepts.length, 7)
-    try same(checks.tools.length, 1)
+    try same(checks.tools.map(tool => tool.instance.fullName), ["checks_readChecks", "checks_retryRevision"])
 
     for (const stage of orderedStages) {
       const cmd = commandForStage(stage)

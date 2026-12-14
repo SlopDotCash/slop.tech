@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
 import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
-import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
+import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, RepairFocus, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import type { Mode } from "../gen/chat.ts"
@@ -44,6 +44,7 @@ const StudioContext = Schema.Struct({
 })
 type WorkspaceRead = Workspace & EditorOperation & {
   readonly query?: Extract<ParsedCodePlan, { kind: "inspect" }>["query"]
+  readonly focus?: typeof RepairFocus.Type
   readonly preferDevelop?: boolean
   readonly reviewSource?: typeof ReviewSource.Type
   readonly threadSha?: string
@@ -51,6 +52,7 @@ type WorkspaceRead = Workspace & EditorOperation & {
 }
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   files: Schema.Record(Schema.String.check(Schema.isPattern(readablePath)), Schema.String),
+  target: Schema.optionalKey(Schema.String.check(Schema.isPattern(sourcePath))),
   paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))),
   omitted: Schema.Int,
   project: Schema.optionalKey(StudioContext),
@@ -58,7 +60,7 @@ const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
 type WorkspaceSeed =
   | { readonly kind: "empty" }
   | { readonly kind: "blocked"; readonly message: string }
-  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number }
+  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number; readonly target?: string }
 
 export interface WorkspaceExecInput extends Workspace {
   readonly batched?: true
@@ -339,7 +341,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 const payload = JSON.parse(fs.readFileSync(0, "utf8"));
-const { files, batched, starter, previousEntry, readPaths, baseSha, context, query } = payload.parts ? JSON.parse(payload.parts.map(digest => {
+const { files, batched, starter, previousEntry, readPaths, baseSha, context, query, focus } = payload.parts ? JSON.parse(payload.parts.map(digest => {
   if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("SLOP_INVALID_EDIT");
   const data = fs.readFileSync(path.join(process.env.SLOP_INPUT, ".slop-part-" + digest));
   if (createHash("sha256").update(data).digest("hex") !== digest) throw new Error("SLOP_INVALID_EDIT");
@@ -356,6 +358,7 @@ const projectPath = "slop.project.json";
 if (tracked.size && !ordinary("package.json")) reject();
 const snapshot = () => {
   const names = [...tracked.keys()].filter(name => ordinary(name) && ${readablePath}.test(name));
+  const target = focus?.file && names.find(name => ${sourcePath}.test(name) && createHash("sha256").update(JSON.stringify([name])).digest("hex") === focus.file);
   const requested = query?.paths ?? [];
   const match = query?.match?.trim().toLowerCase();
   const hits = new Set();
@@ -365,7 +368,9 @@ const snapshot = () => {
   }
   const primary = /^(?:(?:apps\\/app\\/)?(?:src\\/(?:App\\.tsx|main\\.tsx|server\\/(?:index|worker)\\.vibe)|server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)|index\\.html|package\\.json))$/;
   const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
-  const rank = name => requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
+  const rank = name => name === target ? -2 :
+    focus === "backend" && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
+    requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
     hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));
   const project = tracked.has(projectPath) ? ordinary(projectPath) ? JSON.parse(git("show", ":" + projectPath)) : reject() : undefined;
@@ -400,7 +405,7 @@ const snapshot = () => {
     files[name] = text;
     bytes += size;
   }
-  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length });
+  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length, target: target && Object.hasOwn(files, target) ? target : undefined });
 };`
 
 const readSnapshotScript = [
@@ -710,7 +715,8 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     if (head.kind !== "head") return head
     const { ref, sha } = head
     if (!(try input.canPublish)) throw terminal
-    if (!input.query && input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
+    const focus = !input.query && input.cache?.kind === "repair" && input.threadSha === sha ? input.focus : undefined
+    if (!focus && !input.query && input.cache && input.threadSha === sha && Object.keys(input.cache.files).length > 0) {
       return { kind: "ready", sha, files: input.cache.files }
     }
     return try Effect.acquireUseRelease(
@@ -722,7 +728,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
         const command = try Effect.timeoutOrElse(postJson(endpoint, boatHeaders, {
           command: readSnapshotScript,
           timeoutSeconds: 120,
-          stdin: JSON.stringify({ query: input.query }),
+          stdin: JSON.stringify({ query: input.query, focus }),
           env: {
             SLOP_REPO_URL: repo.remote, SLOP_REPO_AUTH: token, SLOP_BRANCH: input.branch,
             SLOP_REF: ref, SLOP_SHA: sha, GIT_TERMINAL_PROMPT: "0",

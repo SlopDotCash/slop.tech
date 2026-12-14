@@ -183,6 +183,17 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   A missing outcome identifies the affected story in Chat. The agent
   repairs the implementation against the approved criteria. The app's
   generated request lifecycle and its tested product stories are separate.
+  A server build opens the compiled app on a fresh private hostname in
+  Chromium. It exercises the main action and checks what another reader
+  can see. Browser and API checks use the same disposable data. A broken
+  page or a failed backend action stops the build before publication.
+  Slop creates signing keys for the app separately in each environment.
+  When an outside service needs approval, Build lists the missing
+  connections together. An owner can arrange access and retry that
+  revision without another generation.
+  For a failed merge or import, Retry checks verifies the same Git commit.
+  The new attempt uses the same runner and keeps the earlier receipt.
+  Retrying never approves a release.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the
@@ -455,6 +466,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
 - Build shows which revision ran, what changed, what passed, and what needs
   attention. A failed thread check starts up to three automatic repairs
   per instruction. A repeated failure asks the person for direction.
+  The agent looks up the failing module at the checked revision.
+  Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
@@ -532,6 +545,11 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
 - Secrets are set by name, never shown again, and reach only the environment
   they were set for. Managed static sites currently support declaring
   names for preview and production only. They cannot consume secret values.
+  When a server needs provider access, Build shows the environment and
+  required names together. Download the setup request to give the Slop
+  operator. It contains no values and gives no permission. Keep it out
+  of the source repository. A configuration check can confirm that each
+  grant matches before deployment.
 - Logs, requests, errors and cost per resource on one page are
   [Later](#later).
 
@@ -1470,6 +1488,17 @@ The Slop CLI writes the same files with
 main branch and use `--check` to verify a checkout. Under Settings → Code, an Owner or Admin selects
 GitHub Actions and verifies the active workflow against the connected
 repository. A missing or revoked workflow never falls back to a paid runner.
+
+For a local website check, run `pnpm install` and `pnpm start` in a trusted
+[vibestack-emulators](https://github.com/SlopDotCash/vibestack-emulators)
+checkout. Set `VIBESTACK_EMULATORS_DIR` to its absolute path in the Slop
+shell. Use `pnpm cli twin websites cloudflare google gmail --run preview --json`
+to get browser and API links for the same synthetic run. Omit the IDs to
+list every site. Add `--browse` to check sign-in, demo verification, search
+and reset in a separate Puppeteer run. Chrome can be selected with `CHROME`.
+Set `VIBESTACK_TWINS_URL` to override the default loopback origin
+`http://127.0.0.1:4319`. This check leaves Control, local API twins, preview
+deployments and provider credentials untouched.
 
 Run `pnpm cli twin parity github --json` to compare the local GitHub
 emulator with [Vercel Emulate](https://github.com/vercel-labs/emulate).

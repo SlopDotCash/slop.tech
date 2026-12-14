@@ -36,6 +36,22 @@ passed run. It does not replace the review in Chat. Passing checks on a direct G
 push alone cannot approve a merge or a release. Worker tasks, imports and
 merged revisions continue to show checks for their exact recorded commit.
 
+On the latest failed main build or original import, a current builder
+can retry checks on the same commit. Wait until the failure has reached
+the project. Never modify Git to do this. A retry starts a separate run
+on the same runner with a new request and the current builder's authority.
+Keep the failure, stage times and charges of each attempt. A second
+request for the previous attempt cannot enqueue the same work twice.
+An already connected GitHub project keeps the same installation,
+repository and workflow. Never write to a GitHub branch to retry a check.
+Recheck the source before starting work and before delivering the build.
+The pending release stays tied to the original main push and still
+requires approval. Retrying does not send Hosting another push.
+Show the newest attempt when following a revision. An explicit run key
+still opens the original attempt. Superseded, cancelled, running and
+successful attempts cannot be retried. Routine duplicate push events,
+late job results and receipts for another attempt have no effect.
+
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
 The stages are restore, generate, model, simulate, replay, types, proofs,
@@ -87,6 +103,10 @@ pure def upNext(r: Run): Stage = stageAt(r.position + 1)
 pure def resultAt(place: int): Outcome = if (place >= stageCount) Passed else Running
 pure def arrived(r: Run): bool = r.trigger != NotArrived
 
+pure def mayRetryRevision(r: Run, imported: bool, latestAttempt: bool, sameRunner: bool): bool =
+  r.result == Failed and r.opened and latestAttempt and sameRunner and
+  (r.trigger == Merge or (r.trigger == Push and imported and not(r.external)))
+
 pure def canArrive(r: Run, trigger: Trigger): bool = r == initial and trigger != NotArrived
 pure def arrive(r: Run, trigger: Trigger): Run = {
   ...r, trigger: if (trigger == GitHubPush) Push else if (trigger == GitHubMerge) Merge else trigger,
@@ -109,6 +129,14 @@ Vibestack release, run only the reviewed hook with its pinned digest.
 For projects that pin the 0.4.7 fix for sealed record fields, install the
 same reviewed release variant in the isolated verifier. Require the
 patch digest from the frozen lockfile to match its reviewed bytes.
+For the vendored 0.3.8 toolchain that resolves transitive Quint type
+aliases, verify the paths and bytes of the complete runner against its
+reviewed digest before copying it into the isolated tools directory.
+Resolve its dependencies there. A version label alone cannot authorize
+running project code as the verifier.
+Install Chromium for the packaged preview when the checkout includes a
+server journey. A static build without that journey needs no browser
+installation for packaging.
 Never run an arbitrary generator supplied by the project as the verifier.
 Restoring dependencies and verifying the project happen on that commit.
 Public GitHub submodules are checked out
@@ -143,15 +171,65 @@ Read Worker requirements from the project and its deployment manifest.
 Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
-A check may supply local settings for its own declared secret bindings,
-for example to route test delivery to an offline email inbox. It may
-also name its expected HTTPS origin for a server that restricts callers
-by hostname. Route all requests to the isolated Worker, with outbound
-network access disabled, even when the hostname names a public site.
+A check may supply local values for its declared settings and secret bindings,
+for example to route test delivery to an offline email inbox. The runner
+assigns a fresh HTTPS preview host. A project cannot substitute a host
+it already trusts. Bind the site's public URL to that host. Route all
+requests to the isolated Worker with outbound network access disabled.
+Open the packaged homepage in Chromium before the journey, using those
+same public files, Worker, storage and host. Leave the page connected
+through the journey. Keep cookies isolated between browser contexts.
+Deliver live response bodies as a stream and close them with the reader.
+Finish the interactive journey within three minutes of opening the page.
+A stalled request or stream fails the interaction and releases the browser.
+Count completed API outcomes from the browser and direct checks together.
+An already open stream cannot prove a subsequent read. For a planned
+interactive backend, exercise a successful API action from the page.
+When the plan names successful write outcomes, a browser write must
+match one of them by method, route and status. A read-only app must
+match a planned successful read when one is specified. A direct probe
+can cover the same outcome without replacing the browser interaction.
+A blank page, broken application script, failed interaction, server error
+or missing browser must stop the release. Distinguish a runner that
+cannot launch Chromium from application failures the agent can repair.
+Report only the failure category and the safe request details above.
 Discard test settings with the database. Never package them with the app.
 Do not count an HTML fallback as a working API. Check for provider grants
-after running the isolated tests and before publishing.
+after running the isolated tests and before publishing. Report all the
+missing names together with their environment. Keep that revision
+available to retry after setup. Never ask the agent to remove a service
+or change the app to work around a missing credential.
+When access is missing, Build offers a setup request for the current
+failed check only. Include the project, organization, full branch, commit,
+binding kinds, names and required service entrypoints. Do not include
+other grants, provider identifiers, secrets, request bodies or raw logs.
+Do not suggest editing the code to fix the connection.
 Keep private modules outside both the public site and the native package.
+
+To reproduce a check on a trusted checkout, run
+`pnpm cli app-check --directory <checkout> --json` on an isolated builder
+with Node 26, pnpm, Git and Chromium's system dependencies. Use the
+committed revision in an independent repository. Never copy an uncommitted
+change, an origin credential or a private environment into the check.
+Run the same workflow and validate the same receipt and artifact used
+by hosted verification. A source snapshot or an earlier bundle cannot
+stand in for this run.
+
+With `--case feed` or `--case cash` start at the recorded source commit
+for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
+reviewed plan, approval, source inspections and edits through Chat
+using scripted model replies. Build the commit fetched from the thread.
+Check the tree against the reviewed adaptation before running it.
+Report both revisions, the verified tree, the workflow and artifact
+digests, the API expectations and the provider names still needed.
+This exercise covers the editor, the application and disposable services.
+It cannot establish unaided model generation, provider authorization,
+live delivery or payments. Keep application-specific data out of the
+hosted generator. Never update the original checkout or publish the run.
+If the selected repository lacks the approved commit, stop before install.
+For a failed workflow report the check stage, failure category and any
+safe API observation. Keep file contents and subprocess output private.
+
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
@@ -329,6 +407,13 @@ agent back to the source. The check must have run. A missing import, a
 type mismatch or an ordinary failure of that stage qualifies. A reported
 problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
+
+When Types fails on a source file, the two runners can report the
+compiler's diagnostic number, line and column with a digest of a tracked
+file name at the checked commit. Never pass through compiler text,
+absolute paths, snippets or the surrounding log. Ignore an ambiguous
+location. A hint belongs only to that failed type check. It gives the
+agent no new permission to read or change files.
 
 ```quint
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
@@ -806,5 +891,9 @@ pure val acceptChatHandInChecks: W::Wire = {
 pure val toolReadChecks: T::Tool = {
   name: "readChecks", fullName: "checks_readChecks", does: T::Reads, as: Set(),
   needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolRetryRevision: T::Tool = {
+  name: "retryRevision", fullName: "checks_retryRevision", does: T::Sends("arrive"), as: Set(),
+  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 ```

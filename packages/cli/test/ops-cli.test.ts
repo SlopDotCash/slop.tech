@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"
 import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { snapshotHost } from "../src/commands/snapshots.ts";
 import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
@@ -161,6 +162,78 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
 }
 
 describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
+  it('app-check: refuse a different history without using local edits (spec/checks/index.md, "The leased container reports results for the revision it actually checked")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "private-app-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+      git("init", "-q", "-b", "main");
+      fs.writeFileSync(path.join(dir, "package.json"), "{}");
+      git("add", "package.json");
+      git("-c", "user.name=Test", "-c", "user.email=test@slop.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "unrelated");
+      fs.writeFileSync(path.join(dir, "package.json"), "uncommitted-token");
+      const status = () => [git("rev-parse", "HEAD"), git("status", "--porcelain"), git("diff")];
+      const before = status();
+      const result = await execCli(["app-check", "--json", "--case", "feed", "--directory", dir]);
+      expect(result.code).toBe(1);
+      expect(result.json).toMatchObject({ ok: false });
+      expect(result.json).toHaveProperty("data.stage", expect.stringMatching(/[0-9a-f]{40}/));
+      expect(result.out + result.err).not.toContain(dir);
+      expect(result.out + result.err).not.toContain("uncommitted-token");
+      expect(status()).toEqual(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deploy: check an application request in its own environment before publishing (spec/hosting/index.md, "Story: Preview every change")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "app-access-"));
+    try {
+      const request = path.join(dir, "request.json");
+      const scope = { org: "tidewater", project: "feed", ref: "refs/heads/thread/review" };
+      const requirements = [
+        { kind: "service", name: "INDEX", entrypoint: "Publisher" },
+        { kind: "secret_text", name: "APPLICATION_KEY" },
+      ];
+      fs.writeFileSync(request, JSON.stringify({ ...scope, sha: "5".repeat(40), requirements }));
+      const grant = {
+        ...scope, accountId: "private-account", namespace: "vibecloud-tenants-staging",
+        bindings: [
+          { name: "INDEX", type: "service", service: "private-service", entrypoint: "Publisher" },
+          { name: "APPLICATION_KEY", type: "secret_text", text: "private-credential" },
+        ],
+      };
+      vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", grant.accountId);
+      vi.stubEnv("SLOP_CONTROL_CONFIG", JSON.stringify({ AUTH_SECRET: "private-root", APP_CONNECTIONS: JSON.stringify([grant]) }));
+      const run = (stage: string, ...extra: string[]) => execCli(["deploy", "--json", "--stage", stage, "--check-connections", request, ...extra]);
+      expect((await run("staging", "--destroy")).code).toBe(2);
+      const approved = await run("staging");
+      const other = await run("production");
+      expect(approved.json).toEqual({ ok: true, command: "deploy", data: { stage: "staging", kind: "ready" } });
+      expect(other.json).toMatchObject({ ok: false, data: { stage: "production", kind: "missing", missing: requirements } });
+      expect([approved, other].map(item => item.out + item.err).join("")).not.toContain("private-");
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps shared website checks separate from API twin startup (spec/checks/index.md, "Story: Check every change")', async () => {
+    const help = await execCli(["twin", "--help"]);
+    expect(help.code).toBe(0);
+    expect(help.out).toContain("websites [site ...]");
+    const wrongMode = await execCli(["twin", "up", "--browse", "--json"]);
+    expect(wrongMode.code).toBe(2);
+    expect(wrongMode.json).toMatchObject({ ok: false, error: "--run and --browse require twin websites." });
+    vi.stubEnv("VIBESTACK_EMULATORS_DIR", "../untrusted");
+    try {
+      const result = await execCli(["twin", "websites", "cloudflare", "--run", "example", "--browse", "--json"]);
+      expect(result.code).toBe(2);
+      expect(result.json).toMatchObject({ ok: false, error: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout." });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "none" = "links";
     const revision = "ab".repeat(20);
@@ -171,11 +244,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         if (fault === "malformed") return res.writeHead(200, { "content-type": "application/json" }).end("private upstream detail");
         return sendJson(res, 200, fault === "health" ? { ok: false, details: { ok: true } } : { ok: true });
       }
+      if (headers.accept !== "text/html") return res.writeHead(406).end();
       if (path === "/") {
         const prefix = fault === "home" ? "</body>" : "";
-        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + "</body></html>");
+        const beacon = '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v1" data-cf-beacon="{}"></script>\n';
+        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + beacon + "</body></html>");
       }
-      if (headers.accept !== "text/html") return res.writeHead(406).end();
       if (fault === "links" && path === "/examples/feed") return res.writeHead(302, { location: "/" }).end();
       if (fault === "links" && path === "/examples/operator") return res.writeHead(410).end();
       let page = shell;

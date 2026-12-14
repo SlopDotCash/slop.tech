@@ -70,7 +70,7 @@ module node {
       cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
       workers: [{
         name: script.name, modules, compatibilityDate: script.compatibilityDate, compatibilityFlags: [...script.compatibilityFlags],
-        bindings: Object.fromEntries(script.bindings.filter(b => b.type === "secret_text").map(b => [String(b.name), String(b.text)])),
+        bindings: Object.fromEntries(script.bindings.filter(b => b.type === "secret_text" || b.type === "plain_text").map(b => [String(b.name), String(b.text)])),
         d1Databases: Object.fromEntries(databases), r2Buckets: Object.fromEntries(buckets), serviceBindings: { ASSETS: "assets" },
         outboundService: () => new Response(null, { status: 503 }),
       }, { name: "assets", modules: true, script: assets, compatibilityDate: script.compatibilityDate }],

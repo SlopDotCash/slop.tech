@@ -44,6 +44,8 @@
     ["finish-pairing", () => "Finish pairing", () => waitingOn() && waitingOn().dataset.connectWait === "add"],
     ["builder", () => "Open as builder", (s, at) => at === "review"],
     ["block-merge", () => "Block the next merge", (s, at) => at === "chat" && !s.repo.blockNext],
+    ["mail-access", (s) => s.repo.pendingMail ? "Connect the mail sender" : "Simulate a merge without email access",
+      (s, at) => at === "build" && VC.may("build") && !s.repo.mirror.on && !s.runs.some((r) => r.thread === "root" && r.state === "run")],
     ["github-app", () => "Finish the GitHub install", (s) => !!s.github.pending && !s.github.installed],
     ["decline-card", () => "Decline the next card charge", (s) => !!s.billing.card && !s.billing.declineNext],
     ["decline-plan", () => "Decline the plan charge", (s) => !!s.billing.term && !s.billing.checkout && !s.billing.planDeclined],
