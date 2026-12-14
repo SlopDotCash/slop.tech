@@ -3,13 +3,13 @@ import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/ch
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { projectHistory } from "@vc/projects"
 import { removedSince } from "./policies.vibe"
-import { SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
+import { RevisionServerIssue, stageSeconds, ServerProbe, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
 import { packageKey } from "./revision-work.vibe"
-import { assetLimits, readManifest } from "./revision.platform.ts"
+import { assetLimits, encodeManifest, readManifest } from "./revision.platform.ts"
 
 module platform {
   export function manifestStream(bytes: Uint8Array<ArrayBuffer>) {
@@ -69,10 +69,11 @@ const Artifacts = Schema.Struct({
     }),
   })),
 })
-const elapsed = positive.check(Schema.isLessThanOrEqualTo(600))
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
-  seconds: Schema.Array(elapsed).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(elapsed),
+  seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
+  issue: Schema.optional(RevisionServerIssue),
+  probe: Schema.optional(ServerProbe),
 }))
 
 function apiFor({ token, apiUrl }: Access, { repo }: ActionsBinding) {
@@ -98,7 +99,7 @@ function apiFor({ token, apiUrl }: Access, { repo }: ActionsBinding) {
 }
 
 async function archiveBytes(response: Response, size: number, checksum: string) {
-  if (!response.ok || !response.body || size > assetLimits.siteBytes + assetLimits.indexBytes + 8192) throw new Error("Invalid artifact")
+  if (!response.ok || !response.body || size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 8192) throw new Error("Invalid artifact")
   const zip = new Uint8Array(size)
   const reader = response.body.getReader()
   let offset = 0
@@ -179,20 +180,31 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
     const { seconds, failedSeconds } = receipt
     if (failedSeconds !== undefined) {
       if (seconds.length > 9 || run.conclusion !== "failure" || bytes.length !== end + 1) throw invalid
-      return { source, evidence, outcome: { kind: "failed" as const, seconds, failedSeconds } }
+      if (receipt.probe && receipt.issue !== "serverJourney") throw invalid
+      return { source, evidence, outcome: {
+        kind: "failed" as const, seconds, failedSeconds, ...(receipt.issue ? { issue: receipt.issue } : {}),
+        ...(receipt.probe ? { probe: receipt.probe } : {}),
+      } }
     }
-    if (seconds.length !== 10 || run.conclusion !== "success") throw invalid
+    if (receipt.issue || receipt.probe || seconds.length !== 10 || run.conclusion !== "success") throw invalid
     const manifest = bytes.subarray(end + 1)
-    const assets = try Effect.tryPromise({
+    const bundle = try Effect.tryPromise({
       try: () => readManifest(manifestStream(manifest), source.sha),
       catch: () => invalid,
     })
     try authorize(source, binding, source.owner, false)
-    const artifact = try uploadRevision(dispatch, { revision: source, assets })
+    const uploaded = try Effect.result(uploadRevision(dispatch, { revision: source, ...bundle }))
+    if (Result.isFailure(uploaded)) {
+      if (!uploaded.failure.issue) throw uploaded.failure
+      return { source, evidence, outcome: {
+        kind: "failed" as const, seconds: seconds.slice(0, 9), failedSeconds: seconds[9]!, issue: uploaded.failure.issue,
+      } }
+    }
+    const artifact = uploaded.success
     if (branch === "main") {
       if (!isBucket(storage)) throw invalid
       const saved = try Effect.tryPromise({
-        try: () => storage.put(packageKey(source, artifact.scriptName), manifest),
+        try: () => storage.put(packageKey(source, artifact.scriptName), bundle.server ? encodeManifest(source.sha, bundle.assets) : manifest),
         catch: () => ({ retryable: true }),
       })
       if (!saved) throw { retryable: true }

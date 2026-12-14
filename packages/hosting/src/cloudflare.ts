@@ -10,7 +10,12 @@ export interface CloudflareConfig {
   readonly namespace?: string;
 }
 
-export type DispatchConfig = Omit<CloudflareConfig, "zoneId">;
+export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & {
+  readonly r2ApiUrl?: string;
+  readonly storageToken?: string;
+  readonly connections?: string;
+  readonly invoke?: (script: string, headers: Record<string, string>) => Promise<number>;
+};
 
 export interface WorkerModule {
   readonly name: string;
@@ -138,6 +143,114 @@ async function parseEnvelope<T>(response: Response, label: string): Promise<T> {
 
 function scriptBaseUrl(config: DispatchConfig, scriptName: string): string {
   return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/workers/dispatch/namespaces/${encodeURIComponent(config.dispatchNamespace)}/scripts/${encodeURIComponent(scriptName)}`;
+}
+
+export class AppStorageUnavailable extends Error {}
+
+export function appStorageToken(config: DispatchConfig) {
+  const token = config.storageToken?.trim();
+  return token && token !== config.token.trim() ? token : undefined;
+}
+
+async function storageRequest(config: DispatchConfig, url: string, init: Pick<RequestInit, "method" | "body" | "signal"> = {}) {
+  const token = appStorageToken(config);
+  if (!token) throw new AppStorageUnavailable();
+  const headers = cfHeaders({ ...config, token }, init.body ? { "content-type": "application/json" } : {});
+  const response = await fetch(url, { ...init, headers, redirect: "error" });
+  if (response.status === 401 || response.status === 403) throw new AppStorageUnavailable();
+  return response;
+}
+
+const TenantDatabase = Schema.Struct({
+  uuid: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{16,64}$/)),
+  name: Schema.NonEmptyString,
+});
+
+function databases(config: DispatchConfig) {
+  return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/d1/database`;
+}
+
+async function findDatabase(config: DispatchConfig, name: string, signal?: AbortSignal) {
+  const response = await storageRequest(config, `${databases(config)}?name=${encodeURIComponent(name)}`, { signal });
+  const rows = Schema.decodeUnknownSync(Schema.Array(TenantDatabase))(await parseEnvelope<unknown>(response, "list app databases"));
+  return rows.find((row) => row.name === name);
+}
+
+export async function provisionAppDatabase(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
+  const existing = await findDatabase(config, name, signal);
+  if (expected && existing?.uuid !== expected) throw new Error("Application database changed");
+  if (existing) return existing.uuid;
+  const response = await storageRequest(config, databases(config), { method: "POST", body: JSON.stringify({ name }), signal });
+  if (response.status === 400 || response.status === 409) {
+    const concurrent = await findDatabase(config, name, signal);
+    if (concurrent) return concurrent.uuid;
+  }
+  const created = Schema.decodeUnknownSync(TenantDatabase)(await parseEnvelope<unknown>(response, "create app database"));
+  if (created.name !== name) throw new Error("Unexpected application database");
+  return created.uuid;
+}
+
+export async function retireAppDatabase(config: DispatchConfig, name: string, id: string | null): Promise<void> {
+  const current = await findDatabase(config, name);
+  if (!current) return;
+  if (id !== null && id !== current.uuid) throw new Error("Database identity changed");
+  const response = await storageRequest(config, `${databases(config)}/${current.uuid}`, { method: "DELETE" });
+  if (response.status !== 404) await parseEnvelope<unknown>(response, "delete app database");
+}
+
+export async function appBookmark(config: DispatchConfig, database: string): Promise<string> {
+  const response = await storageRequest(config, `${databases(config)}/${encodeURIComponent(database)}/time_travel/bookmark`);
+  const record = await parseEnvelope<unknown>(response, "record recovery point");
+  return Schema.decodeUnknownSync(Schema.Struct({ bookmark: Schema.NonEmptyString }))(record).bookmark;
+}
+
+const TenantBucket = Schema.Struct({ name: Schema.NonEmptyString, creation_date: Schema.NonEmptyString });
+const ObjectKeys = Schema.Array(Schema.Struct({ key: Schema.NonEmptyString }));
+
+function buckets(config: DispatchConfig) {
+  return `${trimSlash(config.r2ApiUrl ?? config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/r2/buckets`;
+}
+
+async function findBucket(config: DispatchConfig, name: string, signal?: AbortSignal) {
+  const response = await storageRequest(config, `${buckets(config)}/${encodeURIComponent(name)}`, { signal });
+  if (response.status === 404) return;
+  const row = Schema.decodeUnknownSync(TenantBucket)(await parseEnvelope<unknown>(response, "read app storage"));
+  if (row.name !== name) throw new Error("Unexpected bucket");
+  return row.creation_date;
+}
+
+export async function provisionAppBucket(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
+  const existing = await findBucket(config, name, signal);
+  if (expected && existing !== expected) throw new Error("Application storage changed");
+  if (existing) return existing;
+  const response = await storageRequest(config, buckets(config), { method: "POST", body: JSON.stringify({ name }), signal });
+  if (response.status === 409) {
+    const concurrent = await findBucket(config, name, signal);
+    if (concurrent) return concurrent;
+  }
+  const created = Schema.decodeUnknownSync(TenantBucket)(await parseEnvelope<unknown>(response, "create app storage"));
+  if (created.name !== name) throw new Error("Unexpected bucket");
+  return created.creation_date;
+}
+
+export async function retireAppBucket(config: DispatchConfig, name: string, created: string | null): Promise<boolean> {
+  const current = await findBucket(config, name);
+  if (!current) return true;
+  if (created !== null && current !== created) throw new Error("Bucket identity changed");
+  const url = `${buckets(config)}/${encodeURIComponent(name)}`;
+  const list = await storageRequest(config, `${url}/objects?per_page=8`);
+  const objects = Schema.decodeUnknownSync(ObjectKeys)(await parseEnvelope<unknown>(list, "list app files"));
+  if (created === null && objects.length) throw new Error("Unconfirmed bucket contains files");
+  for (const { key } of objects.slice(0, 8)) {
+    const encoded = encodeURIComponent(key);
+    if (encoded === "." || encoded === "..") throw new Error("Unexpected object key");
+    const response = await storageRequest(config, `${url}/objects/${encoded}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) throw new Error("Could not purge application file");
+  }
+  if (objects.length) return false;
+  const response = await storageRequest(config, url, { method: "DELETE" });
+  if (!response.ok && response.status !== 404) throw new Error("Could not purge application storage");
+  return !(await findBucket(config, name));
 }
 
 export async function ensureDispatchNamespace(config: DispatchConfig): Promise<void> {

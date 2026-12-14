@@ -77,12 +77,35 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
 
       const cmdOk = try (BoatProvider.use((boat) => boat.execCommand({
         sandboxId: created.id,
-        command: "echo hello-vibecloud",
+        command: "mkdir .slop-source && echo hello-vibecloud",
       })) |> Effect.provide(%, boatLayer))
       try Effect.try(() => {
         assert.strictEqual(cmdOk.success, true)
         assert.isTrue(cmdOk.stdout.includes("hello-vibecloud"))
       })
+      provide boatLayer {
+        const boat = try BoatProvider
+        const step = {
+          sandboxId: created.id, sha: "a".repeat(40), seconds: [1],
+          command: "printf x >> receipt; until test -e ready; do sleep 0.05; done; cat receipt",
+        }
+        const launched = try boat.revisionCommand(step)
+        if (launched.kind !== "running") return try Effect.die("A blocked generation must stay pending")
+        const resumed = try boat.revisionCommand(step)
+        try Effect.try(() => assert.deepStrictEqual(resumed, launched))
+        try boat.execCommand({ sandboxId: created.id, command: "touch .slop-source/ready" })
+        const current = { ...step, processId: launched.processId }
+        let done = try boat.revisionCommand(current)
+        for (let attempt = 0; attempt < 50 && done.kind === "running"; attempt += 1) {
+          try sleep("20 millis")
+          done = try boat.revisionCommand(current)
+        }
+        if (done.kind !== "finished") return try Effect.die("The provider did not confirm the exit")
+        const result = done.outcome
+        try Effect.try(() => assert.deepStrictEqual([result.stdout, result.exitCode], ["x", 0]))
+        const stale = try Effect.result(boat.revisionCommand({ ...current, sha: "b".repeat(40) }))
+        try Effect.try(() => assert.isTrue(Result.isFailure(stale)))
+      }
 
       const cmdBlocked = try (BoatProvider.use((boat) => boat.execCommand({
         sandboxId: created.id,

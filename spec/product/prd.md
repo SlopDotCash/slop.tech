@@ -177,6 +177,12 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
+  For a backend plan, Build links the number of expected API outcomes to
+  Plan. Each proposed story shows the responses it expects, including
+  denied actions. Approval covers those outcomes and the proposed wording.
+  A missing outcome identifies the affected story in Chat. The agent
+  repairs the implementation against the approved criteria. The app's
+  generated request lifecycle and its tested product stories are separate.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the
@@ -450,11 +456,17 @@ Spec: [checks](../checks/). Prototype: `#build`.
   attention. A failed thread check starts up to three automatic repairs
   per instruction. A repeated failure asks the person for direction.
   Remaining requirements stay visible through release review.
-- The built-in editor works on React views and sharing metadata in Slop
-  starter projects. Imported repositories use Git for code changes. Their
-  source and checks remain tied to the imported revision. The example
-  workspaces distinguish local packaging, tested service behavior and
-  hosted delivery.
+- Chat reads the project's actual source, including imported workspaces.
+  It can edit screens, server modules and their tests independently in
+  one revision. The agent builds and exercises shared behavior against an
+  isolated database and private file storage before a preview is ready.
+  The designer can sign in to an app, follow links and refresh a deep
+  link in its private preview. Preview access and the app's own account
+  are separate. A client review uses its own origin and stops working
+  when revoked. Build identifies a missing service or failed API check.
+  A working browser bundle alone cannot pass
+  for a working application. Example workspaces distinguish local packaging,
+  tested service behavior and hosted delivery.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.
@@ -490,6 +502,14 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
+- Generated APIs use `env.DB` and can declare private object stores in
+  `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
+  gets independent storage in each thread and in production. Source may
+  declare names only. The platform assigns all backing resources.
+- Builds exercise database setup and the project's API before preview.
+  Existing PostgreSQL, mail, Worker and secret bindings need a grant for
+  the project and environment. Scheduled handlers run on the live release.
+  A failed migration keeps the previous release active.
 - Publish reviews the checked revision on main. The preview and release
   have separate checks. The person can inspect the page title, search
   description and social image and request a change in Chat. A follow-up

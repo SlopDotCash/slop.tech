@@ -1,4 +1,5 @@
 export { commands } from "./commands/index.ts";
+export { certificate as deviceCertificate } from "./commands/device.ts";
 export { snapshotHost } from "./commands/snapshots.ts";
 export {
   defineCommand,

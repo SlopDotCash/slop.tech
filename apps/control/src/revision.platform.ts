@@ -1,30 +1,68 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
+import { AppResources, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { fetchWithoutRedirect } from "./fetch.platform.ts";
+import { digest } from "./edge.web.ts";
 
 export const assetLimits = {
   files: 1_000,
   fileBytes: 8 * 1024 * 1024,
   siteBytes: 40 * 1024 * 1024,
+  serverBytes: 10 * 1024 * 1024,
   indexBytes: 512 * 1024,
   pathLength: 256,
 };
 export const assetPath = /^\/(?:(?!_worker\.js(?:\/|$))(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*|\.well-known\/agent-skills\/(?:index\.json|[a-z0-9-]+\/SKILL\.md))$/;
 const Index = Schema.fromJsonString(Schema.Struct({
   sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+  server: Schema.optionalKey(Schema.Struct({
+    mode: Schema.Literals(["api", "worker"]),
+    ...AppResources.fields,
+    size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: assetLimits.serverBytes })),
+    sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  })),
   files: Schema.Array(Schema.Struct({
     path: Schema.String.check(Schema.isMaxLength(assetLimits.pathLength), Schema.isPattern(assetPath)),
     size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: assetLimits.fileBytes })),
   })).check(Schema.isMaxLength(assetLimits.files)),
 }));
 
-type ManifestAsset = { readonly path: string; readonly content: Uint8Array };
+type Manifest = { readonly assets: RevisionAsset[]; readonly server?: RevisionServer };
 
 export class InvalidManifest extends Error {}
 
-export async function readManifest(body: NonNullable<Response["body"]> | R2ObjectBody["body"], sha: string): Promise<ManifestAsset[]> {
+function callable(value: unknown): value is (input: unknown) => unknown {
+  return typeof value === "function";
+}
+
+interface ScheduledInvocation {
+  readonly url: string;
+  readonly signal: AbortSignal;
+}
+
+export function tenantInvoker(dispatcher: unknown) {
+  if (!dispatcher || typeof dispatcher !== "object" || !("get" in dispatcher) || !callable(dispatcher.get)) return undefined;
+  const get = dispatcher.get.bind(dispatcher);
+  return async (script: string, headers: Record<string, string>, schedule?: ScheduledInvocation) => {
+    const worker = get(script);
+    if (!worker || typeof worker !== "object" || !("fetch" in worker) || !callable(worker.fetch)) throw new Error("Missing application handler");
+    const reply: unknown = await worker.fetch(new Request(schedule?.url ?? "https://app.invalid/", {
+      method: "POST", headers, redirect: "manual", signal: schedule?.signal,
+    }));
+    if (!(reply instanceof Response)) throw new Error("Missing application response");
+    await reply.body?.cancel();
+    return reply.status;
+  };
+}
+
+/** @throws {never} */
+export function applicationResourceName() {
+  return "slop-" + crypto.randomUUID()
+}
+
+export async function readManifest(body: NonNullable<Response["body"]> | R2ObjectBody["body"], sha: string): Promise<Manifest> {
   const reader = body.getReader();
   let chunk: Uint8Array = new Uint8Array();
   async function read(size: number) {
@@ -46,27 +84,41 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
   try {
     const size = new DataView((await read(4)).buffer).getUint32(0);
     if (size > assetLimits.indexBytes) throw new InvalidManifest("Oversized asset index");
-    const index = Schema.decodeUnknownOption(Index)(new TextDecoder().decode(await read(size)));
+    const index = Schema.decodeUnknownOption(Index)(new TextDecoder().decode(await read(size)), { onExcessProperty: "error" });
     if (Option.isNone(index) || index.value.sha !== sha) throw new InvalidManifest("Invalid asset index or Git revision");
-    const { files } = index.value;
+    const { files, server } = index.value;
     const paths = new Set(files.map((file) => file.path));
     if (paths.size !== files.length || !paths.has("/index.html") || files.reduce((total, file) => total + file.size, 0) > assetLimits.siteBytes) {
       throw new InvalidManifest("Invalid site size or paths");
     }
-    const assets: ManifestAsset[] = [];
+    if (files.some(({ path }) => path.startsWith("/server/") || path === "/notify.js" || path.endsWith(".map"))) {
+      throw new InvalidManifest("Private files in public assets");
+    }
+    const assets: RevisionAsset[] = [];
     for (const file of files) assets.push({ path: file.path, content: await read(file.size) });
+    const code = server ? await read(server.size) : undefined;
     if (chunk.length > 0 || !(await reader.read()).done) throw new InvalidManifest("Unexpected trailing data");
-    return assets;
+    if (!server || !code) return { assets };
+    if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
+    const { database, buckets, postgres, services, secrets, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
+    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []), ...(origins ?? [])].filter(Boolean);
+    if (new Set(names).size !== names.length || new Set(schedules).size !== (schedules?.length ?? 0) ||
+        Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
+    return { assets, server: {
+      code, mode, database, buckets, ...(postgres && { postgres }), ...(services && { services }),
+      ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
+      ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),
+    } };
   } finally {
     await reader.cancel().catch(() => undefined);
   }
 }
 
-export async function downloadManifest(config: { readonly apiUrl: string; readonly apiKey: string }, sandbox: string, manifestPath: string, sha: string): Promise<ManifestAsset[]> {
+export async function downloadManifest(config: { readonly apiUrl: string; readonly apiKey: string }, sandbox: string, manifestPath: string, sha: string): Promise<Manifest> {
   return readManifest(await artifactBody(config, sandbox, manifestPath), sha)
 }
 
-export function encodeManifest(sha: string, assets: readonly ManifestAsset[]): Uint8Array<ArrayBuffer> {
+export function encodeManifest(sha: string, assets: readonly RevisionAsset[]): Uint8Array<ArrayBuffer> {
   const files = assets.map(({ path, content }) => ({ path, size: content.byteLength }))
   const index = new TextEncoder().encode(JSON.stringify({ sha, files }))
   const result = new Uint8Array(4 + index.byteLength + files.reduce((sum, file) => sum + file.size, 0))
@@ -81,7 +133,8 @@ export function encodeManifest(sha: string, assets: readonly ManifestAsset[]): U
 }
 
 export async function nativeAssets(body: R2ObjectBody["body"], sha: string) {
-  const assets = await readManifest(body, sha)
+  const { assets, server } = await readManifest(body, sha)
+  if (server) throw new InvalidManifest("Unexpected backend in native package")
   return assets.map(({ path, content }) => ({ path, base64: Buffer.from(content).toString("base64") }))
 }
 

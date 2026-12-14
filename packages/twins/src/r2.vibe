@@ -227,6 +227,18 @@ effect function r2Rest(world: R2World, request: HttpServerRequest.HttpServerRequ
     }
     const existing = world.buckets.get(`${account}/${name}`)
     if (existing === undefined) return try r2Fail(404, 10006, "The specified bucket does not exist")
+    if (parts[7] === "objects") {
+      const key = parts.slice(8).join("/")
+      if (!key && request.method === "GET") {
+        const count = Number(query(request).get("per_page") ?? 20)
+        return try r2Ok([...existing.objects.keys()].slice(0, count).map(key => ({ key })))
+      }
+      if (key && request.method === "DELETE") {
+        existing.objects.delete(key)
+        return try r2Ok({})
+      }
+      return try r2Fail(405, 10000, "Method not allowed")
+    }
     if (request.method === "GET") return try r2Ok(bucketView(existing))
     if (request.method === "DELETE") {
       if (existing.objects.size > 0) return try r2Fail(409, 10008, "The bucket you tried to delete is not empty")
