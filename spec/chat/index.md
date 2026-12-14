@@ -383,6 +383,14 @@ Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
 through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
+Every proposed server plan needs an expected successful read. For an API
+that accepts changes, include both a successful change and a refused
+request so the builder can see which invalid action the server prevents.
+If a proposed server plan is missing these outcomes, ask the model to
+complete it once before showing it for approval. Never approve a plan
+or send a user reply on the person's behalf. Once approved, implement
+the plan in batches without asking the model to copy the entire plan
+into the last batch. Reuse the approved text and checks exactly.
 On a fresh application, when the agent returns the UI before its required
 server or API check, continue the draft automatically. Reject a build
 that would omit the declared server even if the client compiles.
@@ -424,6 +432,12 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
+  readOk and (not(hasMutation) or (changed and refused))
+
+pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
+  serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)
 
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or

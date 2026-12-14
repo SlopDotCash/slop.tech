@@ -213,7 +213,8 @@ export async function publishInBrowser(url: string, request: (address: string, i
 
 const BoatCommand = Schema.Struct({
   command: Schema.String,
-  timeoutSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
+  timeoutSeconds: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 }))),
+  detached: Schema.optionalKey(Schema.Literal(true)),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const BoatCreate = Schema.Struct({
@@ -280,9 +281,23 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         await request("/api/posts", {method:"POST",body:"private text"})
         assert.equal((await request("/api/posts?token=private")).status, 401)
       }`);
-    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE" }));
+    writeFileSync(join(dist, "_worker.js"), `const posts = [];
+      export default { async fetch(request) {
+        if (request.method === "POST") posts.push(await request.text());
+        return Response.json(posts);
+      } }`);
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export default async request => {
+        await request("/api/posts", { method:"POST", body:"A post" });
+        assert.deepEqual(await (await request("/api/posts")).json(), ["A post"]);
+      }`);
+    const transient = spawnSync("sh", ["-ec", pack("memory.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
+    assert.notEqual(transient.status, 0);
+    assert.match(transient.stderr, /SLOP_SERVER:serverPersistence/);
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
     writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
       export default { async fetch(request, env) {
+        if (env.SITE !== "https://journal.example.org" || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
         const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
         await client.connect();
         try {
@@ -295,6 +310,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         } finally { await client.end() }
       } }`);
     writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export const testOrigin = "https://journal.example.org";
       export default async request => {
         assert.equal((await request("/api/posts", {method:"POST", body:"A post"})).status, 201);
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"A post"}]);
@@ -515,6 +531,8 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    generating?: boolean;
+    loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: string;
@@ -538,6 +556,7 @@ export function stubBoatRevision(
     statuses: Array<{ sha: string; state: string }>;
   } = { commands, sha, disposed: 0, created: 0, tokens, failNextCommand: false, dropMirrorConfirmation: false, mirrorAttempts: 0, oauthExchanges: 0, githubAdmin: true, githubInstallation: 1, githubExists: true, githubRepositoryId: 42, githubDefaultBranch: "main", githubCreates: 0, statuses: [] };
   const sandboxes = new Map<string, { readonly settings: typeof BoatCreate.Type; remainingSeconds: number }>();
+  const processes = new Map<number, { sandboxId: string; processId: number; mode: string; command: string; generation: boolean; output: Record<string, unknown> }>();
   const upstreamFetch = globalThis.fetch;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = new Request(input, init);
@@ -703,9 +722,38 @@ export function stubBoatRevision(
       length.writeUInt32BE(index.length);
       return new Response(Buffer.concat([length, index, html]));
     }
+    if (box && path.endsWith("/command-history")) {
+      const q = new URL(request.url).searchParams.get("q");
+      const matches = Array.from(processes.values()).filter(item => item.sandboxId === id && q && item.command.includes(q));
+      return Response.json({ ok: true, type: "command.list", commands: matches, nextCursor: null });
+    }
+    const processId = Number(/\/commands\/(\d+)$/.exec(path)?.[1]);
+    if (box && processId) {
+      const current = processes.get(processId);
+      if (!current || current.sandboxId !== id) return Response.json({}, { status: 404 });
+      const running = Boolean(current.generation && observations.generating);
+      const started = Date.now() - (current.generation && observations.generating === false ? 46 * 60_000 : 500);
+      return Response.json({
+        type: "command.status", known: true, processId, command: current.command, startedAt: new Date(started).toISOString(),
+        status: running ? "running" : "exited", running, success: true, stdout: "", stderr: "",
+        ...running ? { exitCode: null } : { exitCode: 0, finishedAt: new Date().toISOString(), ...current.output },
+      });
+    }
     if (box && path.endsWith("/commands")) {
       const command = Schema.decodeUnknownSync(BoatCommand)(await request.json());
+      assert.isTrue(Boolean(command.timeoutSeconds) !== Boolean(command.detached));
       commands.push(command);
+      function respond(output: Record<string, unknown>) {
+        if (!command.detached || !id) return Response.json(output);
+        const processId = commands.length;
+        const generation = command.command.includes("spec.js gen");
+        processes.set(processId, { processId, mode: "detached", sandboxId: id, command: command.command, generation, output });
+        if (generation && observations.loseGenerationStart) {
+          observations.loseGenerationStart = false;
+          return Response.json({}, { status: 503 });
+        }
+        return Response.json({ type: "command.started", success: true, processId });
+      }
       if (repository?.workspace && command.env?.SLOP_TASK) {
         assert.isTrue(command.command.endsWith(repository.workspace.repositoryCommand));
         const task = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))(command.env.SLOP_TASK);
@@ -742,35 +790,33 @@ export function stubBoatRevision(
           return Response.json({ success: false, exitCode: 1, stdout: error.stdout });
         }
       }
-      box.remainingSeconds -= command.timeoutSeconds;
+      box.remainingSeconds -= command.timeoutSeconds ?? 1;
       if (observations.failNextCommand || box.remainingSeconds <= 0) {
         observations.failNextCommand = false;
-        return Response.json({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
+        return respond({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
       }
       if (command.command.includes("check --frozen --json --timings")) {
         const during = observations.duringCheck;
         observations.duringCheck = undefined;
         await during?.(commands.length);
         const ok = observations.typeError === undefined;
-        const results = ["model", "always", "sometimes", "replay", "types", "proof", "tests", "explore"]
-          .map((stage) => stage === "types" && !ok ? { stage, ok, summary: observations.typeError } : { stage, ok: true });
-        const stderr = ["generation", "simulation", "types", "proof", "tests", "explore"]
-          .map((phase) => `  ${phase} 0.05s`).join("\n");
+        const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
+          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, summary: observations.typeError } : { phase, ok: true, seconds: 1 });
         if (observations.failure === "invalidReport") {
-          return Response.json({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: stderr + "\nTS2307" });
+          return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }
-        return Response.json({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }), stderr });
+        return respond({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }) });
       }
       if (command.command.includes("SLOP_PACK") && observations.serverFailure) {
-        return Response.json({ success: false, exitCode: 65, stderr: observations.serverFailure });
+        return respond({ success: false, exitCode: 65, stderr: observations.serverFailure });
       }
       if (command.command.includes("SLOP_PACK") && observations.failure) {
         if (observations.failure === "transport") return Response.json({ error: "refused" }, { status: 403 });
-        return Response.json({
+        return respond({
           success: false, exitCode: 1, timedOut: observations.failure === "timeout", egressBlocked: observations.failure === "network",
         });
       }
-      return Response.json({ success: true, exitCode: 0 });
+      return respond({ success: true, exitCode: 0 });
     }
     if (id && request.method === "DELETE") {
       sandboxes.delete(id);

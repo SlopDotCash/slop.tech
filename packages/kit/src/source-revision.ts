@@ -74,7 +74,8 @@ export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string
   return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
 }
 
-const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(600))
+export const revisionWindowSeconds = 3 * 60 * 60
+export const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(revisionWindowSeconds))
 
 // spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"
 export const boatAcceptsCommands = Schema.is(Schema.Literals(["ready", "idle", "running"]))
@@ -129,7 +130,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 })
 
 export const RevisionServerIssue = Schema.Literals([
-  "serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverCheckMissing",
+  "serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
   "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
 ])
 export const ServerProbe = Schema.Union([Schema.Struct({

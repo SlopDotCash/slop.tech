@@ -103,8 +103,11 @@ retry a transient transfer failure at most twice within the command deadline,
 and verify the archive digest before unpacking. Hosted checks and the
 GitHub workflow use the same verifier for a project's pinned dependency or
 vendored Vibestack version. An unsupported version stops verification.
-Restoring dependencies and
-verifying the project happen on that commit. Public GitHub submodules are checked out
+Restore the frozen lockfile without install scripts. If it needs the
+workspace hook that maps vendored Eliza packages to the project's
+Vibestack release, run only the reviewed hook with its pinned digest.
+Restoring dependencies and verifying the project happen on that commit.
+Public GitHub submodules are checked out
 at the commit recorded in the parent repository without its credentials.
 When the workspace includes Eliza and declares its generation step, that
 step runs before the app dependencies build. The final stage also needs the built
@@ -123,7 +126,10 @@ checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
 Never copy a URL, credentials, request body or a stack trace from the app
 into the chat. Require a successful write followed by a separate read
-on the same disposable database. An explicitly read-only API must
+against the same disposable storage. Verify an actual row change in the
+application database or a stored object during the journey. Migrations
+and responses from memory alone do not count as application writes.
+An explicitly read-only API must
 demonstrate two successful reads and refuse writes in the runtime.
 Run probes with the same restricted headers and response visibility as
 the deployed app. Test separately signed-in users with isolated sessions.
@@ -132,8 +138,11 @@ Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
 A check may supply local settings for its own declared secret bindings,
-for example to route test delivery to an offline email inbox. Discard
-those settings with the test database. Never package them with the app.
+for example to route test delivery to an offline email inbox. It may
+also name its expected HTTPS origin for a server that restricts callers
+by hostname. Route all requests to the isolated Worker, with outbound
+network access disabled, even when the hostname names a public site.
+Discard test settings with the database. Never package them with the app.
 Do not count an HTML fallback as a working API. Check for provider grants
 after running the isolated tests and before publishing.
 Keep private modules outside both the public site and the native package.
@@ -146,6 +155,14 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
+Give a large revision up to three hours to run, including generation,
+verification and packaging. Stop the machine as soon as work finishes.
+Keep the actual stage durations even when one stage exceeds ten minutes.
+The ten-minute grace period for a billing pause applies separately.
+Polling an in-progress command does not complete a stage or start a new
+machine. Reduce a large verifier report to its required stage outcomes
+and elapsed times inside the sandbox. Require agreement between the
+verifier's exit status, every result row and the overall result.
 
 ```quint
 pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =

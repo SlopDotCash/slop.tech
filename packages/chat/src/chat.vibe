@@ -783,6 +783,16 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.latestText.trim() !== "" && input.history.at(-1)?.text !== input.latestText) {
     lines.push(input.latestText.trim())
   }
+  if (input.mode === "Build" && input.planBase === null && input.server) {
+    const names = new Set(input.draft?.files.map(file => file.path))
+    if (!names.has("server/index.mjs") && !names.has("server/index.ts")) {
+      lines.push("Use write for the database schema and server first. Implement the approved routes, including session creation, authorization and refusal cases. Export a Worker object with a fetch method. Leave the HTTP checks and React interface for subsequent batches.")
+    } else if (!names.has("server/check.mjs")) {
+      lines.push("Use write for server/check.mjs. Export default async function check(request). Exercise each required API outcome against the staged server with fresh users. Assert stored data as well as HTTP statuses. Leave the interface for the next batch.")
+    } else if (!names.has("src/App.tsx")) {
+      lines.push("Implement the React interface in src/App.tsx and its components. Connect the actual routes and response fields from the staged server. Use explicit TypeScript types. Finish with build when all files are ready.")
+    }
+  }
   return lines.join("\n\n")
 }
 
@@ -894,6 +904,21 @@ function handlePlan(job: CoordinateJobInput, plan: ParsedCodePlan | undefined, b
   if (job.mode === "Plan" && plan?.kind === "changes") return stopped("Plan mode cannot write project files.")
   if (plan?.kind === "plan") {
     const apiChecks = plan.apiChecks ?? job.apiChecks
+    const outcomes = apiChecks ?? []
+    if ((job.server || plan.server || apiChecks) && !Chat.serverPlanReady(
+      outcomes.some(item => item.method === "GET" && item.status < 300),
+      outcomes.some(item => item.method !== "GET"),
+      outcomes.some(item => item.method !== "GET" && item.status < 300),
+      outcomes.some(item => item.status >= 400),
+    )) {
+      const next = "Complete the PRD. Return apiChecks separately from requirements in the plan tool. Include a successful GET, and for writes include both a successful change and a refused request with their expected statuses."
+      if (job.draft?.next === next) return stopped("The plan is missing testable backend outcomes. No files were changed.")
+      const step = (job.draft?.step ?? 0) + 1
+      if (!Chat.mayContinueDraft(job.mode, !job.draft || job.draft.base === base, false, step, 0)) return stopped("The plan could not be completed.")
+      const input = { ...job, server: true, requirements: plan.text, draft: { ...job.draft, step, base, files: job.draft?.files ?? [], paths, omitted,
+        operation: ids.make("IdemKey"), query: undefined, next } }
+      return { events: [], result: { kind: "prepared" as const, input } }
+    }
     const result: CoordinateJobResult = { ...plan, base, apiChecks, server: apiChecks ? true : job.server || plan.server }
     return { events: [{ type: "proposePlan" as const }], result }
   }
@@ -1083,7 +1108,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const prompt = buildConversationPrompt(job, paths, omitted)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, Boolean(jobInput.repairs)))
+      const implementing = job.planBase !== undefined || Boolean(job.repairs || draft?.files.length)
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, implementing))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure

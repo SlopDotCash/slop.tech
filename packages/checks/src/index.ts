@@ -2,8 +2,10 @@
 import workflow from "./slop-checks.json" with { type: "json" };
 export const checksWorkflow = workflow.join("\n");
 const tools = workflow.findIndex((line) => line.trimStart().startsWith("async function installApplicationTools("));
+const verify = workflow.findIndex((line) => line.trimStart().startsWith("async function verifyApplication("));
 const pack = workflow.findIndex((line) => line.trimStart().startsWith("async function packageApplication("));
-export const applicationToolSource = workflow.slice(tools, pack).map((line) => line.slice(10)).join("\n");
+export const applicationToolSource = workflow.slice(tools, verify).map((line) => line.slice(10)).join("\n");
+export const applicationVerificationSource = workflow.slice(verify, pack).map((line) => line.slice(10)).join("\n");
 export const applicationPackSource = workflow.slice(pack, workflow.indexOf("          SLOP_CHECK")).map((line) => line.slice(10)).join("\n");
 export { checks, checksForRevision, leasedChecks, ChecksRunner, ChecksRunnerError, makeChecksRunner, summarizeRun } from "./checks.vibe";
 export type { ActionsBinding, ExternalChecks, ChecksDetailRow, ChecksStageDetail, ChecksSummary, StageStatus } from "./checks.vibe";

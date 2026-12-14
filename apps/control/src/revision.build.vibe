@@ -34,8 +34,7 @@ const manifestPath = "/tmp/slop-dist.bin"
 const artifactFailure = 65
 const sourcePath = ".slop-source"
 export const revisionSeconds = {
-  ready: 60, bootstrap: 180, checkout: 90, restore: 600, generate: 480, verify: 600,
-  conformance: 120, build: 480, artifact: 120,
+  ready: 60, bootstrap: 180, checkout: 90, build: 480, artifact: 120,
 } as const
 export const revisionLifetime =
   revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.build + revisionSeconds.artifact
@@ -96,15 +95,6 @@ await installApplicationTools("/tmp/slop-verifier", ${verify});
 SLOP_TOOLS`
 }
 
-export const restoreDependencies = [
-  "if test -f .gitmodules; then",
-  "  urls=$(git config --file .gitmodules --get-regexp '^submodule\\..*\\.url$')",
-  '  if printf "%s\\n" "$urls" | grep -Evq \'^submodule\\.[a-zA-Z0-9_./-]+\\.url https://github\\.com/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+(\\.git)?$\'; then exit 1; fi',
-  "  GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c http.followRedirects=false -c protocol.allow=never -c protocol.https.allow=always submodule update --init --depth=1 --checkout",
-  "fi",
-  "pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile",
-].join("\n")
-
 export const prepareWorkspace = [
   "if test -d vendor/eliza/packages/core/src; then pnpm --if-present run eliza:gen; fi",
   "if test -f apps/app/package.json; then",
@@ -139,14 +129,14 @@ fs.closeSync(output);
 SLOP_PACK`
 }
 
-function buildCommand(restored: boolean): string {
+export function buildCommand(restored: boolean): string {
   const unchanged = `git diff --quiet HEAD || exit ${artifactFailure}`
   return [
     "set -eu",
     revisionEnvironment,
     restored ? unchanged : [
       installApplicationTools(false),
-      restoreDependencies, "pnpm --if-present run gen", prepareWorkspace,
+      "pnpm --if-present run gen", prepareWorkspace,
     ].join("\n"),
     webBuildCommand,
     unchanged,
@@ -183,16 +173,12 @@ export effect function checkoutRevisionInSandbox(sandboxId: string, revision: So
   if (!checkout.success || issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "checkout", issue })
 }
 
-export effect function buildRevisionInSandbox(
+export effect function collectRevision(
   config: RevisionBuildConfig,
   sandboxId: string,
   revision: SourceRevision,
-  restored = false,
-): BuiltRevision!RevisionBuildFailed!BoatProvider {
-  const boat = try BoatProvider
-  const command = buildCommand(restored)
-  const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: revisionSeconds.build })
-    |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+  built: BoatCommandResult,
+): BuiltRevision!RevisionBuildFailed! {
   const issue = commandIssue(built)
   if (issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "build", issue })
   if (!built.success) {
@@ -226,7 +212,9 @@ export effect function buildRevision(config: RevisionBuildConfig, revision: Sour
         if (!ready) throw new RevisionBuildFailed({ retryable: true, stage: "sandbox" })
         try bootstrapRevisionSandbox(created.id)
         try checkoutRevisionInSandbox(created.id, revision, source)
-        return try buildRevisionInSandbox(config, created.id, revision)
+        const built = try (boat.execCommand({ sandboxId: created.id, command: buildCommand(false), cwd: sourcePath, timeoutSeconds: revisionSeconds.build })
+          |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
+        return try collectRevision(config, created.id, revision, built)
       },
       effect { boat.deleteSandbox(created.id) catch () => undefined },
     )

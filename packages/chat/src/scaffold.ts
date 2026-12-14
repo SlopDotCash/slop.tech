@@ -104,16 +104,16 @@ const Write = Schema.Struct({
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
 const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(AppFile) })
-const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, listing: Schema.optional(ListingSchema) })
-const plan = { name: "plan", description: "Propose or revise the plan for approval. Set server when any behavior needs a backend.", input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ ...Proposal.fields, server: Schema.Boolean })).schema }
+const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
+const plan = { name: "plan", description: "Return the complete PRD in requirements. For a backend set server=true and return apiChecks as a separate array of expected outcomes.", input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ ...Proposal.fields, server: Schema.Boolean })).schema }
 const design = { name: "design", description: "Update the screens and interactions for a checked preview.", input_schema: Schema.toJsonSchemaDocument(Design).schema }
-const build = { name: "build", description: "Submit all changes for checks. Set server for applications with a backend.", input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ ...Build.fields, server: Schema.Boolean })).schema }
+const build = { name: "build", description: "Submit all staged changes for checks. Set server for a backend. Omit requirements and apiChecks when implementing an approved plan.", input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ ...Build.fields, server: Schema.Boolean })).schema }
 const inspect = { name: "inspect", description: "Read source at the current commit. Pass paths or a literal match for file names and source. No edits.", input_schema: Schema.toJsonSchemaDocument(Inspect).schema }
 const write = { name: "write", description: "Stage files or exact edits to existing source and describe the work left. Continue automatically. Finish with build.", input_schema: Schema.toJsonSchemaDocument(Write).schema }
 
 /** @throws {never} */
-export function coordinatorTools(mode: Mode, repair: boolean) {
-  return mode === "Plan" ? [plan, inspect] : repair ? [inspect, write, build] : [plan, inspect, write, design, build]
+export function coordinatorTools(mode: Mode, implementing: boolean) {
+  return mode === "Plan" ? [plan, inspect] : implementing ? [inspect, write, build] : [plan, inspect, write, design, build]
 }
 
 const GeneratedApp = Schema.fromJsonString(Schema.Struct({
@@ -216,13 +216,15 @@ export function chatSystemPrompt(mode: Mode): string {
     return [
       context,
       "Finish with the plan tool and the entire updated PRD as Markdown, without a preface.",
+      'For a backend, use this shape: {"server":true,"requirements":"## Access\\n### Read a message\\nMembers can read their own messages. Other members are denied.","apiChecks":[{"story":"Read a message","method":"GET","path":"/api/messages/:id","status":200},{"story":"Read a message","method":"GET","path":"/api/messages/:id","status":403}]}. Use the requested product. Do not put JSON inside requirements.',
       brief,
+      "For every server plan include a successful GET. For a writable app include successful writes and refused requests (unauthorized, invalid or conflicting changes). Each expected outcome must have its own entry. Include the sign-in flow when access depends on the person.",
       "Choose sensible defaults for unspecified details. Ask at most one question when a decision blocks progress.",
       "Keep it brief and specific to this project.",
     ].join(" ")
   }
   return [
-    "Build the requested application end to end. New projects use React 19, strict TypeScript and Tailwind v4.",
+    "Build the requested application end to end. New projects use React 19, strict TypeScript and Tailwind v4. Send one tool call per turn. Each response fits 8192 tokens. Split large files into modules.",
     context,
     'Use plan for planning, design only for view edits and build for implementation, approvals and repairs. For larger apps use write in batches and finish with build, which commits all staged files together. Keep going until all requested behaviors work. If blocked return {"question":"..."} without files. Summarize the result briefly.',
     brief,
@@ -232,7 +234,9 @@ export function chatSystemPrompt(mode: Mode): string {
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
     "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. To submit staged changes without further edits, call build with files: [].",
     "A new project needs src/App.tsx exporting a default React component. It can import type { AppProps } from './Screen.tsx' for request(path, init) and state.phase (idle, pending, succeeded, failed). request omits credentials. Show specific errors and allow retry. The generated spec and driver verify request status only. Test actual product behavior separately. On existing projects change only the files needed, including backend-only edits. Use accessible controls and explicit loading, empty and error states.",
+    "On a new project the platform supplies src/Screen.tsx, src/workspace.vibe and src/main.tsx. Leave them alone. For a full app, start with write for the schema and server modules, then write the API journey and views in further batches. Finish with build. When implementing an approved plan omit the unchanged PRD and API expectations.",
     "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs exporting default { async fetch(request, env, ctx) {...} } with routes under /api/. Import local .mjs modules for complex logic.",
+    "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY, await env.DB.prepare(sql).bind(...values).first() for a single row, .all() for {results}, or .run() for changes. The check verifies that data was actually saved.",
     "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. Never edit an existing migration. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. Authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
     'When the app needs uploads add server/resources.json with {"buckets":["UPLOADS"]}. Up to four distinct uppercase binding names. Each is a private R2 store, e.g. env.UPLOADS.put(key, bytes) and .get(key). Validate size and content, check ownership, keep metadata in DB, and test uploading and reading the file.',
     'For background jobs declare schedules like ["*/5 * * * *"] in server/resources.json and implement scheduled({cron,scheduledTime}, env, ctx) next to fetch. Use ctx.waitUntil for deferred work. Make each run idempotent.',
@@ -286,7 +290,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   }
   if (call.name !== design.name && call.name !== build.name) return undefined
   const result = Schema.decodeUnknownOption(call.name === design.name ? Design : Build)(call.input, strict)
-  if (Option.isNone(result) || !result.value.requirements.trim() || !result.value.summary.trim()) return undefined
+  if (Option.isNone(result) || result.value.requirements?.trim() === "" || !result.value.summary.trim()) return undefined
   if (call.name === design.name && (staged || !validFiles(result.value.files, viewPath))) return undefined
   return validatedChanges(result.value, hasApp, staged)
 }

@@ -3,7 +3,7 @@ import { checksWorkflow, type ActionsBinding, type ExternalChecks } from "@vc/ch
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { projectHistory } from "@vc/projects"
 import { removedSince } from "./policies.vibe"
-import { RevisionServerIssue, ServerProbe, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
+import { RevisionServerIssue, stageSeconds, ServerProbe, SourceRevisionSchema, type BuildOwner, type InstanceKey, type SourceRevision } from "@vc/kit"
 import { isBucket } from "./attachments.vibe"
 import { fromBase64Url } from "./auth.platform.ts"
 import { digest } from "./edge.web.ts"
@@ -69,10 +69,9 @@ const Artifacts = Schema.Struct({
     }),
   })),
 })
-const elapsed = positive.check(Schema.isLessThanOrEqualTo(600))
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
-  seconds: Schema.Array(elapsed).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(elapsed),
+  seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
   issue: Schema.optional(RevisionServerIssue),
   probe: Schema.optional(ServerProbe),
 }))

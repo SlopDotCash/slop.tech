@@ -78,8 +78,8 @@ function appReply(title: string, changes?: {
         { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"
 import { TodoItem } from "./components/TodoItem.tsx"
 import "./styles.css"
-export default function App({state,send}: AppProps) {
-  return <main><h1>${title}</h1><button type="button" onClick={() => void send({ type: "adjust", amount: 1 })}>{state.count}</button><TodoItem /></main>
+export default function App({state}: AppProps) {
+  return <main aria-busy={state.phase === "pending"}><h1>${title}</h1><TodoItem /></main>
 }` },
         { path: "src/components/TodoItem.tsx", content: "export function TodoItem() { return <ul><li>Buy bread</li></ul> }" },
         { path: "src/styles.css", content: "main { display: grid }" },
@@ -886,7 +886,7 @@ import { TodoItem } from "./components/TodoItem.tsx"
 import "./styles.css"
 export default function App({ state }: AppProps) {
   const dueDate = "Friday"
-  return <main><h1>Todo</h1><TodoItem /><p>Due {dueDate}</p><output>{state.count}</output></main>
+  return <main><h1>Todo</h1><TodoItem /><p>Due {dueDate}</p><output>{state.phase}</output></main>
 }` }],
       }) },
     )
@@ -1221,7 +1221,6 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       { kind: "tool_use", name: "plan", input: { requirements: "Track a daily goal and mark each completion." } },
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
-        requirements: "Track a daily goal and mark each completion.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
       } },
     )
@@ -1269,6 +1268,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
 
     const builtFromPlan = try done<ThreadSnapshot>(try transport.tool("chat_readThread", planBase, ids.make("IdemKey")), "readThread built from plan")
     try same(builtFromPlan.state.stage, "Review")
+    try same(builtFromPlan.buildState.requirements, planned.buildState.requirements)
     try same(builtFromPlan.buildState.phase, "checking")
     try check((builtFromPlan.buildState.diffFiles?.length ?? 0) > 0, "answering in Build mode generates app files")
     const replayedApproval = transport.tool("chat_answer", approval, ids.make("IdemKey")) catch (error) => error

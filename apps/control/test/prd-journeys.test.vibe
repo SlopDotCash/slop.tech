@@ -593,6 +593,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const { requirements, schema, server, client, resources, migration, check: journey } = discussionProject
     const backend = { path: "server/index.mjs", content: server }
     const replies = [
+      { kind: "tool_use", name: "plan", input: { server: true, requirements: "Server" } },
       { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks: discussionProject.apiChecks } },
       { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [
         { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" },
@@ -1061,7 +1062,9 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
     let deliver: CourierShape["deliver"] = () => Effect.fail({ kind: "Unreachable" as const })
     const group = productionAreas([leasedChecks, leasedContainers(work), projects, billing, identity], db, { deliver: (signal) => deliver(signal) })
     const cells = try inCells(group, { namespace, policy: policiesFor("20"), webhooks: false, secrets })
+    const boxes: CellRef[] = []
     deliver = (signal) => effect {
+      if (signal.to.kind === "container") boxes.push(signal.to)
       return try (try cells.at(signal.to)).command({ kind: "signal", signal })
     }
     read = (ref, area, key, viewer) => effect {
@@ -1167,7 +1170,24 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try same(try status(stale), { result: "Failed", billed: 0 })
         try same([observations.created, observations.disposed, try tenants()], [1, 1, []])
         const next = "e".repeat(40)
-        try same((try push(next)).result, "Passed")
+        const first = observations.commands.length
+        observations.generating = true
+        observations.loseGenerationStart = true
+        try same((try push(next)).result, "Running")
+        try cells.advance(minuteMs)
+        const box = boxes.at(-1)
+        if (!box) return try Effect.die("Expected the active build machine")
+        try cells.crash(box)
+        try cells.at(box)
+        try cells.advance(45 * minuteMs)
+        try same([(try status(next)).result, observations.created, observations.disposed, try tenants()], ["Running", 2, 1, []])
+        observations.generating = false
+        try cells.advance(minuteMs)
+        const resumed = try status(next)
+        try same(resumed.result, "Passed")
+        try check(resumed.billed >= 46 * 60, "A long generation retains its duration after a restart")
+        try same(observations.commands.slice(first).filter(item => item.command.includes("spec.js gen")).length, 1)
+        observations.generating = undefined
         try same([observations.created, observations.disposed], [2, 2])
         const scripts = try tenants()
         try check(scripts.length === 1 && scripts[0].startsWith(`tenant-${next.slice(0, 12)}-`), "Only the new revision reached Cloudflare")

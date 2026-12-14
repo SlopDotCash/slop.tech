@@ -1,13 +1,13 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { boatAcceptsCommands, ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
-import { bootstrapRevisionSandbox, buildRevisionInSandbox, checkoutRevisionInSandbox, revisionLifetime, revisionSeconds, type RevisionBuildConfig } from "./revision.build.vibe"
+import { bootstrapRevisionSandbox, collectRevision, checkoutRevisionInSandbox, revisionSeconds, type RevisionBuildConfig } from "./revision.build.vibe"
 import type { mirrorForChecks, MirrorUpdate } from "./source.vibe"
-import { checkRevisionInSandbox, elapsedSeconds } from "./revision.check.vibe"
+import { checkRevisionInSandbox } from "./revision.check.vibe"
 import { encodeManifest, nativeAssets } from "./revision.platform.ts"
 
 export function packageKey(source: SourceRevision, scriptName: string) {
@@ -39,8 +39,8 @@ export function makeLeasedRevisionWork(
     }
     if (mirror || update.state !== "pending") try requester
   }
-  const ttlSeconds = revisionLifetime + revisionSeconds.restore + revisionSeconds.generate + revisionSeconds.verify + revisionSeconds.conformance
-    + (mirror ? revisionSeconds.checkout : 0)
+  const ttlSeconds = revisionWindowSeconds + revisionSeconds.ready + revisionSeconds.bootstrap +
+    revisionSeconds.checkout * (mirror ? 2 : 1) + revisionSeconds.artifact
   effect function authorize(revision: Parameters<LeasedRevisionWork["provision"]>[0], owner?: BuildOwner, sandboxId?: string) {
     const org = ids.parse("OrgId", revision.org)
     const project = ids.parse("ProjectId", revision.project)
@@ -63,6 +63,13 @@ export function makeLeasedRevisionWork(
         if (input.sandboxId !== sandboxId) throw revoked
         try requester
         const response = try boat.execCommand(input)
+        try requester
+        return response
+      },
+      revisionCommand: (input) => effect {
+        if (input.sandboxId !== sandboxId) throw revoked
+        try requester
+        const response = try boat.revisionCommand(input)
         try requester
         return response
       },
@@ -124,18 +131,18 @@ export function makeLeasedRevisionWork(
         return checked.success
       }
     },
-    build: (revision, sandboxId, owner) => effect {
+    build: (revision, sandboxId, owner, progress) => effect {
       const requester = authorize(revision, owner, sandboxId)
       try requester
       provide provider {
         const boat = guarded(try BoatProvider, sandboxId, requester)
-        const checks = try Effect.provideService(checkRevisionInSandbox(sandboxId), BoatProvider, boat)
+        const checks = try Effect.provideService(checkRevisionInSandbox(sandboxId, revision.sha, progress), BoatProvider, boat)
+        if (checks.kind === "running") return { source: revision, outcome: checks }
         if (checks.kind === "failed") {
           try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: checks }
         }
-        const started = try Clock.monotonicTimeNanos
-        const bundle = try Effect.result(Effect.provideService(buildRevisionInSandbox(config, sandboxId, revision, true), BoatProvider, boat))
+        const bundle = try Effect.result(collectRevision(config, sandboxId, revision, checks.built))
         if (Result.isFailure(bundle)) {
           if (bundle.failure.retryable || bundle.failure.stage === "sandbox") throw bundle.failure
           const issue = bundle.failure.stage === "artifact" ? "invalidArtifact" as const : bundle.failure.issue
@@ -143,7 +150,7 @@ export function makeLeasedRevisionWork(
           return {
             source: revision,
             outcome: {
-              kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started),
+              kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration,
               ...(issue ? { issue } : {}),
               ...(bundle.failure.probe ? { probe: bundle.failure.probe } : {}),
             },
@@ -155,7 +162,7 @@ export function makeLeasedRevisionWork(
           if (!uploaded.failure.issue) throw { retryable: uploaded.failure.retryable, setupFailure: "upload" as const }
           try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: {
-            kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started), issue: uploaded.failure.issue,
+            kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue,
           } }
         }
         const artifact = uploaded.success
@@ -170,7 +177,7 @@ export function makeLeasedRevisionWork(
         try syncMirror(revision, { state: "success" }, requester)
         return {
           source: revision,
-          outcome: { kind: "passed" as const, seconds: [...checks.seconds, try elapsedSeconds(started)], artifact },
+          outcome: { kind: "passed" as const, seconds: [...checks.seconds, checks.duration], artifact },
         }
       }
     },
