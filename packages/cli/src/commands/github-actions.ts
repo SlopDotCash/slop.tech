@@ -36,7 +36,7 @@ export const githubActionsCommand = defineCommand({
     const plan = files.map(file => ({ ...file, existing: fs.lstatSync(file.path, { throwIfNoEntry: false }) }));
     for (const file of plan) {
       if (file.existing && (!file.existing.isFile() || fs.readFileSync(file.path, "utf8") !== file.content)) {
-        return { ok: false, message: `Review the existing workflow before replacing ${file.path}.` };
+        return { ok: false, message: `Review the existing workflow before replacing ${file.path}. Download the current version from Settings → Code → Configure GitHub Actions, then commit it on main.` };
       }
       if (!file.existing && flags.check) return { ok: false, message: `Missing workflow ${file.path}.` };
     }

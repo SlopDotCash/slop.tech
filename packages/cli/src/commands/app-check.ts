@@ -15,13 +15,6 @@ const applied = {
   sha: commit, branch: Schema.NonEmptyString, expectations: Schema.Int.check(Schema.isGreaterThan(0)),
 };
 const Applied = Schema.fromJsonString(Schema.Struct(applied));
-const Created = Schema.fromJsonString(Schema.Struct({
-  ...applied, apiChecks: Schema.Array(Schema.Unknown), repairs: Schema.Literal(1), failure: Schema.Struct({
-    sha: commit, stage: Schema.Literal("Types"), seconds: Schema.Array(Schema.Int), failedSeconds: Schema.Int,
-    compiler: Schema.Struct({ code: Schema.Literal("TS2322"), line: Schema.Int, column: Schema.Int }),
-  }),
-}));
-
 const replay = `
 import { readFileSync } from "node:fs"
 import { Effect } from "effect"
@@ -40,46 +33,48 @@ process.stdout.write(JSON.stringify(result))
 `;
 
 const receipt = `
-import { createHash } from "node:crypto"
 import { Effect } from "effect"
 import { checkApplication } from "./test/application.vibe"
 const [dir, sha, branch] = process.argv.slice(1)
 const checked = await Effect.runPromise(checkApplication(dir, sha, branch))
-if (checked.kind === "failed") {
-  const { orderedStages } = await import("@vc/checks")
-  process.stdout.write(JSON.stringify({ ...checked, stage: orderedStages[checked.seconds.length] }))
-} else {
-  const { assets, server } = checked.bundle
-  const digest = body => createHash("sha256").update(body).digest("hex")
-  process.stdout.write(JSON.stringify({
-    kind: "passed", seconds: checked.seconds, artifact: digest(checked.manifest), assets: assets.length,
-    ...(server ? {
-      worker: digest(server.code), database: server.database ?? server.postgres, buckets: server.buckets,
-      schedules: server.schedules ?? [], generated: server.generatedKeys ?? [],
-      connections: [
-        ...(server.postgres ? [server.postgres] : []), ...(server.email ? [server.email] : []),
-        ...(server.services ?? []).map(item => item.name), ...(server.secrets ?? []), ...(server.settings ?? []),
-      ],
-    } : {}),
-  }))
-}
+process.stdout.write(JSON.stringify(checked))
 `;
 
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const names = Schema.Array(Schema.NonEmptyString);
 const seconds = Schema.Array(Schema.Int);
-const Receipt = Schema.fromJsonString(Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
-    issue: Schema.optionalKey(Schema.NonEmptyString),
-    probe: Schema.optionalKey(Schema.Struct({
+const compiler = { line: Schema.Int, column: Schema.Int };
+const Failed = Schema.Struct({
+  kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
+  issue: Schema.optionalKey(Schema.NonEmptyString),
+  compiler: Schema.optionalKey(Schema.Struct({ ...compiler, code: Schema.String.check(Schema.isPattern(/^TS[1-9]\d{3,4}$/)) })),
+  probe: Schema.optionalKey(Schema.Union([
+    Schema.Struct({
       method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
-    })),
+    }),
+    Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "wait"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
+  ])),
+});
+const Passed = Schema.Struct({
+  kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,
+  worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
+  buckets: Schema.optionalKey(names), schedules: Schema.optionalKey(names), generated: Schema.optionalKey(names), connections: Schema.optionalKey(names),
+});
+const Receipt = Schema.fromJsonString(Schema.Union([Failed, Passed]));
+const creation = { ...applied, apiChecks: Schema.Array(Schema.Unknown) };
+const repair = {
+  ...creation, repairs: Schema.Literal(1),
+  failure: Schema.Struct({
+    sha: commit, stage: Schema.Literal("Types"), seconds, failedSeconds: Schema.Int,
+    compiler: Schema.Struct({ ...compiler, code: Schema.Literal("TS2322") }),
   }),
+};
+const Created = Schema.fromJsonString(Schema.Union([
+  Schema.Struct({ ...creation, repairs: Schema.Literal(0), checked: Failed }),
+  Schema.Struct({ ...repair, checked: Failed }),
   Schema.Struct({
-    kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,
-    worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
-    buckets: Schema.optionalKey(names), schedules: Schema.optionalKey(names), generated: Schema.optionalKey(names), connections: Schema.optionalKey(names),
+    ...repair, checked: Passed,
+    preview: Schema.Struct({ sha: commit, private: Schema.Literal(true), persisted: Schema.Literal(true), review: Schema.Literal(true) }),
   }),
 ]));
 
@@ -148,9 +143,11 @@ async function prepare(context: CliContext, input: Project, scratch: string, ste
     const broken = join(scratch, "first");
     mkdirSync(broken);
     execute(broken, "git", ["init", "-q", "-b", "main"]);
-    step("Creating the application and repairing its first failed type check through Chat");
+    step("Checking builder access, creating the app through Chat, repairing it and opening the private preview");
     const created = Schema.decodeUnknownSync(Created)(await runControl(create, dir, broken));
-    return { git, runControl, dir, ...created };
+    const checkout = created.repairs ? dir : broken;
+    if ("preview" in created && created.preview.sha !== created.sha) throw new Error("Wrong preview revision");
+    return { ...created, git: (...args: string[]) => execute(checkout, "git", args) };
   }
   const scenario = input.kind;
   const at = join(context.rootDir, "packages/cli/fixtures/app-check");
@@ -177,32 +174,43 @@ async function prepare(context: CliContext, input: Project, scratch: string, ste
 
 async function verify(context: CliContext, project: Project, scratch: string, step: Step): Promise<CommandResult> {
   const prepared = await prepare(context, project, scratch, step);
-  const { dir, runControl, git, branch, sha, expectations } = prepared;
+  const { git, branch, sha, expectations } = prepared;
   const tree = git("rev-parse", sha + "^{tree}");
   const scenario = project.kind;
   const provenance = "source" in prepared
     ? { source: prepared.source, original: prepared.original }
-    : { failure: prepared.failure, repairs: prepared.repairs };
+    : {
+      repairs: prepared.repairs, executor: "isolated", providers: "simulated",
+      ...("failure" in prepared ? { failure: prepared.failure } : {}),
+      ...("preview" in prepared ? { preview: prepared.preview, builder: "included" } : {}),
+    };
   if ("expected" in prepared && prepared.expected && prepared.expected !== tree) {
     return { ok: false, message: "Review the changed application tree before building.", data: { ...provenance, tree } };
   }
-  step("Checking out the application commit");
-  git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha);
-  step("Running the application workflow and validating its receipt");
-  const checked = Schema.decodeUnknownSync(Receipt)(await runControl(receipt, dir, sha, branch));
+  let checked;
+  if ("checked" in prepared) {
+    checked = prepared.checked;
+  } else {
+    step("Checking out the application commit");
+    git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha);
+    step("Running the application workflow and validating its receipt");
+    checked = Schema.decodeUnknownSync(Receipt)(await prepared.runControl(receipt, prepared.dir, sha, branch));
+  }
   const data = {
     ...provenance, sha, tree, workflow: createHash("sha256").update(workflow.join("\n")).digest("hex"),
     ...(scenario ? { scenario, model: "scripted", expectations, apiChecks: prepared.apiChecks } : {}), scope: "isolated", ...checked,
   };
   if (checked.kind === "failed") {
-    const reason = checked.issue ? ` (${checked.issue})` : "";
+    const code = checked.compiler?.code ?? checked.issue;
+    const reason = code ? ` (${code})` : "";
     return { ok: false, message: `Application check stopped at ${checked.stage}${reason}.`, data };
   }
   if (scenario && !checked.worker) return { ok: false, message: "The build did not produce a Worker.", data };
   return { ok: true, data, lines: [
     `Verified ${sha} with ${String(checked.assets)} public files${checked.worker ? " and a private Worker" : ""}.`,
     ...(scenario ? [
-      "failure" in prepared ? `Repaired ${prepared.failure.compiler.code} in one automatic attempt.` : `Replayed a scripted import of ${prepared.source}.`,
+      "source" in prepared ? `Replayed a scripted import of ${prepared.source}.`
+        : "Repaired the server type error once and verified a saved post in the private preview with simulated providers.",
       `Checked ${String(expectations)} API outcomes with scripted model replies.`,
     ] : []),
     ...(checked.connections?.length ? [`Needs provider access for ${checked.connections.join(", ")}.`] : []),
@@ -227,18 +235,26 @@ export const appCheckCommand = defineCommand({
     const project: Project = scenario === "discussion" ? { kind: scenario } : { kind: scenario, directory: flags.directory ?? "" };
     const scratch = mkdtempSync(join(tmpdir(), "slop-verify-"));
     let stage = "Reading the committed source";
+    let result: CommandResult;
     try {
-      return await verify(context, project, scratch, name => {
+      result = await verify(context, project, scratch, name => {
         stage = name;
         if (!context.json) context.io.writeErr(name + "\n");
       });
     } catch (error) {
-      if (error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"))) {
-        return { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } };
-      }
-      return { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
+      const expired = error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"));
+      result = expired
+        ? { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } }
+        : { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
     }
+    try {
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      const warning = "Cleanup failed. Discard this builder.";
+      return result.ok
+        ? { ok: false, message: warning, data: { stage: "Cleanup", issue: "cleanup" } }
+        : { ...result, message: `${result.message} ${warning}` };
+    }
+    return result;
   },
 });

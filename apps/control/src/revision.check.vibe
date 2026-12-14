@@ -10,6 +10,7 @@ const CheckReport = Schema.fromJsonString(Schema.Struct({
   results: Schema.Array(Schema.Struct({
     phase: Schema.String, ok: Schema.Boolean, seconds: stageSeconds,
     summary: Schema.optionalKey(Schema.String), compiler: Schema.optionalKey(CompilerFinding),
+    issue: Schema.optionalKey(Schema.Literals(["unproved", "staleSpec"])),
   })),
 }))
 
@@ -40,8 +41,9 @@ function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, fai
   if (problem) return { kind: "failed", seconds, failedSeconds, issue: problem }
   let issue: RevisionIssue | undefined
   if (text.includes("SLOP_SERVER:serverBrowserSetup")) issue = "serverBrowserSetup"
-  else if (/Unsupported (?:vendored )?Vibestack release/.test(text)) issue = "unsupportedToolchain"
-  else if (/ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH)/.test(text)) issue = "staleLockfile"
+  else if (text.includes("SLOP_SETUP:contractTools")) issue = "contractTools"
+  else if (/Unsupported (?:vendored )?Vibestack release|Invalid Vibestack archive/.test(text)) issue = "unsupportedToolchain"
+  else if (/SLOP_SETUP:staleLockfile|ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|MISSING_TARBALL_INTEGRITY|TARBALL_INTEGRITY)/.test(text)) issue = "staleLockfile"
   else if (/unproved obligation|proof obligation failed|obligations? not proved|Dafny could not check/i.test(text)) issue = "unproved"
   else if (/spec\/lock\.json.*(?:stale|changed)|would update.*spec\/lock\.json/i.test(text)) issue = "staleSpec"
   else if (/ERR_(?:PNPM_WORKSPACE_PKG_NOT_FOUND|MODULE_NOT_FOUND)|TS2307\b/.test(text)) issue = "missingDependency"
@@ -69,10 +71,12 @@ export effect function checkRevisionInSandbox(sandboxId: string, sha: string, pr
     const report = Option.getOrUndefined(Schema.decodeUnknownOption(CheckReport)(outcome.stdout.trim()))
     if (!report || report.ok !== outcome.success || report.ok !== report.results.every(row => row.ok) ||
         report.results.length > phases.length || report.results.some((row, index) => row.phase !== phases[index] ||
+          row.issue && (row.ok || row.phase !== (row.issue === "unproved" ? "proof" : "explore")) ||
           row.compiler && (row.ok || row.phase !== "types") || !row.ok && index !== report.results.length - 1) ||
         report.ok && report.results.length !== phases.length) return failure(outcome, seconds, duration, "invalidReport")
     for (const row of report.results) {
-      if (!row.ok) return failure(outcome, seconds, row.seconds, row.summary, row.compiler)
+      if (!row.ok) return row.issue ? { kind: "failed", seconds, failedSeconds: row.seconds, issue: row.issue }
+        : failure(outcome, seconds, row.seconds, row.summary, row.compiler)
       seconds.push(row.seconds)
     }
   }

@@ -1096,6 +1096,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
 
   const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
   await page.shows("Retry checks")
+  const planningStep = "Checking how data is shared"
+  act(() => srv.publish(chatSub, { ...waitingPlan, stage: "Working", need: "NoNeed", agents: 1 }, [
+    { kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [], buildState: { phase: "writing", currentStep: planningStep, steps: [] } },
+  ]))
+  await page.shows(planningStep)
   const problem = "Generation requires an active trial or subscription."
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "blocked", role: "assistant", kind: "error", text: problem, createdAt: 1 }],
@@ -1203,6 +1208,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedChecks, apiChecks)
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
+  for (const currentStep of ["Building the backend", "Connecting the interface", "Writing browser and API checks", "Reviewing the app against your plan"]) {
+    act(() => srv.publish(chatSub, running, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+      buildState: { phase: "writing", currentStep, steps: [] } }]))
+    await waitForUi(() => assert.include(document.querySelector('[aria-label="Build progress"] button')?.textContent ?? "", currentStep))
+  }
   const writing = [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
     buildState: { phase: "writing", currentStep: "Repairing failed checks", sha, runKey, steps: [] } }]
   act(() => srv.publish(chatSub, running, writing))

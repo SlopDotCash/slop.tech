@@ -195,6 +195,7 @@ export async function publishInBrowser(url: string, request: (address: string, i
       assert.strictEqual((await author.context().cookies()).some(item => item.name.startsWith("__Host-app-")), false);
       return;
     }
+    await author.getByRole("textbox", { name: "Message" }).fill("First post");
     await author.getByRole("button", { name: "Publish" }).click();
     await author.getByText("First post").waitFor();
     const reader = await open();
@@ -259,6 +260,20 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     };
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
+    const brokenImport = failed('import "missing-private-check-module"');
+    assert.ok(brokenImport.includes('SLOP_SERVER:serverJourney {"check":"import"}') && !brokenImport.includes("missing-private-check-module"));
+    const badMethod = failed(`export default async request => {
+      await request("/api/posts")
+      await request.post("/api/posts?token=private")
+    }`);
+    assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!badMethod.includes("token=private"));
+    const stalled = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.getByText("private-selector").waitFor({timeout:150})
+    }`);
+    assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!stalled.includes("private-selector"));
     const requirements = join(cwd, "slop.project.json");
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
@@ -281,6 +296,16 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         const status = await site.page.evaluate(async () => (await fetch("/api/activity", {method:"POST", body:"Visited"})).status)
         assert.equal(status, 200)
       }`, "serverInteraction");
+    const stale = failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        await site.page.evaluate(async () => {
+          await fetch("/api/posts")
+          await fetch("/api/posts", {method:"POST", body:"Written"})
+          await fetch("/api/activity")
+        })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+      }`);
+    assert.ok(stale.includes('SLOP_SERVER:serverJourney {"check":"readback"}'));
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
@@ -552,7 +577,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "explore" | "contradiction" | "source";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "staleSpec" | "unproved" | "staleLockfile";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -812,6 +837,9 @@ export function stubBoatRevision(
         observations.failNextCommand = false;
         return respond({ success: false, exitCode: 1, timedOut: box.remainingSeconds <= 0 });
       }
+      if (observations.failure === "staleLockfile" && command.command.includes("SLOP_TOOLS")) {
+        return respond({ success: false, exitCode: 1, stderr: "SLOP_SETUP:staleLockfile" });
+      }
       if (command.command.includes("check --frozen --json --timings")) {
         const during = observations.duringCheck;
         observations.duringCheck = undefined;
@@ -820,6 +848,12 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
+        if (observations.failure === "staleSpec" || observations.failure === "unproved") {
+          const index = observations.failure === "staleSpec" ? 6 : 4;
+          return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
+            ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, issue: observations.failure }],
+          }) });
+        }
         if (observations.failure === "contradiction") return respond({ success: true, exitCode: 1, stdout: JSON.stringify({ ok: true, results }) });
         if (observations.failure === "explore") {
           return respond({ success: true, exitCode: 1, stdout: JSON.stringify({
@@ -861,9 +895,9 @@ export function stubBoatRevision(
 export async function checksInstallation(endpoints: { readonly github: string; readonly clock: string }, workflow: string) {
   const apiUrl = endpoints.github;
   const root = apiUrl.replace(/\/github$/, "");
-  const fixture = async (path: string, body?: unknown, authorization?: string) => {
+  const fixture = async (path: string, body?: unknown, authorization?: string, method = body ? "POST" : "GET") => {
     const response = await fetch(path, {
-      method: body ? "POST" : "GET",
+      method,
       headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -912,6 +946,9 @@ export async function checksInstallation(endpoints: { readonly github: string; r
     const branch = await git("rev-parse", "HEAD");
     await git("branch", "thread/two");
     await git("branch", "thread/three");
+    await git("branch", "thread/review");
+    await git("branch", "thread/invalid");
+    await git("branch", "thread/timeout");
     const basic = Buffer.from("x-access-token:" + token).toString("base64");
     await git("-c", "http.extraHeader=Authorization: Basic " + basic, "push", "--all", repository.clone_url);
     const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Int }))(
@@ -919,6 +956,16 @@ export async function checksInstallation(endpoints: { readonly github: string; r
     );
     return {
       main, branch, token, apiUrl, control,
+      writeWorkflow: async (source: string) => {
+        const url = apiUrl + "/repos/" + repo + "/contents/" + path;
+        const auth = "Bearer " + token;
+        const object = Schema.Struct({ sha: Schema.NonEmptyString });
+        const { sha } = Schema.decodeUnknownSync(object)(await fixture(url + "?ref=main", undefined, auth));
+        const updated = await fixture(url, {
+          message: "Update workflow", branch: "main", content: Buffer.from(source).toString("base64"), sha,
+        }, auth, "PUT");
+        return Schema.decodeUnknownSync(Schema.Struct({ commit: object }))(updated).commit.sha;
+      },
       meta: { githubRepo: repo, githubCI: true, mirrorAuthority: { epoch: "one" }, installationId: "7666", repositoryId: repository.id, workflowId: id },
       runs: async () => Schema.decodeUnknownSync(Schema.Struct({
         workflow_runs: Schema.Array(Schema.Struct({ id: Schema.Int, display_title: Schema.String, head_sha: Schema.String })),

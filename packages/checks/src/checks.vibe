@@ -159,7 +159,7 @@ export interface ExternalChecks {
   readonly current: (source: typeof QueuedRevision.Type) => boolean!!CellStore
   readonly run: (
     input: Omit<typeof ActionsJob.Type, "binding"> & { readonly binding: ActionsBinding },
-  ) => (typeof Pending.Type | typeof VerifiedChecks.Type)!{ readonly retryable: boolean }
+  ) => (typeof Pending.Type | typeof VerifiedChecks.Type | "updateWorkflow" | "deadline")!{ readonly retryable: boolean }
 }
 
 effect function actionsBinding(project: string) {
@@ -348,7 +348,8 @@ const stageGuidance: Readonly<Record<Stage, string>> = {
 
 const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   unsupportedToolchain: "This Vibestack version is unavailable on the build machine. Pin a supported release.",
-  staleLockfile: "The dependency list and lockfile disagree. Regenerate the lockfile with pnpm and include it in the revision.",
+  contractTools: "The builder could not prepare the pinned tools for local contract tests. Retry on a Linux x64 builder with access to the tool downloads.",
+  staleLockfile: "The dependency lock failed validation. Check the pinned versions and archive integrity, then regenerate and commit pnpm-lock.yaml.",
   missingDependency: "An imported module is missing. Check the import path and declare the dependency in the workspace that uses it.",
   network: "A network request was blocked during the build. Check the dependency source and use an approved service.",
   timeout: "The check reached its time limit. Look for a stalled task or a test waiting for an unavailable service.",
@@ -386,8 +387,19 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   checkout: "The build machine could not read this revision. Check repository access and retry verification.",
   network: "A network request was blocked during setup. Check the build service’s network policy.",
   verification: "The connection to the verifier was interrupted. Retry verification.",
+  deadline: "Verification ran out of time. Check for stalled tests or unavailable services, then retry checks on this version.",
   upload: "The build could not save the preview. Retry verification when the build service is available.",
   report: "The verifier did not confirm this revision. Retry verification.",
+  workflow: "Ask a project admin to download slop-checks.yml from Settings → Code → Configure GitHub Actions. Review any custom changes, commit the current file in .github/workflows on main and retry.",
+}
+
+const journeyGuidance = {
+  import: "The app check could not load an import. Use installed modules and the supplied request and browser helpers.",
+  syntax: "The app check could not parse code or data. Check the module syntax and the response format before reading JSON.",
+  name: "The app check used an undefined name. Check its imports and the parameters passed to the check.",
+  type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
+  readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
+  wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
 
 interface FailureGuidance {
@@ -403,8 +415,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const outcome = report?.outcome
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
   const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
-  if (!started && !external) {
-    const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
+  const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
+  if (!started && (!external || setupFailure === "workflow" || setupFailure === "deadline")) {
     return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
   }
   if (outcome?.kind === "failed" && "missing" in outcome && outcome.missing) {
@@ -424,6 +436,9 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
   const diagnostic = compiler?.code === "TS2307" ? issueGuidance.missingDependency
     : compiler && ["TS2322", "TS2345", "TS2339"].includes(compiler.code) ? issueGuidance.incompatibleTypes
+    : compiler && ["TS1002", "TS1003", "TS1005", "TS1109", "TS1128", "TS1136", "TS1160"].includes(compiler.code)
+    ? "A source file has incomplete syntax. Check the reported line and the code just before it."
+    : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.`
     : probe && "expectation" in probe ? `Backend check ${probe.expectation} in the plan never reached the expected result (${probe.method}, HTTP ${probe.status}). Check the route and the scenario in server/check.mjs.`
     : probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
     : issue ? issueGuidance[issue] : started
@@ -830,7 +845,8 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
     perform: (_key, _accepted, _idem, context) => effect {
       const job = try (Schema.decodeUnknownEffect(ActionsJob)(context.input) |> Effect.mapError(%, () => ({ retryable: false })))
       const active = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ result: Schema.Literal("Running") }))(try context.currentState))
-      if (!active || !actions || !job.binding || context.now - job.started >= (revisionWindowSeconds + 15 * 60) * 1000) return { events: [], result: null }
+      if (!active || !actions || !job.binding) return { events: [], result: null }
+      if (context.now - job.started >= (revisionWindowSeconds + 15 * 60) * 1000) return { events: [], result: "deadline" }
       const attempt = try Effect.result(actions.run({ ...job, binding: job.binding }))
       if (Result.isFailure(attempt)) {
         if (attempt.failure.retryable && !context.lastAttempt) throw attempt.failure
@@ -852,6 +868,10 @@ function runActionsChecks(actions?: ExternalChecks): Job<ChecksEvent, Run> {
       }
       const refused = () => finish({ kind: "failed", seconds: [], failedSeconds: 0 })
       if (!binding || !job.binding || !sameBinding(job.binding, binding) || !actions || !(try actions.current(job.source))) return refused()
+      if (result === "updateWorkflow" && !job.pending) {
+        return finish({ kind: "failed", seconds: [], failedSeconds: 0, setupFailure: "workflow" })
+      }
+      if (result === "deadline") return finish({ kind: "failed", seconds: [], failedSeconds: 0, setupFailure: "deadline" })
       const pending = Option.getOrUndefined(Schema.decodeUnknownOption(Pending)(result))
       const receipt = pending ?? job.pending
       if (!receipt || (job.pending && (receipt.runId !== job.pending.runId || receipt.mainSha !== job.pending.mainSha))) return refused()

@@ -5,15 +5,15 @@ import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, grace
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
-import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
+import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { applicationSession } from "./application.vibe"
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { applicationSession, grantStorage, publicationFixture, publishedRoute } from "./application.vibe"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -44,7 +44,7 @@ import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
-import { encodeManifest, tenantInvoker } from "../src/revision.platform.ts"
+import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
 import { checkPreviewStorageInWorker, checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
@@ -52,7 +52,6 @@ import { stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash, createHmac } from "node:crypto"
-  import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
   import type { WorkerFetchHandler } from "@vc/harness"
 
   /** @throws {never} */
@@ -63,36 +62,6 @@ module node {
       request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true })
     }) }) }
     return { dispatcher, started: started.promise }
-  }
-
-  /** @throws {never} */
-  export function publishedDispatcher(prefix: string, namespace: string) {
-    return { get: (script: string) => ({
-      fetch: async (request: Request) => {
-        const target = new URL(request.url)
-        const headers = new Headers(request.headers)
-        headers.set("x-vibestack-namespace", namespace)
-        headers.set("x-vibestack-app-origin", target.origin)
-        if (headers.get("origin") === target.origin) {
-          headers.delete("origin")
-          headers.set("x-vibestack-same-origin", "1")
-        }
-        const response = await fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
-          headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
-        })
-        return new Response(response.body === null ? null : await response.arrayBuffer(), response)
-      },
-    }) }
-  }
-
-  /** @throws {never} */
-  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string, clock?: () => number): (address: string, init?: RequestInit) => Promise<Response> {
-    return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
-      ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
-      CLOCK_NOW: clock,
-      ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
-      DISPATCHER: publishedDispatcher(prefix, namespace),
-    })
   }
 
   /** @throws {never} */
@@ -250,7 +219,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedDispatcher, publishedRoute, sha256Of, signEmailWebhook, stalledDispatcher } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, sha256Of, signEmailWebhook, stalledDispatcher } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -593,17 +562,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
 const revisionTwinLayer = startTwins(["boat"])
 const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2", "runners", "email"])
 
-effect function grantStorage(endpoint: string, dispatch: { namespace: string; accountId: string; storageToken: string }) {
-  const response = try Effect.tryPromise(() => sendHttp("POST", `${endpoint}/__control/tokens`, {
-    namespace: dispatch.namespace, body: { token: dispatch.storageToken, accounts: [dispatch.accountId] },
-  }))
-  try same(response.status, 200)
-}
-
 it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely" — a hosted discussion and bounty app isolates preview data and keeps posts across server edits`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "r2"]) {
-    const { endpoints, org, project, thread, accountId, token, cells, tools, remote, access: authorize, script } = try applicationSession()
-    const namespace = ids.make("RunId")
+    const { org, project, thread, cells, tools, remote, access: authorize, script } = try applicationSession()
     const { requirements } = discussionProject
     const creation = try Effect.sync(() => discussionCreation())
     const replies = [
@@ -655,31 +616,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }
     const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
     const db = registry.db
-    const prefix = `${endpoints.cloudflare}/__control/serve/${accountId}/hosted-apps`
-    const dispatcher = publishedDispatcher(prefix, namespace)
-    const invoke = try Effect.try(() => tenantInvoker(dispatcher))
-    if (!invoke) return try Effect.die("Missing tenant invoker")
-    const grants = [branch, "refs/heads/main"].map(ref => ({
-      accountId, namespace: "hosted-apps", org, project, ref, bindings: [
-        { name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") },
-        { name: "RUN_MODE", type: "plain_text", text: "discussion" },
-      ],
-    }))
-    const connections = JSON.stringify(grants)
-    const dispatch = {
-      apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps",
-      storageToken: ids.make("IdemKey"), invoke, connections, signingKey: ids.make("IdemKey"),
-    }
-    try grantStorage(endpoints.cloudflare, dispatch)
-    try grantStorage(endpoints.r2, dispatch)
-    const tracked = trackedDispatch(db, dispatch)
-    const ingress = "tenant.slop.tech"
-    const publication = tenantPublication(db, "production", dispatch)
-    const serve = publishedRoute(db, "production", ingress, prefix, namespace)
-    try promise(() => storeProductionPolicy(db, org, 1, null, false, true))
-    try promise(() => storeProjectPolicy(db, org, project, 1, true))
-    try promise(() => ensureDispatchNamespace(dispatch))
+    const { dispatch, tracked, publication, grants, ingress, serve, dispatcher, prefix } = try publicationFixture(db, org, project, thread)
     const first = try submit("create")
+    const { endpoints } = try Twins
+    const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
+    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+    const prompts = history.messages.map(row => row.prompt)
+    try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)
+    try same(prompts.filter(text => text.includes("Still to write: server/migrations/0001_jobs.sql.")).length, 2)
+    try check(prompts.at(-2)?.includes("Still to write: server/resources.json.") === true &&
+      prompts.at(-1)?.includes("Review every approved story") === true, "review the last named module before submitting")
     const refused = try Effect.result(uploadRevision({ ...tracked, connections: "[]" }, {
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
     }))
@@ -746,7 +692,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
     const later = Date.now() + 3_600_001
-    const afterExpiry = publishedRoute(db, "production", ingress, prefix, namespace, () => later)
+    const afterExpiry = publishedRoute(db, "production", ingress, prefix, dispatch.namespace, () => later)
     const readPosts = (cookie: string) => afterExpiry(root + "/api/posts?limit=1", { headers: { cookie } })
     try same((try promise(() => afterExpiry(entry))).status, 404)
     try same((try promise(() => readPosts(grant))).status, 404)
@@ -760,7 +706,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const blocked = try promise(() => serve(url.replace(first.sha, "0".repeat(40)) + "api/join", { method: "POST" }))
     try same(blocked.status, 404)
     const preflight = try promise(() => serve(url + "api/posts", { method: "OPTIONS", headers: {
-      origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-app-token",
+      origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-app-token, x-slop-expected-github-id",
     } }))
     try same(preflight.status, 204)
     const joined = try promise(() => serve(url + "api/join", { method: "POST", headers: {
@@ -965,6 +911,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
     provide startTwins(["github", "clock", "cloudflare", "r2"]) {
       const { endpoints } = try Twins
       const installation = try Effect.tryPromise(() => checksInstallation(endpoints, checksWorkflow))
+      try same(Number(/^    timeout-minutes: (\d+)$/m.exec(checksWorkflow)?.[1]) * 60, revisionWindowSeconds)
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
       const person = ids.make("PersonId")
@@ -999,7 +946,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
           "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
         const requests = new Set<string>()
-        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/three"]) {
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/invalid", "thread/timeout", "thread/three"]) {
           const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
@@ -1044,9 +991,12 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             }))(frame?.state)
           }
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
-          const fails = scenario === "first" || branch === "thread/two"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2),
-            ...(fails ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } } : {}) }
+          const compiler = scenario === "first" || branch === "thread/two"
+          const review = branch === "thread/review"
+          const fails = compiler || review || branch === "thread/invalid"
+          const receipt = { sha, request, branch, seconds: Array.from({ length: review ? 8 : fails ? 5 : 10 }, () => 2),
+            ...(compiler ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } }
+              : fails ? { failedSeconds: 3, issue: "staleSpec" } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
           const archive = try Effect.try(() => installation.archive(receipt, fails ? undefined : manifest))
@@ -1054,11 +1004,11 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             run_id: run.id, run_attempt: 1, name: "slop-checks-" + request, files: { "result.bin": { base64: archive } },
           }))
           try Effect.tryPromise(() => installation.control("workflow-run", {
-            id: run.id, run_attempt: 1, status: "completed", conclusion: fails ? "failure" : "success",
+            id: run.id, run_attempt: 1, status: "completed", conclusion: branch === "thread/timeout" ? "timed_out" : fails ? "failure" : "success",
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
-          try same(try read(), { external: true, position: scenario === "main" ? 10 : fails ? 5 : 0,
+          try same(try read(), { external: true, position: scenario === "main" ? 10 : compiler ? 5 : review ? 8 : 0,
             billed: 0, result: scenario === "main" ? "Passed" : "Failed" })
           if (scenario === "main") {
             try same(try read(original), { external: true, position: 5, billed: 0, result: "Failed" })
@@ -1068,7 +1018,15 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(refused.kind, "NotAnInput")
           }
           const result = try firstFrame(reopened.watch("checks", key, owner))
-          if (fails) {
+          if (branch === "thread/timeout") {
+            const timed = try Schema.decodeUnknownEffect(Schema.Struct({
+              checkLog: Schema.NonEmptyString,
+              stages: Schema.Array(Schema.Struct({ setupFailure: Schema.optional(Schema.String) })),
+            }))(result?.rows?.[0])
+            try same(timed.stages[0]?.setupFailure, "deadline")
+            try check(timed.checkLog.includes("ran out of time"), "a timeout explains why a matching artifact cannot be accepted")
+          }
+          if (compiler) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
             try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
           }
@@ -1078,7 +1036,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             })) }),
           }))(result?.rows?.[0])
           try same([detail.github.runId, detail.github.mainSha, !!detail.github.evidence],
-            [run.id, installation.main, branch === "main" || fails])
+            [run.id, installation.main, branch === "main" || compiler || review])
         }
         try same(cells.usageReadings(), [])
         try same(deliveries.filter(({ wire }) => wire === "checksBuildRevision" || wire === "checksStoreCache"), [])
@@ -1092,6 +1050,19 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         try same(try Effect.tryPromise(() => verifyDispatchWorker(dispatch, checked.artifact)), true)
         const retained = try Effect.tryPromise(() => checkedFiles(bucket, { ...checked.source, ...checked.artifact }))
         try same(retained, [{ path: "/index.html", base64: "U2hpcA==" }])
+        const sha = try Effect.tryPromise(() => installation.writeWorkflow("name: Older checks\n"))
+        const source = { org, project, ref: "refs/heads/main", sha }
+        const id = pushId(source, source.ref, sha)
+        const active = try cells.at(ref)
+        try active.command({ kind: "outside", type: "repo.pushed", id, body: { ...source, id, thread: "main", via: "edge" } })
+        try cells.settle()
+        const blocked = try firstFrame(active.watch("checks", checksRunKey(source.ref, sha), owner))
+        const changed = try Schema.decodeUnknownEffect(Schema.Struct({
+          stages: Schema.Array(Schema.Struct({ status: Schema.String, setupFailure: Schema.optional(Schema.String) })),
+        }))(blocked?.rows?.[0])
+        try same(changed.stages.find(step => step.status === "fail")?.setupFailure, "workflow")
+        try same((try Effect.promise(() => installation.runs())).length, requests.size)
+        try same(cells.usageReadings(), [])
       }, Effect.ensuring(cells.close(), Effect.sync(() => registry.close())))
     }
   },
@@ -2259,7 +2230,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2279,7 +2250,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 continue
               }
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)
@@ -2423,7 +2394,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               const managed = { ...build("unpublished"), server: {
                 mode: "api" as const, code: new TextEncoder().encode("export default { fetch() { return new Response() } }"),
-                database: "DB", buckets: ["UPLOADS"],
+                database: "DB", buckets: ["BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"],
               } }
               const inventory = () => routesDb.rows<{ readonly name: string; readonly binding: string }>(
                 "SELECT name, binding FROM dispatch_storage WHERE project_id = ? ORDER BY binding", project)
@@ -2443,7 +2414,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try outage("POST", "**")
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "an unavailable asset upload must be retryable")
               const resources = inventory()
-              try same(resources.map(resource => resource.binding), ["", "UPLOADS"])
+              try same(resources.map(resource => resource.binding), ["", "BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"])
+              try same(new Set(resources.map(resource => resource.name)).size, resources.length)
               const unpublished = try uploadRevision(tracked, managed)
               try same(inventory(), resources)
               const other = try uploadRevision(tracked, build("unpublished", draft))
@@ -2683,7 +2655,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
       const last = "List the editions on each book page."
       try setCap(1)
       try promise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
-        body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
+        body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: text }, usage: { inputTokens: 0, outputTokens: 4000 } })) },
       }))
       const result = try start("How should the catalogue be organized?")
       try same(result, { phase: "waiting", last: answer })
@@ -2870,7 +2842,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       const before = try statement()
       try Schema.decodeUnknownEffect(Schema.Struct({ made: Schema.Literal(true), balance: Schema.Literal(1500), trialCredit: Schema.Literal(500) }))(before?.state)
       const answer = "A seven-day view with available rental times"
-      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: answer }] } }))
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "tool_use", name: "plan", input: { dataFlow: "static", apiChecks: null, requirements: answer } }] } }))
       try cells.advance(2_000)
       try same(try status(kept), { phase: "waiting", last: answer })
       try same((try status(discarded)).phase, "done")

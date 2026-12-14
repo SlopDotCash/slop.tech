@@ -473,12 +473,36 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Remaining requirements stay visible through release review.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
-  Approve a plan with nine API outcomes and start with a partial response.
-  The first full commit must fail Types. Route its real diagnostic through
-  Checks and Chat. Without another user message, check the repaired child
+  Start a workspace with a verified owner, a paid builder seat through
+  the test checkout and a new project. Confirm access through the same
+  membership and usage rules as a hosted build. Approve a plan with
+  ten API outcomes and start with a partial response. The plan covers
+  both the followed feed and the board that displays saved posts and
+  approvals. Verify that the browser reads the board after a change.
+  When the model repeats its screen, guide it to the backend. Cut off a response
+  between writing the schema and its migration. Keep named modules
+  outstanding through a read or an interruption. Recover with a smaller
+  batch without committing the partial answer or asking for approval again. Chat shows
+  the part in progress, from checking how data is shared through writing
+  the server, connecting the interface and checking the user journey.
+  If a batch includes an absolute path, discard every file in the
+  batch and request a corrected write within the same recovery limit.
+  Give the model the complete draft for a final review before the first
+  server build. The same approval covers this review and its corrections.
+  If the model stalls again before changing any files, stop the attempt.
+  The first full commit must fail Types on a server-only module.
+  Route its diagnostic through Containers, Checks and Chat.
+  Without another user message, check the repaired child
   commit against the same plan, including the browser and private Worker.
-  Report both commits and identify the scripted model replies. This run
-  uses disposable services and never publishes.
+  Require Chat to reach review and Hosting to issue a private preview
+  of that exact commit. Open it, join, post and read the saved post.
+  A visitor without the preview grant cannot open the app.
+  Report both commits and identify the scripted model replies, isolated
+  executor and simulated providers. Never publish to production or
+  print preview links, cookies, raw logs or tokens. Check replies from a
+  second account. Register another member after deleting a contributor
+  and verify their private evidence stays private. When a check stops
+  unexpectedly, show the stage and safe diagnostic on either attempt.
 - Chat requests one action at a time. A new empty project has no files
   to inspect. The coordinator can propose a plan, start work or ask
   a blocking question. Only the latest proposed plan can be approved.
@@ -487,6 +511,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
+  On an empty project, Slop installs its own startup and request handling.
+  If an approved generation tries to replace that setup, discard the
+  batch and ask the model for the application files only. Leave imported
+  projects free to use their existing setup.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an
@@ -533,11 +561,15 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
-- Generated APIs use `env.DB` and can declare private object stores in
+- Generated APIs use `env.DB` and can declare up to eight private object stores in
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
 - Builds exercise database setup and the project's API before preview.
+  The slop.cash check runs its account and identity Workers together
+  with synthetic sign-in data. Verify one-time use, account changes,
+  separation between browsers and sign-out. Keep live GitHub access and
+  payment authorization outside this check.
   Existing PostgreSQL, mail, Worker and secret bindings need a grant for
   the project and environment. Scheduled handlers run on the live release.
   A failed migration keeps the previous release active.

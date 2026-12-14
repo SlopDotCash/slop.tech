@@ -285,7 +285,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
           |> Effect.mapError(%, () => ({ retryable: false })))
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
         if (revision.started !== undefined && now - revision.started >= revisionWindowSeconds * 1000) {
-          return { events, result: unreportedChecks(revision.source, "verification") }
+          return { events, result: unreportedChecks(revision.source, "deadline") }
         }
         try (try Permits).take("cloudflare")
         const checks = work.build(revision.source, revision.sandbox.sandboxId, revision.owner, revision.progress, lastAttempt) catch effect (failure) => {

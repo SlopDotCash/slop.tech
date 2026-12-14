@@ -1,8 +1,8 @@
 {
-  "source": "3dffbcadc65fcfed5ead62d52e5f9605eb985985",
-  "tree": "1ff40e8989192a11d9b44cf0070ac3432d9a3f51",
+  "source": "0c632ab993b80e981a53656c655cd730ef169e0c",
+  "tree": "686a62a8dbb79e0aea1ff9b5e44c243e06085455",
   "plan": {
-    "requirements": "## Discover projects\n### Browse as a contributor or maintainer\nShow projects and people. Switching to the maintainer view survives a reload.\n## Account\n### Start a wallet login\nIssue a distinct expiring challenge for each login attempt. Settings require a signed-in user. Guests can open the login page.\n## Launch\nConnect identity, notifications and review services before publishing. Live GitHub sign-in, wallet authorization, rewards and settlement stay outside this disposable run.",
+    "requirements": "## Discover projects\n### Browse as a contributor or maintainer\nShow projects and people. Switching to the maintainer view survives a reload.\n## Account\n### Start a wallet login\nIssue a distinct expiring challenge for each login attempt. Settings require a signed-in user. Guests can open the login page.\n### Sign in once\nThe identity service consumes each sign-in assertion only once. Signing in must leave another browser signed out.\n### Protect account settings\nReject requests intended for a different account. Let a member turn off wallet sign-in and show the saved choice after a reload.\n### Sign out\nThe session must end and private settings must become inaccessible.\n## Launch\nConnect identity, notifications and review services before publishing. Use a disposable assertion and the compiled identity Worker for the isolated check. Live GitHub sign-in, wallet authorization, rewards and settlement stay outside this disposable run.",
     "apiChecks": [
       {
         "story": "Browse as a contributor or maintainer",
@@ -30,6 +30,66 @@
       },
       {
         "story": "Start a wallet login",
+        "method": "GET",
+        "path": "/api/v1/points/wallet-sign-in/setting",
+        "status": 401
+      },
+      {
+        "story": "Sign in once",
+        "method": "POST",
+        "path": "/api/v1/points/join",
+        "status": 200
+      },
+      {
+        "story": "Sign in once",
+        "method": "POST",
+        "path": "/api/v1/points/join",
+        "status": 401
+      },
+      {
+        "story": "Sign in once",
+        "method": "GET",
+        "path": "/api/v1/points/me",
+        "status": 200
+      },
+      {
+        "story": "Protect account settings",
+        "method": "GET",
+        "path": "/api/v1/notifications/email",
+        "status": 403
+      },
+      {
+        "story": "Protect account settings",
+        "method": "GET",
+        "path": "/api/v1/notifications/email",
+        "status": 200
+      },
+      {
+        "story": "Protect account settings",
+        "method": "POST",
+        "path": "/api/v1/points/wallet-sign-in/setting",
+        "status": 200
+      },
+      {
+        "story": "Protect account settings",
+        "method": "GET",
+        "path": "/api/v1/points/wallet-sign-in/setting",
+        "status": 200
+      },
+      {
+        "story": "Sign out",
+        "method": "POST",
+        "path": "/api/v1/points/signout",
+        "status": 200
+      },
+      {
+        "story": "Sign out",
+        "method": "GET",
+        "path": "/api/v1/points/me",
+        "status": 200
+      },
+      {
+        "story": "Sign out",
         "method": "GET",
         "path": "/api/v1/points/wallet-sign-in/setting",
         "status": 401

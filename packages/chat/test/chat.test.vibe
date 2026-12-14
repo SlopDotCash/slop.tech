@@ -64,6 +64,10 @@ const buildSecrets = {
 }
 const repoHeaders = { authorization: `Bearer ${buildSecrets.ARTIFACTS_TOKEN}` }
 
+function localPlan(requirements: string) {
+  return { kind: "tool_use", name: "plan", input: { dataFlow: "thisBrowser", requirements, apiChecks: null } }
+}
+
 function appReply(title: string, changes?: {
   readonly requirements: string
   readonly listing: ThreadBuildState["listing"]
@@ -233,7 +237,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const followUp = { org, project, thread: ids.make("ThreadId") }
     const ref: CellRef = { kind: "thread", ...followUp }
     const key = followUp.thread as unknown as InstanceKey
-    try scriptReplies(endpoints.llm, { kind: "text", text: "Draft plan" }, { kind: "text", text: "Revised plan" })
+    try scriptReplies(endpoints.llm, localPlan("Draft plan"), localPlan("Revised plan"))
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", { ...followUp, mode: "Plan", prompt: "Plan the weekly menu" }, ids.make("IdemKey")), "start a plan")
     const imported = try done<ThreadSnapshot>(try transport.tool("chat_readThread", followUp, ids.make("IdemKey")), "plan from the default branch")
     const baseSha = try head(repo, `thread/${thread}`)
@@ -256,7 +260,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     try same(afterAnswers, recorded + 2)
     if (!person) throw new UnexpectedReply({ label: "builder identity" })
     tenure = "rejoined"
-    try scriptReplies(endpoints.llm, { kind: "text", text: "Plan for the new membership" }, { kind: "text", text: "Fresh plan" })
+    try scriptReplies(endpoints.llm, localPlan("Plan for the new membership"), localPlan("Fresh plan"))
     try same(try answer(4, person, "first"), "failed")
     try same(try answer(5, person), "failed")
     try same(try answer(6, person, tenure), "waiting")
@@ -1059,6 +1063,18 @@ export default function App({ state }: AppProps) {
     for (const name of ["package.json", "pnpm-lock.yaml", "spec/index.md", "spec/lock.json", "src/Screen.tsx", "src/workspace.vibe", "test/app.test.vibe", "test/drivers/index.ts", "src/components/TodoItem.tsx"]) {
       const found = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=${name}`, { headers: repoHeaders }))
       try check(found.ok && found.text.length > 0, `the merged app contains ${name}`)
+      if (name === "package.json") {
+        const { dependencies } = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          dependencies: Schema.Record(Schema.String, Schema.String),
+        })))(found.text)
+        const installed = "Installed runtime packages: " + Object.keys(dependencies).join(", ")
+        for (const part of ["AppBackend", "AppInterface", "AppJourney", "AppReview"] as const) {
+          const prompt = chatSystemPrompt({ mode: "Build", phase: "staged", part, committed: false })
+          try check(prompt.includes(installed), "each stage knows which packages the generated app actually has")
+        }
+        const existing = chatSystemPrompt({ mode: "Build", phase: "staged", committed: true })
+        try check(!existing.includes(installed), "an imported project has its own dependencies")
+      }
     }
     try check(index.text.includes("Planner &lt;Today&gt;") && index.text.includes("Organize &quot;today&quot; &amp; tomorrow") && index.text.includes('property="og:image" content="https://example.org/cover.png"'), "the published entry contains escaped search and share metadata")
     try same(merged.buildState.listing?.title, "Planner <Today>")
@@ -1219,7 +1235,7 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
-      { kind: "tool_use", name: "plan", input: { requirements: "Track a daily goal and mark each completion." } },
+      localPlan("Track a daily goal and mark each completion."),
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
@@ -1319,6 +1335,70 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(try head(repo, "main"), unmerged.buildState.sha)
     try same(recoveredMerge.messages.filter((m) => m.action === "merge" && m.kind === "summary").length, 1)
     try same(try editors(), beforeMerge.filter((item) => item.id !== editor.id))
+
+    const wall = { org, project, thread: ids.make("ThreadId") }
+    const requirements = "Everyone sees suggestions made in another browser."
+    const read = { method: "GET", path: "/api/ideas", status: 200, story: "Read ideas" }
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: [read] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements, apiChecks: [read] } },
+    )
+    try done(try transport.tool("chat_startThread", { ...wall, prompt: requirements }, ids.make("IdemKey")), "plan shared changes")
+    try cells.deliverAll()
+    const missing = try done<ThreadSnapshot>(try transport.tool("chat_readThread", wall, ids.make("IdemKey")), "review missing writes")
+    try same([missing.buildState.phase, missing.buildState.planBase, try head(repo, "thread/" + wall.thread)], ["failed", undefined, undefined])
+
+    const stalled = { org, project, thread: ids.make("ThreadId") }
+    const note = "Show today's garden suggestions."
+    const files = [{ path: "src/App.tsx", content: "export default function App() { return <main>Garden</main> }" }]
+    try scriptReplies(endpoints.llm, localPlan(note),
+      { kind: "tool_use", name: "write", input: { files } },
+      { kind: "tool_use", name: "write", input: { files, next: "Write the UI." } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "write", input: { files, next: "Finish now." } })
+    try done(try transport.tool("chat_startThread", { ...stalled, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a garden screen")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", { ...stalled, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the screen")
+    try cells.deliverAll()
+    const stoppedDraft = try done<ThreadSnapshot>(try transport.tool("chat_readThread", stalled, ids.make("IdemKey")), "read stalled draft")
+    try same([stoppedDraft.buildState.phase, stoppedDraft.buildState.previewUrl, try head(repo, "thread/" + stalled.thread)], ["failed", undefined, undefined])
+    try check(stoppedDraft.buildState.error?.includes("same edit") === true, "reading staged files cannot reset the recovery limit")
+
+    const invalid = { org, project, thread: ids.make("ThreadId") }
+    try scriptReplies(endpoints.llm, localPlan(note),
+      { kind: "tool_use", name: "write", input: { files } },
+      { kind: "tool_use", name: "build", input: { summary: "Submit changes.", files: [
+        { path: "src/stale.ts", content: "export const stale = true" },
+        { path: "/src/App.tsx", content: "export default function Wrong() { return null }" },
+      ] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "write", input: { files } })
+    try done(try transport.tool("chat_startThread", { ...invalid, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a screen edit")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", { ...invalid, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the edit")
+    try cells.deliverAll()
+    const rejectedBatch = try done<ThreadSnapshot>(try transport.tool("chat_readThread", invalid, ids.make("IdemKey")), "read invalid batch")
+    try same([rejectedBatch.buildState.phase, rejectedBatch.buildState.previewUrl, try head(repo, "thread/" + invalid.thread)], ["failed", undefined, undefined])
+    try check(rejectedBatch.buildState.error?.includes("same edit") === true, "an invalid submission and a repeated write share one recovery")
+
+    const repeat = { org, project, thread: ids.make("ThreadId") }
+    const goal = "Save daily goals and weekly totals."
+    const clipped = { ...appReply("Partial totals"), stopReason: "max_tokens" }
+    try scriptReplies(endpoints.llm, { kind: "text", text: goal }, localPlan(goal),
+      clipped, { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } }, clipped, appReply("Unexpected totals"))
+    try done(try transport.tool("chat_startThread", { ...repeat, mode: "Plan", prompt: goal }, ids.make("IdemKey")), "plan a second goal")
+    try cells.deliverAll()
+    const revised = try done<ThreadSnapshot>(try transport.tool("chat_readThread", repeat, ids.make("IdemKey")), "read the classified plan")
+    try same([revised.buildState.phase, revised.buildState.requirements, revised.buildState.apiChecks, revised.buildState.error],
+      ["waiting", goal, undefined, undefined])
+    try done(try transport.tool("chat_answer", { ...repeat, approvePlan: true, expectedPlan: goal, answer: "Build it" }, ids.make("IdemKey")), "approve the second goal")
+    try cells.deliverAll()
+    const interrupted = try done<ThreadSnapshot>(try transport.tool("chat_readThread", repeat, ids.make("IdemKey")), "read the interrupted build")
+    try same([interrupted.state.stage, interrupted.buildState.phase, interrupted.buildState.requirements, interrupted.buildState.previewUrl],
+      ["Waiting", "failed", goal, undefined])
+    try same(try head(repo, `thread/${repeat.thread}`), undefined)
+    try same(try head(repo, "main"), unmerged.buildState.sha)
   }
 })
 
@@ -1650,7 +1730,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       listing: { title: "Weekly habits", description: "Track daily progress." },
       component: { path: "src/components/Calendar.tsx", content: "export function Calendar() { return <span>Weekdays</span> }" },
     }
-    const proposal = { kind: "text", text: "Remind me every evening." }
+    const proposal = localPlan("Remind me every evening.")
     try scriptReplies(endpoints.llm, proposal, appReply("Habit tracker"), proposal, appReply("Current schedule"), appReply("Upcoming habits"), appReply("Daily progress"), appReply("Habit tracker", changes), appReply("Updated habits"))
     const beforeMain = try draft(null)
     const initial = { org, project, thread: ids.make("ThreadId") }
@@ -1759,7 +1839,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     try same(try head(repo, "develop"), undefined)
     const outdated = try pass(toRebase, updated, 31)
     try same([outdated.checks.passed, try head(repo, "develop")], [false, undefined])
-    try scriptReplies(endpoints.llm, proposal, { kind: "tool_use", name: "plan", input: { requirements } })
+    try scriptReplies(endpoints.llm, proposal, localPlan(requirements))
     const pending = try draft(reverted.buildState.sha ?? "")
     const unchecked = transport.tool("chat_mergeThread", { ...toRebase, expectedSha: resumed.buildState.sha }, ids.make("IdemKey")) catch (error) => error
     try check(unchecked.kind === "NotAnInput", "release waits for passing checks")
@@ -1770,7 +1850,7 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
       integrated.buildState.developError, try head(repo, "develop"), try head(repo, "main")],
     ["Review", false, true, undefined, undefined, resumed.buildState.sha, reverted.buildState.sha])
     try done(try transport.tool("chat_answer", {
-      ...pending, approvePlan: true, expectedPlan: proposal.text,
+      ...pending, approvePlan: true, expectedPlan: proposal.input.requirements,
     }, ids.make("IdemKey")), "approve a plan drafted before develop advanced")
     const stalePlan = try submit("chat_readThread", pending)
     try same([stalePlan.state.mode, stalePlan.state.stage, stalePlan.buildState.phase, try head(repo, `thread/${pending.thread}`)],

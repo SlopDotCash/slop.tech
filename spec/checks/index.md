@@ -138,14 +138,34 @@ lockfile. For an older application missing that integrity, the installer
 may supply only the digest of the identical, verified release archive.
 Never overwrite an existing integrity, change a dependency or run the
 project with a modified checkout. Restore the original bytes even on error.
+An install that rejects the lockfile must identify a dependency lock
+problem on either runner. A failed proof stays at Proofs. If the checks
+reach the final review but the saved rule record is stale, preserve the
+completed checks and show that reason at the final verification step.
+Never ask the coding agent to repair a frozen review by editing source.
 For projects that pin the 0.4.7 fix for sealed record fields, install the
 same reviewed release variant in the isolated verifier. Require the
 patch digest from the frozen lockfile to match its reviewed bytes.
 For the vendored 0.3.8 toolchain that resolves transitive Quint type
 aliases, verify the paths and bytes of the complete runner against its
 reviewed digest before copying it into the isolated tools directory.
+Keep a separate digest for each reviewed variant, including revisions
+with the remote lock fix and the packaging and shard selection fixes.
+For an older workspace with a vendored runner and no dependency pin
+or version file, require the reviewed source digest for that layout.
+Use its own generator for the application's machines and its original
+Dafny installation command. Substituting a newer generator can change
+the types exported by existing models.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
+When the project includes contract tests, run them against disposable
+local chains. For a Foundry package install Forge, Anvil, the Solidity
+compiler and Z3. For a Solana package include Rust, Agave and its
+matching program tools. Verify pinned archives before extraction and keep
+these tools out of the application artifact. A missing tool or failed
+contract check blocks the release. Never use a live network or wallet
+to qualify these flows. A project without contract packages needs none
+of those downloads.
 Install Chromium for the packaged preview when the checkout includes a
 server journey. A static build without that journey needs no browser
 installation for packaging.
@@ -170,6 +190,11 @@ report the expected method and status. For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
+When the check itself cannot run, distinguish a missing import, invalid
+syntax, an undefined name and calling an unsupported method. Include a
+line and column only from the actual journey module. Keep an API failure
+ahead of any secondary error in the test. Never report a successful
+response as the cause of a runtime error in the test.
 Never copy a URL, credentials, request body or a stack trace from the app
 into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
@@ -184,8 +209,15 @@ Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
 A check may supply local values for its declared settings and secret bindings,
-for example to route test delivery to an offline email inbox. The runner
-assigns a fresh HTTPS preview host. A project cannot substitute a host
+for example to route test delivery to an offline email inbox.
+For a declared HTTP service the check can link a Worker from the same
+checkout with its own local settings. Both Workers may use the same
+temporary SQLite database under different binding names. After migrations
+and before measuring writes, the check can insert test records such as an
+expiring identity assertion. Setup cannot count as an app action. Keep
+unlinked services offline. Exclude test data, settings and linked Workers
+from the release. Require the actual service grant before publishing.
+The runner assigns a fresh HTTPS preview host. A project cannot substitute a host
 it already trusts. Bind the site's public URL to that host. Route all
 requests to the isolated Worker with outbound network access disabled.
 Open the packaged homepage in Chromium before the journey, using those
@@ -201,6 +233,13 @@ When the plan names successful write outcomes, a browser write must
 match one of them by method, route and status. A read-only app must
 match a planned successful read when one is specified. A direct probe
 can cover the same outcome without replacing the browser interaction.
+For a plan with both writes and reads, the browser must start a new
+planned read after a successful planned write from the page. A read
+from the test runner, an unrelated route, or a response already in
+flight cannot establish that the interface can retrieve saved work.
+Tell the agent when the browser never read the saved change. When the
+browser instead timed out on a specific step, identify that line in
+the journey without copying the selector, page content or URL.
 The generated server journey checks the API through HTTP. It can open a
 second page and inspect the rendered app after a reload. It has no direct
 access to Worker bindings. Verify saved content with a fresh read, then
@@ -248,6 +287,9 @@ hosted generator. Never update the original checkout or publish the run.
 If the selected repository lacks the approved commit, stop before install.
 For a failed workflow report the check stage, failure category and any
 safe API observation. Keep file contents and subprocess output private.
+Remove the disposable copy on every exit. Retry a late tool cache write
+during cleanup. If cleanup still fails, preserve the original stage and
+failure, warn that the builder must be discarded and withhold success.
 
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
@@ -258,8 +300,13 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
-Give a large revision up to three hours to run, including generation,
+Give a large revision up to four hours to run, including generation,
 verification and packaging. Stop the machine as soon as work finishes.
+Use the same limit for the leased machine, the GitHub job and the
+isolated reproduction. Keep the existing allowance for queueing and
+collecting GitHub results. If verification runs out of time, say so in
+Build and Chat. A timeout cannot authorize a source repair or publication.
+A GitHub timeout still needs the matching run and current revision.
 Keep the actual stage durations even when one stage exceeds ten minutes.
 The ten-minute grace period for a billing pause applies separately.
 Polling an in-progress command does not complete a stage or start a new
@@ -350,6 +397,9 @@ request, runner configuration, workflow, main SHA and source revision.
 The artifact must match the digest reported by GitHub. Revocation, an
 invalid report or an unavailable runner never causes a paid fallback.
 GitHub runs neither restore nor populate Slop's stage cache.
+If the installed workflow differs, stop before dispatch. Show where to
+get the current file and how to commit it on main. Verify the contents
+again on the next run. Never replace a customized workflow.
 Use the time of the original request when rechecking project access at
 dispatch and before accepting a result. Deleting and restoring a project
 cannot revive the old request or make its artifact eligible to ship.
@@ -426,6 +476,14 @@ agent back to the source. The check must have run. A missing import, a
 type mismatch or an ordinary failure of that stage qualifies. A reported
 problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
+
+Types includes server modules even if no browser code imports them.
+Check TypeScript and parse JavaScript, including the Worker entry point
+and its journey. A missing brace should lead the agent to the broken
+module before packaging. Earlier generated projects can omit the server
+or exclude JavaScript. For those exact configurations, include the
+missing modules in a separate check with the project's compiler and
+options. Leave the checkout and custom configurations untouched.
 
 When Types fails on a source file, the two runners can report the
 compiler's diagnostic number, line and column with a digest of a tracked

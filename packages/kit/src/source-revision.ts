@@ -107,7 +107,7 @@ export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string
   return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
 }
 
-export const revisionWindowSeconds = 3 * 60 * 60
+export const revisionWindowSeconds = 4 * 60 * 60
 export const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(revisionWindowSeconds))
 
 // spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"
@@ -117,7 +117,7 @@ export const boatAcceptsCommands = Schema.is(Schema.Literals(["ready", "idle", "
 export const downloadPinnedTool = 'curl --fail --silent --show-error --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https"'
 
 export const RevisionSetupFailure = Schema.Literals([
-  "access", "capacity", "provision", "startupTimeout", "bootstrap", "checkout", "network", "verification", "upload", "report", "interrupted",
+  "access", "capacity", "provision", "startupTimeout", "bootstrap", "checkout", "network", "verification", "deadline", "upload", "report", "interrupted", "workflow",
 ])
 export type RevisionSetupFailure = typeof RevisionSetupFailure.Type
 
@@ -130,7 +130,7 @@ export const AppService = Schema.Struct({
 })
 export const AppResources = Schema.Struct({
   database: Schema.NullOr(AppBinding),
-  buckets: Schema.Array(AppBinding).check(Schema.isMaxLength(4)),
+  buckets: Schema.Array(AppBinding).check(Schema.isMaxLength(8)),
   postgres: Schema.optionalKey(AppBinding),
   services: Schema.optionalKey(Schema.Array(AppService).check(Schema.isMaxLength(16))),
   secrets: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(32))),
@@ -210,9 +210,12 @@ export const ServerProbe = Schema.Union([Schema.Struct({
   expectation: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
+}), Schema.Struct({
+  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "wait"]),
+  at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
-  "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
+  "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved", "staleSpec",
 ])])
 export type RevisionIssue = typeof revisionIssue.Type

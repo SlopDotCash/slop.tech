@@ -517,6 +517,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         const runtime = try cells.at(to)
         const from = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
         const failures = [
+          ["contractTools", 0, "Restore", false],
+          ["staleLockfile", 0, "Restore", false],
+          ["unproved", 6, "Proofs", false],
+          ["staleSpec", 8, "Exploration", false],
           ["missingDependency", 5, "Types", true],
           ["incompatibleTypes", 5, "Types", true],
           [undefined, 7, "Tests", true],
@@ -544,7 +548,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
           return source
         }
-        const fail = (seq: number, issue: RevisionIssue | undefined, passed: number, setupFailure?: string) => effect {
+        const fail = (seq: number, issue: RevisionIssue | undefined, passed: number, setupFailure?: string, checkFault?: string) => effect {
           const source = try push(seq)
           const key = checksRunKey(source.ref, source.sha)
           try runtime.command({
@@ -553,9 +557,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
               id: `report-${seq}`, from, to, key,
               body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
                 source, outcome: {
-                  kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
+                  kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 && !issue ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
-                  ...(issue === "serverJourney" ? { probe: { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
+                  ...(issue === "serverJourney" ? { probe: checkFault ? { check: checkFault, at: { line: 3, column: 21 }, stack: "private-token" }
+                    : { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
                   ...(issue === "serverBinding" ? { missing: [
                     { name: "WEATHER", kind: "secret_text", text: "private-token" },
                     { name: "PIPELINE", kind: "service", service: "private-token" },
@@ -596,12 +601,25 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           repairable: Schema.Boolean, setupFailure: Schema.String, diagnostic: Schema.NonEmptyString,
         })))(notices.find((entry) => entry.message.includes(startup))?.message)
         try same([setup.repairable, setup.setupFailure, setup.diagnostic.includes("repository access")], [false, "checkout", true])
-        const stale = try fail(failures.length + 1, "missingDependency", 5)
+        const brokenCheck = try fail(failures.length + 1, "serverJourney", 9, undefined, "type")
+        try cells.settle()
+        const message = notices.find((entry) => entry.message.includes(brokenCheck))?.message ?? ""
+        try check(message.includes("request(path, init)") && message.includes("server/check.mjs at line 3, column 21"), "identify the broken journey call")
+        try check(!message.includes("private-token"), "a journey error cannot expose its stack")
+        const incomplete = try fail(failures.length + 2, "serverJourney", 9, undefined, "readback")
+        try cells.settle()
+        const readback = notices.find(entry => entry.message.includes(incomplete))?.message ?? ""
+        try check(readback.includes("never read it back") && !readback.includes("private-token"), "a missing browser read explains what to verify after reload")
+        const timedOut = try fail(failures.length + 3, "serverJourney", 9, undefined, "wait")
+        try cells.settle()
+        const location = notices.find(entry => entry.message.includes(timedOut))?.message ?? ""
+        try check(location.includes("browser timed out") && location.includes("line 3, column 21") && !location.includes("private-token"), "locate the stalled journey step")
+        const stale = try fail(failures.length + 4, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 2)
+        try push(failures.length + 5)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

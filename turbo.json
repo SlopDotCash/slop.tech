@@ -378,11 +378,37 @@
         ".cache/tsbuildinfo/**"
       ]
     },
+    "@vc/dispatch#typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#runtime",
+        "^build",
+        "@vc/kit#typecheck"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "@vc/cache-gateway#typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#runtime",
+        "^build",
+        "@vc/kit#typecheck"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    },
     "@vc/control#typecheck": {
       "dependsOn": [
         "gen",
         "//#runtime",
-        "^build"
+        "^build",
+        "@vc/kit#typecheck",
+        "@vc/hosting#typecheck"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",

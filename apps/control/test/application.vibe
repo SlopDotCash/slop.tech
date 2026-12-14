@@ -1,22 +1,70 @@
-// spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"
-import { chat } from "@vc/chat"
-import { checksRunKey, leasedChecks } from "@vc/checks"
-import { discussionProject, discussionCreation } from "./discussion.fixture.ts"
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
+import { billing, BuilderPlanSchema } from "@vc/billing"
+import { chat, chatWithAdmission } from "@vc/chat"
+import { leasedChecks, orderedStages } from "@vc/checks"
+import { leasedContainers, makeBoatProviderLayer, type LeasedRevisionWork } from "@vc/containers"
+import { storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { inCells, sendHttp } from "@vc/harness"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, type InstanceKey } from "@vc/kit"
+import { ensureDispatchNamespace, hostingWithPublication, uploadRevision, type RevisionTarget } from "@vc/hosting"
+import { identity } from "@vc/identity"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
+import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
+import { activeBuilds } from "../src/active-builds.vibe"
+import { ensureAuthSchema, makeAuth } from "../src/auth.vibe"
+import { firstFrame, type Cells } from "../src/cells.vibe"
+import { twinClock } from "../src/clock.vibe"
+import type { D1DatabaseLike } from "../src/db.vibe"
+import { membership } from "../src/edge.auth.vibe"
+import { membershipCeiling, organizationBootstrap } from "../src/organization.auth.vibe"
+import { policiesFor, projectAdmission, usageAdmission, usageSink, workspaceAccess } from "../src/policies.vibe"
+import { tenantInvoker } from "../src/revision.platform.ts"
+import { tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
+import { memoryD1 } from "./d1.ts"
+import { discussionProject, discussionCreation } from "./discussion.fixture.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 
 module local {
+  import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
   import { execFile, execFileSync, spawnSync } from "node:child_process"
   import { promisify } from "node:util"
 
-  import { randomUUID } from "node:crypto"
+  import { createHash, randomUUID } from "node:crypto"
   import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
   import { tmpdir } from "node:os"
   import { join } from "node:path"
   import { checksWorkflow } from "@vc/checks"
   import { assetLimits, readCheckArtifact } from "../src/revision.platform.ts"
+
+  /** @throws {never} */
+  export function publishedDispatcher(prefix: string, namespace: string) {
+    return { get: (script: string) => ({
+      fetch: async (request: Request) => {
+        const target = new URL(request.url)
+        const headers = new Headers(request.headers)
+        headers.set("x-vibestack-namespace", namespace)
+        headers.set("x-vibestack-app-origin", target.origin)
+        if (headers.get("origin") === target.origin) {
+          headers.delete("origin")
+          headers.set("x-vibestack-same-origin", "1")
+        }
+        const response = await fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
+          headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
+        })
+        return new Response(response.body === null ? null : await response.arrayBuffer(), response)
+      },
+    }) }
+  }
+
+  /** @throws {never} */
+  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string, clock?: () => number): (address: string, init?: RequestInit) => Promise<Response> {
+    return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
+      ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
+      CLOCK_NOW: clock,
+      ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
+      DISPATCHER: publishedDispatcher(prefix, namespace),
+    })
+  }
 
   export async function checkedCommit(dir: string, sha: string, branch: string) {
     const workflow = checksWorkflow.split("\n")
@@ -40,7 +88,7 @@ module local {
       if (statSync(path).size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4100) throw new Error("Oversized receipt")
       return await readCheckArtifact(readFileSync(path), { request, sha, branch, conclusion: job.status === 0 ? "success" : "failure" })
     } finally {
-      rmSync(scratch, { recursive: true, force: true })
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
     }
   }
 
@@ -50,7 +98,7 @@ module local {
     if (parent && (git("show", "-s", "--format=%P", sha) !== parent || git("diff", "--name-only", parent, sha) !== path)) {
       throw new Error("The repair did not change just the broken module")
     }
-    if (!parent) git("checkout", "-q", "--detach", sha)
+    git("checkout", "-q", "--detach", sha)
     return git("show", sha + ":slop.project.json")
   }
 
@@ -60,26 +108,67 @@ module local {
       : ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote, ref]
     await promisify(execFile)("git", [...args, ...command], { cwd: dir })
   }
+  export const digest = (content: Uint8Array) => createHash("sha256").update(content).digest("hex")
 }
-import { checkedCommit, submittedPlan, transfer } from local
+import { checkedCommit, digest, publishedDispatcher, publishedRoute, submittedPlan, transfer } from local
+export { publishedRoute }
 
-export effect function applicationSession(manual = false) {
+const service = { accountId: "00000000000000000000000000000001", token: "cf_twin_token" }
+const keys = {
+  CF_ACCOUNT_ID: service.accountId, ARTIFACTS_TOKEN: service.token, ARTIFACTS_NAMESPACE: "default",
+  LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
+}
+
+export effect function grantStorage(endpoint: string, dispatch: { namespace: string; accountId: string; storageToken: string }) {
+  const response = try Effect.tryPromise(() => sendHttp("POST", `${endpoint}/__control/tokens`, {
+    namespace: dispatch.namespace, body: { token: dispatch.storageToken, accounts: [dispatch.accountId] },
+  }))
+  if (response.status !== 200) throw "Storage access failed"
+}
+
+export effect function publicationFixture(db: D1DatabaseLike, org: OrgId, project: ProjectId, thread: ThreadId) {
   const { endpoints } = try Twins
-  const org = ids.make("OrgId")
-  const project = ids.make("ProjectId")
-  const thread = ids.make("ThreadId")
-  const accountId = "00000000000000000000000000000001"
-  const token = "cf_twin_token"
-  const secrets = {
-    CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: token, ARTIFACTS_NAMESPACE: "default",
-    LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
+  const { accountId, token } = service
+  const namespace = ids.make("RunId")
+  const branch = "refs/heads/thread/" + thread
+  const dispatchNamespace = "hosted-apps"
+  const prefix = endpoints.cloudflare + "/__control/serve/" + accountId + "/" + dispatchNamespace
+  const dispatcher = publishedDispatcher(prefix, namespace)
+  const invoke = try Effect.try(() => tenantInvoker(dispatcher))
+  if (!invoke) throw "Missing tenant invoker"
+  const grants = [branch, "refs/heads/main"].map(ref => ({
+    accountId, namespace: dispatchNamespace, org, project, ref, bindings: [
+      { name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") },
+      { name: "RUN_MODE", type: "plain_text", text: "discussion" },
+    ],
+  }))
+  const dispatch = {
+    apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace,
+    storageToken: ids.make("IdemKey"), invoke, connections: JSON.stringify(grants), signingKey: ids.make("IdemKey"),
   }
-  const cells = try inCells(manual ? [chat, leasedChecks] : [chat], { secrets, schedule: manual ? "manual" : "eager" })
-  const tools = cells.transport(releaseOwner(org, ids.make("PersonId")))
+  try grantStorage(endpoints.cloudflare, dispatch)
+  try grantStorage(endpoints.r2, dispatch)
+  const tracked = trackedDispatch(db, dispatch)
+  const ingress = "tenant.slop.tech"
+  const publication = tenantPublication(db, "production", dispatch)
+  const serve = publishedRoute(db, "production", ingress, prefix, namespace)
+  try Effect.tryPromise(() => storeProductionPolicy(db, org, 1, null, false, true))
+  try Effect.tryPromise(() => storeProjectPolicy(db, org, project, 1, true))
+  try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
+  return { dispatch, tracked, publication, grants, ingress, serve, dispatcher, prefix } as const
+}
+
+type Runtime = Effect.Success<ReturnType<typeof inCells>>
+
+effect function sessionFor(cells: Runtime, org: OrgId, project: ProjectId, thread: ThreadId, actor: Acting, existing: boolean) {
+  const { endpoints } = try Twins
+  const { accountId, token } = service
+  const tools = cells.transport(actor)
   const base = `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/default`
   const headers = { authorization: `Bearer ${token}` }
   const name = artifactsRepoName({ org, project })
-  const created = try Effect.tryPromise(() => sendHttp("POST", base + "/repos", { headers, body: { name, default_branch: "main" } }))
+  const created = try Effect.tryPromise(() => existing ? sendHttp("GET", base + "/repos/" + name, { headers })
+    : sendHttp("POST", base + "/repos", { headers, body: { name, default_branch: "main" } }))
   if (created.status !== 200) throw "Could not start the disposable repository"
   const { result } = try Schema.decodeUnknownEffect(ArtifactsRepoReply)(created.json)
   const access = (scope: "read" | "write") => effect {
@@ -90,13 +179,19 @@ export effect function applicationSession(manual = false) {
     const answer = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))
     if (answer.status !== 200) throw "Could not install the response script"
   }
-  return { endpoints, org, project, thread, accountId, token, tools, cells, manual, remote: result.remote, access, script }
+  return { org, project, thread, tools, cells, actor, remote: result.remote, access, script }
+}
+
+export effect function applicationSession() {
+  const cells = try inCells([chat], { secrets: keys })
+  const org = ids.make("OrgId")
+  return try sessionFor(cells, org, ids.make("ProjectId"), ids.make("ThreadId"), releaseOwner(org, ids.make("PersonId")), false)
 }
 
 type Session = Effect.Success<ReturnType<typeof applicationSession>>
 
 export effect function checkApplication(dir: string, sha: string, branch: string) {
-  return try Effect.tryPromise(() => checkedCommit(dir, sha, branch))
+  return summary(try Effect.tryPromise(() => checkedCommit(dir, sha, branch)))
 }
 
 effect function approvePlan(session: Session, requirements: string, apiChecks: typeof ApiChecks.Type) {
@@ -109,7 +204,7 @@ effect function approvePlan(session: Session, requirements: string, apiChecks: t
     ...address, approvePlan: true, expectedPlan: requirements, expectedChecks: apiChecks, answer: "Build it",
   }, ids.make("IdemKey"))
   if (approved.kind !== "done") throw "Could not approve the plan"
-  if (!session.manual) try cells.deliverAll()
+  try cells.deliverAll()
 }
 
 effect function fetchApplication(session: Session, directory: string) {
@@ -140,7 +235,7 @@ export effect function replayApplication(directory: string, seed: string, data: 
     try Effect.tryPromise(() => transfer(directory, remote, write, "push", seed))
     const paths = [...new Set(edits.map(edit => edit.path))]
     try script([
-      { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks } },
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks } },
       { kind: "tool_use", name: "inspect", input: { paths } },
       { kind: "tool_use", name: "write", input: { edits, files: [
         { path: "server/resources.json", content: JSON.stringify(resources, null, 2) + "\n" },
@@ -155,39 +250,211 @@ export effect function replayApplication(directory: string, seed: string, data: 
   }
 }
 
-const Lease = Schema.Struct({ ...SourceRevisionSchema.fields, container: Schema.String, runKey: Schema.String })
-
-effect function nextBuild(session: Session) {
-  const { cells, org, project, thread } = session
-  for (let i = 0; i < 200; i++) {
+effect function subscribe(cells: Runtime, org: OrgId, person: PersonId) {
+  const { endpoints } = try Twins
+  const actor = releaseOwner(org, person)
+  const wallet = try cells.at({ kind: "org", org })
+  const readPlan = () => effect {
     try cells.settle()
-    const [next] = cells.inFlight()
-    if (!next) continue
-    try cells.deliver(0)
-    if (next.body.kind !== "wire" || next.body.wire !== "checksBuildRevision") continue
-    const source = try Schema.decodeUnknownEffect(Lease)(next.body.msg)
-    const revision = try Schema.decodeUnknownEffect(SourceRevisionSchema)(source)
-    const key = checksRunKey(source.ref, source.sha)
-    if (next.to.kind !== "container" || next.to.container !== source.container || source.runKey !== key ||
-        source.ref !== "refs/heads/thread/" + thread || source.org !== org || source.project !== project) {
-      throw "Wrong application revision"
-    }
-    return { revision, from: next.to, key }
+    const frame = try firstFrame(wallet.watch("billing", "" as InstanceKey, actor))
+    return try Schema.decodeUnknownEffect(BuilderPlanSchema)(frame?.rows?.find(Schema.is(BuilderPlanSchema)))
   }
-  throw "Expected a submitted check"
+  const revision = (try readPlan()).revision
+  const quote = try wallet.command({
+    kind: "tool", tool: "billing_quotePlan", acting: actor, idem: ids.make("IdemKey"),
+    input: { org, revision, offer: { plan: "Pro", cadence: "month", points: 100 } },
+  })
+  const plan = try readPlan()
+  if (quote.kind !== "done" || !plan.quote) throw "No builder quote"
+  const approval = { kind: "tool" as const, tool: "billing_approvePlan", idem: ids.make("IdemKey"),
+    input: { org, revision: plan.revision, ...plan.quote } }
+  const challenge = try wallet.command({ ...approval, acting: actor })
+  const ask = challenge.kind === "refused" && challenge.why.kind === "NeedsBrowser"
+    ? ids.parse("AskId", challenge.why.url.split("?")[0]?.split("/").at(-1)) : undefined
+  if (!ask) throw "Missing test approval"
+  const submitted = try wallet.command({ ...approval, acting: releaseOwner(org, person, { ask, at: try cells.clock.now }) })
+  const { checkoutUrl } = try readPlan()
+  if (submitted.kind !== "done" || !checkoutUrl?.startsWith(endpoints.stripe + "/__twin/checkout/")) throw "No test checkout"
+  const paid = try Effect.tryPromise(() => sendHttp("POST", checkoutUrl, {
+    headers: { "content-type": "application/x-www-form-urlencoded" }, raw: "card=4242424242424242",
+  }))
+  if (paid.status !== 303) throw "Test subscription refused"
+  const invoice = cells.webhookDeliveries().find(row => row.vendor === "stripe" && row.body.includes('"type":"invoice.paid"'))
+  const signature = invoice?.headers["stripe-signature"]
+  if (!invoice || !signature || !cells.webhookUrl) throw "Missing subscription invoice"
+  if (invoice.status === 503) {
+    const redelivery = try Effect.tryPromise(() => sendHttp("POST", cells.webhookUrl + "/hooks/stripe", {
+      headers: { "stripe-signature": signature }, raw: invoice.body,
+    }))
+    if (redelivery.status !== 200) throw "Subscription invoice not confirmed"
+  }
+  try cells.settle()
 }
+
+effect function managedApplication(verification: ReturnType<typeof discussionBuild>) {
+  const { endpoints } = try Twins
+  const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), store => Effect.sync(store.close))
+  const db = registry.db
+  const person = ids.make("PersonId")
+  const project = ids.make("ProjectId")
+  const thread = ids.make("ThreadId")
+  const secrets = {
+    ...keys, STRIPE_SECRET_KEY: "sk_test_twin", STRIPE_WEBHOOK_SECRET: "whsec_stripe_twin",
+    VC_ORIGIN: "http://localhost:5173",
+  }
+  let cells: Runtime
+  const view: Pick<Cells.Shape, "command" | "read" | "membershipCeiling"> = {
+    read: (ref, area, key, viewer) => effect { return try firstFrame((try cells.at(ref)).watch(area, key, viewer)) },
+    command: (ref, command) => effect { return try (try cells.at(ref)).command(command) },
+    membershipCeiling: (org, id) => Effect.orDie(Effect.tryPromise(() => membershipCeiling(db, org, id))),
+  }
+  const auth = try makeAuth({ database: db as never, origin: secrets.VC_ORIGIN, secret: "slop-isolated-builder-0123456789abcdef", clock: twinClock(endpoints.clock) })
+  try Effect.tryPromise(() => ensureAuthSchema(auth, db))
+  const team = organizationBootstrap(db, view)
+  const slug = "discussion"
+  const email = "owner@slop.test"
+  const org = try Effect.tryPromise(() => team.reserve({ founder: person, slug, email }))
+  const { tracked, publication, serve } = try publicationFixture(db, org, project, thread)
+  const usage = usageSink(view.command, db)
+  const admitUsage = usageAdmission(view)
+  const admit = projectAdmission(view)
+  const builds = activeBuilds(db, makeBoatProviderLayer(secrets, endpoints), undefined, usage, admitUsage)
+  let session: Session
+  const work: LeasedRevisionWork = {
+    provision: (source, _operation, _lastAttempt, owner) => effect {
+      if (source.org !== org || source.project !== project || source.ref !== "refs/heads/thread/" + thread ||
+          !owner || owner.person !== person || (try admit({ org, project, queuedAt: source.queuedAt ?? 0 }, "infrastructure", person, owner)) !== "ready")
+        throw { setupFailure: "access" as const, retryable: false }
+      return { sandboxId: source.sha }
+    },
+    build: (source, sandboxId) => effect {
+      if (source.sha !== sandboxId) throw { retryable: false }
+      return try (verification.check(session, source, tracked) |> Effect.mapError(%, () => ({ retryable: false })))
+    },
+    remove: () => Effect.void,
+  }
+  cells = try inCells([
+    identity, billing, projects, chatWithAdmission(admit, undefined, builds), leasedChecks,
+    leasedContainers(work), hostingWithPublication(publication),
+  ], { policy: policiesFor("20"), secrets, usage, admitUsage })
+  try Effect.tryPromise(async () => {
+    await db.batch([
+      db.prepare("INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)").bind(person, "Builder", email),
+      db.prepare("INSERT INTO organization (id, name, slug, createdAt) VALUES (?, ?, ?, CURRENT_TIMESTAMP)").bind(org, slug, slug),
+    ])
+    await team.reconcile({ founder: person, org })
+  })
+  try subscribe(cells, org, person)
+  const member = try membership(view, org, person)
+  if (!member?.owner || (try workspaceAccess(view, org, "generation", person))?.kind !== "included") throw "No paid builder seat"
+  const actor = { ...releaseOwner(org, person), owner: member.owner }
+  const created = try cells.transport(actor).tool("projects_create", { org, project, name: "Discussion", origin: "Named" }, ids.make("IdemKey"))
+  try cells.settle()
+  if (created.kind !== "done" || (try admit({ org, project }, "generation", person, member.owner)) !== "ready") throw "Project admission failed"
+  session = try sessionFor(cells, org, project, thread, actor, true)
+  return { session, serve }
+}
+
+type Checked = Awaited<ReturnType<typeof checkedCommit>>
+type Attempt = { readonly sha: string; readonly result: Checked }
+
+function summary(checked: Checked) {
+  if (checked.kind === "failed") {
+    const { kind, seconds, failedSeconds, issue, probe, compiler } = checked
+    return { kind, seconds, failedSeconds, stage: orderedStages[seconds.length], issue, probe,
+      ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column } } : {}) }
+  }
+  const { assets, server } = checked.bundle
+  return {
+    kind: checked.kind, seconds: checked.seconds, artifact: digest(checked.manifest), assets: assets.length,
+    ...(server ? {
+      worker: digest(server.code), database: server.database ?? server.postgres, buckets: server.buckets,
+      schedules: server.schedules ?? [], generated: server.generatedKeys ?? [],
+      connections: [
+        ...(server.postgres ? [server.postgres] : []), ...(server.email ? [server.email] : []),
+        ...(server.services ?? []).map(item => item.name), ...(server.secrets ?? []), ...(server.settings ?? []),
+      ],
+    } : {}),
+  }
+}
+
 const Plan = Schema.Struct({ requirements: Schema.String, apiChecks: ApiChecks })
 
+function discussionBuild(original: string, directory: string, path: string) {
+  const attempts = new Map<string, Attempt>()
+  let initialPlan: string | undefined
+  const check = (session: Session, source: typeof SourceRevisionSchema.Type, tracked: RevisionTarget) => effect {
+    const { sha, ref } = source
+    const previous = attempts.get(sha)
+    const first = attempts.values().next().value
+    if (!previous && attempts.size >= 2) throw "Unexpected extra build"
+    const checked = previous?.result ?? (try effect {
+      const dir = first ? directory : original
+      const token = try session.access("read")
+      try Effect.tryPromise(() => transfer(dir, session.remote, token, "fetch", ref))
+      const plan = try Effect.try(() => submittedPlan(dir, sha, first?.sha, path))
+      const approved = try Schema.decodeUnknownEffect(Schema.fromJsonString(Plan))(plan)
+      if (!Schema.toEquivalence(Plan)(approved, discussionProject) || (initialPlan !== undefined && plan !== initialPlan))
+        throw "The approved plan changed"
+      initialPlan = plan
+      const result = try Effect.tryPromise(() => checkedCommit(dir, sha, ref.slice("refs/heads/".length)))
+      attempts.set(sha, { sha, result })
+      return result
+    })
+    if (checked.kind === "failed") return { source, outcome: checked }
+    if (!first || !checked.bundle.server) throw "Unexpected receipt"
+    const artifact = try uploadRevision(tracked, { revision: source, ...checked.bundle })
+    return { source, outcome: { kind: "passed" as const, seconds: checked.seconds, artifact } }
+  }
+  return { attempts, check }
+}
+
+effect function checkPreview(session: Session, serve: ReturnType<typeof publishedRoute>, sha: string, rejected: string) {
+  const { actor, cells, org, project, thread, tools } = session
+  const chat = try tools.tool("chat_readThread", { org, project, thread }, ids.make("IdemKey"))
+  const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
+    state: Schema.Struct({ stage: Schema.Literal("Review") }), checks: Schema.Struct({ passed: Schema.Literal(true) }),
+    buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha, repairs: Schema.Literal(1) }),
+  }))(chat.kind === "done" ? chat.value : null)
+  const live = try cells.at({ kind: "project", org, project })
+  const frame = try firstFrame(live.watch("hosting", "" as InstanceKey, actor))
+  const { previews } = try Schema.decodeUnknownEffect(Schema.Struct({
+    previews: Schema.Array(Schema.Struct({ threadId: Schema.String, sha: Schema.String, state: Schema.String, previewUrl: Schema.String })),
+  }))(frame?.rows?.[0])
+  const preview = previews.find(row => row.threadId === thread)
+  if (snapshot.buildState.sha !== sha || preview?.state !== "Live" || preview.sha !== sha) throw "Missing checked preview"
+  const entry = preview.previewUrl
+  const origin = new URL(entry).origin
+  const request = (url: string, init?: RequestInit) => Effect.tryPromise(() => serve(url, init))
+  if ((try request(origin + "/")).status !== 404 || (try request(entry.replace(sha, rejected))).status !== 404) throw "Preview access failed"
+  const redirect = try request(entry)
+  const grant = redirect.headers.get("set-cookie")?.split(";")[0]
+  if (!grant?.startsWith("__Host-slop-preview=") || redirect.status !== 303 || redirect.headers.get("location") !== origin + "/") throw "No private preview grant"
+  const root = try request(origin + "/", { headers: { cookie: grant } })
+  if (root.status !== 200 || root.headers.get("x-slop-revision") !== sha) throw "Wrong preview revision"
+  const joined = try request(origin + "/api/join", { method: "POST", headers: { cookie: grant, origin } })
+  const cookie = joined.headers.get("set-cookie")?.split(";")[0]
+  if (joined.status !== 200 || !cookie?.startsWith("__Host-app-")) throw "No app session"
+  const text = ids.make("IdemKey")
+  const post = try request(origin + "/api/posts", {
+    method: "POST", headers: { cookie: grant + "; " + cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ text }),
+  })
+  const read = try request(origin + "/api/posts?limit=1", { headers: { cookie: grant } })
+  const posts = try Schema.decodeUnknownEffect(Schema.Array(Schema.String))(try Effect.tryPromise(() => read.json()))
+  if (post.status !== 200 || read.status !== 200 || posts[0] !== text) throw "No saved post"
+  return { sha, private: true, persisted: true, review: true } as const
+}
+
 export effect function createApplication(directory: string, original: string) {
-  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const session = try applicationSession(true)
-    const { org, project, cells, script } = session
-    const { requirements, apiChecks, client } = discussionProject
-    const path = "src/feedLimit.ts"
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "stripe", "r2"]) {
+    const { requirements, apiChecks, server } = discussionProject
+    const path = "server/feedLimit.ts"
+    const verification = discussionBuild(original, directory, path)
+    const { session, serve } = try managedApplication(verification)
     const before = 'pageSize: number = "10"'
-    const screen = 'import { pageSize } from "./feedLimit.ts"\n' + client.replace('limit=10"', 'limit=" + pageSize')
-    const creation = try Effect.sync(() => discussionCreation(screen, { path, content: "export const " + before + "\n" }))
-    try script([
+    const backend = 'import { pageSize } from "./feedLimit.ts"\n' + server.replace('Number(url.searchParams.get("limit"))', 'Math.min(pageSize,Number(url.searchParams.get("limit")))')
+    const creation = try Effect.sync(() => discussionCreation(backend, { path, content: "export const " + before + "\n" }))
+    try session.script([
       ...creation,
       { kind: "tool_use", name: "write", input: {
         files: [], edits: [{ path, before, after: "pageSize: number = 10" }], next: "Submit the correction.",
@@ -195,29 +462,21 @@ export effect function createApplication(directory: string, original: string) {
       { kind: "tool_use", name: "build", input: { summary: "Use a numeric page size.", files: [] } },
     ])
     try approvePlan(session, requirements, apiChecks)
-    const { revision, from, key } = try nextBuild(session)
-    const first = try fetchApplication(session, original)
-    if (first.sha !== revision.sha) throw "Wrong initial revision"
-    const plan = try Effect.sync(() => submittedPlan(original, first.sha))
-    const approved = try Schema.decodeUnknownEffect(Schema.fromJsonString(Plan))(plan)
-    if (!Schema.toEquivalence(Plan)(approved, { requirements, apiChecks })) throw "The approved plan changed"
-    const outcome = try checkApplication(original, first.sha, first.branch)
-    if (outcome.kind !== "failed" || outcome.seconds.length !== 5 || outcome.compiler?.code !== "TS2322" ||
-        outcome.compiler.file !== fingerprint([path])) throw "Expected the type error on the first revision"
-    const to = { kind: "project" as const, org, project }
-    const active = try cells.at(to)
-    try active.command({ kind: "signal", signal: {
-      id: revision.id, from, to, key,
-      cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: 1 },
-      body: { kind: "wire", wire: "containersReportRevisionChecks", msg: { source: revision, outcome } },
-    } })
-    const repair = try nextBuild(session)
-    const fixed = try fetchApplication(session, directory)
-    if (fixed.repairs !== 1 || fixed.sha === first.sha || repair.revision.sha !== fixed.sha) throw "No automatic repair"
-    const next = try Effect.sync(() => submittedPlan(directory, fixed.sha, first.sha, path))
-    if (plan !== next) throw "Repair changed the plan"
-    return { ...fixed, apiChecks, expectations: apiChecks.length, failure: {
-      sha: first.sha, stage: "Types", compiler: outcome.compiler, seconds: outcome.seconds, failedSeconds: outcome.failedSeconds,
-    } }
+    for (let renewal = 0; renewal < 6 && verification.attempts.size < 2; renewal++) {
+      try session.cells.advance(5 * 60_000)
+    }
+    const [first, fixed] = verification.attempts.values()
+    if (!first) throw "No initial receipt"
+    const details = { branch: "thread/" + session.thread, apiChecks, expectations: apiChecks.length }
+    const outcome = first.result
+    if (outcome.kind !== "failed") throw "Undetected server error"
+    if (outcome.seconds.length !== 5 || outcome.compiler?.code !== "TS2322" || outcome.compiler.file !== fingerprint([path])) {
+      return { ...details, sha: first.sha, repairs: 0, checked: summary(outcome) }
+    }
+    if (!fixed) throw "No automatic repair"
+    const failure = { sha: first.sha, ...summary(outcome) }
+    const checked = summary(fixed.result)
+    const preview = checked.kind === "passed" ? try checkPreview(session, serve, fixed.sha, first.sha) : undefined
+    return { ...details, sha: fixed.sha, repairs: 1, failure, checked, preview }
   }
 }

@@ -378,22 +378,64 @@ Start new projects with a neutral request lifecycle. A late response must
 not close a newer request. Show a failure and allow a retry. Verify this
 lifecycle independently of the app's own behavior. Never present a
 template's checks as evidence that a product requirement works.
+When creating a project, keep the startup module, request lifecycle
+and its checks intact. A reply replacing them is discarded as a whole.
+Give an approved build the same one chance to recover as after a cutoff.
+New screens, modules, styles and tests belong to the app. An existing
+repository owns its runtime and can change it in a reviewed edit.
 Carry a plan's server requirement through approval, edits and repairs.
 Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
 through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
-Every proposed server plan needs an expected successful read. For an API
-that accepts changes, include both a successful change and a refused
-request so the builder can see which invalid action the server prevents.
-If a proposed server plan is missing these outcomes, ask the model to
-complete it once before showing it for approval. Never approve a plan
+Before proposing a plan, determine what a person on a second device
+should see. Distinguish fixed content, changes confined to this browser,
+reads from a service and changes visible to other sessions. Even a
+public app without accounts needs a server to share changes.
+Every proposed server plan needs an expected successful read. Include
+the read the page makes to display saved changes, even when a separate
+feed or detail view also reads them. For shared
+changes or an API that accepts changes, include both a successful change
+and a refused request so the builder can see which invalid action the
+server prevents. A read alone cannot cover a shared change.
+If the model leaves the data flow or required outcomes out, ask it to
+complete the plan once before showing it for approval. Keep the original
+request and any required writes through inspections and the correction.
+If the second proposal is incomplete, stop without offering it for
+approval. Never approve a plan
 or send a user reply on the person's behalf. Once approved, implement
 the plan in batches without asking the model to copy the entire plan
 into the last batch. Reuse the approved text and checks exactly.
-On a fresh application, when the agent returns the UI before its required
-server or API check, continue the draft automatically. Reject a build
-that would omit the declared server even if the client compiles.
+For a new approved application with a backend, guide the agent to the
+first missing part of the draft. Start with the server, connect the
+interface to its actual routes and exercise both through the running
+app. Show the current part in Chat. Choose it from the staged source,
+even when the agent writes the interface first or omits its next step.
+When one part needs several batches, the agent can name the modules
+it still needs to write for that part. Stay on the same part until
+each named file is staged. Keep outstanding paths across inspections,
+interrupted replies and discarded edits. A later batch can add work
+but cannot clear a path by omitting it. A submission that supplies the
+last missing file still goes through a separate review. Keep the same
+limits on draft steps and bytes. Show the builder the current part
+without asking them to manage files.
+For a new app, tell the agent which runtime dependencies the project
+provides. Use the Worker bindings directly. When connecting the user
+interface, keep staged server modules and migrations in place. Check
+the server's real response shape and read the saved value after writing.
+Exercise rejected inputs as well as successes, including values just
+outside any specified limits. Check the saved result in a fresh browser
+when the plan calls for sharing across browsers.
+When all three are present, review them together against the plan and
+submit the whole draft for checks. A response that adds the final part
+stages that part for a separate review turn even if it asks to submit.
+Check that imports exist, routes and data agree, and the browser check
+uses the actual controls. The reviewer can correct files in the final
+submission. Keep working on an incomplete submission.
+Reject a build that omits the declared server even if the client compiles.
+Include server TypeScript modules and check JavaScript syntax even
+when no browser module imports them. A type or syntax error must
+identify the module to repair before bundling the Worker.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
@@ -427,6 +469,24 @@ receipt. Allow 24 follow-ups, then up to one more per distinct file staged
 in Build, with an absolute limit of 64. If work stalls or the source moves,
 report the interruption without publishing a partial revision.
 
+If the provider reaches its output limit during an approved build or
+an authorized repair, discard that response in full, including any tool
+input. After its usage is settled, keep the approved plan and the files
+already staged. Ask for one smaller module under the same turn, subject
+to the same access check, source revision and follow-up budget. Use a
+new operation for this request. If a write or incomplete submission
+repeats the same files, direct the agent to the work still missing under
+the same conditions. A settled write or build call with invalid input
+also discards its entire batch. Ask for a corrected call using relative
+source paths. Never infer a destination or save the other files from
+that call. Cutoffs, invalid calls, repeated writes and conflicts with the
+supplied runtime share one recovery. A provider refusal or a question
+is never a request to retry a write.
+A second interruption before a successful change stops the attempt.
+Reading files or changing the description of the next step cannot reset
+this limit. Planning, an unapproved build and an unresolved charge never
+trigger this recovery.
+
 Keep a large draft in private, numbered parts bound to the current turn.
 Transfer larger edits to the editor in bounded parts, without repository
 credentials. Verify every part before committing. A missing or damaged
@@ -441,6 +501,13 @@ pure def draftLimit(mode: Mode, staged: int): int =
 pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= draftLimit(mode, staged)
 
+pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrite: bool): bool =
+  mode == Build and (approved or repairing) and not(awaitingWrite)
+
+pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
+  not(maySplitDraft(mode, approved, repairing, true)) and
+    (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
+
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
@@ -449,12 +516,55 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
 pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
   readOk and (not(hasMutation) or (changed and refused))
 
+pure def planReady(classified: bool, server: bool, shared: bool, readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
+  classified and ((server or shared or hasMutation) implies serverPlanReady(readOk, shared or hasMutation, changed, refused))
+
+pure def lawSharedChangesNeedReadsAndWrites(server: bool, hasMutation: bool, readOk: bool, changed: bool, refused: bool): bool =
+  planReady(true, server, true, readOk, hasMutation, changed, refused) implies (readOk and changed and refused)
+
+pure def lawClassifyBeforeApproval(server: bool, shared: bool, hasMutation: bool): bool =
+  not(planReady(false, server, shared, true, hasMutation, true, true))
+
 pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
   serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)
 
+pure def mayWriteSource(existing: bool, path: str): bool =
+  existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
+    path != "test/app.test.vibe" and path != "test/drivers/index.ts")
+
+pure def lawFirstRevisionKeepsRuntime(existing: bool): bool =
+  (mayWriteSource(existing, "src/main.tsx") == existing) and
+    (mayWriteSource(existing, "src/Screen.tsx") == existing) and
+    (mayWriteSource(existing, "src/workspace.vibe") == existing) and
+    (mayWriteSource(existing, "test/app.test.vibe") == existing) and
+    (mayWriteSource(existing, "test/drivers/index.ts") == existing) and
+    mayWriteSource(existing, "src/App.tsx") and mayWriteSource(existing, "src/main.css")
+
+type ApplicationPart = AppBackend | AppInterface | AppJourney | AppReview
+
+pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool): ApplicationPart =
+  if (not(hasServer)) AppBackend else if (not(hasClient)) AppInterface
+  else if (not(hasJourney)) AppJourney else AppReview
+
+pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
+  (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
-    (hasServer and hasJourney and hasChecks))
+    (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
+
+pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
+  if (pending) writing else nextPart
+
+pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool, pending: bool): bool =
+  complete and not(pending) and (not(firstServerBuild) or reviewing)
+
+pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool, pending: bool): bool =
+  maySubmitDraft(complete, true, reviewing, pending) implies (complete and reviewing and not(pending))
+
+pure def lawFinishNamedModules(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): bool =
+  if (pending) activePart(nextPart, writing, true) == writing and not(maySubmitDraft(true, true, true, true))
+  else activePart(nextPart, writing, false) == nextPart
 
 pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   draftComplete(true, hasClient, hasServer, hasJourney, hasChecks) implies (hasServer and hasJourney and hasChecks)
