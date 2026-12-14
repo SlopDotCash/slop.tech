@@ -747,7 +747,7 @@ const billingListens = [
   ]),
   stripeListener("invoice.paid", (m) =>
     [m.plan === undefined || m.starts === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }]),
-  stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub, made: m.made }]),
+  stripeListener("invoice.payment_failed", (m) => [m.ends === undefined ? undefined : { type: "pastDue", eventId: m.eventId, sub: m.sub, ends: m.ends, made: m.made }]),
   orderListener("checkout.session.completed", paidBy),
   orderListener("checkout.session.expired", endedBy),
   orderListener("payment_intent.succeeded", paidBy),

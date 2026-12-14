@@ -222,10 +222,10 @@ pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription !=
 pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, starts: int, ends: int, at: int, made: int): bool =
   not(matches(a, sub)) implies
     not(canChanged(a, eventId, sub, plan, nextPlan, false, made, Stripe) or canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or
-        canPastDue(a, eventId, sub, made, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
+        canPastDue(a, eventId, sub, ends, made, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
 
-pure def lawAnEarlierEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int): bool =
-  made < a.heardAt implies not(canChanged(a, eventId, sub, plan, nextPlan, ending, made, Stripe) or canPastDue(a, eventId, sub, made, Stripe))
+pure def lawAnEarlierEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, ends: int, made: int): bool =
+  made < a.heardAt implies not(canChanged(a, eventId, sub, plan, nextPlan, ending, made, Stripe) or canPastDue(a, eventId, sub, ends, made, Stripe))
 ```
 
 ### A larger plan changes access at once, and credits arrive only after payment
@@ -348,13 +348,15 @@ pure val eval_witness_sometimesFreesSecondMonth = (
 The person is told in Plan and billing and by an email whose link opens
 it, to update their card. A successful retry clears the failure even if
 a later plan change arrives before the receipt. A receipt that predates
-the failure cannot clear it. When Stripe gives up,
+the failure cannot clear it. A failure notice must identify a renewal
+that ends after the paid term. It cannot reopen a paid invoice, even
+when both notices have the same timestamp. When Stripe gives up,
 the subscription ends and the plan lapses as a cancelled one does.
 
 ```quint
-pure def canPastDue(a: Account, eventId: str, sub: str, made: int, by: Party): bool =
-  by == Stripe and fresh(a, eventId) and matches(a, sub) and inOrder(a, made)
-pure def pastDue(a: Account, eventId: str, sub: str, made: int, by: Party): Account =
+pure def canPastDue(a: Account, eventId: str, sub: str, ends: int, made: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and inOrder(a, made) and ends > a.periodEnds
+pure def pastDue(a: Account, eventId: str, sub: str, ends: int, made: int, by: Party): Account =
   { ...a, pastDue: true, failedAt: made, heardAt: made, taken: a.taken.union(Set(eventId)) }
 ```
 
@@ -422,7 +424,7 @@ pure def isStripes(via: str): bool =
 pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, nextPlan: Plan, ending: bool, starts: int, ends: int, at: int, made: int, order: str, payment: str): bool =
   a.taken.contains(eventId) implies
     not(canSubscribed(a, eventId, sub, customer, plan, nextPlan, ending, starts, ends, made, Stripe) or canChanged(a, eventId, sub, plan, nextPlan, ending, made, Stripe) or
-        canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or canPastDue(a, eventId, sub, made, Stripe) or
+        canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or canPastDue(a, eventId, sub, ends, made, Stripe) or
         canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
         canStrayed(a, eventId, sub, Stripe) or canOrderPaid(a, eventId, order, payment, made, Stripe) or canOrderEnded(a, eventId, order, Stripe) or
         canGrantCredits(a, eventId, 1, Stripe) or canCreditInvoice(a, eventId, sub, plan, 1, starts, ends, made, Stripe) or canAdjustCredits(a, eventId, payment, 1, Stripe))

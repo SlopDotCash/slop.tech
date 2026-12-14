@@ -1704,7 +1704,15 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try retryPayment(scheduled.account.customer)
       const switched = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
       try same(switched.account.pastDue, false)
+      try same(switched.credits - overdue.credits, 360)
       try same([switched.account.plan, switched.account.next, switched.account.periodStarts], ["Business1200", "Business1200", scheduled.account.periodEnds])
+      try fromStripe("evt_late_failure", "invoice.payment_failed", {
+        billing_reason: "subscription_cycle",
+        parent: { subscription_details: { subscription: switched.account.subscription, metadata: { person: buyer } } },
+        lines: { data: [{ period: { start: switched.account.periodStarts / 1000, end: switched.account.periodEnds / 1000 } }] },
+      })
+      const settled = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([settled.account.pastDue, settled.credits], [false, switched.credits])
       try env.stack.close()
     }
   },
