@@ -1470,7 +1470,7 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       { kind: "text", text: "  " },
       { ...appReply("Partial forecast"), stopReason: "max_tokens" },
       { kind: "text", text: "I made a dashboard without returning files." },
-      { kind: "text", text: JSON.stringify({ ...JSON.parse(appReply("Unexpected").text), unexpected: true }) },
+      { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }], unexpected: true }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "index.html", content: "<main>Incomplete</main>" }, { path: "../outside", content: "invalid" }] }) },
       { kind: "text", text: JSON.stringify({ files: [{ path: "src/App.tsx", content: "export default function App() { return <main/> }" }, { path: "package.json", content: "{}" }] }) },
     ]
