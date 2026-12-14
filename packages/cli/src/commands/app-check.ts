@@ -232,7 +232,10 @@ export const appCheckCommand = defineCommand({
         stage = name;
         if (!context.json) context.io.writeErr(name + "\n");
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"))) {
+        return { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } };
+      }
       return { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
     } finally {
       rmSync(scratch, { recursive: true, force: true });

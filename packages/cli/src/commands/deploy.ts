@@ -42,7 +42,8 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
     {
       path: "/api/v1/health",
       redirect: "manual",
-      expectedHeaders: revision ? { "x-commit-sha": new RegExp(`^${revision}$`) } : undefined,
+      expectedHeaders: revision ? { "x-commit-sha": /^[a-f0-9]{40}$/ } : undefined,
+      expectedCommitSha: revision,
       expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true,
     },
     ...Object.keys(guestBuilds).map((project) => ({
@@ -66,7 +67,7 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
     if (!probe.ok) {
       const reason = probe.status === 0 ? "No response"
         : probe.status !== 200 ? "Unexpected status"
-        : probe.error?.includes('"x-commit-sha"') ? "Release revision mismatch"
+        : probe.error?.includes('"x-commit-sha"') || probe.error?.startsWith("expected commit SHA ") ? "Release revision mismatch"
         : path === "/api/v1/health" ? "Invalid health response" : "Expected HTML";
       return { ...probe, error: `${reason} at ${path}` };
     }
