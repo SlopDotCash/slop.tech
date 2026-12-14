@@ -210,6 +210,9 @@ export const ServerProbe = Schema.Union([Schema.Struct({
   expectation: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
+}), Schema.Struct({
+  check: Schema.Literals(["import", "syntax", "name", "type"]),
+  at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",

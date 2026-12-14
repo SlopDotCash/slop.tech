@@ -48,9 +48,12 @@ const Failed = Schema.Struct({
   kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
   issue: Schema.optionalKey(Schema.NonEmptyString),
   compiler: Schema.optionalKey(Schema.Struct({ ...compiler, code: Schema.String.check(Schema.isPattern(/^TS[1-9]\d{3,4}$/)) })),
-  probe: Schema.optionalKey(Schema.Struct({
-    method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
-  })),
+  probe: Schema.optionalKey(Schema.Union([
+    Schema.Struct({
+      method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
+    }),
+    Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
+  ])),
 });
 const Passed = Schema.Struct({
   kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,

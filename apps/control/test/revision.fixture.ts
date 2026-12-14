@@ -204,6 +204,14 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     };
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
+    const brokenImport = failed('import "missing-private-check-module"');
+    assert.ok(brokenImport.includes('SLOP_SERVER:serverJourney {"check":"import"}') && !brokenImport.includes("missing-private-check-module"));
+    const badMethod = failed(`export default async request => {
+      await request("/api/posts")
+      await request.post("/api/posts?token=private")
+    }`);
+    assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!badMethod.includes("token=private"));
     const requirements = join(cwd, "slop.project.json");
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },

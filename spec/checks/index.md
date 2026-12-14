@@ -176,6 +176,11 @@ report the expected method and status. For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
+When the check itself cannot run, distinguish a missing import, invalid
+syntax, an undefined name and calling an unsupported method. Include a
+line and column only from the actual journey module. Keep an API failure
+ahead of any secondary error in the test. Never report a successful
+response as the cause of a runtime error in the test.
 Never copy a URL, credentials, request body or a stack trace from the app
 into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
