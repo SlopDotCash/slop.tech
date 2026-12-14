@@ -1354,7 +1354,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "2c6cb08b8ea6",
+        "3eaec83d14fb",
         "9faf36b5edba",
         "39d527e405bc"
       ],
@@ -1600,101 +1600,101 @@
         "a95f2117f631"
       ],
       "## Story: Check every change": [
-        "c0ddc4dcc23e"
+        "7659f6dab7d9"
       ],
       "Story: Check every change / A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled": [
         "1c0ae2fca986",
-        "151bfbaddcf7"
+        "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "571b4af90092",
+        "5d34278ef70d",
         "7cf76abaeaed",
-        "d15b2c890db7"
+        "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
         "bd4317e706ea",
         "d61846e9c7d0",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A stage that fails ends the run where it stands": [
         "3f51cf901059",
         "315e5aba9f7d",
-        "ff407c4ac520"
+        "cec67ba3613d"
       ],
       "Story: Check every change / A run passes only when all ten stages passed": [
         "e3b0c44298fc",
         "b90891f7bcc9",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / The position only advances, one stage at a time, and never past the last stage": [
         "e3b0c44298fc",
         "0b2d558ee760",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / Every run ends: it passes, fails or is cancelled": [
         "33b3ee7c1536",
         "faee84d0adfc",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A run can pass all ten stages": [
         "e3b0c44298fc",
         "8f653cf888ad",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / GitHub Actions checks the selected commit without spending Slop credits": [
         "8a463a1bf752",
         "40c637867da3",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A run can fail at its proofs, with the six stages before them passed": [
         "e3b0c44298fc",
         "d331e38d4600",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's in its thread, a merge's in the project chat and on the merged thread": [
         "f9a3f274d4c3",
         "e719235cd36d",
-        "8854f6668728"
+        "fe370ee0ec0a"
       ],
       "Story: Check every change / A failure carries what its stage found": [
         "9989f6b477a3",
         "0a50ec56e0af",
-        "0b85b92e0b38"
+        "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "0dc5c9d5e754",
+        "b0c78f4de011",
         "d107b0aa627e",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state": [
         "e418125f0f01",
         "88f18649333c",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread": [
         "18118acadc9c",
         "a0b45a25607a",
-        "3982239ddb84"
+        "b3f0fa7df579"
       ],
       "Story: Check every change / A run on main can prove a rule on the PRD, and can find one broken": [
         "e3b0c44298fc",
         "363ed85f091f",
-        "a70b91af052a"
+        "4b4d4c029be6"
       ],
       "Story: Check every change / Every failed run is opened": [
         "c1ccfb9aabd6",
         "a13ffb8dcfe3",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A run that failed at its proofs can be opened there": [
         "e3b0c44298fc",
         "b30bc8ede720",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Check every change / A failed run on main can be opened in the project chat": [
         "e3b0c44298fc",
         "5c5468d66140",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "## Story: Stop paying for stale runs": [
         "5d136791f0b3"
@@ -1702,84 +1702,84 @@
       "Story: Stop paying for stale runs / A newer push to the same branch, or a newer merge to main, cancels a run that is still running": [
         "5141407f0643",
         "7d1cf0c94346",
-        "ff407c4ac520"
+        "cec67ba3613d"
       ],
       "Story: Stop paying for stale runs / Closing its thread, deleting its project or suspending its organization cancels a run that is still running": [
         "3f46cea2d340",
         "215b4db51a24",
-        "ff407c4ac520"
+        "cec67ba3613d"
       ],
       "Story: Stop paying for stale runs / At a pause, a stage already running finishes within 10 minutes and nothing new starts": [
         "97368861e8cb",
         "3c5f9db63099",
-        "d3294ab815a3"
+        "4ccea2e26d64"
       ],
       "Story: Stop paying for stale runs / Only a cancelled run has a stage cut off": [
         "e3b0c44298fc",
         "fd4694bddb05",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A stage whose inputs did not change is reused from the cache and bills nothing": [
         "cf63103908ad",
         "251115c43587",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A run on main reuses its model and proof results only when a trusted run wrote them": [
         "22c6ac2d84f7",
         "bcd3efe1b04a",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / Seconds are billed only for stages that really ran": [
         "9f0d0ad9aef2",
         "388f06c10a47",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A finished run never changes, except that a failed one is opened": [
         "7eda429f7e73",
         "e2f946665576",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A late task hand-in can retrieve its own completed checks": [
         "4e454a91f968",
         "0b5f74f6cd50",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / Nothing changes a passed or cancelled run": [
         "b072a16fcf22",
         "58b3b6807860",
-        "e89b23702dea"
+        "b08b696828ac"
       ],
       "Story: Stop paying for stale runs / A run can be cancelled part way, with stages still to run": [
         "e3b0c44298fc",
         "ac61c2f863c2",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A cancel can cut a stage off, and can land before anything was billed": [
         "e3b0c44298fc",
         "7fa6fe5c8682",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A run whose inputs did not change passes and bills nothing": [
         "e3b0c44298fc",
         "75380b2c773f",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A push may reuse a model or proof result an ordinary run wrote": [
         "e3b0c44298fc",
         "d9b3826a37c4",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A run on main can reuse every stage when trusted runs wrote its results": [
         "e3b0c44298fc",
         "bf364cc8bfad",
-        "6ac522fb3517"
+        "05362f5f4e73"
       ],
       "## Story: Wire and tool bindings for checks": [
         "a3364d028444"
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "64858a42b679",
-        "1e16a302dfcd",
+        "a9d90c076ac5",
         "678a048cc563"
       ]
     },
@@ -2431,7 +2431,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "0af94ca24f35",
+        "6e23ac96a808",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2466,7 +2466,7 @@
         "3fcf1c0d0452"
       ],
       "## Story: Ship to production safely": [
-        "2fce6340a887"
+        "01346628abc0"
       ],
       "Story: Ship to production safely / A version is offered for production only while it can reach main": [
         "09069338fca7",
