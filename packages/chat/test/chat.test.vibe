@@ -1334,7 +1334,8 @@ it.live(`Edit an imported application across packages without replacing the fron
       trap 'rm -rf "$work"' EXIT
       cd "$work"
       git init -q -b main
-      mkdir -p apps/app/src/worker packages/feed/src server
+      mkdir -p apps/app/src/worker packages/feed/src server migrations
+      printf '%s' 'CREATE TABLE replies (id INTEGER PRIMARY KEY);' > migrations/0001_replies.sql
       printf '%s' '{"name":"community","private":true}' > package.json
       printf '%s' '<title>Community</title><script src="/custom.js"></script>' > apps/app/index.html
       printf '%s' 'export { run } from "@community/feed"' > apps/app/src/worker/pages.vibe
@@ -1360,6 +1361,7 @@ it.live(`Edit an imported application across packages without replacing the fron
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 10", after: "maximumReplies = 25" }], next: "Check the backend journey." } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
       { kind: "tool_use", name: "build", input: { server: true, requirements: "Show the latest 25 replies.", summary: "Updated the reply limit.", files: [
+        { path: "migrations/0002_author.sql", content: "ALTER TABLE replies ADD COLUMN author TEXT;" },
         { path: "server/check.mjs", content: 'export default async function check(request) { await request("/api/messages",{method:"POST"}); await request("/api/messages?limit=25") }' },
       ] } },
     )
@@ -1367,13 +1369,15 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     const snapshot = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the changes")
     try same(snapshot.buildState.error, undefined)
-    try same(snapshot.buildState.diffFiles?.map(file => file.path).sort(), [path, "server/check.mjs"])
+    try same(snapshot.buildState.diffFiles?.map(file => file.path).sort(), ["migrations/0002_author.sql", path, "server/check.mjs"])
     const branch = `thread/${thread}`
     try same((try tip(repo, branch))?.parents, [base])
     effect function read(file: string) {
       return try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${branch}&path=${file}`, { headers: repoHeaders }))
     }
     try same((try read(path)).text, "export const maximumReplies = 25")
+    try same((try read("migrations/0001_replies.sql")).text, "CREATE TABLE replies (id INTEGER PRIMARY KEY);")
+    try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
     try same((try read("package.json")).text, '{"name":"community","private":true}')
     try same((try read("apps/app/index.html")).text, '<title>Community</title><script src="/custom.js"></script>')
     try same((try read("apps/app/src/link159.ts")).text, 'export const topic159 = "159"')
@@ -1401,6 +1405,15 @@ it.live(`Edit an imported application across packages without replacing the fron
     for (const file of [batches[0][0], batches[4][12], batches[9][19]]) try same((try read(file.path)).text, file.content)
     try same((try read(path)).text, "export const maximumReplies = 30")
     try same(try head(repo, "main"), base)
+    const protectedHead = try head(repo, branch)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      requirements: "Add an author to each reply.", summary: "Update the schema.",
+      files: [{ path: "migrations/0001_replies.sql", content: "CREATE TABLE replies (author TEXT);" }],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
+    try cells.deliverAll()
+    const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
+    try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
   }
 }, 180_000)
 

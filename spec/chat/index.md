@@ -397,8 +397,11 @@ that would omit the declared server even if the client compiles.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
-For schema changes add numbered SQL files in `server/migrations/`.
-Keep the migrations already applied. Use a scheduled handler for recurring
+For schema changes add numbered SQL files in `server/migrations/` or
+the existing migrations directory at the root of the repository or app.
+Show the latest migration in the file list. Only append new migrations.
+Refuse a change to a migration already in Git before writing the branch.
+Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
 connections that the project still needs.
 Keep sign-in usable at the preview path without browser cookies. For

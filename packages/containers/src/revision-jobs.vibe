@@ -2,6 +2,7 @@
 import { BuildOwnerSchema, CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
+import { emitContainersReportRevisionChecks } from "../gen/containers.effect.vibe"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
 schema ProvisionedRevision {
@@ -130,6 +131,7 @@ schema LeasedRevision {
   started?: number
 }
 const StoredRevision = Schema.fromJsonString(LeasedRevision)
+const PendingRevision = Schema.fromJsonString(SourceRevisionWithRunKey)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
 
 interface RevisionFailure {
@@ -194,7 +196,14 @@ export effect function writeContainerDetail(
 export effect function legacyContainerJob(key: InstanceKey, detail: unknown): JobPlan!never!CellStore {
   if (Schema.is(SourceRevisionSchema)(detail) || Schema.is(RevisionChecksSchema)(detail)) return { kind: "skip" }
   if (Option.isSome(try storedRevision(key))) return { kind: "skip" }
+  if (try pendingRevision(key)) return { kind: "skip" }
   return { kind: "run", input: (try readContainerDetail(key))?.sandboxId ?? key }
+}
+
+effect function pendingRevision(key: InstanceKey) {
+  const store = try CellStore
+  const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'pendingRevision' AND id = ?", key)
+  return row && Option.getOrUndefined(Schema.decodeUnknownOption(PendingRevision)(row.body))
 }
 
 function unreportedChecks(source: SourceRevision, setupFailure: RevisionSetupFailure): RevisionChecks {
@@ -207,6 +216,7 @@ effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWit
   const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
     ? reported.value : unreportedChecks(source, "report")
   const store = try CellStore
+  store.run("DELETE FROM row WHERE area = 'containers' AND kind = 'pendingRevision' AND id = ?", key)
   store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
     key, JSON.stringify(checks))
   const { outcome } = checks
@@ -225,11 +235,14 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
     {
       name: "boat_provision_revision",
       when: (_accepted, event) => event.type === "provision",
-      prepare: ({ cell, detail }) => effect {
+      prepare: ({ cell, key, detail }) => effect {
         const source = Schema.decodeUnknownOption(SourceRevisionWithRunKey)(detail)
         if (cell.kind !== "container" || Option.isNone(source) || cell.org !== source.value.org || cell.project !== source.value.project) {
           return { kind: "skip" as const }
         }
+        const store = try CellStore
+        store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'pendingRevision', ?, ?)",
+          key, JSON.stringify(source.value))
         return { kind: "run" as const, input: source.value }
       },
       perform: (_key, _accepted, idem, { input, lastAttempt }) => effect {
@@ -297,10 +310,15 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
     },
     {
       name: "boat_remove_revision",
-      when: (_accepted, event) => event.type === "destroy" || event.type === "sweep" || event.type === "sleepStopped" || event.type === "sleepIdle",
-      prepare: ({ key }) => effect {
+      when: (accepted, event) => event.type === "destroy" || event.type === "sweep" || event.type === "sleepStopped" || event.type === "sleepIdle" ||
+        (event.type === "setStopped" && accepted.halted),
+      prepare: ({ key, event }) => effect {
         const revision = try storedRevision(key)
-        return Option.isNone(revision) ? { kind: "skip" as const } : { kind: "run" as const, input: revision.value.sandbox }
+        const inputs = Option.isNone(revision) ? [] : [revision.value.sandbox]
+        const pending = event.type === "setStopped" || event.type === "sleepStopped" ? try pendingRevision(key) : undefined
+        if (!pending) return { kind: "many" as const, inputs }
+        const failed = try recordChecks(key, pending, unreportedChecks(pending, "interrupted"))
+        return { kind: "many" as const, inputs, reports: [{ wire: emitContainersReportRevisionChecks.instance, details: [failed.detail] }] }
       },
       perform: (_key, _accepted, _idem, { input }) => effect {
         const sandbox = try (Schema.decodeUnknownEffect(ProvisionedRevision)(input)
