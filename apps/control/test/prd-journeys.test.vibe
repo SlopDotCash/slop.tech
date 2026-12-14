@@ -616,7 +616,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }
     const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
     const db = registry.db
-    const { dispatch, tracked, publication, grants, ingress, serve, dispatcher } = try publicationFixture(db, org, project, thread)
+    const { dispatch, tracked, publication, grants, ingress, serve, dispatcher, prefix } = try publicationFixture(db, org, project, thread)
     const first = try submit("create")
     const { endpoints } = try Twins
     const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
@@ -678,7 +678,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
     const later = Date.now() + 3_600_001
-    const afterExpiry = publishedRoute(db, "production", ingress, prefix, namespace, () => later)
+    const afterExpiry = publishedRoute(db, "production", ingress, prefix, dispatch.namespace, () => later)
     const readPosts = (cookie: string) => afterExpiry(root + "/api/posts?limit=1", { headers: { cookie } })
     try same((try promise(() => afterExpiry(entry))).status, 404)
     try same((try promise(() => readPosts(grant))).status, 404)

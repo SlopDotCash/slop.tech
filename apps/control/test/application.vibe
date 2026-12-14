@@ -155,7 +155,7 @@ export effect function publicationFixture(db: D1DatabaseLike, org: OrgId, projec
   try Effect.tryPromise(() => storeProductionPolicy(db, org, 1, null, false, true))
   try Effect.tryPromise(() => storeProjectPolicy(db, org, project, 1, true))
   try Effect.tryPromise(() => ensureDispatchNamespace(dispatch))
-  return { dispatch, tracked, publication, grants, ingress, serve, dispatcher } as const
+  return { dispatch, tracked, publication, grants, ingress, serve, dispatcher, prefix } as const
 }
 
 type Runtime = Effect.Success<ReturnType<typeof inCells>>
