@@ -154,17 +154,22 @@ const allowed = { GET: "Read succeeds", POST: "Request accepted", PUT: "Save suc
 
 function BackendChecks({ checks, detail, unlinked }: { readonly checks?: typeof ApiChecks.Type; readonly detail: boolean; readonly unlinked?: boolean }) {
   if (!checks?.length) return null
+  const outcomes = Map.groupBy(checks, ({ story, method, path, status }) => JSON.stringify([story, method, path, status]))
   return (
     <div className="grid min-w-0 gap-1 text-sm">
       <h4 className="font-medium">Expected backend checks</h4>
       <ul className="grid gap-1 text-muted-foreground">
-        {checks.map(({ story, method, path, status }, index) => (
-          <li key={index} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
+        {Array.from(outcomes, ([key, rows]) => {
+          const [first] = rows
+          if (!first) return null
+          const { story, method, path, status } = first
+          return <li key={key} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 break-words">
             {unlinked ? <span className="text-foreground">{story}</span> : null}
             <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
+            {rows.length > 1 ? <span>×{rows.length}</span> : null}
             {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
           </li>
-        ))}
+        })}
       </ul>
     </div>
   )
