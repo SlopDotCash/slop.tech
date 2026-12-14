@@ -1,6 +1,7 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"
 // spec/identity/index.md, "Story: Answer a support question"; spec/billing/index.md, "Story: Watch each organization's margin"
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/keys/index.md, "Story: Redeem a key"
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"
 // spec/builds/index.md, "Story: Try it on a device I don't own"; spec/builds/index.md, "While builds are paused only a free GitHub build can start"
 // spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "Only the person asked gives or declines an approval, and gives a risky one only in a session, after the passkey"
@@ -879,6 +880,11 @@ effect function watch(edge: Edge) {
       Stream.mapEffect((frame) => effect {
         const current = try Effect.provideContext(currentViewer(edge, subscription, frame), context)
         if (current === undefined) throw { kind: "Forbidden" as const }
+        if (area === "keys") {
+          const held = (isRecord(frame.state) && frame.state.held === true) ||
+            (key === wholeOrg && frame.rows?.some((row) => isRecord(row) && row.kind === "heldDeal") === true)
+          return try sse("frame", { sub, frame: { seq: frame.seq, state: { held } } })
+        }
         if (area === "billing" && frame.rows) {
           const manager = current.role === "Owner" || current.role === "Billing"
           const plans = manager && (try Effect.provideContext(planCheckoutAvailable(), context))

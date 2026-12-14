@@ -3113,6 +3113,14 @@ it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unc
   await waitForUi(() => assert.notInclude(page.text(), "deal key on record"))
   assert.notInclude(page.text(), "No discount has been verified")
   checkBilling()
+  const channel = "org:tidewater/keys/"
+  const position = page.srv.position()
+  act(() => page.srv.publish(channel, { held: true }, [], position))
+  await page.shows("No discount has been verified")
+  checkBilling()
+  act(() => page.srv.publish(channel, { held: false }, [], position))
+  await waitForUi(() => assert.notInclude(page.text(), "deal key on record"))
+  checkBilling()
   await page.close()
 }, journeyTimeout)
 

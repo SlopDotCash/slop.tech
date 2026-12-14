@@ -155,6 +155,11 @@ restarted cell find unfinished work. Its alarm can return while work runs.
 After delivery, the cell projects the resulting state and schedules its
 next wake, including work queued during delivery.
 
+When an area's view includes other records, settle its due timers before
+a command or incoming message selects a record and before opening that
+view. A late alarm must not leave an expired offer active on the default
+view. An unrelated area's timers need not run to open it.
+
 A message attempt lasts at most two minutes. A provider job gets up to
 one hour per attempt so the longest build, including checks and deployment,
 can finish. A timeout follows the same backoff and idempotency rules as a

@@ -557,14 +557,10 @@ const billingEmits = [
   ),
   emit(
     emitBillingChargeKeys.instance,
-    (after: Wallet, before: unknown) => {
-      const prev = before as Wallet | undefined
-      const delta = prev === undefined ? after.spent : Math.max(0, after.spent - prev.spent)
-      return delta > 0 ? { cost: delta } : undefined
-    },
+    (_after: Wallet, _before: unknown, cost: unknown) => typeof cost === "number" && cost > 0 ? { cost } : undefined,
     sameOrgKey(""),
   ),
-  emit(emitBillingNewMonthKeys.instance, () => ({}), sameOrgKey("")),
+  emit(emitBillingNewMonthKeys.instance, (wallet: Wallet) => ({ builders: wallet.builders }), sameOrgKey("")),
 ]
 
 schema EmptyWire {}
