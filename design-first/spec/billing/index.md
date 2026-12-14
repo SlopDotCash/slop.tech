@@ -91,6 +91,8 @@ pure val day = 86400000
 pure val eventIdValues = Set("evt_1", "evt_2", "evt_3")
 pure val subValues = Set("sub_1", "sub_2")
 pure val customerValues = Set("cus_1")
+pure val planValues = plans.indices().map(i => plans.nth(i)).union(Set(P20, Builder, P100, P200))
+pure val nextPlanValues = planValues
 pure val startsValues = Set(0, 5184000000)
 pure val endsValues = Set(2592000000, 5184000000, 7776000000)
 pure val nowValues = Set(0, 2592000000, 5184000000, 7776000000, 10368000000)
@@ -240,8 +242,12 @@ at the end of the paid term.
 ```quint
 pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int, by: Party): bool =
   by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and isPaid(nextPlan) and inOrder(a, made)
+pure def higherPlan(current: Plan, proposed: Plan): bool =
+  val existing = allowanceOf(current)
+  val offered = allowanceOf(proposed)
+  offered > existing or (offered == existing and priceOf(proposed) > priceOf(current))
 pure def changed(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int, by: Party): Account =
-  val upgrade = allowanceOf(plan) > allowanceOf(a.plan) or (allowanceOf(plan) == allowanceOf(a.plan) and priceOf(plan) > priceOf(a.plan))
+  val upgrade = plan != a.plan and higherPlan(a.plan, plan)
   { ...a, plan: if (upgrade) plan else a.plan, reportedPlan: plan, planAt: made, next: nextPlan,
     ending: ending, heardAt: made, taken: a.taken.union(Set(eventId)) }
 pure def lawAScheduledPlanLeavesCurrentAccess(a: Account, eventId: str, sub: str, nextPlan: Plan, ending: bool, made: int): bool =
@@ -458,6 +464,20 @@ pure val eval_witness_sometimesMovedUp = (
 pure val eval_witness_sometimesADowngradeWaits = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P100, P100, false, 0, 2592000000, 0, Stripe),
   ("changed", "evt_2", "sub_1", P100, P20, false, 0, Stripe)
+)
+pure val eval_witness_sometimesPastDue = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", P20, P20, false, 0, 2592000000, 0, Stripe),
+  ("renewed", "evt_2", "sub_1", P20, 0, 5184000000, 0, Stripe),
+  ("pastDue", "evt_3", "sub_1", 7776000000, 1000, Stripe)
+)
+pure val eval_witness_canOpened = (
+  ("startCheckout", Pro100, "", Person),
+  ("opened", "cs_1", "https://checkout.stripe.com/c/pay/cs_1", "", Pro100, Platform)
+)
+pure val eval_witness_canPortalOpened = (
+  ("subscribed", "evt_1", "sub_1", "cus_1", Pro100, Pro100, false, 0, 2592000000, 0, Stripe),
+  ("openPortal", Business100, Person),
+  ("portalOpened", "https://checkout.stripe.com/c/pay/cs_1", Business100, Platform)
 )
 ```
 

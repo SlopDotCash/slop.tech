@@ -88,7 +88,9 @@ pure def tierOf(p: Plan): Tier =
 pure def listedPlan(p: Plan): bool = p == Free or tierOf(p).points > 0
 pure def annualPlan(p: Plan): bool = tierOf(p).annual
 pure def businessPlan(p: Plan): bool = tierOf(p).business
-pure def priceOf(p: Plan): int = tierOf(p).monthly * (if (annualPlan(p)) 10 else 1)
+pure def priceOf(p: Plan): int =
+  val offer = tierOf(p)
+  offer.monthly * (if (offer.annual) 10 else 1)
 pure def isPaid(p: Plan): bool = p != Free
 pure val topUpPoints = 50
 pure def topUpCents(p: Plan): int = if (tierOf(p).points == 0) 0 else if (businessPlan(p)) 3000 else 1500
@@ -107,7 +109,8 @@ pure val creditUnits = 2000000
 pure val pointUnits = 600000
 pure def purchased(cents: int): int = if (cents > 0) cents * 30000 else 0
 pure def allowanceOf(p: Plan): int =
-  if (p == Free) 10 * creditUnits else if (listedPlan(p)) tierOf(p).points * pointUnits else purchased(priceOf(p))
+  val offer = tierOf(p)
+  if (p == Free) 10 * creditUnits else if (offer.points > 0) offer.points * pointUnits else purchased(priceOf(p))
 pure def includedCreditCents(p: Plan): int = allowanceOf(p) / 20000
 pure def creditCents(units: int): int = if (units <= 0) 0 else units / 20000
 pure def pointCents(units: int): int = if (units <= 0) 0 else units / (pointUnits / 100)
