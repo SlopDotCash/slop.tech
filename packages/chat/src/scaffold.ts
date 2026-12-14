@@ -110,6 +110,8 @@ const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), apiChe
 const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(SourceFile) })
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
 const strict = { onExcessProperty: "error" } as const
+const RuntimeManifest = Schema.fromJsonString(Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }))
+const runtimePackages = Object.keys(Schema.decodeUnknownSync(RuntimeManifest)(starter["package.json"]).dependencies).join(", ")
 const Question = Schema.Struct({ question: Schema.NonEmptyString })
 const plan = {
   name: "plan",
@@ -264,7 +266,9 @@ export function chatSystemPrompt({ mode, phase, committed, part }: CoordinatorCo
     "Use relative paths without a leading slash. Do not repeat unchanged files. Use write to stage each batch, then build to submit them all together.",
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
     "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. To submit staged changes without further edits, call build with files: [].",
-    "A new app already mounts your default export, styles it with Tailwind v4 and tracks requests. Do not supply startup code, runtime files or tooling.",
+    ...(!committed ? [
+      `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply. Tailwind v4 is loaded already. The app mounts your default export. Leave startup code, runtime files and tooling intact.`,
+    ] : []),
     ...(complete || part === "AppInterface" ? [
       'Use React 19 and strict TypeScript. Import the hooks you use from "react". Define each data type before use, e.g. type Row = { id: number } with useState<Row[]>([]). Never import a file you have not supplied. In a catch use error instanceof Error before reading error.message.',
       "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Load saved data on page open. Use server IDs and reload after writes. Confirm whether the response is an array or an object containing one.",

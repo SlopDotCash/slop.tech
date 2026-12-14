@@ -11,6 +11,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   chat,
+  chatSystemPrompt,
   chatWithAdmission,
   classifyAttachment,
   makeChatProviders,
@@ -1062,6 +1063,18 @@ export default function App({ state }: AppProps) {
     for (const name of ["package.json", "pnpm-lock.yaml", "spec/index.md", "spec/lock.json", "src/Screen.tsx", "src/workspace.vibe", "test/app.test.vibe", "test/drivers/index.ts", "src/components/TodoItem.tsx"]) {
       const found = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=main&path=${name}`, { headers: repoHeaders }))
       try check(found.ok && found.text.length > 0, `the merged app contains ${name}`)
+      if (name === "package.json") {
+        const { dependencies } = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          dependencies: Schema.Record(Schema.String, Schema.String),
+        })))(found.text)
+        const installed = "Installed runtime packages: " + Object.keys(dependencies).join(", ")
+        for (const part of ["AppBackend", "AppInterface", "AppJourney", "AppReview"] as const) {
+          const prompt = chatSystemPrompt({ mode: "Build", phase: "staged", part, committed: false })
+          try check(prompt.includes(installed), "each stage knows which packages the generated app actually has")
+        }
+        const existing = chatSystemPrompt({ mode: "Build", phase: "staged", committed: true })
+        try check(!existing.includes(installed), "an imported project has its own dependencies")
+      }
     }
     try check(index.text.includes("Planner &lt;Today&gt;") && index.text.includes("Organize &quot;today&quot; &amp; tomorrow") && index.text.includes('property="og:image" content="https://example.org/cover.png"'), "the published entry contains escaped search and share metadata")
     try same(merged.buildState.listing?.title, "Planner <Today>")

@@ -816,10 +816,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     lines.push(input.latestText.trim())
   }
   const part = applicationPart(input)
-  if (part === "AppBackend") lines.push("Use write for server/index.mjs, database migrations and supporting server modules. Implement the approved HTTP methods, paths and statuses. Leave the interface and checks for later batches.")
-  if (part === "AppInterface") lines.push("Use write for src/App.tsx and its React components. Connect the staged server using its actual routes and response fields. Leave the journey for the next batch.")
-  if (part === "AppJourney") lines.push("Use write to add server/check.mjs. Check every planned request and exercise the visible controls of the staged app. Leave all other files unchanged for review.")
-  if (part === "AppReview") lines.push("Review every approved story against the staged files. Check imported paths, declared variables, request paths, saved values, response shapes, permission checks and browser actions. Confirm the client renders the server response after a reload. Correct any errors now. Call build with a short summary, server: true and only corrected files, or files: [] if ready.")
+  if (part === "AppBackend") lines.push(
+    "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required.",
+    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Handle malformed input and unknown paths. For D1 lists return the results array, without database metadata.")
+  if (part === "AppInterface") lines.push(
+    "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Match its actual routes and response fields. Load the saved data on page open and refresh after writes. Keep errors visible and allow retry.")
+  if (part === "AppJourney") lines.push(
+    "Use write for server/check.mjs only. Exercise each planned success and rejection. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, verify the result in the page returned by await site.open().")
+  if (part === "AppReview") lines.push(
+    "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Match the response fields. Ensure the journey tests each required status including refusals. Correct any errors. Call build with a short summary, server: true and only corrected files, or files: [] if ready.")
   return lines.join("\n\n")
 }
 

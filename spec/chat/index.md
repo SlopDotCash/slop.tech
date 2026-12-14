@@ -409,6 +409,13 @@ first missing part of the draft. Start with the server, connect the
 interface to its actual routes and exercise both through the running
 app. Show the current part in Chat. Choose it from the staged source,
 even when the agent writes the interface first or omits its next step.
+For a new app, tell the agent which runtime dependencies the project
+provides. Use the Worker bindings directly. When connecting the user
+interface, keep staged server modules and migrations in place. Check
+the server's real response shape and read the saved value after writing.
+Exercise rejected inputs as well as successes, including values just
+outside any specified limits. Check the saved result in a fresh browser
+when the plan calls for sharing across browsers.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.
