@@ -54,7 +54,7 @@ export default async function check(request, { page, open }) {
   await page.getByText("Continue with GitHub", { exact: true }).first().waitFor()
   const account = await open()
   const call = (tab, path, body, expected) => tab.evaluate(async ({ path, body, expected }) => {
-    const response = await fetch("/api/v1/" + path, {
+    const response = await globalThis.fetch("/api/v1/" + path, {
       method: body ? "POST" : "GET",
       headers: { accept: "application/json", ...(body && { "content-type": "application/json" }),
         ...(expected && { "x-slop-expected-github-id": expected }) },
@@ -71,7 +71,7 @@ export default async function check(request, { page, open }) {
   const [blocked, changed] = await call(account, "notifications/email", undefined, "2102")
   assert.deepEqual([blocked, changed.error], [403, "actor_changed"])
   assert.equal((await call(account, "notifications/email", undefined, "2101"))[0], 200)
-  await account.goto(new URL("/account", account.url()).href)
+  await account.goto(new globalThis.URL("/account", account.url()).href)
   const settings = account.locator("#wallet-sign-in")
   await settings.getByRole("button", { name: "Turn off", exact: true }).click()
   await settings.getByRole("button", { name: "Turn on", exact: true }).waitFor()
