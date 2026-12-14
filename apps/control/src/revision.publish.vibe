@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
+import { AppStorageUnavailable, RevisionUploadFailed, appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, verifyUploadedWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
 import { fetchWithoutRedirect, AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -431,7 +431,7 @@ export function tenantPublication(
           org: preview.org, project: preview.project, ref: `refs/heads/thread/${preview.threadId}`,
         }, connections))) return ""
         if (preview.scriptName.endsWith("-test") &&
-            (!dispatch || !etag || !await verifyDispatchWorker(dispatch, { scriptName: preview.scriptName, etag }))) return ""
+            (!dispatch || !etag || !await verifyUploadedWorker(dispatch, { scriptName: preview.scriptName, etag }))) return ""
         return registerPrivatePreview(database, ingress, preview, Date.now())
       },
       catch: () => ({ retryable: true }),
@@ -454,9 +454,10 @@ export function tenantPublication(
         : { kind: "production" as const, orgSlug, projectSlug }
       if (rollback || candidate.artifact.storage) {
         if (!dispatch) throw { retryable: false }
+        const verify = rollback ? verifyDispatchWorker : verifyUploadedWorker
         const exists = try Effect.tryPromise({
           try: async () => await currentConnections(dispatch, source, candidate.artifact.connections) &&
-            await verifyDispatchWorker(dispatch, candidate.artifact),
+            await verify(dispatch, candidate.artifact),
           catch: () => ({ retryable: true }),
         })
         if (!exists) throw { retryable: false }

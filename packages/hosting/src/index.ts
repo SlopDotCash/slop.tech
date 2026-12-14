@@ -35,6 +35,7 @@ export {
   queryCloudflareObservability,
   rollbackDispatchWorker,
   verifyDispatchWorker,
+  verifyUploadedWorker,
   uploadDispatchWorker,
   uploadStaticAssets,
 } from "./cloudflare.ts";

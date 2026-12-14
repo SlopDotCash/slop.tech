@@ -11,7 +11,9 @@ Why: [PRD, Checks](../product/prd.md#checks).
 > main, checked from restore to preview deploy, stopping at the first
 > failure, so that I know a change is sound before anyone sees it.
 
-Build shows a summary with expandable check results. The stages are
+Build shows a summary with expandable check results. Keep Build available
+while preparing a retry and checking the submitted revision, even before
+its first preview. Show the current stage as checks advance. The stages are
 named Set up, Generate, Model, Simulate, Replay, Types, Proofs, Tests,
 Click-through and Deploy preview: restore is shown as Set up, page
 exploration as Click-through and preview deploy as Deploy preview. Build
