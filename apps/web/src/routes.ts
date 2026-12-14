@@ -295,7 +295,7 @@ export const billingHref = (org: OrgId, offer: WorkspaceOffer) => href("/:org/bi
 
 // spec/projects/index.md, "Story: Start a project from a prompt"
 export type StartReturn = { readonly place: "start" } & (
-  | { readonly offer: WorkspaceOffer; readonly step?: never; readonly org?: never; readonly agent?: never }
+  | { readonly offer: WorkspaceOffer; readonly mode?: "in"; readonly step?: never; readonly org?: never; readonly agent?: never }
   | { readonly offer?: never; readonly step: "organization"; readonly org?: never; readonly agent?: Vendor }
   | { readonly offer?: never; readonly step?: "project"; readonly org?: OrgId; readonly agent?: Vendor }
 )
@@ -311,7 +311,10 @@ export function startReturn(route: Route): StartReturn | undefined {
   const org = ids.parse("OrgId", orgs[0])
   if (orgs.length > 1 || (orgs.length > 0 && !org)) return undefined
   const offer = requestedOffer(route.query)
-  if (offer && !org && !route.query.has("agent") && !route.query.has("step")) return { place: "start", offer }
+  if (offer && !org && !route.query.has("agent") && !route.query.has("step")) {
+    const modes = route.query.getAll("mode")
+    return { place: "start", offer, mode: modes.length === 1 && modes[0] === "in" ? "in" : undefined }
+  }
   const agent = requestedAgent(route.query)
   const steps = route.query.getAll("step")
   const step = steps.length === 1 ? steps[0] : undefined
@@ -319,8 +322,9 @@ export function startReturn(route: Route): StartReturn | undefined {
   return { place: "start", org, agent, step: step === "project" ? step : undefined }
 }
 
-export function startHref({ org, agent, step, offer }: StartReturn) {
-  return href("/start", {}, offer ? offerQuery(offer) : { org, agent, step })
+export function startHref(target: StartReturn) {
+  const { org, agent, step } = target
+  return href("/start", {}, target.offer ? { ...offerQuery(target.offer), mode: target.mode } : { org, agent, step })
 }
 
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/identity/index.md, "Story: Sign in and stay signed in"

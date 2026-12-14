@@ -35,14 +35,15 @@ interface PublicLayoutProps {
   readonly place: Place
   readonly viewer: Viewer | Pick<Viewer, "id"> | undefined
   readonly joining?: boolean
+  readonly signInTo?: string
   readonly children: ReactNode
 }
 
-export function PublicLayout({ place, viewer, joining, children }: PublicLayoutProps) {
+export function PublicLayout({ place, viewer, joining, signInTo, children }: PublicLayoutProps) {
   const member = viewer && "orgs" in viewer ? viewer : undefined
-  const home = member ? to.home(member) : "/signin?mode=in"
+  const home = member ? to.home(member) : signInTo ?? "/signin?mode=in"
   const onboarding = member?.orgs.length === 0
-  const hideNavAction = (place === "signin" && !joining) || (viewer !== undefined && place === "start")
+  const hideNavAction = (place === "signin" || place === "start") && !joining
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
       <header className="mx-auto flex w-full max-w-307 items-center gap-4 px-4 py-5 sm:px-6">

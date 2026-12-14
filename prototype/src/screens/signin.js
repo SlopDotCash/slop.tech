@@ -23,6 +23,7 @@
 `);
 
   const route = () => VC.route();
+  VC.signinPath = (mode, offer = VC.signinOffer?.()) => `signin?${new URLSearchParams({ mode, ...offer })}`;
 
   const ids = (s, act, passkey) => `<div class="signin-ids">
       ${passkey ? `<button type="button" class="btn primary lg" data-act="${passkey === true ? act : passkey}" data-how="a passkey">${ui.icon("key")}<span>Sign in with passkey</span></button>` : ""}
@@ -142,7 +143,7 @@
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
+        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
       </div>`;
     },
   });
@@ -188,10 +189,12 @@
   const resume = (el, purpose) => {
     const s = VC.state;
     const code = route().params.code;
+    const offer = VC.signinOffer?.();
     s.me.signedIn = true;
     s.ui.signinStep = "choose";
     s.ui.joinKey = null;
     VC.toast(`Signed in with ${el.dataset.how}`);
+    if (offer) return VC.openOffer(offer);
     if (code || !VC.chooseWorkspace(purpose)) return;
     const prompt = VC.may("build") && VC.keepHomeDraft();
     VC.go("projects");
@@ -208,11 +211,13 @@
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
     if (email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
+    const offer = VC.signinOffer?.();
     if (!join(s, email)) return;
     s.ui.signinStep = "choose";
     VC.keepHomeDraft();
     s.ui.startDone = null;
     VC.toast(`${email} confirmed. Trial started`);
+    if (offer) return VC.openOffer(offer);
     VC.go("start");
   });
   VC.on("signin-email", () => {
@@ -220,7 +225,7 @@
     if (!/^\S+@\S+\.\S+$/.test(s.ui.signinEmail.trim())) { VC.toast("Type your email first"); return; }
     s.ui.signinStep = "sent";
   });
-  VC.on("signin-mode", (el) => VC.go(`signin?mode=${el.dataset.mode === "join" ? "join" : "in"}`));
+  VC.on("signin-mode", (el) => VC.go(VC.signinPath(el.dataset.mode === "join" ? "join" : "in")));
 
   /* One confirm for every device code: an agent signing in from a terminal, or a computer being paired to run an agent. */
   VC.on("device-approve", (el) => {
@@ -323,12 +328,13 @@
   VC.dialog("orgs", {
     title: "Organizations",
     render: (s) => {
-      const memberships = VC.memberships();
+      const offer = s.ui.dialogArg?.offer;
+      const memberships = offer ? VC.billingWorkspaces() : VC.memberships();
       const orgs = memberships.filter((o) => !o.org.deleted).map((o) => ({
         ...o.org, here: o === s, projects: o.projects.length, spent: VC.MAY.usage.includes(VC.role(o)) && o.billing.spentCents,
       }));
       const closed = memberships.filter((o) => o.org.deleted && VC.role(o) === "Owner");
-      return `<div class="stack"><div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
+      return `<div class="stack">${offer ? `<p>Choose a workspace for ${esc(offer.plan)}.</p>` : ""}<div class="card flush list">${orgs.map((o) => `<button type="button" data-act="org-open" data-name="${esc(o.name)}" aria-label="${esc(o.name)}"${o.here ? ' aria-current="true"' : ""}>
           ${ui.dot(o.here ? "ok" : "off", o.here ? "open" : "")}<span class="stack tight grow"><strong class="clip">${esc(o.name)}</strong><span class="small quiet">${esc(o.plan)}, ${ui.plural(o.projects, "project")}</span></span>${o.spent === false ? "" : ui.money(o.spent)}</button>`).join("")}
           ${closed.map((o) => `<div>${ui.dot("off", "closed")}<span class="stack tight grow"><strong class="clip">${esc(o.org.name)}</strong><span class="small quiet">Closed · ${ui.plural(o.org.deleted.daysLeft, "day")} left</span></span>${ui.btn("Restore", "org-restore", { size: "sm", data: { name: o.org.name } })}</div>`).join("")}</div>
         ${ui.btn("New organization", "org-new", { kind: "ghost", icon: "plus" })}</div>`;
@@ -336,6 +342,7 @@
   });
   VC.on("org-open", (el) => {
     const s = VC.state;
+    if (s.ui.dialog === "orgs" && s.ui.dialogArg?.offer) return VC.openOffer(s.ui.dialogArg.offer, el.dataset.name);
     const o = VC.memberships().find((x) => !x.org.deleted && x.org.name === el.dataset.name);
     if (!o) return;
     s.ui.dialog = null;
@@ -375,7 +382,9 @@
   });
   VC.dialog("new-org", {
     title: "New organization",
-    render: (s) => `<form class="stack loose" data-submit="org-create"><label class="field"><span>Name</span><input class="input" id="org-new-name" data-model="ui.orgName" value="${esc(s.ui.orgName || "")}" autocomplete="off"></label>
+    render: (s) => `<form class="stack loose" data-submit="org-create">
+        ${s.ui.dialogArg?.offer ? `<p>Create a workspace to review ${esc(s.ui.dialogArg.offer.plan)} pricing.</p>` : ""}
+        <label class="field"><span>Name</span><input class="input" id="org-new-name" data-model="ui.orgName" value="${esc(s.ui.orgName || "")}" autocomplete="off"></label>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Create</button></div></form>`,
   });
   VC.on("org-create", () => {
@@ -385,6 +394,7 @@
     if (taken(s, name)) { VC.toast(`${name} is taken`); return; }
     s.orgs.push(newOrg(s, name, s.me, false));
     VC.switchOrg(name);
+    if (s.ui.dialogArg?.offer) return VC.openOffer(s.ui.dialogArg.offer, name);
     if (s.ui.dialogArg === "home-draft") VC.keepHomeDraft();
     s.ui.dialogArg = null;
     VC.toast(`${name} created. Add a card to start building`);
