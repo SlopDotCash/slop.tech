@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 import type { PreviewPosition } from "../PreviewPicker.tsx"
-import { AppAccessRequest, ApiChecks, checksRunKey, ids, ListingSchema, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { AppAccessRequest, ApiChecks, checksRunKey, ids, ListingSchema, matchesCheckRun, revisionChecksKey, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -205,7 +205,7 @@ export function revisionSource(active: Thread | undefined, selectedThread: strin
 
 export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"]): CellWatch<ChecksCellFrame> | undefined =>
   source && Schema.is(SourceRevisionSchema.fields.sha)(source.sha) && Schema.is(SourceRevisionSchema.fields.ref)(source.ref)
-    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
+    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: revisionChecksKey(source.ref, source.sha) }
     : undefined
 
 export const followsBranch = (active: Thread | undefined) =>
@@ -223,7 +223,7 @@ export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, activ
 export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"], followBranch = false) {
   if (source) {
     const trigger = source.ref === "refs/heads/main" ? "Merge" : "Push"
-    return checks?.trigger === trigger && checks.sha === source.sha && checks.runKey === checksRunKey(source.ref, source.sha) ? checks : undefined
+    return checks?.trigger === trigger && checks.sha === source.sha && matchesCheckRun(checks.runKey, source.ref, source.sha) ? checks : undefined
   }
   if (!active || checks?.trigger !== "Push" || checks.thread !== active.id || !Schema.is(SourceRevisionSchema.fields.sha)(checks.sha) ||
       /^0+$/.test(checks.sha) || checks.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, checks.sha)) return undefined

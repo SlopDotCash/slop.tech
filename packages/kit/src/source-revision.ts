@@ -1,6 +1,7 @@
 // spec/checks/index.md, "Checks declares its cross-area wires and read tool"
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
+import { ids } from "./ids.ts"
 
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
@@ -85,6 +86,20 @@ export type ReleasePin = typeof ReleasePin.Type
 /** @throws {never} */
 export const checksRunKey: (thread: string, runId: string | number) => InstanceKey = (thread, runId) => {
   return `${thread}:${runId}` as InstanceKey
+}
+
+/** @throws {never} */
+export function revisionChecksKey(ref: string, sha: string) {
+  return checksRunKey(checksRunKey(ref, sha), "latest")
+}
+
+/** @throws {never} */
+export function matchesCheckRun(key: string | undefined, ref: string, sha: string) {
+  const first = checksRunKey(ref, sha)
+  if (key === first) return true
+  if (!key?.startsWith(first + ":")) return false
+  const attempt = key.slice(first.length + 1)
+  return Boolean(ids.parse("RunId", attempt) || ids.parse("ContainerId", attempt))
 }
 
 /** @throws {never} */

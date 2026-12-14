@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"
 import { assert, it } from "@effect/vitest"
-import { BuildOwnerSchema, cellName, ids, threadNumberOf } from "@vc/kit"
+import { BuildOwnerSchema, cellName, ids, revisionChecksKey, threadNumberOf } from "@vc/kit"
 import type { CellRef, IdemKey, InstanceKey, OrgId, ProjectId, Reply, RevisionIssue } from "@vc/kit"
 import { inCells, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
@@ -375,14 +375,14 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same((try callReadChecks(cells, org, project, checksRunKey(prior.ref, prior.sha))).run.result, "Cancelled")
         const checking = try callReadChecks(cells, org, project, thread)
         try same([checking.run.trigger, checking.run.position, checking.run.result], ["Push", 0, "Running"])
-        const pass = (source: typeof first, seq: number) => runtime.command({
+        const pass = (source: typeof first, seq: number, fromBox = boxRef, key = checksRunKey(source.ref, source.sha)) => runtime.command({
           kind: "signal",
           signal: {
-            id: `checked-${seq}`, from: boxRef, to: ref, key: checksRunKey(source.ref, source.sha),
+            id: `checked-${seq}`, from: fromBox, to: ref, key,
             body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
               source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "thread-app", etag: "checked" } },
             } },
-            cause: { cell: boxRef, area: "containers", key: "" as InstanceKey, seq },
+            cause: { cell: fromBox, area: "containers", key: "" as InstanceKey, seq },
           },
         })
         try pass(current, 2)
@@ -413,6 +413,31 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try review(merged, 6)
         const replayedMain = { ...failedMain, seq: failedMain.seq + 1 }
         try same(try frame(merged), replayedMain)
+        const expectedRun = checksRunKey(merged.ref, merged.sha)
+        const builder = { ...builderOf(org, "Developer", editor.person), owner: editor }
+        const retry = (run: string, idem = ids.make("IdemKey")) => cells.transport(builder).tool(
+          "checks_retryRevision", { org, project, expectedRun: run }, idem)
+        const originalRequest = ids.make("IdemKey")
+        const retried = try retry(expectedRun, originalRequest)
+        if (retried.kind !== "done") return try Effect.die("A builder must be able to retry failed main checks")
+        const { runKey: attempt } = try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(retried.value)
+        const container = ids.parse("ContainerId", attempt.split(":").at(-1))
+        if (!container) return try Effect.die("A fresh check must use its own container")
+        try same(try retry(expectedRun, originalRequest), retried)
+        try same((try retry(expectedRun)).kind, "refused")
+        try same((try retry(attempt)).kind, "refused")
+        try pass(merged, 12, boxRef, attempt as InstanceKey)
+        try pass(merged, 13)
+        try push(merged)
+        try cells.settle()
+        const view = revisionChecksKey(merged.ref, merged.sha)
+        try same((try callReadChecks(cells, org, project, view)).run.result, "Running")
+        try pass(merged, 14, { ...boxRef, container }, attempt as InstanceKey)
+        try cells.settle()
+        const retriedMain = try callReadChecks(cells, org, project, view)
+        try same([retriedMain.run.result, retriedMain.run.billed], ["Passed", 20])
+        try same(try frame(merged), replayedMain)
+        try same((try retry(attempt)).kind, "refused")
         const published = commit("8", true)
         try handIn(published, 9)
         try cells.settle()
@@ -428,6 +453,7 @@ it.live(`${storyCheck}; ${storyStale}; spec/checks/index.md, "A late task hand-i
         try same([try frame(merged), try frame(published)], [replayedMain, { ...passedMain, seq: passedMain.seq + 1 }])
         const requests = cells.inFlight().flatMap(({ body }) => body.kind === "wire" && body.wire === "checksBuildRevision" ? [body.msg] : [])
         const issued = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ runKey: Schema.String, owner: BuildOwnerSchema })))(requests)
+        try same(issued.filter(item => item.runKey === attempt), [{ runKey: attempt, owner: editor }])
         for (const source of [first, other, next, prior, current, merged, published]) {
           const matching = issued.filter(({ runKey }) => runKey === checksRunKey(source.ref, source.sha))
           try same(matching.map(({ owner }) => owner), [[first, other, next].includes(source) ? pusher : editor])

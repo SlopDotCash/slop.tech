@@ -12,6 +12,7 @@ schema ProvisionedRevision {
 const QueuedSource = Schema.Struct({
   ...SourceRevisionSchema.fields,
   queuedAt: Schema.optional(Schema.Int),
+  retry: Schema.optional(Schema.Literal(true)),
 })
 
 export const SourceRevisionWithRunKey = Schema.Struct({
@@ -211,7 +212,7 @@ function unreportedChecks(source: SourceRevision, setupFailure: RevisionSetupFai
 }
 
 effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWithRunKey.Type, result: unknown, sandboxId?: string) {
-  const { runKey, owner: _owner, queuedAt: _queuedAt, ...source } = request
+  const { runKey, owner: _owner, queuedAt: _queuedAt, retry: _retry, ...source } = request
   const reported = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
   const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
     ? reported.value : unreportedChecks(source, "report")

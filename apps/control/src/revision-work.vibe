@@ -1,10 +1,10 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, ids, revisionWindowSeconds, type ActiveBuilds, type BuildOwner, type OrgId, type ProjectId, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
-import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
+import { advertisedShaOf, mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
 import { bootstrapRevisionSandbox, collectRevision, checkoutRevisionInSandbox, revisionSeconds, type RevisionBuildConfig } from "./revision.build.vibe"
 import type { mirrorForChecks, MirrorUpdate } from "./source.vibe"
 import { checkRevisionInSandbox } from "./revision.check.vibe"
@@ -41,6 +41,13 @@ export function makeLeasedRevisionWork(
   }
   const ttlSeconds = revisionWindowSeconds + revisionSeconds.ready + revisionSeconds.bootstrap +
     revisionSeconds.checkout * (mirror ? 2 : 1) + revisionSeconds.artifact
+  effect function checkRetryHead(revision: SourceRevision, org: OrgId, project: ProjectId) {
+    const live = try Effect.tryPromise({
+      try: () => advertisedShaOf(git, { org, project }, `build:${project}`, revision.ref),
+      catch: () => ({ retryable: true, setupFailure: "checkout" as const }),
+    })
+    if (live !== revision.sha) throw { retryable: !live, setupFailure: "checkout" as const }
+  }
   effect function authorize(revision: Parameters<LeasedRevisionWork["provision"]>[0], owner?: BuildOwner, sandboxId?: string) {
     const org = ids.parse("OrgId", revision.org)
     const project = ids.parse("ProjectId", revision.project)
@@ -53,6 +60,7 @@ export function makeLeasedRevisionWork(
       if (status === "unavailable" || status === "provisioning") throw { retryable: true }
       if (status !== "ready") throw revoked
     }
+    if (revision.retry && !sandboxId) try checkRetryHead(revision, org, project)
     return { org, project }
   }
   function guarded(boat: BoatProviderShape, sandboxId: string, requester: ReturnType<typeof authorize>): BoatProviderShape {
@@ -156,7 +164,8 @@ export function makeLeasedRevisionWork(
             },
           }
         }
-        try requester
+        const { org, project } = try requester
+        if (revision.retry) try checkRetryHead(revision, org, project)
         const uploaded = try Effect.result(uploadRevision(dispatch, bundle.success))
         if (Result.isFailure(uploaded)) {
           if (!uploaded.failure.issue) throw { retryable: uploaded.failure.retryable, setupFailure: "upload" as const }
@@ -168,6 +177,7 @@ export function makeLeasedRevisionWork(
         }
         const artifact = uploaded.success
         try requester
+        if (revision.retry) try checkRetryHead(revision, org, project)
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
           const saved = try Effect.tryPromise({
             try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(revision.sha, bundle.success.assets)),

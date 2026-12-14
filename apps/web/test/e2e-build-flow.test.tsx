@@ -442,7 +442,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       previewUrl,
       ...fields,
     }]
-    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}`, state, detail)
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/${id}${main ? ":latest" : ""}`, state, detail)
     if (!main) srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${owner}`, state, detail)
   }
   act(() => {
@@ -790,7 +790,23 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   act(() => checked(merged, { sha }, true))
   await page.shows("Checking merged revision")
   assert.isNull(releaseLink())
-  act(() => checked(merged, {}, true))
+  const mainRun = `refs/heads/main:${merged}`
+  act(() => srv.publish(`project:${srv.orgId}/${projectId}/checks/${mainRun}:latest`, {
+    trigger: "Merge", result: "Failed", position: 9, opened: true,
+  }, [{
+    kind: "checks_detail", thread: "main", sha: merged, runKey: mainRun,
+    stages: [{ name: "Preview", status: "fail", access: {
+      org: srv.orgId, project: projectId, ref: "refs/heads/main", sha: merged,
+      requirements: [{ kind: "secret_text", name: "APP_KEY" }],
+    } }],
+  }]))
+  await page.shows("Production needs access")
+  assert.isNull(releaseLink())
+  await clickButton("Retry checks")
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter(c => c.tool === "checks_retryRevision").map(c => c.input), [{
+    org: srv.orgId, project: projectId, expectedRun: mainRun,
+  }]))
+  act(() => checked(merged, { runKey: `${mainRun}:${ids.make("ContainerId")}` }, true))
   await page.shows("Ready for release review")
   assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(releaseLink()?.search)), { thread: threadId, revision: merged })
   const allChecks = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "2 backend checks in Plan") ?? assert.fail("Missing plan checks")
