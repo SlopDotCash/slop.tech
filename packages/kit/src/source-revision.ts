@@ -150,8 +150,6 @@ export const AppConnectionPin = Schema.Struct({
   stamp: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 })
 
-export type AppConnectionPin = typeof AppConnectionPin.Type
-
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,

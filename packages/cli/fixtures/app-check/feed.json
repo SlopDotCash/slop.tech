@@ -1,0 +1,127 @@
+{
+  "source": "c3a10047fd01be7b179e684e4bd1d298bbbe2bbd",
+  "tree": "82d4b4e7c9e77e3fdef553ff8397d97de1be49fa",
+  "plan": {
+    "requirements": "## Community\n### Join with email\nMembers can sign in from the app and choose an account name. Keep sessions private. Use loopback delivery during isolated checks.\n### Publish and reply\nMembers can publish from Home. Other readers see live updates and can reply. A visitor cannot post. Thread replies survive a reload.\n### Browse markets\nA member can navigate from a thread to Markets and reload it.\n## Launch\nConnect real delivery, identity and PostgreSQL before publishing. Keep live trading and third-party integrations outside this disposable run.",
+    "apiChecks": [
+      {
+        "story": "Join with email",
+        "method": "POST",
+        "path": "/api/auth/email/start",
+        "status": 200
+      },
+      {
+        "story": "Join with email",
+        "method": "POST",
+        "path": "/api/auth/email/verify",
+        "status": 200
+      },
+      {
+        "story": "Join with email",
+        "method": "POST",
+        "path": "/api/auth/email/onboard",
+        "status": 201
+      },
+      {
+        "story": "Publish and reply",
+        "method": "GET",
+        "path": "/api/events",
+        "status": 200
+      },
+      {
+        "story": "Publish and reply",
+        "method": "POST",
+        "path": "/api/posts",
+        "status": 201
+      },
+      {
+        "story": "Publish and reply",
+        "method": "POST",
+        "path": "/api/posts",
+        "status": 201
+      },
+      {
+        "story": "Publish and reply",
+        "method": "GET",
+        "path": "/api/feed",
+        "status": 200
+      },
+      {
+        "story": "Publish and reply",
+        "method": "POST",
+        "path": "/api/posts",
+        "status": 401
+      }
+    ],
+    "resources": {
+      "secrets": [
+        "AUTH_DIGEST_KEY"
+      ],
+      "generatedKeys": [
+        "OAUTH_SIGNING_SECRET"
+      ],
+      "settings": [
+        "DEPLOYMENT_ENV",
+        "SMS_MODE",
+        "EMAIL_MODE",
+        "GAME_START"
+      ],
+      "origins": [
+        "PUBLIC_SITE_URL"
+      ],
+      "sessionCookie": "__Host-feed-session"
+    },
+    "edits": [
+      {
+        "path": "apps/app/src/server/worker.vibe",
+        "before": "\n  /** @throws {never} */\n  export function randomIsolateId(): string {\n    return crypto.randomUUID()\n  }\n",
+        "after": ""
+      },
+      {
+        "path": "apps/app/src/server/worker.vibe",
+        "before": "makeResponse, randomIsolateId",
+        "after": "makeResponse"
+      },
+      {
+        "path": "apps/app/src/server/worker.vibe",
+        "before": "let workerIsolateId: string | undefined\nconst isolateBusRuntimes = new Map<string, ManagedRuntime.ManagedRuntime<RealtimeBus, never>>()\n\nfunction getWorkerIsolateId(): string {\n  workerIsolateId ??= randomIsolateId()\n  return workerIsolateId\n}\n\nfunction connectionStringForEnv",
+        "after": "function connectionStringForEnv"
+      },
+      {
+        "path": "apps/app/src/server/worker.vibe",
+        "before": "effect function readBusService(): RealtimeBus.Shape!!RealtimeBus {\n  return try RealtimeBus\n}\n\nasync function sharedRealtimeBusLayer(connectionString: string): Promise<Layer.Layer<RealtimeBus>> {\n  let runtime = isolateBusRuntimes.get(connectionString)\n  if (runtime === undefined) {\n    runtime = ManagedRuntime.make(\n      createDbBackedRealtimeBusLayer(perCheckWorkerStore(connectionString), {\n        isolateId: getWorkerIsolateId()\n      })\n    )\n    isolateBusRuntimes.set(connectionString, runtime)\n  }\n  const bus = await runtime.runPromise(readBusService())\n  return Layer.succeed(RealtimeBus, bus)\n}\n\nfunction perCheckWorkerStore",
+        "after": "function perCheckWorkerStore"
+      },
+      {
+        "path": "apps/app/src/server/worker.vibe",
+        "before": "await sharedRealtimeBusLayer(connectionString)",
+        "after": "createDbBackedRealtimeBusLayer(perCheckWorkerStore(connectionString))"
+      },
+      {
+        "path": "packages/social/src/realtime.vibe",
+        "before": "    let publishCount = 0\n",
+        "after": ""
+      },
+      {
+        "path": "packages/social/src/realtime.vibe",
+        "before": "        publishCount += 1\n        const shouldPrune = publishCount % 50 === 0\n",
+        "after": ""
+      },
+      {
+        "path": "packages/social/src/realtime.vibe",
+        "before": "          try tx.query(\n            `INSERT INTO feed_realtime_events",
+        "after": "          const inserted = try tx.query(\n            `INSERT INTO feed_realtime_events"
+      },
+      {
+        "path": "packages/social/src/realtime.vibe",
+        "before": "VALUES ($1, $2, $3)`",
+        "after": "VALUES ($1, $2, $3) RETURNING seq`"
+      },
+      {
+        "path": "packages/social/src/realtime.vibe",
+        "before": "if (shouldPrune)",
+        "after": "if (toInt(inserted[0]?.seq) % 50 === 0)"
+      }
+    ]
+  }
+}

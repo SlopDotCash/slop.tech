@@ -12,7 +12,8 @@ import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { ArtifactsTokenReply, CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { applicationSession } from "./application.vibe"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -585,25 +586,8 @@ effect function grantStorage(endpoint: string, dispatch: { namespace: string; ac
 
 it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely" — a hosted discussion and bounty app isolates preview data and keeps posts across server edits`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "r2"]) {
-    const { endpoints } = try Twins
-    const org = ids.make("OrgId")
-    const project = ids.make("ProjectId")
-    const thread = ids.make("ThreadId")
-    const accountId = "00000000000000000000000000000001"
+    const { endpoints, org, project, thread, accountId, token, cells, tools, remote, access: authorize, script } = try applicationSession()
     const namespace = ids.make("RunId")
-    const token = "cf_twin_token"
-    const secrets = {
-      CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: token, ARTIFACTS_NAMESPACE: "default",
-      LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
-    }
-    const cells = try inCells([chat], { secrets })
-    const tools = cells.transport(releaseOwner(org, ids.make("PersonId")))
-    const repos = `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/default/repos`
-    const created = try promise(() => sendHttp("POST", repos, {
-      headers: { authorization: `Bearer ${token}` }, body: { name: artifactsRepoName({ org, project }), default_branch: "main" },
-    }))
-    try same(created.status, 200)
-    const { result } = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Struct({ remote: Schema.String }) }))(created.json)
     const { requirements, schema, server, client, resources, migration, check: journey } = discussionProject
     const backend = { path: "server/index.mjs", content: server }
     const replies = [
@@ -632,7 +616,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
         { path: "server/migrations/0003_import.sql", content: "CREATE UNIQUE INDEX unique_job ON jobs(cron); INSERT INTO jobs SELECT 0,cron,origin FROM jobs;" },
       ] } },
     ]
-    try same((try promise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))).status, 200)
+    try script(replies)
     const branch = `refs/heads/thread/${thread}`
     effect function submit(change: "create" | "limit" | "migrate") {
       const edit = change !== "create"
@@ -658,11 +642,8 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(),
         change === "migrate" ? ["server/migrations/0002_normalize.sql", "server/migrations/0003_import.sql"] : edit ? [backend.path] :
         ["server/check.mjs", "server/index.mjs", "server/migrations/0001_jobs.sql", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
-      const credentials = try promise(() => sendHttp("POST", repos.replace(/\/repos$/, "/tokens"), {
-        headers: { authorization: `Bearer ${token}` }, body: { repo: artifactsRepoName({ org, project }), scope: "read", ttl: 300 },
-      }))
-      const access = try Schema.decodeUnknownEffect(ArtifactsTokenReply)(credentials.json)
-      const bundle = try promise(async () => readManifest(await packageCommit(result.remote, branch, sha, access.result.plaintext, packCommand), sha))
+      const readToken = try authorize("read")
+      const bundle = try promise(async () => readManifest(await packageCommit(remote, branch, sha, readToken, packCommand), sha))
       try same(bundle.assets.map(asset => asset.path).sort(), ["/app.js", "/index.html"])
       try same(bundle.server?.mode, "api")
       return { sha, bundle }
