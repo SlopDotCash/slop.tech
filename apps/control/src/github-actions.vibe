@@ -12,6 +12,8 @@ import { packageKey } from "./revision-work.vibe"
 import { assetLimits, encodeManifest, readCheckArtifact } from "./revision.platform.ts"
 
 module platform {
+  import { fetchWithoutRedirect } from "@vc/kit/fetch"
+
   export async function download(url: string, headers: Record<string, string>) {
     const response = await fetch(url, { headers, redirect: "manual" })
     if (response.status !== 302) return response
