@@ -460,7 +460,7 @@ export function add(sql: Sql, shelved: Shelved, visitor: AppVisitor, body: strin
   const size = encoder.encode(body).length
   if (!recordFits(size, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf)) {
-    if (!userFits(size, userKept(sql, visitor.appUser))) return { ok: false, refused: "user_full" }
+    if (!userFits(size, userKept(sql, visitor.appUser), at.plan)) return { ok: false, refused: "user_full" }
     if (!usersFit(size, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
     const minute = startOf(at.now, minuteMs)
     if (!mayUserAdd(counted(sql, "user-adds", visitor.appUser, minute))) return { ok: false, refused: "too_many" }
@@ -500,7 +500,7 @@ export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: stri
   const was = encoder.encode(textOf(found.value, "body")).length
   const owner = textOf(found.value, "owner")
   if (!changeFits(size, was, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
-  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !userFits(size, userKept(sql, owner) - was)) return { ok: false, refused: "user_full" }
+  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !userFits(size, userKept(sql, owner) - was, at.plan)) return { ok: false, refused: "user_full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !usersChangeFit(size, was, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
   if (shelved.shelf === "InboxShelf" && !inboxChangeFits(size, was, inboxKept(sql), bytesKept(sql), at.plan)) return { ok: false, refused: "inbox_full" }
   sql.exec("UPDATE records SET body = ?, changed = ? WHERE shelf = ? AND collection = ? AND id = ?", body, at.now, shelved.shelf, shelved.collection, id)

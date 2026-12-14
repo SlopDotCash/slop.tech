@@ -1207,6 +1207,11 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     try Effect.try(() => dinerSql?.exec("UPDATE owners SET bytes = ? WHERE owner = ?", 67_108_000, beaId))
     now = now + 60_000
     const beaFull = try json(published, "POST", "/_slop/mine/notes", bea.cookie, { data: "x".repeat(1_000) })
+    try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2, plan: "Free" })
+    try Effect.try(() => dinerSql?.exec("UPDATE owners SET bytes = ? WHERE owner = ?", 6_553_000, beaId))
+    const beaFullOnFree = try json(published, "POST", "/_slop/mine/notes", bea.cookie, { data: "x".repeat(1_000) })
+    try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2 })
+    try Effect.try(() => dinerSql?.exec("UPDATE owners SET bytes = ? WHERE owner = ?", 67_108_000, beaId))
     const adaStillAdds = try json(published, "POST", "/_slop/shared/notes", ada.cookie, { data: { n: "ada" } })
     const usersBefore = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'usersBytes'")[0]?.value ?? "0")
     try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'usersBytes'", String(536_870_000)))
@@ -1384,7 +1389,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         ],
         stranger: [stranger.includes(`${makerCookie}=`), errorOf(strangerInbox)],
         recheck: [makerLater.status, recheck.pathname, recheck.searchParams.get("purpose"), recheck.searchParams.get("quiet"), makerFetches.body.maker],
-        userShare: [beaBurst.filter((status) => status === 201).length, beaBurst.at(-1), errorOf(beaFull), adaStillAdds.status],
+        userShare: [beaBurst.filter((status) => status === 201).length, beaBurst.at(-1), errorOf(beaFull), errorOf(beaFullOnFree), adaStillAdds.status],
         leave: [beaNote.status, beaLeaves.status, beaGone.body.user, recordsOf(guestbookAfter).length],
         signOut: [adaOut.status, setCookies(adaOut)[0]?.includes("Max-Age=0"), adaAfterOut.body.user],
         limits: [perEmail, fromOnePlace.filter((status) => status === 202).length, fromOnePlace.at(-1), together.filter((status) => status === 202).length, together.filter((status) => status === 429).length, full.status, nextDay.status],
@@ -1431,7 +1436,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         makerSees: [{ user: null, maker: true }, [{ title: "From the page" }, { title: "Buy eggs" }], [{ message: "Open on Sunday?" }], 201, { removed: true }, false],
         stranger: [false, [403, "not_allowed"]],
         recheck: [302, "/api/v1/preview-ticket", "maker", "1", false],
-        userShare: [60, 429, [507, "user_full"], 201],
+        userShare: [60, 429, [507, "user_full"], [507, "user_full"], 201],
         leave: [201, 200, null, 0],
         signOut: [200, true, null],
         limits: [[202, 202, 202, 202, 202, 429], 20, 429, 200 - sentToday, 10, 429, 202],
