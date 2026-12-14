@@ -43,8 +43,7 @@ const DispatchStack = Alchemy.Stack(
 const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
 
 const stack = beforeAll(deploy(DispatchStack));
-afterAll(destroy(DispatchStack));
-afterAll(Scope.close(twinScope, Exit.void));
+afterAll(destroy(DispatchStack).pipe(Effect.ensuring(Scope.close(twinScope, Exit.void))));
 
 const gatewayUrl = Effect.gen(function* () {
   const outputs = yield* stack;

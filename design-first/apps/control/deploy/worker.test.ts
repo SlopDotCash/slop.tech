@@ -41,8 +41,7 @@ const ControlStack = Alchemy.Stack(
 const { test, beforeAll, afterAll, deploy, destroy } = Test.make({ providers: providers(), dev: true, sidecar: false, stage });
 
 const stack = beforeAll(deploy(ControlStack));
-afterAll(destroy(ControlStack));
-afterAll(Scope.close(twinScope, Exit.void));
+afterAll(destroy(ControlStack).pipe(Effect.ensuring(Scope.close(twinScope, Exit.void))));
 
 const urls = Effect.gen(function* () {
   const outputs = yield* stack;
@@ -69,16 +68,26 @@ const projectNotes = `${cellName({ kind: "project", org, project })}/notes/${not
 
 interface Event { readonly event: string; readonly sub: string; readonly frame?: { readonly seq: number; readonly state: { readonly notes: ReadonlyArray<string> } } }
 
-const openWatch = (watched: URL, headers: Record<string, string>, signal: AbortSignal) => Effect.gen(function* () {
-  const sse = yield* Effect.promise(() => fetch(watched, { headers, signal }));
+const openWatch = (watched: URL, headers: Record<string, string>) => Effect.gen(function* () {
+  const sse = yield* Effect.promise((signal) => fetch(watched, { headers, signal }));
   expect([sse.status, sse.headers.get("content-type")]).toEqual([200, "text/event-stream"]);
-  const reader = sse.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const reader = yield* Effect.acquireRelease(
+    Effect.sync(() => sse.body!.getReader()),
+    (stream) => Effect.promise(async () => {
+      try {
+        await stream.cancel();
+      } finally {
+        stream.releaseLock();
+      }
+    }),
+  );
+  const decoder = new TextDecoder();
   let buffered = "";
   return () => Effect.promise(async (): Promise<Event | undefined> => {
     while (!buffered.includes("\n\n")) {
       const { done, value } = await reader.read();
       if (done) return undefined;
-      buffered += value;
+      buffered += decoder.decode(value, { stream: true });
     }
     const [head = "", ...rest] = buffered.split("\n\n");
     buffered = rest.join("\n\n");
@@ -96,6 +105,7 @@ test("Work as a team: in local workerd the control Worker answers its routes, re
   const anonymous = yield* Effect.promise(() => fetch(`${url}/api/v1/tools/notes_jot`, { method: "POST", body: "{}" }));
   const fromTenant = yield* Effect.promise(() => fetch(`${url}/api/v1/tools/notes_jot`, { method: "POST", headers: { origin: "https://shop.slop.tech" }, body: "{}" }));
   expect([unknown.status, anonymous.status, fromTenant.status]).toEqual([404, 401, 403]);
+  yield* Effect.promise(() => Promise.all([unknown, anonymous, fromTenant].map((reply) => reply.arrayBuffer())));
 
   const jotted = [];
   for (const cell of everyCell) {
@@ -139,28 +149,28 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
   const added = yield* add("first", { ...session, "idempotency-key": "k1" });
   expect(added).toEqual({ kind: "done", value: { notes: ["first"] }, seq: 1 });
 
-  const controller = new AbortController();
-  const open = (headers: Record<string, string>) =>
-    Effect.map(openWatch(watchOf(url, projectNotes), headers, controller.signal), (next) => () => Effect.map(next(), (event) => event?.frame));
-  const frame = yield* open(session);
-  const otherTab = yield* open(session);
-  expect(yield* frame()).toEqual({ seq: 1, state: { notes: ["first"] } });
-  expect(yield* otherTab()).toEqual({ seq: 1, state: { notes: ["first"] } });
-  yield* add("second");
-  expect(yield* frame()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
-  expect(yield* otherTab()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
-  yield* add("later");
-  expect(yield* frame()).toEqual({ seq: 3, state: { notes: ["first", "second", "later"] } });
-  expect(yield* frame()).toEqual({ seq: 4, state: { notes: ["first", "second", "later", "tick"] } });
-  expect(yield* add("first", { ...session, "idempotency-key": "k1" })).toEqual(added);
+  yield* Effect.scoped(Effect.gen(function* () {
+    const open = (headers: Record<string, string>) =>
+      Effect.map(openWatch(watchOf(url, projectNotes), headers), (next) => () => Effect.map(next(), (event) => event?.frame));
+    const frame = yield* open(session);
+    const otherTab = yield* open(session);
+    expect(yield* frame()).toEqual({ seq: 1, state: { notes: ["first"] } });
+    expect(yield* otherTab()).toEqual({ seq: 1, state: { notes: ["first"] } });
+    yield* add("second");
+    expect(yield* frame()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
+    expect(yield* otherTab()).toEqual({ seq: 2, state: { notes: ["first", "second"] } });
+    yield* add("later");
+    expect(yield* frame()).toEqual({ seq: 3, state: { notes: ["first", "second", "later"] } });
+    expect(yield* frame()).toEqual({ seq: 4, state: { notes: ["first", "second", "later", "tick"] } });
+    expect(yield* add("first", { ...session, "idempotency-key": "k1" })).toEqual(added);
 
-  const unknown = `${cellName({ kind: "project", org, project })}/nothing/${notesKey}`;
-  const refused = yield* openWatch(watchOf(url, unknown), session, controller.signal);
-  expect([yield* refused(), yield* refused()]).toEqual([{ event: "forbidden", sub: unknown }, undefined]);
-  const mixed = yield* openWatch(watchOf(url, unknown, projectNotes), session, controller.signal);
-  const events = [yield* mixed(), yield* mixed()].map((event) => [event?.event, event?.sub]).sort();
-  expect(events).toEqual([["forbidden", unknown], ["frame", projectNotes]]);
-  controller.abort();
+    const unknown = `${cellName({ kind: "project", org, project })}/nothing/${notesKey}`;
+    const refused = yield* openWatch(watchOf(url, unknown), session);
+    expect([yield* refused(), yield* refused()]).toEqual([{ event: "forbidden", sub: unknown }, undefined]);
+    const mixed = yield* openWatch(watchOf(url, unknown, projectNotes), session);
+    const events = [yield* mixed(), yield* mixed()].map((event) => [event?.event, event?.sub]).sort();
+    expect(events).toEqual([["forbidden", unknown], ["frame", projectNotes]]);
+  }));
 
   const status = (watched: URL, credential: string) => Effect.promise(async () => {
     const answered = await fetch(watched, { headers: as(credential) });
@@ -189,10 +199,7 @@ test("Work as a team: in workerd a member's web session open in two tabs watches
   expect([billing, stranger, forged, orgCells()]).toEqual([403, 403, [403, 403, 403], before]);
 
   const invented = `${cellName({ kind: "project", org, project: ids.make("ProjectId") })}/notes/${notesKey}`;
-  const watching = new AbortController();
-  const unmade = yield* openWatch(watchOf(url, invented), session, watching.signal);
-  const seen = yield* unmade();
-  watching.abort();
+  const seen = yield* openWatch(watchOf(url, invented), session).pipe(Effect.flatMap((next) => next()), Effect.scoped);
   expect([seen?.event, seen?.frame, projectCells()]).toEqual(["frame", { seq: 0, state: { notes: [] } }, projectsBefore]);
 }));
 
@@ -202,15 +209,13 @@ test("Work runs only while the team may work: in workerd every cell keeps time b
   const twin = (body?: unknown) => Effect.promise(() =>
     fetch(endpoints.clock.replace(/\/clock$/, "/__twin/clock"), body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json() as Promise<{ readonly now: number }>));
   const lastNote = (prefix: string) => Effect.gen(function* () {
-    const controller = new AbortController();
-    const next = yield* openWatch(watchOf(url, projectNotes), session, controller.signal);
+    const next = yield* openWatch(watchOf(url, projectNotes), session);
     const last = yield* next().pipe(
       Effect.map((event) => event?.frame?.state.notes.at(-1) ?? ""),
       Effect.repeat({ until: (note) => note.startsWith(prefix) }),
     );
-    controller.abort();
     return Number(last.slice(prefix.length));
-  });
+  }).pipe(Effect.scoped);
 
   const before = yield* twin();
   const due = before.now + 60 * 60 * 1000;
