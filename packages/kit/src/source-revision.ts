@@ -150,6 +150,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 export const RevisionServerIssue = Schema.Literals([
   "serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
   "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
+  "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),

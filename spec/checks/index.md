@@ -109,6 +109,11 @@ Vibestack release, run only the reviewed hook with its pinned digest.
 For projects that pin the 0.4.7 fix for sealed record fields, install the
 same reviewed release variant in the isolated verifier. Require the
 patch digest from the frozen lockfile to match its reviewed bytes.
+For the vendored 0.3.8 toolchain that resolves transitive Quint type
+aliases, verify the paths and bytes of the complete runner against its
+reviewed digest before copying it into the isolated tools directory.
+Resolve its dependencies there. A version label alone cannot authorize
+running project code as the verifier.
 Never run an arbitrary generator supplied by the project as the verifier.
 Restoring dependencies and verifying the project happen on that commit.
 Public GitHub submodules are checked out
@@ -144,10 +149,21 @@ Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
 A check may supply local settings for its own declared secret bindings,
-for example to route test delivery to an offline email inbox. It may
-also name its expected HTTPS origin for a server that restricts callers
-by hostname. Route all requests to the isolated Worker, with outbound
-network access disabled, even when the hostname names a public site.
+for example to route test delivery to an offline email inbox. The runner
+assigns a fresh HTTPS preview host. A project cannot substitute a host
+it already trusts. Bind the site's public URL to that host. Route all
+requests to the isolated Worker with outbound network access disabled.
+Open the packaged homepage in Chromium before the journey, using those
+same public files, Worker, storage and host. Leave the page connected
+through the journey. Keep cookies isolated between browser contexts.
+Deliver live response bodies as a stream and close them with the reader.
+Count completed API outcomes from the browser and direct checks together.
+An already open stream cannot prove a subsequent read. For a planned
+interactive backend, exercise a successful API action from the page.
+A blank page, broken application script, failed interaction, server error
+or missing browser must stop the release. Distinguish a runner that
+cannot launch Chromium from application failures the agent can repair.
+Report only the failure category and the safe request details above.
 Discard test settings with the database. Never package them with the app.
 Do not count an HTML fallback as a working API. Check for provider grants
 after running the isolated tests and before publishing.

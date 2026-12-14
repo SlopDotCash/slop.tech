@@ -64,6 +64,9 @@ export const discussionProject = {
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
       const path = url.pathname.slice(5)
       if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
+      if (path === "events") return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode("data: connected\\n\\n")) }
+      }), { headers: { "content-type": "text/event-stream" } })
       await DB.batch(schema.map(sql => DB.prepare(sql)))
       const sql = (text,...values) => DB.prepare(text).bind(...values)
       if (path === "join" && request.method === "POST") {
@@ -112,7 +115,7 @@ export const discussionProject = {
       return new Response(null,{status:404})
     } }`,
   check: `import assert from "node:assert/strict"
-    export default async function check(request) {
+    export default async function check(request, site) {
       assert.deepEqual(await (await request("/api/ticks")).json(), [])
       const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
       const writer = await (await post("join")).json()
@@ -138,6 +141,23 @@ export const discussionProject = {
       assert.equal((await post("submit",reader.token,bounty)).status,200)
       assert.equal((await post("approve",reader.token,bounty)).status,409)
       assert.deepEqual((await Promise.all([post("approve",writer.token,bounty),post("approve",writer.token,bounty)])).map(r => r.status).sort(), [200,409])
+      const visitor = await site.open()
+      const subscription = await visitor.evaluateHandle(async () => {
+        const events = new EventSource("/api/events")
+        const first = await new Promise((resolve, reject) => {
+          events.onmessage = event => resolve(event.data)
+          events.onerror = () => reject(new Error("Could not subscribe"))
+        })
+        if (first !== "connected") throw new Error("Unexpected subscriber response")
+        return events
+      })
+      await site.page.getByRole("button", {name:"Publish"}).click()
+      await site.page.getByText("First post", {exact:true}).waitFor()
+      await subscription.evaluate(events => events.close())
+      await visitor.reload()
+      await visitor.getByRole("button", {name:"Read"}).click()
+      await visitor.getByText("First post", {exact:true}).waitFor()
+      assert.equal(await visitor.evaluate(async () => (await fetch("/api/me")).status), 401)
     }`,
 };
 
@@ -304,7 +324,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
     writeFileSync(join(dist, "_worker.js"), `import { publish } from "./notify.js";
-      export default { async fetch(request, { DB }) {
+      export default { async fetch(request, { DB, ASSETS }) {
+        if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
@@ -317,11 +338,11 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
       }`);
     execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
-    const failed = (check: string) => {
+    const failed = (check: string, issue: "serverJourney" | "serverInteraction" | "serverClient" = "serverJourney") => {
       writeFileSync(join(cwd, "server/check.mjs"), check);
       const result = spawnSync("sh", ["-ec", pack("failed.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /SLOP_SERVER:serverJourney/);
+      assert.ok(result.stderr.includes("SLOP_SERVER:" + issue), result.stderr.slice(-500));
       return result.stderr;
     };
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
@@ -337,6 +358,16 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    writeFileSync(requirements, JSON.stringify({ server: true }));
+    const submit = `export default async (request, site) => {
+      await request("/api/posts", { method:"POST", body:"Written" })
+      await request("/api/posts")
+      await site.page.evaluate(() => fetch("/api/posts", {method:"POST",credentials:"omit"}))
+    }`;
+    failed(submit, "serverInteraction");
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1><script>throw Error('private diagnostic')</script>");
+    assert.ok(!failed(submit, "serverClient").includes("private diagnostic"));
+    writeFileSync(join(dist, "index.html"), "<h1>Preview</h1>");
     rmSync(requirements);
     const diagnostic = failed(`import { strict as assert } from "node:assert";
       export default async request => {
@@ -344,7 +375,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.equal((await request("/api/posts?token=private")).status, 401)
       }`);
     writeFileSync(join(dist, "_worker.js"), `const posts = [];
-      export default { async fetch(request) {
+      export default { async fetch(request, env) {
+        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
         if (request.method === "POST") posts.push(await request.text());
         return Response.json(posts);
       } }`);
@@ -359,7 +391,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE", origins: ["SITE"] }));
     writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
       export default { async fetch(request, env) {
-        if (env.SITE !== "https://journal.example.org" || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        if (!/^app-[a-f0-9]{32}--preview\\.slop\\.tech$/.test(new URL(env.SITE).host) || new URL(request.url).origin !== env.SITE) return new Response(null, {status:403});
+        if (!new URL(request.url).pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
         const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
         await client.connect();
         try {
