@@ -22,6 +22,7 @@ function PageUnavailable() {
 }
 
 const SessionPage = lazy(() => import("./SessionPage.tsx").catch(() => ({ default: PageUnavailable })))
+const WorkspaceTour = lazy(() => import("./shell/WorkspaceTour.tsx").catch(() => ({ default: () => null })))
 const Guest = lazy(() => import("./screens/guest/Guest.tsx").catch(() => ({ default: PageUnavailable })))
 
 export function App({ runtime }: { readonly runtime: AppRuntime }) {
@@ -55,21 +56,24 @@ function Site({ runtime, retry }: { readonly runtime: AppRuntime; readonly retry
   const session = useLive(runtime, landing ? `identity/${check}` : "unopened", () => landing ? identity : Stream.never)
   const account = useLive(runtime, needsWorkspace ? "viewer" : "unopened", () => needsWorkspace ? viewer : Stream.never)
   const title = route?.title ? `${route.title} · slop.tech` : "slop.tech"
-  if (landing) {
-    const person = session.kind === "value" ? session.value : undefined
-    return (
-      <PublicLayout place={route.place} signinMode={null} viewer={person ? { id: person } : undefined}>
-        <title>{title}</title>
-        {route.place === "home" ? <Home runtime={runtime} person={person} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
-      </PublicLayout>
-    )
-  }
+  const current = landing ? session : account
+  const user = current.kind === "value" ? current.value : undefined
+  const tour = route?.place === "home" || route?.place === "start" || route?.place === "projects" || route?.place === "chat"
   return (
     <>
       <title>{title}</title>
-      <Suspense fallback={<Spinner />}>
-        <SessionPage runtime={runtime} here={here} viewer={account} retry={retry} />
-      </Suspense>
+      {landing ? (
+        <PublicLayout place={route.place} signinMode={null} viewer={user}>
+          {route.place === "home" ? <Home runtime={runtime} person={user?.id} retryIdentity={session.kind === "failed" ? checkAgain : undefined} /> : <Connect agent={route.query.get("agent")} />}
+        </PublicLayout>
+      ) : (
+        <Suspense fallback={<Spinner />}>
+          <SessionPage runtime={runtime} here={here} viewer={account} retry={retry} />
+        </Suspense>
+      )}
+      {tour && user?.workspaceTourPending ? (
+        <Suspense fallback={null}><WorkspaceTour key={user.id} runtime={runtime} person={user.id} /></Suspense>
+      ) : null}
     </>
   )
 }

@@ -30,6 +30,7 @@ export function GenerationStatus({ where, compact, whenCovered }: { readonly whe
   }
   const covered = status === "trial" || status === "included"
   const review = !covered && status !== "checking"
+  if (compact && !review) return covered ? whenCovered ?? null : null
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground" role="status">
       <span>{messages[status]}{!compact && covered ? " Choose Normal or High in Chat to see the current rates." : ""}</span>
