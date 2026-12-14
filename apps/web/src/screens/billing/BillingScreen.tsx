@@ -752,6 +752,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
   const terms = !waiting && !editing && quote?.offer && sameOffer(quote.offer, selected) ? quote : undefined
   const mutable = !waiting && !submitting && (phase === "ready" || phase === "failed" || phase === "quoted" || phase === "ending")
   const scheduled = !!plan.nextOffer || !!plan.endingAt
+  const renewalOffer = plan.nextOffer ?? offer
   const checkout = phase === "checkout" && quote?.offer ? stripeCheckoutUrl(plan) : undefined
   const payment = phase === "pending" ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
   const getQuote = async (choice = selected) => {
@@ -867,7 +868,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
       {canPay && !waiting && checkout ? <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button> : null}
       {canPay && !waiting && payment ? <Button className="self-start" onClick={() => browserRedirect(payment)}>{declined ? "Pay renewal on Stripe" : "Complete payment on Stripe"}</Button> : null}
       {canPay && mutable && offer && scheduled && phase !== "quoted" ? <Button className="self-start" variant="outline" onClick={() => void getQuote(offer)}>{plan.nextOffer ? "Keep current plan" : "Restore renewal"}</Button> : null}
-      {canPay && mutable && offer && paidThrough && plan.renewing > 0 && phase !== "ending" ? <StopRenewal where={where} offer={offer} amount={plan.renewalAmount ?? offerPrice(offer)}
+      {canPay && mutable && renewalOffer && paidThrough && plan.renewing > 0 && phase !== "ending" ? <StopRenewal where={where} offer={renewalOffer} amount={plan.renewalAmount ?? offerPrice(renewalOffer)}
         renewal={{ revision: plan.revision, periodEnd: paidThrough, renewing: plan.renewing }} onSubmitted={(matches) => setRequest(matches ? "stopping" : "uncertain")} /> : null}
     </Card>
   )
@@ -1125,7 +1126,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}
         </Card>
       </div>
-      {active && meter.builderPlan && !legacy ? <WorkspacePlanCard key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.offer, meter.builderPlan.paidThrough])}
+      {active && meter.builderPlan && !legacy ? <WorkspacePlanCard key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.offer, meter.builderPlan.nextOffer, meter.builderPlan.paidThrough])}
         where={where} plan={meter.builderPlan} sequence={meter.sequence} canPay={canTopUp && !where.orgFrame?.suspended} declined={meter.planDeclined === true} /> : null}
       {active && meter.builderPlan && legacy ? (
         <BuilderPlan key={JSON.stringify([
