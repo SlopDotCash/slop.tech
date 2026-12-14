@@ -911,8 +911,8 @@ pure def notePuzzleOnly(a: App, version: int, by: Sender): App = { ...a, puzzleO
 
 pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(v => 1 <= v and v <= a.preview)
 
-pure def alwaysThePreviewIsNotedOnlyWhenWhatItMayServeIs(a: App): bool =
-  puzzleOnlyAt(a, ThePreview) implies (a.puzzleOnly.includes(a.live) and a.puzzleOnly.includes(a.preview))
+pure def stepAVersionGoingUpLeavesThePreviewUnnotedUntilItIsLive(before: App, via: str, after: App): bool =
+  via == "passMainChecks" implies not(puzzleOnlyAt(after, ThePreview))
 
 pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
   before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
