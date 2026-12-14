@@ -539,7 +539,8 @@ effect function call(tools: ReadonlyArray<BoundTool>, name: string, raw: unknown
     const frame = try cells.read(project, "projects", project.project as unknown as InstanceKey, edgeViewer)
     const current = parseProject(frame?.state)
     if (current?.phase !== "Active" && current?.phase !== "Provisioning") return { status: 409, reply: refused({ kind: "NoLease" }) }
-    if (current.mirrored && (name === "chat_mergeThread" || name === "chat_mergeReady" || name === "chat_setAutoMerge")) {
+    const enableRelease = name === "chat_setAutoMerge" && isRecord(input.value) && input.value.allowed === true
+    if (current.mirrored && (name === "chat_mergeThread" || name === "chat_mergeReady" || enableRelease)) {
       return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Merge the pull request on GitHub while this project is mirrored." }) }
     }
     if (generation || device) {

@@ -716,7 +716,7 @@ pure val emitApprovalsRefuseHosting: W::Wire = {
 
 pure val acceptChatAskApprovals: W::Wire = {
   name: "chatAskApprovals", side: W::Accept, from: "chat",
-  after: Set("ask"), to: "approvals",
+  after: Set("ask", "proposePlan"), to: "approvals",
   does: "raiseQuestion", as: "Agent", onRefused: W::Drop, machine: reflected
 }
 pure val acceptHostingRequestApprovals: W::Wire = {

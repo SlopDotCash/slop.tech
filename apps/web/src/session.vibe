@@ -25,6 +25,7 @@ export interface Viewer {
   readonly name: string
   readonly email: string
   readonly orgs: ReadonlyArray<OrgLink>
+  readonly workspaceTourPending?: boolean
 }
 
 type Identity = Omit<Viewer, "orgs"> & { readonly orgs?: never }
@@ -68,9 +69,10 @@ interface StreamActor {
 export service Session {
   readonly staff?: ReturnType<typeof staffDirectory>
   readonly streamActor?: () => StreamActor!never
-  readonly identity: Stream.Stream<PersonId | undefined, SignInRefused>
+  readonly identity: Stream.Stream<Pick<Viewer, "id" | "workspaceTourPending"> | undefined, SignInRefused>
   readonly viewer: Stream.Stream<Viewer | undefined, SignInRefused>
   refreshViewer(): (Viewer | undefined)!SignInRefused
+  readonly finishWorkspaceTour?: (person: PersonId) => void!SignInRefused
   signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn): Entry!SignInRefused
   readonly verifyStepUp?: (stepUp: StepUp) => void!SignInRefused
   readonly hasPasskey?: (person: PersonId) => boolean!SignInRefused
@@ -96,6 +98,11 @@ export service Session {
 export effect function signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
   const session = try Session
   return try session.signIn(door, mode, returnTo)
+}
+
+export effect function finishWorkspaceTour(person: PersonId) {
+  const session = try Session
+  if (session.finishWorkspaceTour) try session.finishWorkspaceTour(person)
 }
 
 export effect function verifyStepUp(stepUp: StepUp) {
@@ -292,6 +299,7 @@ const Authenticated = Schema.Struct({
     id: Schema.NonEmptyString,
     email: Schema.NonEmptyString,
     name: Schema.optional(Schema.NullOr(Schema.String)),
+    workspaceTourPending: Schema.optional(Schema.NullOr(Schema.Boolean)),
   }),
 })
 
@@ -369,8 +377,11 @@ function authRequests(options: HttpSessionOptions) {
     if (sess.status === 401 || (sess.ok && sess.body === null)) return undefined
     const session = decodeSession(sess.body)
     if (!sess.ok || Option.isNone(session)) throw new SignInRefused({ reason: "Could not check your session." })
-    const { id, name, email } = session.value.user
-    return { id: id as PersonId, name: name || email, email } satisfies Identity
+    const { id, name, email, workspaceTourPending } = session.value.user
+    return {
+      id: id as PersonId, name: name || email, email,
+      ...(workspaceTourPending ? { workspaceTourPending: true } : {}),
+    } satisfies Identity
   }
 
   const organizationRequest = (person: string, path: string, body?: object) => jsonReq(`/auth/organization/${path}`, {
@@ -424,7 +435,8 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
   }))
   const identity = Stream.unwrap(effect {
     try Effect.uninterruptible(SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none())))
-    return Stream.merge(Stream.map(people, (current) => current?.id), onResume(false))
+    const users = Stream.map(people, (current) => current && { id: current.id, workspaceTourPending: current.workspaceTourPending })
+    return Stream.merge(users, onResume(false))
   })
   const viewerStream = Stream.unwrap(effect {
     const loaded = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => {
@@ -711,6 +723,10 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       identity: state.identity,
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
+      effect finishWorkspaceTour(person: PersonId) {
+        try SubscriptionRef.update(ref, (current) => current?.id === person ? { ...current, workspaceTourPending: false } : current)
+        try accountRequest(person, "update-user", { workspaceTourPending: false })
+      },
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
         const callbackURL = typeof returnTo === "object"
           ? try Effect.try({

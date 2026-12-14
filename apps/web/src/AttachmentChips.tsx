@@ -11,12 +11,13 @@ import { Icon } from "./Icon.tsx"
 
 interface AttachmentChipsProps {
   readonly attachments: ReadonlyArray<PromptAttachment>
+  readonly disabled?: boolean
   readonly onRemove?: (id: string) => void
   readonly variant?: "composer" | "sent"
   readonly className?: string
 }
 
-export function AttachmentChips({ attachments, onRemove, variant = "composer", className }: AttachmentChipsProps) {
+export function AttachmentChips({ attachments, disabled, onRemove, variant = "composer", className }: AttachmentChipsProps) {
   if (attachments.length === 0) return null
   const isSent = variant === "sent"
   return (
@@ -75,9 +76,10 @@ export function AttachmentChips({ attachments, onRemove, variant = "composer", c
             {onRemove ? (
               <button
                 type="button"
+                disabled={disabled}
                 aria-label={`Remove ${att.name}`}
                 onClick={() => onRemove(att.id)}
-                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors disabled:pointer-events-none disabled:opacity-50 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
                 <Icon name="x" className="size-3" />
               </button>

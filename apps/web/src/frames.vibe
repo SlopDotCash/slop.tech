@@ -201,6 +201,7 @@ export schema HostingPreviewRow {
 
 export schema HostingCellFrame {
   readonly pushed: number
+  readonly checkedMain?: boolean
   readonly production: number
   readonly paused: boolean
   readonly stopped: boolean
@@ -367,7 +368,6 @@ const normalizeChatMessages = (turns: unknown): ReadonlyArray<Record<string, unk
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
       ...(typeof entry.createdAt === "number" ? { createdAt: entry.createdAt } : {}),
       ...(previewUrl !== undefined ? { previewUrl } : {}),
-      ...(typeof entry.diffSummary === "string" ? { diffSummary: entry.diffSummary } : {}),
     })
   }
   return items
@@ -378,22 +378,6 @@ const titleFromMessages = (messages: ReadonlyArray<Record<string, unknown>>): st
   if (!firstUser || typeof firstUser.text !== "string") return ""
   const words = firstUser.text.trim().split(/\s+/)
   return words.length > 6 ? `${words.slice(0, 6).join(" ")}…` : words.join(" ")
-}
-
-const normalizeDiffFiles = (value: unknown): ReadonlyArray<Record<string, unknown>> | undefined => {
-  if (!Array.isArray(value)) return undefined
-  const files = value.filter(isRecord).flatMap((entry) => {
-    const filePath = str(entry.path)
-    const patch = str(entry.patch)
-    if (!filePath && !patch) return []
-    return [{
-      path: filePath || "changes.diff",
-      additions: num(entry.additions),
-      deletions: num(entry.deletions),
-      patch,
-    }]
-  })
-  return files.length > 0 ? files : undefined
 }
 
 const normalizeBuildState = (value: unknown): Record<string, unknown> | undefined => {
@@ -408,7 +392,6 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
       id,
       label,
       status,
-      ...(typeof step.detail === "string" ? { detail: step.detail } : {}),
       ...(typeof step.startedAt === "number" ? { startedAt: step.startedAt } : {}),
       ...(typeof step.finishedAt === "number" ? { finishedAt: step.finishedAt } : {}),
     }]
@@ -417,7 +400,6 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
     && ["idle", "provisioning", "container", "writing", "checking", "previewing", "ready", "waiting", "failed", "done"].includes(value.phase)
     ? value.phase
     : "idle"
-  const diffFiles = normalizeDiffFiles(value.diffFiles)
   const previewUrl = normalizePreviewUrl(typeof value.previewUrl === "string" ? value.previewUrl : undefined)
   return {
     phase,
@@ -430,10 +412,11 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
     ...(typeof value.branch === "string" ? { branch: value.branch } : {}),
     ...(typeof value.runKey === "string" ? { runKey: value.runKey } : {}),
     ...(typeof value.repairable === "boolean" ? { repairable: value.repairable } : {}),
+    ...(value.developing === true ? { developing: true } : {}),
+    ...(typeof value.developError === "string" && value.developError ? { developError: value.developError } : {}),
     ...(typeof value.mergeError === "string" && value.mergeError ? { mergeError: value.mergeError } : {}),
     ...(typeof value.sha === "string" ? { sha: value.sha } : {}),
-    ...(diffFiles !== undefined ? { diffFiles } : {}),
-    ...(typeof value.diff === "string" && value.diff !== "" ? { diff: value.diff } : {}),
+    ...(typeof value.threadSha === "string" ? { threadSha: value.threadSha } : {}),
     ...(previewUrl !== undefined ? { previewUrl } : {}),
     ...(typeof value.error === "string" && value.error !== "" ? { error: value.error } : {}),
     ...(typeof value.updatedAt === "number" ? { updatedAt: value.updatedAt } : {}),
@@ -611,6 +594,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     })
     return {
       pushed: num(raw.pushed),
+      checkedMain: isRecord(raw.checked) && num(raw.checked[0]) > 0,
       production: num(raw.production),
       paused: raw.paused === true,
       stopped: raw.stopped === true,
@@ -651,14 +635,6 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     const messages = normalizeChatMessages(metaRec?.turns)
     const draftAttachments = Array.isArray(metaRec?.draftAttachments) ? metaRec.draftAttachments : undefined
     const buildState = normalizeBuildState(metaRec?.buildState)
-    const buildDiffFiles = buildState && Array.isArray(buildState.diffFiles) ? buildState.diffFiles : undefined
-    const firstDiffFile = buildDiffFiles && isRecord(buildDiffFiles[0]) ? buildDiffFiles[0] : undefined
-    const diff = buildState && typeof buildState.diff === "string"
-      ? buildState.diff
-      : firstDiffFile && typeof firstDiffFile.patch === "string"
-        ? firstDiffFile.patch
-        : undefined
-    const diffFilename = firstDiffFile && typeof firstDiffFile.path === "string" ? firstDiffFile.path : undefined
     const previewUrl = buildState && typeof buildState.previewUrl === "string" ? buildState.previewUrl : undefined
     const title = str(metaRec?.title) || titleFromMessages(messages) || ""
     return {
@@ -692,9 +668,6 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(metaRec?.savedBuild !== undefined ? { savedBuild: metaRec.savedBuild } : {}),
         ...(metaRec?.requiresFreshInstruction === true ? { requiresFreshInstruction: true } : {}),
         ...(buildState !== undefined ? { buildState } : {}),
-        ...(buildDiffFiles !== undefined ? { diffFiles: buildDiffFiles } : {}),
-        ...(diff !== undefined ? { diff } : {}),
-        ...(diffFilename !== undefined ? { diffFilename } : {}),
         ...(previewUrl !== undefined ? { previewUrl } : {}),
         ...(buildState && typeof buildState.containerId === "string" ? { containerId: buildState.containerId } : {}),
         ...(buildState && typeof buildState.sandboxId === "string" ? { sandboxId: buildState.sandboxId } : {}),

@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Remove someone completely"
-import { Alert, Button, EmptyState, Toaster, ToastProvider } from "@repo/ui"
+import { Alert, Button, cn, EmptyState, Toaster, ToastProvider } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { type ReactNode, useId, useReducer, useState } from "react"
@@ -19,6 +19,7 @@ import { BellDrawer, RunningDrawer } from "./Drawers.tsx"
 import { may, walletActive } from "./may.ts"
 import { Rail } from "./Rail.tsx"
 import { TabBar, TopBar } from "./TopBar.tsx"
+import { useStudioProgress } from "./useBuildNotice.ts"
 import { type AppRuntime, meterOf, orgOf, projectsOf, useFrame, valueOf, waitingOf } from "./watches.ts"
 import { to, type Where } from "./where.ts"
 
@@ -80,6 +81,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
     project: projects?.find((p) => p.id === route.params.project),
   }
   const studio = route.shell === "project"
+  const progress = useStudioProgress(where)
   const showing = open?.at === href ? open.drawer : undefined
   const toggle = (drawer: "running" | "bell") => (next: boolean) => setOpen(next ? { drawer, at: href } : undefined)
   if (orgLive.kind === "failed" && orgLive.trouble === "missing") {
@@ -111,6 +113,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
   const broken = orgLive.kind === "failed" || (needsProjects && projectsLive.kind === "failed")
   const pending = !orgFrame || (canBuild && route.place === "projects" && !projects)
   const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
+  const blocked = studio && canBuild && !broken && !missing ? progress.blocked[route.place] : undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
   const initialToasts = missingNotice ? [{ id: `missing-${route.query.get("missing")}`, title: missingNotice, variant: "warning" as const }] : []
 
@@ -129,10 +132,13 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
           <Rail where={where} meter={meter} sheet />
         </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <TopBar where={where} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
+          <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
+          {blocked ? <p role="status" className="px-4 pt-5 text-center text-sm text-muted-foreground">{blocked}</p> : null}
           <ProjectDrafts key={route.params.project}>
-            <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 pb-12 md:pt-8 md:pb-16">
+            <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
+              className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
+                route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
               {!broken && missing ? (
                 <EmptyState title="Not found">
                   <Button
@@ -149,10 +155,10 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
               ) : pending ? <PageLoading>{route.title}</PageLoading> : typeof children === "function" ? children(where) : children}
             </main>
           </ProjectDrafts>
-          <TabBar where={where} />
+          <TabBar where={where} progress={progress} />
         </div>
         {canBuild ? <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} /> : null}
-        {canReview ? <BellDrawer where={where} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} /> : null}
+        {canReview ? <BellDrawer where={where} build={progress.notice} waiting={waitingLive} open={showing === "bell"} onOpenChange={toggle("bell")} /> : null}
         <Toaster position="bottom-center" />
       </div>
     </ToastProvider>

@@ -3,7 +3,7 @@ import { ids, type ProjectId } from "@vc/kit"
 import { Alert, Dialog, DialogContent, DialogTitle, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
 import type { ProjectRow, WaitingFrame, WaitRow } from "../frames.vibe"
-import { useBuildNotice } from "./useBuildNotice.ts"
+import type { StudioProgress } from "./useBuildNotice.ts"
 import { Link } from "../Link.tsx"
 import { waitingKey } from "../lists.vibe"
 import { agoText } from "../money.ts"
@@ -74,9 +74,8 @@ function WaitingItem({ where, row }: { readonly where: Where; readonly row: Wait
   )
 }
 
-export function BellDrawer({ where, waiting, open, onOpenChange }: { readonly where: Where; readonly waiting: Frame<WaitingFrame>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+export function BellDrawer({ where, waiting, open, onOpenChange, build }: { readonly build?: StudioProgress["notice"]; readonly where: Where; readonly waiting: Frame<WaitingFrame>; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
   const here = where.project?.id
-  const build = useBuildNotice(where)
   const rows = waiting.kind === "value" ? waiting.value.waiting : []
   const sorted = [...rows].sort((a, b) => Number(b.project === here) - Number(a.project === here) || b.minutesAgo - a.minutesAgo)
   return (
@@ -84,7 +83,7 @@ export function BellDrawer({ where, waiting, open, onOpenChange }: { readonly wh
       {build && (build.error || build.checked) ? (
         <Link to={build.url} onClick={() => onOpenChange(false)} className="flex flex-col gap-1 rounded-lg border border-border p-4 no-underline hover:bg-muted">
           <strong>{build.status}</strong>
-          <span className="text-sm break-words text-muted-foreground">{build.title}{build.revision ? " · " + build.revision.slice(0, 8) : ""}</span>
+          <span className="text-sm break-words text-muted-foreground">{build.title}</span>
         </Link>
       ) : null}
       {waiting.kind === "waiting"

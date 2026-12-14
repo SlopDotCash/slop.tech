@@ -128,27 +128,39 @@ const Message = Schema.Struct({
   type: Schema.Literal("message"),
   model: Schema.String,
   role: Schema.Literal("assistant"),
-  stop_reason: Schema.Literal("end_turn"),
+  stop_reason: Schema.Literals(["end_turn", "tool_use"]),
   error: Schema.optional(Schema.Null),
   content: Schema.Array(Schema.Union([
     Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+    Schema.Struct({ type: Schema.Literal("tool_use"), id: Schema.NonEmptyString, name: Schema.NonEmptyString, input: Schema.Record(Schema.String, Schema.Unknown) }),
     Schema.Struct({ type: Schema.Literals(["thinking", "redacted_thinking"]) }),
   ])),
 })
 
 export function generateSurplus(
   generation: Generation,
-  request: { readonly base: string; readonly apiKey?: string; readonly content: unknown; readonly system?: string; readonly maxTokens: number },
+  request: {
+    readonly base: string
+    readonly apiKey?: string
+    readonly content: unknown
+    readonly system?: string
+    readonly maxTokens: number
+    readonly tools?: ReadonlyArray<{ readonly name: string; readonly description: string; readonly input_schema: unknown }>
+  },
 ) {
   return Effect.provide(effect {
     const { org, project, operation, usage: settle, tier = "Normal" } = generation
-    const { base, apiKey, content, system, maxTokens } = request
+    const { base, apiKey, content, system, maxTokens, tools } = request
     if (!base || !apiKey || !settle || !org || !project || !operation || !Schema.is(SurplusTier)(tier)) throw terminal
     const { model } = surplusModels[tier]
     const quote = surplusQuote(tier, base) catch effect (failure) => {
       throw { ...failure, message: `No eligible price is available for ${surplusModels[tier].name}. Try again later or choose another model.` }
     }
-    const body = JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: "user", content }] })
+    const body = JSON.stringify({
+      model, max_tokens: maxTokens, system,
+      ...(tools?.length ? { tools, tool_choice: { type: "auto", disable_parallel_tool_use: true } } : {}),
+      messages: [{ role: "user", content }],
+    })
     const post = HttpClientRequest.bodyText(HttpClientRequest.post(`${base}/anthropic/v1/messages`), body, "application/json")
     const key = fingerprint([org, project, operation, model])
     const attempt = { org, project, key, model }
@@ -195,7 +207,11 @@ export function generateSurplus(
     }
     if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
     const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
-    if (text === "") throw terminal
-    return { text, model, inputTokens, outputTokens, stopReason: raw.stop_reason, credits: surplusCredits(cost) }
+    const calls = raw.content.filter((block) => block.type === "tool_use")
+    const call = calls[0]
+    if (raw.stop_reason === "tool_use"
+      ? calls.length !== 1 || !call || !tools?.some((tool) => tool.name === call.name)
+      : calls.length > 0 || text === "") throw terminal
+    return { text, call, model, inputTokens, outputTokens, stopReason: raw.stop_reason, credits: surplusCredits(cost) }
   }, FetchHttpClient.layer)
 }

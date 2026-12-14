@@ -11,10 +11,10 @@ import {
   Switch,
   useToast,
 } from "@repo/ui"
-import { ReviewComment, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
+import type { ProjectId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
-import { normalizePreviewUrl, quoteExpiredAt, type Watch } from "../../frames.vibe"
+import { quoteExpiredAt } from "../../frames.vibe"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
@@ -25,28 +25,8 @@ import { studioFocus, studioSelection, studioThread, to, type Where } from "../.
 import { launchTool } from "../../transport.vibe"
 import { hostingOf } from "../chat/chatFrames.ts"
 import { ChatScreen } from "../chat/ChatScreen.tsx"
-import { threadOf } from "./frames.ts"
+import { designOf, designPreviews, threadOf, type DesignFrame } from "./frames.ts"
 import { CommentThreads, PrototypeViewer } from "./Prototype.tsx"
-
-const DesignFrameSchema = Schema.Struct({
-  version: Schema.Int,
-  approvals: Schema.Int,
-  changes: Schema.Int,
-  share: Schema.Struct({
-    on: Schema.Boolean,
-    link: Schema.String,
-    threadId: Schema.optional(Schema.String),
-    sha: Schema.optional(Schema.String),
-    version: Schema.optional(Schema.Int),
-    expiresAt: Schema.optional(Schema.Int),
-    expired: Schema.optional(Schema.Boolean),
-    passwordProtected: Schema.optional(Schema.Boolean),
-    opens: Schema.Number,
-  }),
-  comments: Schema.Array(ReviewComment),
-})
-
-type DesignFrame = Schema.Schema.Type<typeof DesignFrameSchema>
 
 const shareToken = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 const isShareLink = Schema.is(shareToken)
@@ -55,13 +35,6 @@ const published = Schema.is(Schema.Struct({
   linkOpens: Schema.Literal(true), link: shareToken, threadId: Schema.String, sha: Schema.String, version: Schema.Int,
 }))
 const closed = Schema.is(Schema.Struct({ linkOpens: Schema.Literal(false) }))
-
-const designOf = (org: OrgId, project: ProjectId): Watch<DesignFrame> => ({
-  schema: DesignFrameSchema,
-  cell: { kind: "project", org, project },
-  area: "review",
-  key: "review" as InstanceKey,
-})
 
 function ShareAccess({ on, busy, change }: {
   readonly on: boolean
@@ -159,10 +132,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const active = valueOf(hosting)
   const focus = studioFocus(where)
   const thread = studioThread(where)
-  const previews = active && !active.stopped && !active.paused ? active.previews.flatMap((row) => {
-    const url = normalizePreviewUrl(row.previewUrl, row.sha, globalThis.location.hostname)
-    return row.state === "Live" && row.threadId && row.sha && url ? [{ ...row, url, sha: row.sha, threadId: row.threadId }] : []
-  }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) : []
+  const previews = designPreviews(active)
   const views = where.route.query.getAll("view")
   const review = views[0] === "review"
   const shareOn = frame?.share.on

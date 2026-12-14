@@ -738,6 +738,9 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     basePath: authPaths.base,
     secret: setup.secret,
     database: setup.database,
+    user: { additionalFields: {
+      workspaceTourPending: { type: "boolean", required: false, defaultValue: () => true, validator: { input: Schema.toStandardSchemaV1(Schema.Literal(false)) } },
+    } },
     trustedOrigins: [setup.origin],
     disabledPaths: ["/token"],
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
@@ -840,13 +843,16 @@ export effect function makeAuth(setup: AuthSetup) {
 }
 
 export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
-  const migrations = await getMigrations(auth.options)
-  try {
-    await migrations.runMigrations()
-  } catch (error) {
-    if (!(error instanceof Error) || !/duplicate column name: issuedAfterClosure\b/i.test(error.message)) throw error
-    const remaining = await getMigrations(auth.options)
-    await remaining.runMigrations()
+  const concurrent = new Set(["issuedAfterClosure", "workspaceTourPending"])
+  for (;;) {
+    const migrations = await getMigrations(auth.options)
+    try {
+      await migrations.runMigrations()
+      break
+    } catch (error) {
+      const column = error instanceof Error && /duplicate column name: (\w+)/i.exec(error.message)?.[1]
+      if (!column || !concurrent.delete(column)) throw error
+    }
   }
   if (db === undefined) return
   await ensureTombstoneTable(db)
