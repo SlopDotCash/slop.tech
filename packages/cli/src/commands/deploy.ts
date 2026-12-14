@@ -15,6 +15,7 @@ interface DeployFlags {
   readonly verify: boolean;
   readonly destroy: boolean;
   readonly url: string | undefined;
+  readonly dist: string | undefined;
 }
 
 interface DeploySummary {
@@ -31,9 +32,19 @@ function extractDeployedUrl(output: string): string | undefined {
   return /^  url: '(https?:\/\/[^'\s]+)',?$/m.exec(stripVTControlCharacters(output))?.[1];
 }
 
-async function verifyRelease(url: string): Promise<DeploymentReceipt> {
+function studioShell(page: string) {
+  const end = page.indexOf("</body>");
+  if (end <= 0) return;
+  const shell = page.slice(0, end).replace(/<script\b[^>]*\ssrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js(?:\/[^"]*)?"[^>]*><\/script>\s*$/, "");
+  if (/<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell)) return shell;
+}
+
+async function verifyRelease(url: string, dist?: string): Promise<DeploymentReceipt> {
   const revision = process.env.DEPLOY_SHA;
   if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
+  const built = dist ? studioShell(fs.readFileSync(path.join(dist, "index.html"), "utf8")) : undefined;
+  if (dist && !built) throw new Error("Invalid Studio shell in the web build.");
+  const stale = "Studio page differs from the web build";
   const html = /^text\/html(?:;|$)/i;
   const document = { redirect: "manual", headers: { accept: "text/html" }, expectedHeaders: { "content-type": html } } as const;
   const pages = new Map<string, string>();
@@ -54,17 +65,19 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
     fetch: async (input, init) => {
       const response = await fetch(input, init);
       if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
-      pages.set(response.url, await response.text());
+      const page = await response.text();
+      if (built && response.status === 200 && new URL(response.url).pathname !== "/api/v1/health" && !page.startsWith(built) && studioShell(page)) {
+        throw new Error(stale);
+      }
+      pages.set(response.url, page);
       return new Response(null, { status: response.status, headers: response.headers });
     },
   });
-  const home = pages.get(receipt.probes[0].url) ?? "";
-  const end = home.indexOf("</body>");
-  const shell = end > 0 ? home.slice(0, end).replace(/<script\b[^>]*\ssrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js(?:\/[^"]*)?"[^>]*><\/script>\s*$/, "") : "";
-  const valid = /<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell);
+  const shell = built ?? studioShell(pages.get(receipt.probes[0].url) ?? "");
   const probes = receipt.probes.map((probe) => {
     const path = new URL(probe.url).pathname;
     if (!probe.ok) {
+      if (probe.error === stale) return { ...probe, status: 200, error: `Invalid Studio shell at ${path}` };
       const reason = probe.status === 0 ? "No response"
         : probe.status !== 200 ? "Unexpected status"
         : probe.error?.includes('"x-commit-sha"') || probe.error?.startsWith("expected commit SHA ") ? "Release revision mismatch"
@@ -73,8 +86,8 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
     }
     if (path === "/api/v1/health") return probe;
     const page = pages.get(probe.url);
-    if (valid && page?.startsWith(shell) && page.includes("</body>")) return probe;
-    const reason = !valid && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
+    if (shell && page?.startsWith(shell) && page.includes("</body>")) return probe;
+    const reason = !shell && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
     return { ...probe, ok: false, error: `${reason} at ${path}` };
   });
   return { ...receipt, probes, ok: probes.every((probe) => probe.ok) };
@@ -180,6 +193,10 @@ export async function runDeploy(
     return { ok: false, message: "Flag --url requires a non-empty URL.", exitCode: 2 };
   }
 
+  if (flags.dist !== undefined && (!flags.dist.trim() || !flags.verify || !flags.url || flags.destroy || flags["dry-run"])) {
+    return { ok: false, message: "Use --dist with a web build directory, --verify and --url.", exitCode: 2 };
+  }
+
   const configPath = path.join(ctx.rootDir, "alchemy.run.ts");
   const target = resolveStage({ stage: flags.stage, cwd: ctx.rootDir });
 
@@ -191,7 +208,7 @@ export async function runDeploy(
   }
 
   if (flags.verify && flags.url && !flags.destroy && !flags["dry-run"]) {
-    const receipt = await verifyRelease(flags.url);
+    const receipt = await verifyRelease(flags.url, flags.dist ? path.resolve(ctx.cwd, flags.dist) : undefined);
     const data: DeploySummary = {
       action: "deploy",
       stage: target.stage,
@@ -256,7 +273,7 @@ export async function runDeploy(
         exitCode: 1,
       };
     }
-    receipt = await verifyRelease(detectedUrl);
+    receipt = await verifyRelease(detectedUrl, path.join(ctx.rootDir, "apps/web/dist"));
   }
 
   const data: DeploySummary = {
