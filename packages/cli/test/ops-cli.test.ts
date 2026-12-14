@@ -236,6 +236,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
 
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "propagating" | "none" = "links";
+    const stale = new Set<string>();
     const revision = "ab".repeat(20);
     const shell = '<html><head><script type="module" src="/assets/studio.js"></script></head><body><div id="root"></div>';
     const server = await startServer(({ path, headers }, _req, res) => {
@@ -246,6 +247,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         return sendJson(res, 200, fault === "health" ? { ok: false, details: { ok: true } } : { ok: true });
       }
       if (headers.accept !== "text/html") return res.writeHead(406).end();
+      if (stale.delete(path)) return res.writeHead(200, { "content-type": "text/html" }).end(shell.replace("studio.js", "old.js") + "</body></html>");
       if (path === "/") {
         const prefix = fault === "home" ? "</body>" : "";
         const beacon = '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v1" data-cf-beacon="{}"></script>\n';
@@ -262,8 +264,8 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     const probe = Schema.Struct({ url: Schema.String, ok: Schema.Boolean, status: Schema.Number, attempts: Schema.Int, error: Schema.optional(Schema.String) });
     const probes = Schema.Array(probe);
     const receipt = Schema.Struct({ ok: Schema.Literal(false), probes });
-    const failures = async () => {
-      const result = await verify();
+    const failures = async (check = verify) => {
+      const result = await check();
       expect(result.code).toBe(1);
       const { data } = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Literal(false), data: Schema.Struct({ receipt }) }))(result.json);
       return data.receipt.probes.filter((probe) => !probe.ok);
@@ -305,6 +307,19 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       const success = Schema.Struct({ ok: Schema.Literal(true), data: Schema.Struct({ receipt: Schema.Struct({ ok: Schema.Literal(true), probes }) }) });
       const { data } = Schema.decodeUnknownSync(success)(propagated.json);
       expect(data.receipt.probes.find(item => item.url === server.url + "/api/v1/health")).toMatchObject({ attempts: 2, ok: true });
+      const dist = fs.mkdtempSync(path.join(os.tmpdir(), "studio-release-"));
+      tempDirs.push(dist);
+      fs.writeFileSync(path.join(dist, "index.html"), shell + "</body></html>");
+      const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"]);
+      for (const url of ["/", "/examples/cash", "/examples/feed", "/examples/operator"]) stale.add(url);
+      const deployed = await checkBuild();
+      expect(deployed.code).toBe(0);
+      const verified = Schema.decodeUnknownSync(success)(deployed.json);
+      expect(verified.data.receipt.probes.filter(item => item.attempts === 2).map(item => new URL(item.url).pathname).sort()).toEqual([
+        "/", "/examples/cash", "/examples/feed", "/examples/operator",
+      ]);
+      fault = "home";
+      expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, attempts: 1 }]);
       fault = "none";
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {

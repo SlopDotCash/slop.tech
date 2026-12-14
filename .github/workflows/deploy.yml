@@ -84,7 +84,7 @@ jobs:
       - run: pnpm all build
       - name: Confirm staging still serves this revision and all three examples
         if: env.DEPLOY_STAGE == 'production'
-        run: pnpm cli deploy --stage staging --verify --url https://staging.slop.tech
+        run: pnpm cli deploy --stage staging --verify --url https://staging.slop.tech --dist apps/web/dist
       - name: Check that main did not move during the build
         env:
           GH_TOKEN: ${{ github.token }}
