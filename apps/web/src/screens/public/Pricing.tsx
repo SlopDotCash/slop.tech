@@ -70,7 +70,8 @@ function Plans({ viewer, offer, change }: {
             <ul className="flex flex-col gap-2 text-sm">
               <li>{offer.points.toLocaleString("en-US")} points per workspace each month.</li>
               <li>All builders included at no added cost.</li>
-              <li>{offer.cadence === "year" ? "Paid annually. Points arrive in 12 monthly issues and expire one month after the annual term ends." : "Unused points roll over and expire two billing cycles after issue."}</li>
+              {plan === "Business" ? <li>Monthly team spending reports and invoice exports.</li> : null}
+              <li>{offer.cadence === "year" ? "Pay annually. Points arrive in 12 monthly installments and expire one month after the annual term ends." : "Unused points roll over for one month and expire after two billing cycles."}</li>
               <li>Top up {usd(plan === "Pro" ? 1500 : 3000, 0)} per 50 points, valid for 12 months.</li>
             </ul>
             <BillingLink viewer={viewer} offer={{ ...offer, plan }} />
@@ -78,7 +79,7 @@ function Plans({ viewer, offer, change }: {
         })}
       </div>
       <Disclosure summary="How points and subscriptions work">
-        <p>Points cover generation, compute and hosting. One point is {(pointUnits / 100).toFixed(2)} backend credits; your existing paid balance keeps its value. Subscription payments and cash purchases are shown in dollars.</p>
+        <p>Points cover generation, compute and hosting. Every {pointUnits / 10} existing credits convert to 10 points. Your paid balance keeps its value. Subscription payments and cash purchases are shown in dollars.</p>
         <p>When a paid plan ends, unexpired paid points are suspended. Subscribe to a paid plan before they expire to use them again. Top-ups do not start a subscription.</p>
         <p>An Owner or Billing member approves the quote in Billing. Existing per-builder subscriptions continue at {usd(builder.cents, 0)} per builder per month with {points(builder.includedCents)} per builder.</p>
         <p>GitHub Actions costs 0 points to Slop. GitHub may bill you separately. Slop charges nothing extra for your own agent subscription or API key.</p>
@@ -190,7 +191,7 @@ function Estimate({ offer, change }: { readonly offer: WorkspaceOffer; readonly 
       </div>
       <div className="flex flex-col gap-3">
         <Receipt usage={usage} offer={offer} />
-        <p className="text-sm text-muted-foreground">Estimates show infrastructure usage before included points. Generation varies with actual Surplus cost and is additional. Paid work pauses when points run out or a cap is reached; top up or raise the cap to resume. Custom domain estimates cover hosting only. Registration and renewal prices vary by domain and are quoted separately.</p>
+        <p className="text-sm text-muted-foreground">Estimates show infrastructure usage before included points. Generation varies with actual Surplus cost and is additional. Paid work pauses when points run out or a cap is reached. Top up or raise the cap to resume. Custom domain estimates cover hosting only. Registration and renewal prices vary by domain and are quoted separately.</p>
       </div>
     </section>
   )

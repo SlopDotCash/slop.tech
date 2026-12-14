@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -282,6 +282,138 @@ const invoiceStatus = {
   disputed: "Credit on hold", restored: "Dispute won", reversed: "Dispute lost",
 } satisfies Record<InvoiceSummary["status"], string>
 
+function InvoiceTable({ label, invoices }: { readonly label: string; readonly invoices: ReadonlyArray<InvoiceSummary> }) {
+  return (
+    <Table aria-label={label}>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Service period (UTC)</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead className="text-right">Paid</TableHead>
+          <TableHead className="text-right">Refunded</TableHead>
+          <TableHead className="text-right">Net grant</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {invoices.map((invoice) => (
+          <TableRow key={invoice.id}>
+            <TableCell>
+              {serviceDate.formatRange(invoice.periodStart, invoice.periodEnd)}
+              <div className="text-xs text-muted-foreground">{invoice.id}</div>
+            </TableCell>
+            <TableCell>{invoiceStatus[invoice.status]}</TableCell>
+            <TableCell className="text-right tabular-nums">{usd(invoice.totalCents)}</TableCell>
+            <TableCell className="text-right tabular-nums">{usd(invoice.refundedCents)}</TableCell>
+            <TableCell className="text-right tabular-nums">{points(invoice.creditHundredths)}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
+const services = { surplus: "Model usage", boat: "Boat containers", runner: "Slop runners" }
+
+function csv(rows: ReadonlyArray<ReadonlyArray<string | number>>) {
+  const cell = (value: string | number) => {
+    if (typeof value === "number") return String(value)
+    const safe = /^[A-Za-z0-9]/.test(value) ? value : "'" + value
+    return '"' + safe.replaceAll('"', '""') + '"'
+  }
+  const text = rows.map((row) => row.map(cell).join(",")).join("\r\n")
+  return "data:text/csv;charset=utf-8," + encodeURIComponent(text.toWellFormed())
+}
+
+function ReportDetails({ report }: { readonly report: BusinessReport }) {
+  const { month, asOf, usage, invoices } = report
+  const snapshot = new Date(asOf).toISOString()
+  const usageCsv = csv([
+    ["Month UTC", "As of UTC", "Project ID", "Service", "Receipts", "Points used"],
+    ...usage.map((row) => [month, snapshot, row.project, services[row.meter], row.receipts, row.charged / pointUnits]),
+  ])
+  const invoicesCsv = csv([
+    ["As of UTC", "Invoice ID", "Service start UTC", "Service end UTC", "Status", "Paid USD", "Refunded USD", "Net points"],
+    ...invoices.map((row) => [snapshot, row.id, new Date(row.periodStart).toISOString(), new Date(row.periodEnd).toISOString(),
+      invoiceStatus[row.status], row.totalCents / 100, row.refundedCents / 100, row.creditHundredths / pointUnits]),
+  ])
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4">
+        <time className="text-xs text-muted-foreground" dateTime={snapshot}>As of {receiptDate.format(asOf)}</time>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" asChild><a href={usageCsv} download={`usage-${month}.csv`}>Download usage CSV</a></Button>
+          <Button size="sm" variant="outline" asChild><a href={invoicesCsv} download={`invoices-${month}.csv`}>Download invoices CSV</a></Button>
+        </div>
+      </div>
+      {usage.length ? <Table aria-label="Monthly metered usage">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Project ID</TableHead>
+            <TableHead>Service</TableHead>
+            <TableHead className="text-right">Receipts</TableHead>
+            <TableHead className="text-right">Points used</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {usage.map((row) => (
+            <TableRow key={`${row.project}/${row.meter}`}>
+              <TableCell className="font-mono text-xs">{row.project}</TableCell>
+              <TableCell>{services[row.meter]}</TableCell>
+              <TableCell className="text-right tabular-nums">{row.receipts.toLocaleString()}</TableCell>
+              <TableCell className="text-right tabular-nums">{points(row.charged)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+        <TableFooter>
+          <TableRow>
+            <TableCell colSpan={2}>Metered usage</TableCell>
+            <TableCell className="text-right tabular-nums">{usage.reduce((sum, row) => sum + row.receipts, 0).toLocaleString()}</TableCell>
+            <TableCell className="text-right tabular-nums">{points(usage.reduce((sum, row) => sum + row.charged, 0))}</TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table> : <p className="px-4 text-sm">No metered usage this month.</p>}
+      {invoices.length ? <InvoiceTable label="Invoices starting this month" invoices={invoices} />
+        : <p className="px-4 text-sm">No subscription invoices started this month.</p>}
+    </>
+  )
+}
+
+function TeamSpending({ where, through }: { readonly where: Where; readonly through: number }) {
+  const expiry = useLive(where.runtime, `reports/${through}`, () => quoteExpiredAt(through))
+  const [currentMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [selection, setSelection] = useState<{ readonly month: string; readonly value?: "loading" | "failed" | BusinessReport }>({ month: currentMonth })
+  const { month, value } = selection
+  if (expiry.kind !== "waiting") return null
+  const valid = Schema.is(BusinessReport.fields.month)(month) && month <= currentMonth
+  const load = async () => {
+    if (!valid || value === "loading" || Date.now() >= through) return
+    const pending = { month, value: "loading" } as const
+    setSelection(pending)
+    const result = await attempt(where.runtime, callTool("billing_readInvoices", { org: where.org, reportMonth: month }))
+    const report = result.kind === "ok" && result.value.kind === "done" ? result.value.value : undefined
+    const next = Schema.is(BusinessReport)(report) && report.month === month ? report : "failed"
+    setSelection((current) => current === pending ? { month, value: next } : current)
+  }
+  return (
+    <Card className="gap-3 px-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4">
+        <CardTitle>Monthly team spending</CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          <Label htmlFor="report-month">Month (UTC)</Label>
+          <Input id="report-month" type="month" className="w-auto" max={currentMonth} value={month}
+            onChange={(event) => setSelection({ month: event.target.value })} invalid={!valid} />
+          <Button size="sm" disabled={!valid || value === "loading"} loading={value === "loading"} onClick={() => void load()}>
+            {typeof value === "object" ? "Refresh report" : "View report"}
+          </Button>
+        </div>
+      </div>
+      <p className="px-4 text-sm text-muted-foreground">Model and runtime usage by project, plus subscription invoices for service starting in the selected month. Excludes domains and other fixed fees.</p>
+      {value === "failed" ? <Alert variant="destructive">Could not load the report. Check your billing access and try again.</Alert> : null}
+      {typeof value === "object" ? <ReportDetails report={value} /> : null}
+    </Card>
+  )
+}
+
 function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterFrame, "projectCaps" | "invoices">) {
   return (
     <>
@@ -303,31 +435,7 @@ function ProjectCapsAndInvoices({ projectCaps = [], invoices = [] }: Pick<MeterF
         <Card className="gap-3 p-0">
           <CardTitle className="px-4 pt-4">Subscription invoices</CardTitle>
           <p className="px-4 text-sm text-muted-foreground">Point grants include adjustments for refunds and disputes. Spending and expiration affect the balance separately.</p>
-          <Table aria-label="Subscription invoices">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Service period (UTC)</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Paid</TableHead>
-                <TableHead className="text-right">Refunded</TableHead>
-                <TableHead className="text-right">Net grant</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoices.map((invoice) => (
-                <TableRow key={invoice.id}>
-                  <TableCell>
-                    {serviceDate.formatRange(invoice.periodStart, invoice.periodEnd)}
-                    <div className="text-xs text-muted-foreground">{invoice.id}</div>
-                  </TableCell>
-                  <TableCell>{invoiceStatus[invoice.status]}</TableCell>
-                  <TableCell className="text-right tabular-nums">{usd(invoice.totalCents)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{usd(invoice.refundedCents)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{points(invoice.creditHundredths)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <InvoiceTable label="Subscription invoices" invoices={invoices} />
         </Card>
       ) : null}
     </>
@@ -670,7 +778,7 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
         <dt>Current subscription</dt><dd>{offerLabel(offer)}</dd>
         <dt>{phase === "ending" ? "Renewal stopped" : "Subscription price"}</dt><dd>{usd(offerPrice(offer))}/{offer.cadence === "year" ? "year" : "month"}</dd>
         {paidThrough ? <><dt>Paid through</dt><dd>{serviceDate.format(paidThrough)}</dd></> : null}
-        {plan.releasesAt ? <><dt>Next monthly points issue</dt><dd>{serviceDate.format(plan.releasesAt)}</dd></> : null}
+        {plan.releasesAt ? <><dt>Next monthly points deposit</dt><dd>{serviceDate.format(plan.releasesAt)}</dd></> : null}
       </dl> : null}
       {plan.nextOffer ? <Alert>Scheduled: {offerLabel(plan.nextOffer)} at {usd(offerPrice(plan.nextOffer))}/{plan.nextOffer.cadence === "year" ? "year" : "month"}{paidThrough ? ` from ${serviceDate.format(paidThrough)}` : " at renewal"}. Your current plan remains in effect until then.</Alert> : null}
       {plan.adjustment ? <Alert variant="warn">{plan.adjustment === "dispute" ? "A payment is disputed. Its points and paid access may be on hold." : plan.adjustment === "review" ? "A subscription adjustment needs support review." : "A payment was reversed. Its points and paid access have been adjusted."}</Alert> : null}
@@ -707,7 +815,8 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
         </div>
       </div>
       <p className="text-sm"><strong>{usd(offerPrice(selected))}/{selected.cadence === "year" ? "year" : "month"}</strong>{" "}for {selected.points.toLocaleString()} points each month.
-        {selected.cadence === "year" ? " Annual payment is charged upfront, with 12 monthly points issues. Points expire one month after the annual term ends." : " Monthly points expire two billing cycles after issue, so unused points roll over for one cycle."}
+        {selected.plan === "Business" ? " Business includes monthly team spending reports and invoice exports." : null}
+        {selected.cadence === "year" ? " Pay annually and receive points in 12 monthly installments. Points expire one month after the annual term ends." : " Unused monthly points roll over for one cycle and expire after two billing cycles."}
         {" "}Unexpired paid points are suspended after the subscription ends and reactivate if you resubscribe before expiry. Prior paid balances are honored.
       </p>
       {terms ? <div aria-label="Workspace quote" className="flex flex-col gap-2 border-t border-border pt-3">
@@ -994,6 +1103,10 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               "Ask an Owner or Billing member to review and approve a Builder quote. A wallet top-up won’t start a subscription."}
           </p>
         </Card>
+      ) : null}
+      {active && where.orgFrame?.phase === "Active" && !where.orgFrame.suspended && meter.businessReports ? (
+        <TeamSpending key={JSON.stringify([where.org, where.viewer.id, role, meter.month, meter.businessReports])}
+          where={where} through={meter.businessReports.through} />
       ) : null}
       <UsageCard meter={meter} />
       {meter.receipts?.length ? <RecentUsage key={where.org} receipts={meter.receipts} projects={where.projects} /> : null}

@@ -60,6 +60,7 @@
     Object.assign(w, { offer: { ...offer }, active: true, cancel: false, nextOffer: null, anchor: instant, issues: 0, termEnd: month(instant, offer.cadence === "year" ? 12 : 1), paid: offerPrice(offer), revision: w.revision + 1 });
     issue(s, instant);
     s.billing.term = { end: date(w.termEnd), receipts: [] };
+    (w.invoices ??= []).push({ start: instant, end: w.termEnd, plan: offer.plan, amount: w.paid });
     s.billing.planCents = offerPrice(offer);
     s.billing.planIncludedCents = offer.points * pointUnits;
     s.billing.autoTopUp.on = false;
@@ -85,7 +86,7 @@
     <div class="row between"><span>Points added after payment</span><strong>${ui.credits(q.credit)}</strong></div>
     <div class="row between"><span>${q.change === "schedule" ? "Starts" : "Effective"}</span><span>${date(q.effectiveAt)}</span></div>
     <div class="row between"><span>Renewal</span><strong>${ui.usd(q.renewal)}/${q.offer.cadence === "year" ? "year" : "month"}</strong></div>
-    <p class="small">All builders included. ${q.offer.cadence === "year" ? "Annual price paid upfront; points issue monthly, 12 times. They expire one month after the annual term ends." : "Each monthly issue expires two billing cycles after issue."}</p>
+    <p class="small">All builders included. ${q.offer.cadence === "year" ? "Pay once a year and receive points in 12 monthly installments. They expire one month after the annual term ends." : "Each monthly issue expires two billing cycles after issue."}</p>
     ${q.change === "upgrade" ? '<p class="small">The charge is prorated over the remaining term. The renewal date stays the same.</p>' : ""}
   </div>`;
   VC.workspaceCard = (s) => {
@@ -198,6 +199,7 @@
       const w = b.workspace;
       w.offer = { ...q.offer };
       w.paid += q.amount;
+      (w.invoices ??= []).push({ start: now(s), end: w.termEnd, plan: q.offer.plan, amount: q.amount });
       w.revision += 1;
       w.nextOffer = null;
       b.planCents = offerPrice(q.offer);

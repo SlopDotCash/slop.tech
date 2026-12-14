@@ -1,4 +1,4 @@
-// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, shown } from "@vc/kit"
 import { Schema } from "effect"
 import { WorkspaceOffer } from "./offers.ts"
@@ -83,6 +83,26 @@ export const InvoiceSummary = Schema.Struct({
 }).check(Schema.makeFilter((invoice) => invoice.periodStart < invoice.periodEnd && invoice.periodEnd <= 8_640_000_000_000_000 &&
   invoice.refundedCents <= invoice.totalCents))
 export type InvoiceSummary = typeof InvoiceSummary.Type
+
+const reportMonth = Schema.String.check(Schema.isPattern(/^\d{4}-(0[1-9]|1[0-2])$/))
+export const InvoiceInput = Schema.Struct({
+  org: Schema.String, key: Schema.optional(Schema.String), reportMonth: Schema.optional(reportMonth),
+})
+const reportTimestamp = positive.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000))
+export const BusinessReports = Schema.Struct({
+  kind: Schema.Literal("businessReports"), through: reportTimestamp, revision: positive,
+  points: WorkspaceOffer.fields.points, cadence: WorkspaceOffer.fields.cadence,
+})
+export type BusinessReports = typeof BusinessReports.Type
+export const BusinessReport = Schema.Struct({
+  available: Schema.Literal(true), month: reportMonth, asOf: reportTimestamp,
+  usage: Schema.Array(Schema.Struct({
+    project: Schema.NonEmptyString, meter: Schema.Literals(["surplus", "boat", "runner"]),
+    receipts: positive, charged: nonnegative,
+  })),
+  invoices: Schema.Array(InvoiceSummary),
+})
+export type BusinessReport = typeof BusinessReport.Type
 
 export const PaidInvoice = Schema.Struct({
   ...Subscription, offer, previousPrice: Schema.optional(Schema.NonEmptyString), orgId: Schema.NonEmptyString, invoice: Schema.NonEmptyString, paymentIntent: Schema.NonEmptyString,

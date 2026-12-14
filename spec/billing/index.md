@@ -20,6 +20,18 @@ Each later verified adjustment updates that invoice. The grant is distinct
 from unspent credit. No invoice summary contains Stripe payment, subscription,
 checkout or customer identifiers.
 
+During an active Business term, an Owner, Admin or Billing member can
+request a workspace report for the current or an earlier UTC calendar
+month. Turning off renewal keeps reports available through the paid term.
+Suspended workspaces cannot generate reports. The report groups all
+metered receipts in that month by project ID and service, counting receipts
+and summing actual debits, including those outside the recent list.
+Reports cover model and runtime usage. They do not assign costs to people
+or include domain orders and other fixed fees. The invoice section uses
+the service start date and reflects all verified adjustments. The member
+can download both sections as spreadsheets with the same data. Switching
+workspaces or losing access clears the report.
+
 ### A wallet holds prepaid money, trial credit, the month's spend and its cap
 
 It also holds whether the organization has been made, whether the trial was

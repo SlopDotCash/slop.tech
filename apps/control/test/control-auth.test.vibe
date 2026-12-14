@@ -1643,9 +1643,13 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           if (workspacePlan) {
             const { revision } = await plan()
             assert.strictEqual((await asMember("billing_quotePlan", { revision })).status, 409)
-            assert.strictEqual((await asMember("billing_quotePlan", { revision, offer })).status, 200)
+            const reportMonth = new Date(await Effect.runPromise(cells.clock.now)).toISOString().slice(0, 7)
+            const report = () => asMember("billing_readInvoices", { reportMonth })
+            assert.strictEqual((await report()).status, 403)
+            assert.strictEqual((await asMember("billing_quotePlan", { revision, offer: { plan: "Business", cadence: "month", points: 100 } })).status, 200)
             const { quote } = await plan()
             if (!quote) throw new Error("Expected a resubscription quote")
+            assert.strictEqual(quote.amount, 5000)
             const resume = await askFor("billing_approvePlan", { revision, ...quote })
             assert.strictEqual((await resume()).status, 200)
             const pending = await plan()
@@ -1665,7 +1669,16 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
             if (!resumed.paidThrough) throw new Error("Resubscribed term is missing")
             const cancel = await askFor("billing_stopRenewal", { revision, periodEnd: resumed.paidThrough, renewing: resumed.renewing })
             assert.strictEqual((await cancel()).status, 200)
+            assert.strictEqual((await report()).status, 200)
+            const exp = await Effect.runPromise(cells.clock.now) + 60_000
+            const currentStaff = { authorization: "Bearer " + await mintStaffToken({ person: staffPerson, exp }, staffSecret) }
+            assert.strictEqual((await tool("identity_suspend", currentStaff)).status, 200)
+            assert.strictEqual((await report()).status, 403)
+            assert.strictEqual((await asMember("billing_readInvoices", {})).status, 200)
+            assert.strictEqual((await tool("identity_reinstate", currentStaff)).status, 200)
+            assert.strictEqual((await report()).status, 200)
             await Effect.runPromise(cells.setClock(resumed.paidThrough))
+            assert.strictEqual((await report()).status, 403)
             assert.strictEqual((await sendHttp("POST", `${endpoints.stripe}/__control/advance-billing-cycle`, { body: {} })).status, 200)
             assert.strictEqual((await plan()).phase, "ready")
           }

@@ -1,10 +1,10 @@
-// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "Story: Know what everything costs"
 import { CellStore, ids, type InstanceKey, type Job, type JobPlan, type SqlDriver } from "@vc/kit"
 import { planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { atMost, bundleCredits, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
   Approval, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
-  PlanAdjustment, CreditGrant, GrantAdjustment, type BuilderPlanSchema, type InvoiceSummary, type Reduction, type Seat,
+  PlanAdjustment, CreditGrant, GrantAdjustment, type BuilderPlanSchema, type BusinessReports, type InvoiceSummary, type Reduction, type Seat,
 } from "./plan.ts"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { StripeBilling, StripePaymentIntentId, TopUpAmount, type WalletAdjustment, planTotal } from "./providers.vibe"
@@ -464,7 +464,7 @@ effect function reconcileAdjustments(receipt: typeof PaidInvoice.Type, adjustmen
   return deliver(suspended ? 0 : delta(spendable), suspended ? 0 : delta((grant) => disposition(grant) === "dispute"), credits.map((item) => item === affected ? updated : item))
 }
 
-export effect function planRows(key: InstanceKey) {
+export effect function planRows(key: InstanceKey, active: boolean) {
   if (key !== "") return []
   const plan = try readPlan()
   if (!plan) return []
@@ -479,7 +479,12 @@ export effect function planRows(key: InstanceKey) {
   const [{ last: now = 0 } = {}] = db.rows<{ last: number }>("select last from clock where area = 'billing' and key = ''")
   const credits = contract && !contract.expired ? settleUsage(contract.credits, storedBalance(db)) : []
   const grants = credits.filter(spendable).flatMap((grant) => grant.seats)
-  const eligible = contract?.offer ? workspaceAccess(contract) ? roster.seats : [] : roster.seats.filter((seat) => contains(grants, seat))
+  const covered = contract && workspaceAccess(contract)
+  const eligible = contract?.offer ? covered ? roster.seats : [] : roster.seats.filter((seat) => contains(grants, seat))
+  const reports: BusinessReports[] = active && covered && contract.offer?.plan === "Business" && contract.periodEnd * second > now ? [{
+    kind: "businessReports", through: contract.periodEnd * second, revision: roster.revision,
+    points: contract.offer.points, cadence: contract.offer.cadence,
+  }] : []
   const issues = credits.map(disposition)
   const seats = roster.seats.map((seat) => {
     const grant = credits.find((item) => contains(item.seats, seat))
@@ -501,7 +506,7 @@ export effect function planRows(key: InstanceKey) {
     kind: "builderGrants", through: contract.periodEnd * second,
     provider: { customer: contract.customer, subscription: contract.subscription },
     seats: eligible.map(({ person, tenure }) => ({ person, tenure })),
-  }] : [card]
+  }, ...reports] : [card]
 }
 
 function pendingReduction(action: WorkspacePlan["action"]): typeof Reduction.Type | undefined {

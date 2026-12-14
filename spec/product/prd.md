@@ -887,6 +887,11 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   at renewal. Stopping renewal and undoing a scheduled change preserve the
   paid term. Legacy per-builder contracts keep their original $25 per builder
   and prorated additions until canceled.
+- **Business billing reports** let Owners, Admins and Billing members review
+  monthly metered spending by project and service and export that report and
+  the month's subscription invoices. Keep ordinary invoice access on every
+  plan. Use actual debits across the full UTC month and show when the
+  report was generated.
   Production uses live card Checkout on slop.tech. Staging uses Stripe's
   sandbox. Checkout, invoices, payment records and their reversals must all
   match that environment. A test payment can never grant production access.

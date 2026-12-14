@@ -268,6 +268,21 @@
     return `<div class="stack tight">${ui.dealKey({ id: "usage-key", model: "ui.keyDraft", act: "redeem-key" })}${s.ui.keyNote && s.ui.dealOpen === "usage-key" ? `<span class="small tone-fail" role="alert">${esc(s.ui.keyNote)}</span>` : ""}</div>`;
   };
 
+  const businessDownloads = (s) => {
+    const w = s.billing.workspace;
+    if (!w?.active || w.offer.plan !== "Business" || s.billing.planDeclined || s.org.suspended || s.org.deleted || !VC.may("usage")) return "";
+    const csv = (name, text, rows) => {
+      const data = rows.map((row) => row.join(",")).join("\r\n");
+      return `<a class="btn sm" href="data:text/csv;charset=utf-8,${encodeURIComponent(data)}" download="${name}.csv">${text}</a>`;
+    };
+    const costs = s.projects.map((p) => [s.billing.month, JSON.stringify(p.id.replace(/[^a-zA-Z0-9_-]/g, "").replace(/^-/, "_")), (p.spentCents / Studio.pointUnits).toFixed(2)]);
+    const invoices = (w.invoices ?? []).map((row) => [new Date(row.start).toISOString(), new Date(row.end).toISOString(), row.plan, (row.amount / 100).toFixed(2)]);
+    return `<div class="row wrap usage-foot">
+      ${csv("monthly-spending", "Download project spending", [["Month", "Project", "Points"], ...costs])}
+      ${csv("subscription-invoices", "Download subscription invoices", [["Start UTC", "End UTC", "Plan", "Paid USD"], ...invoices])}
+    </div>`;
+  };
+
   const receiptCard = (s) => {
     const bl = s.billing;
     const at = s.ui.usageMonth || bl.month;
@@ -276,6 +291,7 @@
     return `<section class="card flush usage-receipt-card" aria-label="${esc(at)} receipt">
       <h2 class="usage-month" style="padding:1rem 1rem 0.25rem">${pick}</h2>
       <div data-tick="usage-receipt">${receipt(s, at)}</div>
+      ${at === bl.month ? businessDownloads(s) : ""}
       <div class="usage-foot">${at === bl.month ? (VC.may("caps") ? dealRow(s) : s.org.suspended ? ui.readOnly() : "") : ui.btn("Email invoice", "toast", { size: "sm", data: { text: `${at} invoice sent to ${s.me.email}` } })}</div>
     </section>`;
   };

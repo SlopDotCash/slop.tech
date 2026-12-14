@@ -1,5 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Try before paying"; spec/billing/index.md, "Story: Watch each organization's margin"
 import {
+  CellStore,
   Clock,
   ProviderInputs,
   accept,
@@ -107,12 +108,12 @@ import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.t
 import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { WorkspaceOffer } from "./offers.ts"
-import { ApprovePlanInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
+import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
 import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
 import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
-import { UsageReading, usageEvents, usageRows } from "./usage.vibe"
+import { UsageReading, monthlyReport, usageEvents, usageRows } from "./usage.vibe"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
@@ -203,9 +204,10 @@ const walletHost = (registrar?: Registrar) => host(billingMachine, {
   lens: { ...wholeState<Wallet, Wallet>(decodeWallet, initial), rows: (key: InstanceKey) => effect {
     const refunds = try walletRefundRows(key)
     const orders = try registrationRows(key)
-    const available = registrar && key === "" && refunds[0]?.organizationActive && !refunds[0]?.organizationSuspended
+    const active = key === "" && refunds[0]?.organizationActive === true && !refunds[0]?.organizationSuspended
+    const available = registrar && active
       ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
-    return [...refunds, ...available, ...orders, ...(try planRows(key)), ...(try invoiceRows(key)), ...(try usageRows(key))]
+    return [...refunds, ...available, ...orders, ...(try planRows(key, active)), ...(try invoiceRows(key)), ...(try usageRows(key))]
   } },
   jobs: [registrationJob(registrar), walletRefund, builderPlan],
 })
@@ -294,7 +296,7 @@ const billingTools = bindTools(
   },
   {
     readWallet: OrgKeyInput,
-    readInvoices: OrgKeyInput,
+    readInvoices: InvoiceInput,
     readStaffMargin: OrgKeyInput,
     topUp: TopUpInput,
     managePlan: ManagePlanInput,
@@ -323,11 +325,18 @@ const billingTools = bindTools(
     },
     readInvoices: {
       at: (i) => orgCell(i.org, i.key),
-      run: (acting, i, _send, read) => effect {
-        if (billingReads(keyOf(i.key), acting) !== "Nothing") {
+      run: (acting, i, _send, read, now) => effect {
+        const month = i.reportMonth
+        if (billingReads(keyOf(i.key), acting) !== "Nothing" || (month !== undefined &&
+            (i.key || acting.org !== i.org || acting.principal.kind !== "person" || acting.role === "Staff"))) {
           throw { kind: "NotPermitted" as const, needs: "SeeInvoices" }
         }
-        return { available: true, invoices: (try read).rows?.filter(Schema.is(InvoiceSummary)) ?? [] }
+        const rows = (try read).rows ?? []
+        const invoices = rows.filter(Schema.is(InvoiceSummary))
+        if (month === undefined) return { available: true, invoices }
+        const reports = rows.find(Schema.is(BusinessReports))
+        if (!reports || reports.through <= now) throw { kind: "NotPermitted" as const, needs: "Active Business subscription" }
+        return try monthlyReport(try CellStore, invoices, month, now)
       },
     },
     readStaffMargin: {

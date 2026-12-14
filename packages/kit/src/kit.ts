@@ -277,9 +277,9 @@ export interface ToolInstance {
   readonly stepUp: "NoStepUp" | "Passkey"
 }
 
-export interface ToolHandler<Input, Out> {
+export interface ToolHandler<Input, Out, Services = CellStore> {
   /** @throws {never} */ readonly at: (input: Input) => { readonly cell: CellRef; readonly key: InstanceKey }
-  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>, now: Instant) => Effect.Effect<Out, ToolError>
+  readonly run: (acting: Acting, input: Input, send: SendIn, read: Effect.Effect<Frame>, now: Instant) => Effect.Effect<Out, ToolError, Services>
 }
 export type SendIn = <Ev, By>(key: InstanceKey, event: Ev, by: By, detail?: unknown) => Effect.Effect<{ readonly before: unknown; readonly after: unknown }, ToolError>
 
@@ -296,7 +296,7 @@ export const bindTools: <
 >(
   instances: Instances,
   inputs: Inputs,
-  handlers: { readonly [K in keyof Instances]: ToolHandler<Schema.Schema.Type<Inputs[K]>, unknown> },
+  handlers: { readonly [K in keyof Instances]: ToolHandler<Schema.Schema.Type<Inputs[K]>, unknown, Instances[K]["does"]["tag"] extends "Reads" ? CellStore : never> },
 ) => ReadonlyArray<BoundTool> = binding
 
 export type ToolError =

@@ -2,7 +2,7 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+import { BuilderPlanSchema, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
 import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
@@ -78,6 +78,7 @@ export schema MeterFrame {
   readonly invoices?: ReadonlyArray<InvoiceSummary>
   readonly refunds?: WalletRefund
   readonly builderPlan?: BuilderPlanSchema
+  readonly businessReports?: BusinessReports
   readonly registration?: DomainRegistration
   readonly month: string
   readonly trialDaysLeft?: number
@@ -474,9 +475,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if (watch.area === "billing" && watch.schema === (MeterFrame as unknown)) {
     const receipts = rows?.filter(Schema.is(UsageReceiptSchema))
     const invoices = rows?.filter(Schema.is(InvoiceSummary))
+    const businessReports = rows?.find(Schema.is(BusinessReports))
     const plans = rows?.filter((row) => isRecord(row) && row.kind === "builderPlan") ?? (raw.builderPlan === undefined ? [] : [raw.builderPlan])
     const builderPlan = plans?.length === 1 ? Option.getOrUndefined(Schema.decodeUnknownOption(BuilderPlanSchema)(plans[0])) : undefined
-    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, sequence }
+    if (typeof raw.spentCents === "number" && typeof raw.capCents === "number" && typeof raw.month === "string") return { ...raw, receipts: receipts ?? raw.receipts, invoices: invoices ?? raw.invoices, builderPlan, businessReports, sequence }
     if (typeof raw.spent === "number" && typeof raw.cap === "number") {
       const capabilities = rows?.filter((row) => isRecord(row) && row.kind === "domainRegistrar")
       const registrar = capabilities?.length === 1 ? capabilities[0] : undefined
@@ -510,7 +512,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ...(typeof raw.dormantClosed === "boolean" ? { dormantClosed: raw.dormantClosed } : {}),
         receipts, invoices,
         refunds: rows?.find((row) => isRecord(row) && row.kind === "walletRefunds"),
-        builderPlan, sequence,
+        builderPlan, businessReports, sequence,
         ...(registration === undefined ? {} : { registration }),
         month: typeof raw.month === "string" ? raw.month : currentMonthName(),
         ...(trialDaysLeft !== undefined ? { trialDaysLeft } : {}),

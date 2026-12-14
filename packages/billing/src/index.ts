@@ -65,7 +65,7 @@ export {
   type Role,
 } from "./billing.vibe";
 export { stripeLivemode, stripePlanMode } from "./providers.vibe";
-export { BuilderPlanSchema, InvoiceSummary, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
+export { BuilderPlanSchema, BusinessReport, BusinessReports, InvoiceSummary, PlanQuoteSchema, StopRenewalInput, Grants as BuilderGrants } from "./plan.ts";
 export { BuyDomainInput, DomainOrderSchema, QuoteDomainInput, QuoteUnavailableReason, liveRegistrationLimitCents, type DomainRequest, type HeldRegistration } from "./domain-order.ts";
 export type { Registrar } from "./registration.vibe";
 export { WorkspaceOffer, offerPrice, pointUnits, workspaceTiers } from "./offers.ts";

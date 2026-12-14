@@ -1165,6 +1165,10 @@ const JOURNEYS = [
     await press("Review workspace price"); await passkey();
     if ((await snapshot()).offer.plan !== "Pro") throw new Error("upgrade approval changed access before payment");
     await press("Simulate payment of $25.00");
+    const invoices = await page.locator('a[download="subscription-invoices.csv"]').getAttribute("href");
+    if (!decodeURIComponent(invoices).endsWith(",Business,25.00")) throw new Error("Business export lost the upgrade payment");
+    const spending = await page.locator('a[download="monthly-spending.csv"]').getAttribute("href");
+    if (decodeURIComponent(spending).split("\r\n").length !== await page.evaluate(() => VC.state.projects.length + 1)) throw new Error("Incomplete project export");
     await press("Buy 50 points"); await passkey();
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cashCents === 3000 && VC.state.billing.ledger[0].cents === 1500)) throw new Error("Business top-up did not cost $30 for 50 points");
     at("schedule a lower annual plan at renewal");
@@ -1175,6 +1179,7 @@ const JOURNEYS = [
     if (scheduled.paid !== beforeSchedule.paid || scheduled.offer.plan !== "Business" || scheduled.next?.cadence !== "year" || await has('[data-act="workspace-pay"]')) throw new Error("scheduled change charged early");
     await demo("workspace-cycle");
     const annual = await snapshot();
+    if (await has('a[download="monthly-spending.csv"]')) throw new Error("Business exports remained after downgrade");
     if (annual.paid !== 25000 || annual.offer.cadence !== "year" || annual.current !== 3000) throw new Error("annual plan did not charge ten months upfront and issue one month");
     at("annual points issue monthly twelve times and expire after the term");
     await press("Cancel renewal"); await passkey();

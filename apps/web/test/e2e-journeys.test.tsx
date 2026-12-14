@@ -965,6 +965,22 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           domainOrder = ids.make("IdemKey")
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
+        if (tool === "billing_readInvoices" && body.org === organizationId && typeof body.reportMonth === "string") {
+          await exportDelays.shift()
+          const month = body.reportMonth
+          const date = new Date(month + "-01T00:00:00Z")
+          const periodStart = date.getTime()
+          const periodEnd = date.setUTCMonth(date.getUTCMonth() + 1)
+          return writeJson(req, res, 200, { kind: "done", seq, value: {
+            available: true, month, asOf: Date.now(),
+            usage: [
+              { project: "prj_harbor", meter: "boat", receipts: 123, charged: 45 },
+              { project: '=SUM(1,2)"', meter: "surplus", receipts: 4, charged: 60 },
+            ],
+            invoices: [{ kind: "planInvoice", id: "in_test", periodStart, periodEnd,
+              totalCents: 5000, refundedCents: 1250, creditHundredths: 2250, status: "partial" }],
+          } })
+        }
         if (tool === "billing_quotePlan" && options.checkoutOrg !== undefined && body.org === options.checkoutOrg && Number.isInteger(body.revision)) {
           return writeJson(req, res, 200, { kind: "done", seq: ++seq, value: { quoteId: replaceQuote() } })
         }
@@ -1552,6 +1568,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
   ], renewing: 0, phase: "ready", current: 0, rollover: 0, frozen: 0 }
   const annual: WorkspaceOffer = { plan: "Pro", cadence: "year", points: 100 }
   const business: WorkspaceOffer = { plan: "Business", cadence: "year", points: 200 }
+  const reports = { kind: "businessReports", through: end, revision: 20, points: business.points, cadence: business.cadence }
   const monthly: WorkspaceOffer = { plan: "Pro", cadence: "month", points: 100 }
   const publish = (row: object, wallet = base) => act(() => page.srv.publish(channel, wallet, [row]))
   const select = (id: string, value: string) => setSelect(document.querySelector<HTMLSelectElement>(`#${id}`) ?? assert.fail(`Missing ${id}`), value)
@@ -1588,7 +1605,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     select("workspace-cadence", "month")
     select("workspace-cadence", "year")
     await page.shows("$250.00/year")
-    await page.shows("12 monthly points issues")
+    await page.shows("12 monthly installments")
     await clickButton("Review workspace plan")
     await page.lands(`/${org}/billing`)
     await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual }))
@@ -1615,7 +1632,8 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     publish(active, { ...base, paidFor: 3, included: 3600 })
     await page.shows("Current points100.00 points")
     await page.shows("Rollover points20.00 points")
-    await page.shows("Next monthly points issue")
+    await page.shows("Next monthly points deposit")
+    assert.isNull(document.querySelector("#report-month"))
     assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "140.00 points")
     const due = { ...active, phase: "pending", paidThrough: undefined, current: 0, rollover: 0, frozen: 3600 }
     publish(due, { ...base, planDeclined: true })
@@ -1666,11 +1684,40 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await page.shows("Prorated charge now$125.00")
     await approve(upgrade)
     const upgraded = { ...active, offer: business, current: 4500 }
-    publish(upgraded)
+    act(() => page.srv.publish(channel, base, [upgraded, reports]))
     await page.shows("Business workspace subscription")
+    const month = document.querySelector<HTMLInputElement>("#report-month") ?? assert.fail("Missing report month")
+    setInput(month, "2025-01")
+    await clickButton("View report")
+    const download = (name: string) => waitForUi(() => {
+      const link = document.querySelector<HTMLAnchorElement>(`a[download="${name}-2025-01.csv"]`) ?? assert.fail("No report download")
+      return decodeURIComponent(link.href.slice(link.href.indexOf(",") + 1)).trim().split("\r\n").slice(1)
+    })
+    const usage = await download("usage")
+    assert.deepStrictEqual(calls("billing_readInvoices").at(-1)?.input, { org, reportMonth: "2025-01" })
+    assert.deepStrictEqual(usage.map((row) => row.split(",").slice(2).join(",")), [
+      '"prj_harbor","Boat containers",123,1.5', `"'=SUM(1,2)""","Model usage",4,2`,
+    ])
+    assert.deepStrictEqual((await download("invoices")).map((row) => row.slice(row.indexOf(",") + 1)), [
+      '"in_test","2025-01-01T00:00:00.000Z","2025-02-01T00:00:00.000Z","Partially refunded",50,12.5,75',
+    ])
+    setInput(month, "2025-02")
+    assert.isNull(document.querySelector("a[download]"))
+    const pendingReport = Promise.withResolvers<void>()
+    page.srv.exportDelays.push(pendingReport.promise)
+    try {
+      await clickButton("View report")
+      await waitForUi(() => assert.isEmpty(page.srv.exportDelays))
+      setInput(month, "2025-01")
+      await clickButton("View report")
+      assert.lengthOf(await download("usage"), 2)
+    } finally {
+      pendingReport.resolve()
+    }
     await clickButton("Buy points")
     await page.shows("Business top-ups cost $30.00 per 50 points")
     await clickButton("Cancel")
+    assert.lengthOf(await download("usage"), 2)
     select("workspace-plan", "Pro")
     select("workspace-points", "100")
     select("workspace-cadence", "month")
@@ -1687,7 +1734,9 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Continue to confirmation")
     await clickButton("Turn off renewal with passkey")
     await waitForUi(() => assert.lengthOf(calls("billing_stopRenewal"), 2))
-    publish({ ...upgraded, phase: "ending", renewing: 0, endingAt: end })
+    act(() => page.srv.publish(channel, base, [{ ...upgraded, phase: "ending", renewing: 0, paidThrough: undefined, endingAt: end }, reports]))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
     await clickButton("Restore renewal")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
     const restored = quote(business, "resume", 0, 0, end)
@@ -1698,6 +1747,8 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await page.shows("Business workspace subscription")
     publish({ ...plan, frozen: 2100, expiresAt: end })
     await page.shows("Suspended paid points70.00 points")
+    assert.isNull(document.querySelector("#report-month"))
+    assert.isNull(document.querySelector("a[download]"))
     await clickButton("Review resubscription")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: monthly }))
     const restart = quote(monthly, "start", 2500, 3000, 0)
@@ -1717,6 +1768,16 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await admin.shows("An Owner or Billing member can approve subscription changes")
     assert.isEmpty([...document.querySelectorAll('[aria-label="Workspace subscription"] button')].filter((button) => !button.hasAttribute("disabled")))
     assert.isTrue(document.querySelector<HTMLSelectElement>("#workspace-plan")?.disabled)
+    act(() => admin.srv.publish(channel, base, [reports]))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
+    act(() => admin.srv.publish(channel, base, [{ ...reports, through: end + 86400000 }]))
+    await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector("a[download]")))
+    act(() => admin.srv.publish(`org:${org}/identity/mara`, { role: "Admin", name: "Tidewater Studio", phase: "Active", suspended: true, daysDeleted: 0 }))
+    await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+    assert.isNull(document.querySelector("#report-month"))
   } finally {
     await admin.close()
   }
