@@ -76,6 +76,7 @@ const previewStatus = {
   Building: "Building live preview…",
   Stopped: "Build stopped.",
   Lapsed: "This preview has expired.",
+  NeedsLink: "Could not load the preview link.",
   Failed: "This preview is unavailable.",
   None: "Waiting for a published preview.",
 } as const
@@ -196,6 +197,9 @@ export function DesignPreview({ preview, previewVersion, point, onPoint, onRefre
         </div>
       ) : (
         <EmptyState title={previewStatus[preview.state]}>
+          {preview.state === "NeedsLink" ? (
+            <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Refresh access</Button>
+          ) : null}
           {preview.previous ? (
             <Button asChild size="sm" variant="outline">
               <a href={preview.previous.url} target="_blank" rel="noopener noreferrer">

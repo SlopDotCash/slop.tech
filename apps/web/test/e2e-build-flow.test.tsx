@@ -499,8 +499,9 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
     assert.notInclude(document.body.textContent ?? "", "Ready for review")
     assert.isFalse([...document.querySelectorAll("button")].some((b) => b.textContent?.trim().startsWith("Merge")))
   }
-  const noPreview = () => {
+  const noPreview = (retryAccess = false) => {
     noCurrentPreview()
+    assert.strictEqual([...document.querySelectorAll("button")].some((b) => b.textContent === "Refresh access"), retryAccess)
     assert.isNull(document.querySelector('a[href*="/_slop/preview/"]'))
     assert.isNull(document.querySelector('a[href="https://slop.tech/signin"]'))
   }
@@ -595,11 +596,11 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.include(iframe.className, "w-[375px]")
   const hostingReads = () => srv.watchRequests.filter((sub) => sub === hostingSub).length
   const beforeRefresh = hostingReads()
-  const refreshPreview = async (state: string, url: string) => {
+  const refreshPreview = async (state: string, url: string, button = "Refresh") => {
     srv.cells.set(hostingSub, { state: { pushed: 1, production: 0, paused: false, stopped: false }, rows: [{
       kind: "hosting_detail", previews: [{ thread, threadId, sha, scriptName: "prev-todo-t1", previewUrl: url, state }],
     }] })
-    await clickButton("Refresh")
+    await clickButton(button)
   }
   await refreshPreview("Live", previewUrl)
   await waitForUi(() => {
@@ -609,6 +610,20 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
     assert.include(current.className, "w-[375px]")
   })
   assert.strictEqual(hostingReads(), beforeRefresh + 1)
+  const actionsBeforeRetry = srv.toolCalls.length
+  await refreshPreview("Live", "")
+  await page.shows("Could not load the preview link.")
+  noPreview(true)
+  const replacement = previewUrl.replace("f".repeat(64), "f".repeat(32) + "d".repeat(32))
+  await refreshPreview("Live", replacement, "Refresh access")
+  await waitForUi(() => {
+    const current = document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("Missing renewed preview")
+    assert.strictEqual(current.getAttribute("src"), replacement)
+    assert.include(current.className, "w-[375px]")
+    assert.isNull(document.querySelector(`a[href="${previewUrl}"]`))
+  })
+  assert.strictEqual(hostingReads(), beforeRefresh + 3)
+  assert.strictEqual(srv.toolCalls.length, actionsBeforeRetry)
   await refreshPreview("Lapsed", "")
   await page.shows("This preview has expired.")
   noPreview()
@@ -1352,6 +1367,47 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input, {
     org: srv.orgId, project: projectId, thread: threadId, retryChecks: sha,
   }))
+  visit("Build")
+  await page.shows("Build needs attention")
+  const beforeRetry = srv.toolCalls.length
+  await clickButton("Retry checks")
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(beforeRetry), [
+    { tool: "chat_answer", input: { org: srv.orgId, project: projectId, thread: threadId, retryChecks: sha } },
+  ]))
+  const branch = `thread/${threadId}`
+  const retryProgress = (title: string) => waitForUi(() => {
+    assert.strictEqual(document.querySelector("main h2")?.textContent, title)
+    assert.isNull(document.querySelector("main[inert]"))
+    assert.notInclude(document.body.textContent ?? "", "Build opens when your design is ready.")
+    assert.isNotNull(document.querySelector('nav[aria-label="Project"] a[aria-current="page"] [aria-label="Build in progress"]'))
+    assert.isNull(document.querySelector('main a[href*="/design?"], main a[href*="/ship?"]'))
+    unavailable()
+  })
+  act(() => srv.publish(chatSub, { ...running, failures: 1 }, [{
+    kind: "chat_meta", title: "Todo Pro", turns: [],
+    buildState: { phase: "provisioning", branch, sha, threadSha: sha, currentStep: "Preparing to retry checks", steps: [] },
+  }]))
+  await retryProgress("Preparing to retry checks")
+  const child = "c".repeat(40)
+  const retryKey = `refs/heads/${branch}:${child}`
+  const branchSub = `project:${srv.orgId}/${projectId}/checks/refs/heads/${branch}`
+  const advanceChecks = (position: number) => srv.publish(branchSub, { trigger: "Push", result: "Running", position },
+    [{ kind: "checks_detail", thread: threadId, runKey: retryKey, sha: child }])
+  act(() => {
+    advanceChecks(0)
+    srv.publish(chatSub, { ...running, stage: "Review", agents: 0, failures: 1 }, [{
+      kind: "chat_meta", title: "Todo Pro", turns: [],
+      buildState: { phase: "checking", branch, sha: child, threadSha: child, runKey: retryKey, currentStep: "Checking the pushed revision", steps: [] },
+    }])
+  })
+  await retryProgress("Checking Set up")
+  act(() => advanceChecks(2))
+  await retryProgress("Checking Model")
+  await page.shows("2 of 10 checks passed")
+  assert.strictEqual(srv.toolCalls.length, beforeRetry + 1)
+  act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [] }]))
+  await page.shows("Build opens when your design is ready.")
+  assert.isNotNull(document.querySelector("main[inert]"))
   const worker = { org: srv.orgId, project: projectId, thread: ids.make("ThreadId"), goal: "" }
   const taskSub = `thread:${worker.org}/${worker.project}/${worker.thread}/chat/${worker.thread}`
   const task = (stage: string, fields: Record<string, unknown> = {}, files: readonly unknown[] = []) =>

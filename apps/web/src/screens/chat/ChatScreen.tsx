@@ -916,6 +916,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : active.state === "waiting" ? "Waiting for your reply"
     : preview.state === "Failed" ? "Preview unavailable"
     : preview.state === "Lapsed" ? "Preview expired"
+    : preview.state === "NeedsLink" ? "Preview access unavailable"
     : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
     : "No build yet"
   const reviewProject = canMerge && canBuild && projectLive?.phase === "Active" ? projectLive : undefined

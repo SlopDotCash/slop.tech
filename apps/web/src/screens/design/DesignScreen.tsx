@@ -145,7 +145,7 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     </EmptyState>
   )
   if (views.length > 1 || (views.length && !review && views[0] !== "edit")) return recovery()
-  if (!frame || !available) return review ? recovery() : <ChatScreen where={where} />
+  if (review && !available) return recovery()
   const work = (view: "edit" | "review", target?: (typeof previews)[number]) =>
     to.spine(where.org, projectId, "design", target?.threadId ?? thread, {
       ...(!target || target.threadId === thread ? focus : {}),
@@ -153,11 +153,13 @@ export function DesignScreen({ where }: { readonly where: Where }) {
       view,
     })
   const editing = views[0] === "edit" || (!review && (thread || focus.section || focus.revision))
-  if (editing) return (
+  if (!frame || !available || editing) return (
     <>
-      <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
-        <Link to={work("review")}>Versions and client comments</Link>
-      </div>
+      {available ? (
+        <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
+          <Link to={work("review")}>Versions and client comments</Link>
+        </div>
+      ) : null}
       <ChatScreen where={where} />
     </>
   )
