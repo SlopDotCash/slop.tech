@@ -410,7 +410,9 @@ it.live(`Work runs only while the organization may pay for it: all 16 real domai
       assert.ok(edgeApp !== undefined)
       assert.deepStrictEqual(areas.map((a) => a.name).sort(), [...expectedAreas].sort())
       assert.strictEqual(duplicateTools.length, 0, `duplicate tools: ${duplicateTools.join(", ")}`)
-      assert.strictEqual(fullNames.length, 200, `expected 200 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      assert.strictEqual(fullNames.length, 201, `expected 201 tools across 16 areas, got ${fullNames.length} (${toolNames.length})`)
+      const retry = managed.flatMap(area => area.tools).find(tool => tool.instance.fullName === "checks_retryRevision")?.instance
+      assert.deepStrictEqual([retry?.surfaces, retry?.as, retry?.needs], [["Web"], [], "Build"])
       for (const [name, surfaces, sender] of [
         ["handoff_offerCheckpoint", ["Agent", "Cli"], "LocalHarness"],
         ["chat_applyCheckpoint", ["Web"], "Person"],
