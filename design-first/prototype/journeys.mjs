@@ -133,7 +133,7 @@ const JOURNEYS = [
     w.at("sign up with the prompt kept");
     await w.route("signin");
     await w.see("Sign in to make it", "A booking page for my hair salon, Linden Lane");
-    await w.press("Continue with Google");
+    await w.press("Continue with GitHub");
     await w.see("Choose an account");
     await w.tap('[data-act="signin-as"][data-email="ada@example.com"]');
     w.at("the project opens on Design");
@@ -992,7 +992,8 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("popup", (p) => p.close().catch(() => {}));
-    await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
+    await page.clock.install({ time: new Date("2026-12-02T08:59:00") });
+    await page.clock.pauseAt(new Date("2026-12-02T09:00:00"));
     await page.goto(`${page0}#${start}`);
     const w = walker(page);
     try {

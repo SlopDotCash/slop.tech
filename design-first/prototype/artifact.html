@@ -3219,7 +3219,7 @@ const VC_SEED = VC.model.seed();
         </ul>
         <section class="stack" aria-label="Signing in"><h2>Signing in</h2>
           <ul class="card flush list">
-            ${setting(s.me.email, "You sign in with Google, Apple or a link sent to this address.", "")}
+            ${setting(s.me.email, "You sign in with GitHub, Google, a passkey or a link sent to this address.", "")}
             ${setting("Passkey", key ? "Added on this device." : "Sign in with your fingerprint or face instead of a link.", key ? ui.btn("Remove", "passkey-remove", { size: "sm", label: "Remove the passkey" }) : ui.btn("Add a passkey", "passkey-add", { size: "sm" }))}
             ${here.map((d) => setting(d.name, `${d.app} · ${d.here ? "signed in now" : `last used ${d.seen}`}`, d.here ? "" : ui.btn("Sign out", "device-out", { size: "sm", label: `Sign out on ${d.name}`, data: { id: d.id } }))).join("")}
             ${others.length > 1 ? `<li>${ui.btn("Sign out everywhere else", "devices-out", { size: "sm" })}</li>` : ""}
@@ -3655,7 +3655,7 @@ const VC_SEED = VC.model.seed();
     #home     one prompt box. Start keeps the prompt in state.ui.prompt through sign-in; an example fills the box.
     #pricing  the plans (VC.parts.planCards from account.js), what one message at each size and each build uses, what is never charged.
               Signed in it has the slim top bar, and a way back to the project the person came from (state.ui.back).
-    #signin   Google, Apple, or a link by email; no password. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=google|apple stands in for the provider's own account page;
+    #signin   GitHub, Google or a link by email. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=github|google stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
               ?invite=<id> says who invited the person and to what, and opens it once they are signed in with the invited address.
               After sign-in: a kept prompt opens its new project; else a paid plan chosen while signed out (state.ui.wantPlan) opens its payment page; else Projects.
@@ -3755,7 +3755,7 @@ const VC_SEED = VC.model.seed();
     ["How long we keep it", "Records are kept while their project exists. Our own system records are kept for 30 days."],
     ["How to delete it", "Delete a project and its records go when its 30 days in Deleted end. Delete your account, in Settings, and all of them go.",
       s.signedIn ? `<p class="row wrap">${ui.btn("Projects", null, { go: "projects", size: "sm" })}${ui.btn("Settings", null, { go: "settings", size: "sm" })}</p>` : ""],
-    ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with Google, Apple or a link by email."],
+    ["What we never hold", "Card numbers stay with Stripe. There is no password: you sign in with GitHub, Google, a passkey or a link by email."],
   ];
   VC.screen("privacy", {
     shell: "public", title: "Privacy",
@@ -3766,12 +3766,14 @@ const VC_SEED = VC.model.seed();
   });
 
   /* Sign in. The first sign-in makes the account; a kept prompt becomes the first project; an invitation opens what was shared. */
-  const MARKS = {
-    google: "M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z",
-    apple: "M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z",
+  const PROVIDERS = {
+    github: { name: "GitHub", size: 14, path: "M7 0C3.132 0 0 3.132 0 7a6.996 6.996 0 004.786 6.641c.35.062.482-.149.482-.332 0-.166-.01-.718-.01-1.304-1.758.324-2.213-.429-2.353-.823-.079-.2-.42-.822-.717-.988-.246-.132-.596-.455-.01-.464.552-.009.946.508 1.077.717.63 1.06 1.636.762 2.039.578.061-.455.245-.761.446-.936-1.558-.175-3.185-.779-3.185-3.457 0-.76.271-1.39.717-1.88-.07-.176-.314-.893.07-1.856 0 0 .587-.183 1.925.718a6.495 6.495 0 011.75-.236c.595 0 1.19.078 1.75.236 1.34-.91 1.926-.718 1.926-.718.385.963.14 1.68.07 1.855.446.49.717 1.111.717 1.881 0 2.687-1.636 3.282-3.194 3.457.254.218.473.638.473 1.295 0 .936-.009 1.688-.009 1.925 0 .184.131.402.481.332A7.012 7.012 0 0014 7c0-3.868-3.133-7-7-7z" },
+    google: { name: "Google", size: 24, path: "M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z" },
   };
-  const PROVIDERS = { google: "Google", apple: "Apple" };
-  const mark = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${MARKS[name]}"/></svg>`;
+  const mark = (name, size = 18) => {
+    const icon = PROVIDERS[name];
+    return `<svg width="${size}" height="${size}" viewBox="0 0 ${icon.size} ${icon.size}" fill="currentColor" aria-hidden="true"><path d="${icon.path}"/></svg>`;
+  };
   const nameFrom = (email) => email.split("@")[0].split(/[._-]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || email;
   const here = (r, extra = {}) => { const q = new URLSearchParams({ ...(r.params.invite ? { invite: r.params.invite } : {}), ...extra }).toString(); return `signin${q ? `?${q}` : ""}`; };
   const works = (inv) => !!inv && !!inv.project && inv.project.deletedDays == null && inv.project.share[inv.part].on && inv.project.share[inv.part].people.some((x) => x.email === inv.email);
@@ -3823,8 +3825,10 @@ const VC_SEED = VC.model.seed();
     return card(`${head}
       <div class="stack">
         ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
-        <a class="btn lg${keys.length ? "" : " primary"}" href="#${esc(here(r, { with: "google" }))}" data-go="${esc(here(r, { with: "google" }))}">${mark("google")}<span>Continue with Google</span></a>
-        <a class="btn lg" href="#${esc(here(r, { with: "apple" }))}" data-go="${esc(here(r, { with: "apple" }))}">${mark("apple")}<span>Continue with Apple</span></a>
+        ${Object.entries(PROVIDERS).map(([id, provider], index) => {
+          const target = esc(here(r, { with: id }));
+          return `<a class="btn lg${!keys.length && index === 0 ? " primary" : ""}" href="#${target}" data-go="${target}">${mark(id)}<span>Continue with ${provider.name}</span></a>`;
+        }).join("")}
       </div>
       <form class="stack" data-submit="signin-email" novalidate>
         ${ui.field("Or get a link by email", ui.input({ id: "signin-email", model: "ui.public.email", type: "email", placeholder: "you@example.com", autocomplete: "email", invalid: !!v.problem }))}
@@ -3837,7 +3841,7 @@ const VC_SEED = VC.model.seed();
     const mara = m.person("u-mara");
     const invited = inv && (s.people.find((x) => x.email === inv.email) || { name: nameFrom(inv.email), email: inv.email });
     const list = (inv ? [invited, mara] : [mara, s.people.find((x) => x.email === "ada@example.com") || { name: "Ada Brandt", email: "ada@example.com" }]).filter((x, i, all) => all.findIndex((y) => y.email === x.email) === i);
-    const provider = PROVIDERS[r.params.with];
+    const provider = PROVIDERS[r.params.with].name;
     return card(`<div class="stack signin-head"><span class="row quiet">${mark(r.params.with, 20)}<span>${provider}</span></span><h1>Choose an account</h1><p class="quiet">to continue to slop.tech</p></div>
       <div class="card flush"><div class="list">${list.map((x) => `<button type="button" data-act="signin-as" data-email="${esc(x.email)}" data-name="${esc(x.name)}">${ui.avatar(x.name, "lg")}<span class="stack tight grow"><span>${esc(x.name)}</span><span class="small quiet clip">${esc(x.email)}</span></span></button>`).join("")}</div></div>
       <div>${ui.btn("Back", null, { go: here(r), kind: "ghost", icon: "back" })}</div>`);
@@ -3880,7 +3884,7 @@ const VC_SEED = VC.model.seed();
       if (s.signedIn) return signedIn(s, r);
       const inv = r.params.invite ? m.invitation(r.params.invite) : null;
       if (r.params.invite && !works(inv)) return gone(s, inv);
-      if (PROVIDERS[r.params.with]) return chooser(s, r, inv);
+      if (Object.hasOwn(PROVIDERS, r.params.with)) return chooser(s, r, inv);
       if (r.params.step === "sent" && v.sent) return sent(r);
       return doors(s, r, inv);
     },

@@ -41,8 +41,8 @@ const StudioContext = Schema.Struct({
   listing: Schema.optional(ListingSchema),
 })
 type WorkspaceRead = Workspace & EditorOperation & {
-  readonly reviewSource?: typeof ReviewSource.Type
   readonly preferDevelop?: boolean
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly threadSha?: string
   readonly cache?: { readonly kind: "instruction" | "repair"; readonly files: Readonly<Record<string, string>> }
 }
@@ -57,8 +57,8 @@ type WorkspaceSeed =
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type }
 
 export interface WorkspaceExecInput extends Workspace {
-  readonly reviewSource?: typeof ReviewSource.Type
   readonly preferDevelop?: boolean
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly baseSha?: string | null
   readonly expectedSha?: string
   readonly createOnly?: boolean
@@ -241,15 +241,6 @@ function finishedCommand(raw: unknown) {
   const { ok, type, commandId, stdout, stderr, success, exitCode, signal, ...failures } = parsed.value
   if (!ok || type !== "command.finished" || !commandId.trim() || signal != null || Object.values(failures).some(Boolean)) return undefined
   return { stdout, stderr, success, exitCode }
-}
-
-function decodeRecovery(command: NonNullable<ReturnType<typeof finishedCommand>>, sandboxId: string): WorkspaceExecResult {
-  const recovered = Schema.decodeUnknownOption(Recovered)(command.stdout)
-  if (!command.success || command.exitCode !== 0 || Option.isNone(recovered)) {
-    return { pushed: false, message: "Git could not confirm recovery. Check the current branch for changes or conflicts and compare again." }
-  }
-  const { sha, diff, stats, truncated } = recovered.value
-  return { pushed: true, sha, sandboxId, stats, diff: truncated ? diff + "\n… Continued in Git" : diff }
 }
 
 effect function decodeSnapshot(command: unknown, sha: string): WorkspaceSeed!ProviderFailure {
@@ -485,7 +476,11 @@ const mergeScript = (branch: MergeTarget) => [
   '  test "$target" = refs/heads/develop && test "$attempt" = 1 || exit 1',
   '  refs="$(upstream ls-remote "$SLOP_REPO_URL" "$target")"',
   "done",
-  ...verifyHead,
+  ...(branch === "develop" ? [
+    'upstream fetch --no-tags "$SLOP_REPO_URL" "$target"',
+    "git merge-base --is-ancestor HEAD FETCH_HEAD",
+    "git rev-parse HEAD",
+  ] : verifyHead),
 ].join("\n")
 
 function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {
@@ -596,10 +591,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   const cfAccountId = secrets.CF_ACCOUNT_ID ?? ""
   const artifactsNamespace = secrets.ARTIFACTS_NAMESPACE ?? "vibecloud"
 
-  const boatHeaders: Record<string, string> = {
-    ...(boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }),
-  }
-
+  const boatHeaders: Record<string, string> = boatKey === "" ? {} : { authorization: `Bearer ${boatKey}` }
   const sandboxes = `${boatBase}/sandboxes`
   const repoAuth = { authorization: `Bearer ${artifactsToken}` }
   const nsUrl = `${artifactsBase}/client/v4/accounts/${encodeURIComponent(cfAccountId)}/artifacts/namespaces/${encodeURIComponent(artifactsNamespace)}`
@@ -701,8 +693,15 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const command = finishedCommand(execRaw)
     if (!(try authorized)) return blocked
     if (command) {
-      if (recovering) return decodeRecovery(command, sandbox)
       const { stdout, stderr, success, exitCode } = command
+      if (recovering) {
+        const recovered = Schema.decodeUnknownOption(Recovered)(stdout)
+        if (!success || exitCode !== 0 || Option.isNone(recovered)) {
+          return { pushed: false, message: "Git could not confirm recovery. Check the current branch for changes or conflicts and compare again." }
+        }
+        const { sha, diff, stats, truncated } = recovered.value
+        return { pushed: true, sha, sandboxId: sandbox, stats, diff: truncated ? diff + "\n… Continued in Git" : diff }
+      }
       const sha = stdout?.trim().split("\n").at(-1)?.trim()
       if (success && exitCode === 0 && Schema.is(SourceRevisionSchema.fields.sha)(sha)) {
         return { pushed: true, sha, sandboxId: sandbox }

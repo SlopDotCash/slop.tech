@@ -476,7 +476,7 @@ const JOURNEYS = [
     await demo("phone");
     if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
   }],
-  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page }) => {
+  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page, project }) => {
     at("copy the client link"); await press("Copy link"); await toast("Copied");
     at("the client opens v4"); await open("review"); await see("v4", "Approve v4");
     at("the client pins a comment"); await tap(".review-drop", [0.25, 0.38]); await fill("#review-new", "Show the tide time beside each arrival"); if (await visible("#review-name").count()) await fill("#review-name", "Ines Ortega"); await press("Post"); await toast("Comment 4 posted");
@@ -494,6 +494,17 @@ const JOURNEYS = [
     at("the email still lets the client unsubscribe"); await open(stop); await press("Stop emailing me"); await see("Version emails stopped");
     at("old mail cannot stop a later subscription"); await open("design"); await tap("#design-share"); await open("review"); await see("You approved v5"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     await open(stop); await press("Stop emailing me"); await open("review"); await see("Version emails on", "You approved v5");
+    at("keep a design request with its project while building in another");
+    await demo("builder"); await press("Ask for a change"); await route("chat");
+    const change = "Emphasize arrival times on the harbor map";
+    await fill("#chat-input", change);
+    await open("projects"); await project("ledgerline");
+    const invoice = "Show the refund date on statements";
+    await fill("#chat-input", invoice); await press("Send");
+    if (await page.evaluate(() => VC.state.goal?.text) !== invoice) throw new Error("The Harbor design request stopped Ledgerline from building");
+    await open("projects"); await project("harbor");
+    if (await page.locator("#chat-input").inputValue() !== change) throw new Error("Harbor lost its design request");
+    await press("Send"); await expect('[data-act="build-plan"]', "The design change skipped approval");
   }],
   ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog, thread }) => {
     at("the 5-hour window fills"); await demo("limit"); await toast("ChatGPT Pro");

@@ -240,8 +240,10 @@ export function sendHttp<T = unknown>(method: string, url: string, options: Http
 
   const parsed = new URL(url)
   return new Promise((resolve, reject) => {
+    const failed = (cause: Error) => reject(new Error(`${upper} ${parsed.pathname} failed`, { cause }))
     const req = httpRequest(
       {
+        agent: false,
         hostname: parsed.hostname,
         port: parsed.port === "" ? (parsed.protocol === "https:" ? 443 : 80) : Number(parsed.port),
         path: `${parsed.pathname}${parsed.search}`,
@@ -250,6 +252,7 @@ export function sendHttp<T = unknown>(method: string, url: string, options: Http
       },
       (res) => {
         const chunks: Array<Buffer> = []
+        res.once("error", failed)
         res.on("data", (chunk: Buffer) => chunks.push(chunk))
         res.on("end", () => {
           const buf = Buffer.concat(chunks)
@@ -272,7 +275,7 @@ export function sendHttp<T = unknown>(method: string, url: string, options: Http
         })
       },
     )
-    req.on("error", reject)
+    req.once("error", failed)
     if (payload !== undefined) req.write(payload)
     req.end()
   })

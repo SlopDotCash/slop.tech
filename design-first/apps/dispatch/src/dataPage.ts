@@ -140,8 +140,9 @@ export function overviewPage(seen: Overview): Response {
   return dataPage(seen.host, [
     `<h1>What ${escapeHtml(seen.host)} keeps</h1>`,
     noteOf(seen.done, seen.count),
+    `<p>Accounts, indexes and temporary Site copies also use storage. The database can fill up before you reach the record limit.</p>`,
     full ? `<p role="status"><strong>Full.</strong> What people using the app save next may be refused. Remove what it no longer needs below${dataPageOffersALargerPlan(planHeard, plan) ? ", or move the app's owner to a larger plan" : ""}.</p>` : "",
-    `<p>${size(room.bytes)} of ${size(addressBytesOf(plan))} used${planHeard ? `, which the ${planSaid[plan]} plan of the app's owner keeps here` : " here"}. The Inbox may take ${size(inboxBytes(plan))}, and what people save on Mine and Shared ${size(allUsersBytes(plan))} together (${size(room.usersBytes)} now).</p>`,
+    `<p>${size(room.bytes)} of ${size(addressBytesOf(plan))} used${planHeard ? `, the record limit on the owner’s ${planSaid[plan]} plan` : " here"}. The Inbox may take ${size(inboxBytes(plan))}, and what people save on Mine and Shared ${size(allUsersBytes(plan))} together (${size(room.usersBytes)} now).</p>`,
     `<p><a href="${link({ people: "1" })}">People signed up here</a> <small>${room.people}</small> · <a href="${escapeHtml(`${dataPath}/export`)}" download>Download everything</a></p>`,
     ...shelves,
     copy,
@@ -179,6 +180,7 @@ export function shelfSeenPage(seen: ShelfSeen): Response {
     `<p><a href="${dataPath}">Everything ${escapeHtml(seen.host)} keeps</a></p>`,
     `<h1>${title}: ${escapeHtml(seen.collection)}</h1>`,
     noteOf(seen.done, seen.count),
+    `<p>Accounts, indexes and temporary Site copies also use storage. The database can fill up before you reach the record limit.</p>`,
     "<p>Newest first.</p>",
     list,
   ].join(""))

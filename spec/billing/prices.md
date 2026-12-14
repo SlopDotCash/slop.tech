@@ -42,7 +42,8 @@ pure def lawEveryBuilderAddsOneSeat(builders: int): bool =
 
 Infrastructure debits 1.8 credits per dollar of provider cost. With 1.5 credits
 per paid dollar this retains the prior 20% equivalent markup on cash cost.
-Surplus generation (`MeteredInference`) debits its actual `buyer_cost_micro`
+Free prompt reservations never debit the wallet. Metered Surplus
+generation (`MeteredInference`) debits its actual `buyer_cost_micro`
 with 150% markup, or cost times 5/2. The usage receiver accumulates fractional
 amounts before debiting hundredths of a credit. User-key or subscription
 inference (`OwnInference`) is free. GitHub Actions billed by GitHub incurs

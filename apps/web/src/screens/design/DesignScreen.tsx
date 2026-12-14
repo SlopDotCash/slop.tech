@@ -139,8 +139,8 @@ export function DesignScreen({ where }: { readonly where: Where }) {
   const available = !!frame && (shareOn || previews.length > 0)
   const recovery = () => (
     <EmptyState title="This review link no longer identifies an available preview.">
-      <Link to={to.spine(where.org, projectId, "design", undefined, { view: available ? "review" : "edit" })}>
-        {shareOn ? "Open current review" : available ? "Choose a current preview" : "Edit with Chat"}
+      <Link to={available ? to.spine(where.org, projectId, "design", undefined, { view: "review" }) : to.chat(where.org, projectId)}>
+        {shareOn ? "Open current review" : available ? "Choose a current preview" : "Back to Chat"}
       </Link>
     </EmptyState>
   )

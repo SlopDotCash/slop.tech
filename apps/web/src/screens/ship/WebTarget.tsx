@@ -95,12 +95,12 @@ function ReleaseHistory({ web, release, act, canApprove }: {
   )
 }
 
-function Domains({ where, project, info, production, canApprove, loading, needsRelease }: {
+function Domains({ where, project, info, production, canApprove, loading, managedDomains }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly info?: DomainInfo
   readonly production?: HostingRelease["production"]
-  readonly needsRelease: boolean
+  readonly managedDomains: boolean
   readonly canApprove: boolean
   readonly loading: boolean
 }) {
@@ -123,7 +123,7 @@ function Domains({ where, project, info, production, canApprove, loading, needsR
   const live = connected && !app.stopped && production?.status === "live"
   const quote = info?.quotes.domain
   const canAdd = production?.status === "live" && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
-  const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
+  const canRemove = canApprove && managedDomains && provider !== undefined && provider.status !== "removing"
   const hostname = address.trim().toLowerCase()
   const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
   const refresh = () => {
@@ -211,7 +211,7 @@ function Domains({ where, project, info, production, canApprove, loading, needsR
       ) : (
         <p className="text-sm text-muted-foreground">{loading ? "Loading domain" : !info ? "Could not load domain status."
           : info.app.paused ? "Resume builds to link a domain." : !canApprove ? "An owner or admin can link an existing domain."
-          : needsRelease ? "Publish this project to production before linking a domain."
+          : managedDomains && !production ? "Publish this project to production before linking a domain."
           : "Domain linking is currently unavailable."}</p>
       )}
     </section>
@@ -323,7 +323,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
       <Domains key={`domain/${scope}/${where.viewer.id}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
-        needsRelease={hosting?.publication === "platformAndCustom" && !hosting.release?.production} />
+        managedDomains={hosting?.publication === "platformAndCustom"} />
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
       {web ? <>
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">

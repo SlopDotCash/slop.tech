@@ -71,6 +71,7 @@ interface FakeServerOptions {
   readonly getAssertion?: () => Promise<Credential>
   readonly role?: Role
   readonly signedIn?: boolean
+  readonly projectsResponse?: () => Response | undefined
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
   readonly dropFirstWatch?: boolean
   readonly stepUpTools?: ReadonlySet<string>
@@ -197,7 +198,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return jsonResponse({ ok: true })
     }
     if (path === "/auth/sign-in/social") {
-      return jsonResponse({ url: "https://github.com/login/oauth/authorize?state=abc" })
+      return jsonResponse({ redirect: true, url: "https://github.com/login/oauth/authorize?state=abc" })
     }
     if (path === "/auth/passkey/list-user-passkeys") return jsonResponse([{ id: "pk-1" }])
     if (path === "/auth/passkey/generate-authenticate-options") {
@@ -331,7 +332,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/api/v1/lists/projects") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
-      return jsonResponse({ seq: 1, state: { projects } })
+      return options.projectsResponse?.() ?? jsonResponse({ seq: 1, state: { projects } })
     }
     if (path === "/api/v1/lists/deleted") {
       if (!isSignedIn || (role !== "Owner" && role !== "Admin")) return jsonResponse({ error: "forbidden" }, 403)
@@ -436,22 +437,31 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   let organizationReads = 0
   let sessionReads = 0
   let accountChanged = false
-  let deviceDecisions = 0
+  let invitationAccepted = false
+  const deviceDecisions: Array<string | null> = []
+  let unavailable = true
   const server = makeFakeServer({
     signedIn: false,
     dropFirstWatch: true,
     stepUpTools: new Set(["billing_refund"]),
-    authResponse(path) {
+    authResponse(path, init) {
       if (path === "/auth/get-session") sessionReads++
+      if (path === "/auth/sign-in/social" && unavailable) return jsonResponse({ redirect: true, url: "http://provider.example/unavailable" })
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
       if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
+      if (path === "/auth/organization/accept-invitation") invitationAccepted = true
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
-        deviceDecisions++
+        const person = new Headers(init?.headers).get("x-slop-person")
+        deviceDecisions.push(person)
+        if (path === "/auth/device/deny") {
+          accountChanged = true
+          return person === mara.id ? jsonResponse({ code: "ACCOUNT_CHANGED" }, 403) : jsonResponse({ success: true })
+        }
         return jsonResponse({ success: false })
       }
       if (path !== "/auth/organization/list") return undefined
       organizationReads++
-      return organizationReads === 1 ? jsonResponse([]) : undefined
+      return invitationAccepted ? undefined : jsonResponse([])
     },
   })
   const redirects: Array<string> = []
@@ -488,9 +498,17 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   const linkEntry = await rt.runPromise(signIn({ kind: "email", email: "mara@tidewater.example" }, "in"))
   assert.deepStrictEqual(linkEntry, { kind: "linkSent", email: "mara@tidewater.example" })
 
-  const providerEntry = await rt.runPromise(signIn({ kind: "provider", provider: "GitHub" }, "in"))
-  assert.deepStrictEqual(providerEntry, { kind: "redirecting", provider: "GitHub" })
+  const refused = await rt.runPromiseExit(signIn({ kind: "provider", provider: "GitHub" }, "in"))
+  assert.strictEqual(refused._tag, "Failure")
+  assert.isEmpty(redirects)
+  unavailable = false
   assert.strictEqual(sessionReads, 1)
+  const before = sessionReads
+  const handoff = await rt.runPromise(signIn({ kind: "provider", provider: "GitHub" }, "in"))
+  assert.deepStrictEqual(handoff, { kind: "redirecting", provider: "GitHub" })
+  assert.strictEqual(sessionReads, before)
+  assert.isUndefined(await currentViewer(rt))
+  assert.strictEqual(organizationReads, 0)
   assert.strictEqual(redirects[0], "https://github.com/login/oauth/authorize?state=abc")
 
   const deviceAsk = await rt.runPromise(askOf("HBRK4472"))
@@ -504,10 +522,18 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   if (request.kind !== "review") assert.fail("The signed-in account could not review its device code")
   accountChanged = true
   assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
-  assert.strictEqual(deviceDecisions, 0)
+  assert.isEmpty(deviceDecisions)
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
   accountChanged = false
+  await rt.runPromise(signIn({ kind: "passkey" }, "in"))
   assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
-  assert.strictEqual(deviceDecisions, 1)
+  assert.deepStrictEqual(deviceDecisions, [mara.id])
+  assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "deny")))._tag, "Failure")
+  assert.deepStrictEqual(deviceDecisions, [mara.id, mara.id])
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
+  accountChanged = false
+  await rt.runPromise(signIn({ kind: "passkey" }, "in"))
+  assert.deepStrictEqual((await currentViewer(rt))?.orgs, [])
 
   const review = await rt.runPromise(reviewInvite("inv-123"))
   const inviteResult = await rt.runPromise(acceptInvite(review))
@@ -625,9 +651,29 @@ it(`Recover the requested account page after session and organization failures a
 })
 
 it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast, and the first workspace tour (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
+  let projectList: "offline" | "empty" | "ready" | "malformed" | "forbidden" = "offline"
+  let failedReads = 0
   const page = mountApp("/tidewater?missing=project", {
     authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
+    projectsResponse() {
+      if (projectList === "forbidden") return jsonResponse({}, 403)
+      if (projectList === "malformed") {
+        projectList = "empty"
+        return jsonResponse({ seq: 2, state: { projects: null } })
+      }
+      if (projectList === "empty") return jsonResponse({ seq: 1, state: { projects: [] } })
+      if (projectList === "ready") return undefined
+      failedReads += 1
+      return jsonResponse({}, 503)
+    },
   })
+  await page.shows("Try again")
+  assert.notInclude(page.text(), "Start your first project")
+  projectList = "empty"
+  clickByText("Try again")
+  await page.shows("Start your first project")
+  projectList = "ready"
+  act(() => { window.dispatchEvent(new Event("online")) })
   await page.shows("Harbor Booking")
   await page.shows("Approve deposit policy")
   await page.shows("That project was deleted or is no longer available.")
@@ -637,17 +683,42 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await page.shows("Reconnecting")
   act(() => setConnectionState("connected"))
 
+  clickByText("New project")
+  const projectName = () => document.querySelector<HTMLInputElement>("#project-name")
+  setInputValue(await waitForUi(() => projectName() ?? assert.fail("no project name")), "Harbor Weather")
+  projectList = "malformed"
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await page.shows("Start your first project")
+  assert.strictEqual(projectName()?.value, "Harbor Weather")
+  projectList = "forbidden"
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await page.shows("Try again")
+  assert.isNull(projectName())
+  projectList = "ready"
+  clickByText("Try again")
+  await page.shows("Harbor Booking")
+
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no prompt input")
   setInputValue(promptInput, "Dockside Weather")
+  projectList = "offline"
+  failedReads = 0
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await waitForUi(() => assert.isAtLeast(failedReads, 3), { timeout: 3000 })
+  assert.include(page.text(), "Harbor Booking")
+  assert.isTrue(promptInput.isConnected)
+  assert.strictEqual(promptInput.value, "Dockside Weather")
+  projectList = "ready"
   clickByText("Start")
   await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()
 
   let workspaceTourPending = true
+  let tourOffline = true
   const account = {
     authResponse(path: string, init?: RequestInit) {
       if (path === "/auth/get-session") return jsonResponse({ user: { ...mara, workspaceTourPending } })
       if (path !== "/auth/update-user") return undefined
+      if (tourOffline) return jsonResponse({}, 503)
       workspaceTourPending = new Headers(init?.headers).get("x-slop-person") !== "mara" || init?.body !== JSON.stringify({ workspaceTourPending: false })
       return jsonResponse({ status: true })
     },
@@ -658,6 +729,10 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   clickByText("Back")
   for (let n = 0; n < 7; n++) clickByText("Next")
   clickByText("Done")
+  await firstVisit.shows("Retry saving")
+  assert.isTrue(workspaceTourPending)
+  tourOffline = false
+  clickByText("Retry saving")
   await waitForUi(() => assert.isFalse(workspaceTourPending))
   assert.strictEqual(firstVisit.server.watchCounts.size, 0)
   await firstVisit.close()
@@ -945,11 +1020,11 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
   assert.notInclude(checked.text(), "slop handoff --target local")
   await pairAction("Enable local edits")
   await checked.shows("slop handoff --target local")
+  assert.deepEqual(checked.server.toolCalls.filter((call) => call.tool === "chat_setAutoMerge").map((call) => call.input), [{ ...target, allowed: false }])
   await pairAction("Claude Code")
   const handoff = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop handoff --target local"]') ?? assert.fail("no handoff")
   act(() => handoff.click())
   assert.strictEqual(await navigator.clipboard.readText(), "slop handoff --target local --agent claude")
-  assert.deepEqual(checked.server.toolCalls.filter((call) => call.tool === "chat_setAutoMerge").map((call) => call.input), [{ ...target, allowed: false }])
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [
       { path: "src/App.tsx", content: "export default function App() { return <main>Refunds</main> }" },

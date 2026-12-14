@@ -1,12 +1,12 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { CellStore, ids, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
-import { discountedPlanFee, invoiceBase, planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
+import { belowStripeMinimum, discountedPlanFee, invoiceBase, planCredit, planFee, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { atMost, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import {
   Approval, BuilderDiscount, PaidInvoice, type PlanObservation, PlanProbe, PlanQuoteSchema, PlanRelease, PlanResult, QuoteRequest, Roster, StopRenewalInput, StoredPlan, UnpaidRenewal, WorkspacePlan,
   PlanAdjustment, CreditGrant, type BuilderPlanSchema, type InvoiceSummary, type Reduction, type Seat,
 } from "./plan.ts"
-import { StripeBilling, belowStripeMinimum } from "./providers.vibe"
+import { StripeBilling } from "./providers.vibe"
 import { checkoutAllowed } from "./refunds.vibe"
 
 const second = 1000
@@ -365,7 +365,7 @@ function renewalSeats(plan: WorkspacePlan, invoice: typeof UnpaidRenewal.Type) {
 
 function invoiceMatches(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
   const { contract, action } = plan
-  if (invoice.periodStart >= invoice.periodEnd) return undefined
+  if (invoice.periodStart >= invoice.periodEnd || (invoice.reason !== "subscription_cycle" && belowStripeMinimum(invoice.amount))) return undefined
   if (invoice.reason === "subscription_create") {
     if (contract || (action.phase !== "checkout" && action.phase !== "settling") || invoice.checkout !== action.checkout ||
         (action.phase === "settling" && action.invoice !== invoice.invoice) ||

@@ -85,6 +85,7 @@ interface FakeServerOptions {
   readonly socialReplies?: ReadonlyArray<Promise<Response>>
   readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
+  readonly additionalMember?: string
   readonly pendingProjectList?: boolean
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
@@ -164,6 +165,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         ],
       },
     }
+
+    if (options.additionalMember) scenes[`org:${orgId}/identity/${options.additionalMember}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
 
     const handleFetch = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]): Response | Promise<Response> => {
       const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
@@ -739,7 +742,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isDefined(previous)
     await first.close()
     const changed = Promise.withResolvers<void>()
-    const second = mountApp("/", { signedIn: true, person: "other", sessionReady: changed.promise, pendingProjectList: true })
+    const second = mountApp("/", { signedIn: true, person: "other", additionalMember: "returning", sessionReady: changed.promise, pendingProjectList: true })
     await second.shows("What do you want to build?")
     assert.strictEqual(field().value, "")
     setTextarea(field(), "A shopping list")
@@ -763,6 +766,11 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       visibility.mockReturnValue("visible")
       act(() => { document.dispatchEvent(new Event("visibilitychange")) })
       await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "returning"))
+      await second.shows("Your projects")
+      assert.notInclude(second.text(), "A shopping list")
+      second.server.switchPerson("other")
+      act(() => { window.dispatchEvent(new Event("focus")) })
+      await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "other"))
       assert.lengthOf(second.server.toolCalls.filter(({ tool }) => tool === "chat_startThread"), 1)
     } finally {
       visibility.mockRestore()
@@ -1030,7 +1038,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const destination = "https://provider.example/continue"
     const page = mountApp("/", {
       signedIn: false,
-      socialReplies: [stale.promise, removed.promise, Promise.resolve(jsonResponse({ url: destination }))],
+      socialReplies: [stale.promise, removed.promise, Promise.resolve(jsonResponse({ redirect: true, url: destination }))],
     })
     await page.shows("What do you want to build?")
 
@@ -1100,7 +1108,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await page.lands("/signin?mode=in")
     await page.shows("Sign in with passkey")
     await act(async () => {
-      stale.resolve(jsonResponse({ url: "https://provider.example/stale" }))
+      stale.resolve(jsonResponse({ redirect: true, url: "https://provider.example/stale" }))
       await stale.promise
     })
     await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
@@ -1108,14 +1116,16 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     clickButton("GitHub")
     await waitForUi(() => assert.lengthOf(page.server.social, 2))
     await draftFile(hero().id, "remove")
-    removed.resolve(jsonResponse({ url: "https://provider.example/missing" }))
+    removed.resolve(jsonResponse({ redirect: true, url: "https://provider.example/missing" }))
     await page.shows("Remove and reattach hero.png")
     await editDraft()
     await reattach()
     clickButton("GitHub")
     await page.shows("Continue in GitHub")
     assert.deepStrictEqual(page.redirects, [destination])
-    assert.deepStrictEqual(page.server.social, ["google", "github", "github"].map((provider) => ({ provider, callbackURL: "/signin?mode=in" })))
+    clickButton("Back")
+    await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+    assert.deepStrictEqual(page.server.social, ["google", "github", "github"].map((provider) => ({ provider, callbackURL: "/signin?mode=in", errorCallbackURL: "/signin?mode=in&signInFailed=provider" })))
     await page.close()
 
     const restored = restoreHomeDraft()

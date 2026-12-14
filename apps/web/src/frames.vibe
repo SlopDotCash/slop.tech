@@ -154,7 +154,7 @@ export schema ProjectCellFrame {
   readonly retryAt?: number
   readonly running: number
   readonly waiting: number
-  readonly mirrored: boolean
+  readonly mirrored?: boolean
   readonly githubRepo?: string
   readonly prompt?: string
   readonly importRepo?: string
@@ -241,8 +241,10 @@ export type ListRef =
   | { readonly kind: "sections"; readonly org: OrgId; readonly project: ProjectId }
   | { readonly kind: "threads"; readonly org: OrgId; readonly project: ProjectId }
 
+export type ListFailure = { readonly kind: "Forbidden" } | { readonly kind: "Unavailable" }
+
 export service Lists {
-  readonly watch: (list: ListRef) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
+  readonly watch: (list: ListRef) => Stream.Stream<Frame, ListFailure>
 }
 
 export interface CellWatch<A> {
@@ -411,9 +413,9 @@ const normalizeBuildState = (value: unknown): Record<string, unknown> | undefine
     ...(typeof value.sandboxId === "string" ? { sandboxId: value.sandboxId } : {}),
     ...(typeof value.branch === "string" ? { branch: value.branch } : {}),
     ...(typeof value.runKey === "string" ? { runKey: value.runKey } : {}),
-    ...(typeof value.repairable === "boolean" ? { repairable: value.repairable } : {}),
     ...(value.developing === true ? { developing: true } : {}),
     ...(typeof value.developError === "string" && value.developError ? { developError: value.developError } : {}),
+    ...(typeof value.repairable === "boolean" ? { repairable: value.repairable } : {}),
     ...(typeof value.mergeError === "string" && value.mergeError ? { mergeError: value.mergeError } : {}),
     ...(typeof value.sha === "string" ? { sha: value.sha } : {}),
     ...(typeof value.threadSha === "string" ? { threadSha: value.threadSha } : {}),
@@ -525,7 +527,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ? { retryAt: metaRec.retryAt } : {}),
       running: num(raw.running),
       waiting: num(raw.waiting),
-      mirrored: raw.mirrored === true,
+      ...(typeof raw.mirrored === "boolean" ? { mirrored: raw.mirrored } : {}),
       ...(typeof metaRec?.importRepo === "string" ? { importRepo: metaRec.importRepo } : {}),
       ...(typeof metaRec?.importError === "string" ? { importError: metaRec.importError } : {}),
       ...(isRecord(metaRec?.importRevision) && typeof metaRec.importRevision.sha === "string" && typeof metaRec.importRevision.ref === "string"
@@ -678,7 +680,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   return raw
 }
 
-function framesOf<A>(watch: Watch<A>): Stream.Stream<Frame, { readonly kind: "Forbidden" }, Transport | Lists> {
+function framesOf<A>(watch: Watch<A>): Stream.Stream<Frame, ListFailure, Transport | Lists> {
   if ("list" in watch) return Stream.unwrap(Lists.use((lists) => succeed(lists.watch(watch.list))))
   return Stream.unwrap(Transport.use((transport) => succeed(transport.watch(watch.cell, watch.area, watch.key))))
 }

@@ -102,7 +102,7 @@
         "cfe7c30edfbb"
       ],
       "## Story: Bring my own subscriptions": [
-        "7df83a8d38c8"
+        "96731d0bd20d"
       ],
       "Story: Bring my own subscriptions / New work runs on my computer, in my cloud box or by a key, or it waits": [
         "e3b0c44298fc",
@@ -248,10 +248,10 @@
         "769666b30840"
       ],
       "## Story: Sign in and stay signed in": [
-        "b8dc91858860"
+        "52982c72f9ed"
       ],
       "Story: Sign in and stay signed in / The first sign-in by GitHub, Google or an emailed link makes the account, and every later one signs in to it": [
-        "bcf893d12d16",
+        "a817a833133a",
         "215b985b43a0",
         "f6a40a4cd519"
       ],
@@ -281,7 +281,7 @@
         "0138e32b713d"
       ],
       "Story: Sign in and stay signed in / A person without a passkey adds one when a step asks for it, and the step goes on": [
-        "03eadf199cee",
+        "163cb8e3ebff",
         "658826fe86d9",
         "0138e32b713d"
       ],
@@ -303,7 +303,7 @@
         "f6a40a4cd519"
       ],
       "Story: Work as a team / Each role may do what its row of the permission table says, and nothing else": [
-        "8b03c0a8b6a2",
+        "d8f98770278e",
         "a0cc24a987f6",
         "f6a40a4cd519"
       ],
@@ -450,8 +450,8 @@
         "dcc37b838d2b"
       ],
       "Story: Suspend an organization / Only staff suspend or reinstate an organization": [
-        "c4b5e40189fa",
-        "b12e50a2eacc",
+        "cb0a322904dc",
+        "0a18b63db639",
         "f6a40a4cd519"
       ],
       "Story: Suspend an organization / Suspending an organization stops its sessions, containers and cloud boxes, and nothing new starts until it is reinstated": [
@@ -661,7 +661,7 @@
         "204b265e1664"
       ],
       "Arithmetic of a bill / Usage charges infrastructure at 1.8 times cost and metered inference at 2.5 times cost": [
-        "0d9902548fd2",
+        "3155d82a6b7f",
         "9bf28bdfe0e9"
       ],
       "Arithmetic of a bill / A machine's hourly quote rounds up once and splitting a reading never changes the bill": [
@@ -707,17 +707,17 @@
         "f6a40a4cd519"
       ],
       "Story: Know what everything costs / A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance": [
-        "46a5fc9cf689",
+        "644a75bb4d26",
         "eaefb2d86021",
         "ea20d7252bed"
       ],
       "Story: Know what everything costs / A machine pays its quoted hourly rate once, taking only the funds available": [
-        "fc0ccb0a1f5f",
+        "769373a5ff55",
         "2c1008f38842",
         "0a278cf18940"
       ],
       "Story: Know what everything costs / Internal usage receipts debit only the new work once": [
-        "34232d50da92",
+        "75cd87554796",
         "d788e7f5e1f4",
         "b5a5d1a51c03"
       ],
@@ -752,8 +752,8 @@
         "8200a2552b44"
       ],
       "Story: Know what everything costs / Each paid builder includes generation and shared infrastructure credit": [
-        "cf196171e330",
-        "e4192fb59e52",
+        "417a0d878977",
+        "41a480b9892d",
         "8200a2552b44"
       ],
       "## Story: Never be surprised by a bill": [
@@ -1298,7 +1298,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "3f69799e7fcf"
+        "4800b21c018f"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "bf3140fc2549",
@@ -1466,12 +1466,12 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Passing checks automatically integrate the current thread into develop": [
-        "f78f2f2516e2",
+        "0b2b9a9c398b",
         "bad58f481f7e",
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "96707b406629",
+        "bc6c791696d8",
         "7a1bffde8740",
         "39d527e405bc"
       ],
@@ -1555,7 +1555,7 @@
         "a6374f3f148b"
       ],
       "Story: Decide what waits on me / A requested merge stays in review until Git confirms the revision on main": [
-        "d7b8ea9197f7",
+        "12c4c0ee4aef",
         "3d5568656d88",
         "4e6ed54fae12"
       ],
@@ -1648,7 +1648,7 @@
         "6ac522fb3517"
       ],
       "Story: Check every change / A failed run is opened once, at the stage that failed: a push's in its thread, a merge's in the project chat and on the merged thread": [
-        "a6d89d9f3bf4",
+        "f9a3f274d4c3",
         "e719235cd36d",
         "8854f6668728"
       ],
@@ -1668,7 +1668,7 @@
         "6ac522fb3517"
       ],
       "Story: Check every change / The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread": [
-        "d96d90d20fc7",
+        "18118acadc9c",
         "a0b45a25607a",
         "3982239ddb84"
       ],
@@ -3583,7 +3583,7 @@
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "530bc820037e"
+        "75300d1a5661"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
@@ -3626,7 +3626,7 @@
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "9b02c92a808e"
+        "f23361cf0c98"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
@@ -3656,7 +3656,7 @@
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "f22a77ec9418"
+        "85863f3818e7"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",

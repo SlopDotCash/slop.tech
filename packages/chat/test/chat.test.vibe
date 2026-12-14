@@ -1,7 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Story: Wire and tool bindings for chat"
 import { assert, it } from "@effect/vitest"
 import { ArtifactsRepoReply, ArtifactsTokenReply, SourceComparison, artifactsRepoName, builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
-import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver } from "@vc/kit"
+import type { CellRef, InstanceKey, OrgId, ProjectId, Reply, Signal, SqlDriver, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import {
@@ -1169,7 +1169,15 @@ effect function editorSession() {
     }))(response.json)
     return inventory.sandboxes
   }
-  return { endpoints, cells, org, project, repo, transport, acting, twinOrigin, sandboxes, headers, boatFault, editors }
+  effect function submit(tool: string, address: { org: OrgId; project: ProjectId; thread: ThreadId }) {
+    if (tool !== "chat_readThread") {
+      const params = tool === "chat_startThread" ? { ...address, prompt: "Update the habit tracker" } : address
+      try done<ThreadSnapshot>(try transport.tool(tool, params, ids.make("IdemKey")), tool)
+    }
+    try cells.deliverAll()
+    return try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read after " + tool)
+  }
+  return { endpoints, cells, org, project, repo, transport, acting, twinOrigin, sandboxes, headers, boatFault, editors, submit }
 }
 
 it.live(`Send client feedback to an agent on the exact unmerged version, refusing an obsolete review (${storyChat}; ${storyWires}; spec/review/index.md, "The builder sends an open comment to an agent as a thread")`, () => effect {
@@ -1459,17 +1467,11 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
 
 it.live(`Talk to one chat per project: competing edits pause on conflict and only a successful rebase updates the branch (${storyChat}; ${storyDecide}; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop")`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
-    const { endpoints, cells, org, project, repo, transport, acting } = try editorSession()
+    const { endpoints, cells, org, project, repo, transport, acting, submit } = try editorSession()
     const competing = { org, project, thread: ids.make("ThreadId") }
     const toRebase = { org, project, thread: ids.make("ThreadId") }
     const overlap = { org, project, thread: ids.make("ThreadId") }
     const revert = { org, project, thread: ids.make("ThreadId") }
-    effect function submit(tool: string, address: typeof competing) {
-      const params = tool === "chat_startThread" ? { ...address, prompt: "Update the habit tracker" } : address
-      try done<ThreadSnapshot>(try transport.tool(tool, params, ids.make("IdemKey")), tool)
-      try cells.deliverAll()
-      return try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "read after " + tool)
-    }
     effect function draft(expected: string | null) {
       const address = { org, project, thread: ids.make("ThreadId") }
       try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
@@ -1590,6 +1592,8 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
           const reply = try cell.command({ kind: "tool", tool, acting, input, idem: ids.make("IdemKey") })
           try same([tool, reply.kind === "refused" && reply.why.kind], [tool, "NotAnInput"])
         }
+        try cell.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, destination,
+          address.thread as unknown as InstanceKey, "approvalsStopChat", { project, thread: address.thread }, seq) })
       }
       return try submit("chat_readThread", address)
     }
@@ -1688,5 +1692,50 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     const restarted = try submit("chat_readThread", toRebase)
     try same((try tip(repo, branch))?.parents, [newHead])
     try race(restarted, 38, "delete")
+  }
+}, 180_000)
+
+it.live(`Talk to one chat per project: a later push to develop preserves the first checked save before its receipt arrives (${storyChat}; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop")`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const { endpoints, cells, org, project, repo, submit } = try editorSession()
+    const week = { org, project, thread: ids.make("ThreadId") }
+    try scriptReplies(endpoints.llm, appReply("Weekly calendar"))
+    const weekly = try submit("chat_startThread", week)
+    const baseSha = weekly.buildState.sha
+    if (!baseSha) throw new UnexpectedReply({ label: "missing weekly calendar" })
+    const hold = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/hold-receive-pack`))
+    try same(hold.status, 200)
+    const savedThread = { kind: "thread" as const, ...week }
+    const cell = try cells.at(savedThread)
+    try cell.command({ kind: "signal", signal: checksPassed(savedThread, weekly.buildState.runKey as InstanceKey, 1) })
+    const saving = fork submit("chat_readThread", week)
+    const next = try Effect.ensuring(effect {
+      try Effect.timeout(Effect.repeat(head(repo, "develop"), {
+        until: (sha) => sha === baseSha, schedule: Schedule.spaced("50 millis"),
+      }), "30 seconds")
+      provide makeChatProviders(buildSecrets, endpoints) {
+        const editor = try ChatProviders
+        const thread = ids.make("ThreadId")
+        const writer = { org, project, thread, branch: `thread/${thread}`, canPublish: Effect.succeed(true) }
+        const child = try editor.executeWorkspace({
+          ...writer, baseSha, preferDevelop: true, createOnly: true, operationId: ids.make("IdemKey"),
+          files: [{ path: "src/styles.css", content: "main { display: flex }" }], commitMessage: "Arrange calendar columns",
+        })
+        if (!child.pushed) throw new UnexpectedReply({ label: "create the following calendar edit" })
+        const saved = try editor.mergeBranch({
+          ...writer, target: "develop", sha: child.sha, sandboxId: child.sandboxId, operationId: ids.make("IdemKey"),
+        })
+        try same(saved, { merged: true, sha: child.sha })
+        return child.sha
+      }
+    }, Effect.orDie(Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/release-receive-pack`))))
+    const earlier = join saving
+    try same([earlier.buildState.sha, earlier.buildState.developing, earlier.buildState.developError,
+      try tip(repo, "develop"), try head(repo, "main")],
+      [baseSha, undefined, undefined, { sha: next, parents: [baseSha] }, undefined])
+    try cell.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, savedThread,
+      week.thread as unknown as InstanceKey, "approvalsStopChat", { project, thread: week.thread }, 2) })
+    const closed = try submit("chat_readThread", week)
+    try same([closed.state.stage, closed.state.merged, closed.buildState.phase], ["Done", false, "done"])
   }
 }, 180_000)

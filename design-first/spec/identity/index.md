@@ -14,26 +14,47 @@ no seats, no charge per member and no limit on members. Why:
 > decide where I am signed in.
 
 On screen this is the sign-in page, with Sign in with a passkey, Google,
-Apple and Email me a link, and Settings › Signed in, which lists each device
-with Sign out, and Sign out other devices once there are two. Where
-slop.tech checks that whoever asks for a link is a person, Cloudflare's
-check sits under the email field and Email me a link waits for it; when the
-check fails the page says so in plain words and points to a passkey, Google
-or Apple, and no link is sent.
+GitHub and Email me a link, and Settings › Signed in, which lists each device
+with Sign out, and Sign out other devices once there are two.
+Where slop.tech checks that whoever asks for a link is a person, Cloudflare's
+check sits under the email field and Email me a link waits for it. If the
+check fails, the page explains how to retry or use a passkey, Google or
+GitHub, and no link is sent.
+Sign out keeps this device on the current account until the server confirms
+it. A failed request says to try again and keeps the invitation in place.
+Deleting the account itself ends all sessions.
+If a passkey signs in to a different account during a security change,
+the change stops and this device signs out. If sign-out fails, the page
+shows the actual account and clears the previous account's downloads.
+After signing out, the previous account's notices are gone.
+Opening GitHub or Google leaves the sign-in form busy. Only the return
+from the provider can establish a session for that sign-in.
+If I return with the browser's Back button, I can choose another way
+to sign in without losing my invitation or destination.
+If I cancel, the provider refuses sign-in or an email link fails, I can
+try again from sign-in with the same invitation, plan or destination.
+The page explains how to retry without showing the provider's error details.
+My invited address stays in this tab and out of the callback URLs.
 
-### The first sign-in by Google, Apple or an emailed link makes the account, and every later one signs in to it
+### The first sign-in by Google, GitHub or an emailed link makes the account, and every later one signs in to it
 
-The doors are a passkey, Google, Apple and an emailed link. The first
-sign-in by Google, Apple or an emailed link makes the person's account and
+The doors are a passkey, Google, GitHub and an emailed link. The first
+sign-in by Google, GitHub or an emailed link makes the person's account and
 gives it a verified email: the address the emailed link was opened from, or
-the verified address Google or Apple gives. A person has one account and one
+the verified address Google or GitHub gives. GitHub can supply a verified
+primary email even if the profile address is private. A provider must
+confirm the address before a new account can claim an invitation or a
+session can give staff access. A returning provider must confirm the same
+verified address, ignoring case. An older account without a verified
+address must verify by email first. Replaying a consumed sign-in callback
+cannot start another session. A person has one account and one
 Free allowance, however many addresses they hold. A passkey never makes an
 account: it signs in only to an account that holds one, and a passkey no
 account holds is refused with "No account uses this passkey. Use Google,
-Apple or email". Every later sign-in, by any door, opens that same account on
+GitHub or email". Every later sign-in, by any door, opens that same account on
 one more device and changes nothing else: no second account, no passkey, no
 entry in the record. A deleted account is never signed in to again: a
-sign-in by Google, Apple or an emailed link whose identity belonged to a
+sign-in by Google, GitHub or an emailed link whose identity belonged to a
 deleted account makes a new, empty account, which the model counts as
 another person. Only a person whose account is made is in a space, holds a
 passkey, a signed-in device or the Advanced switch. A person acts only from
@@ -113,7 +134,7 @@ pure def stepNobodyElseSignsThePersonOut(before: Org, via: str, after: Org): boo
   (via == "remove" or via == "changeRole" or via == "closeOrganization" or via == "suspend") implies
     after.devices == before.devices
 
-pure val eval_witness_canSignOutOthers = (("signIn", Google, Owner), ("signIn", Apple, Owner), ("signOutOthers", Owner))
+pure val eval_witness_canSignOutOthers = (("signIn", Google, Owner), ("signIn", GitHub, Owner), ("signOutOthers", Owner))
 ```
 
 ### A person can be signed in on two devices
@@ -127,8 +148,9 @@ pure val eval_witness_sometimesSignedInOnTwoDevices =
 
 ### A signed-in person adds a passkey, and nothing else changes
 
-Signing up with Google, Apple or email gives no passkey. A person adds one
-signed in, from Settings, through the browser's own prompt; on that device
+Signing up with Google, GitHub or email gives no passkey. A person adds one
+while signed in with a verified email, from Settings, through the browser's
+own prompt. An unverified session cannot begin or complete registration. On that device
 Sign in then offers "Sign in with a passkey" first, and it signs in to that
 account. Adding a passkey changes nothing else and adds no entry to the
 record. A deleted account adds none.
@@ -222,7 +244,7 @@ the account may be deleted.
 type Role = Owner | Editor | Viewer | Member | Invited | Outsider | Removed | Staff
 type Permission = DeleteOrganization | RenameOrganization | ManageMembers | ManageDomains | DeleteProject
   | Build | Preview | Comment | ReadRecord
-type Door = Passkey | Google | Apple
+type Door = Passkey | Google | GitHub
 type Space = Own | Team
 type Phase = Active | Deleted | Purged
 type Org = {
@@ -791,7 +813,7 @@ transfer: it stops renewing and its transfer code is emailed to me
 ([Domains](../hosting/domains.md#when-its-buyer-deletes-their-account-a-bought-domain-stops-renewing-and-its-transfer-code-is-emailed-to-them)). Every device I am signed in on is signed out, my passkeys and my
 Advanced switch go, and an emailed link I asked for stops working. A deleted
 account stays deleted: it is in no space and holds no invite, passkey or
-signed-in device again, and a later sign-in by the same Google, Apple or
+signed-in device again, and a later sign-in by the same Google, GitHub or
 email makes a new, empty account. I delete it while signed in. On screen this is
 Settings › Delete my account, confirmed by typing my email.
 
@@ -823,9 +845,9 @@ pure def stepDeletingMyAccountEndsEverything(before: Org, via: str, after: Org):
 
 Name another owner first. An account already deleted cannot be deleted
 again. I delete it signed in, from my own space; each team I am in then
-deletes it there too, whether or not I signed in to that team. Apple's
-notice that I deleted the Apple account I sign in with waits the same way:
-my account stays while I am such an owner, and is deleted once another
+deletes it there too, whether or not I signed in to that team. For accounts
+previously linked to Apple, a signed notice of deletion from Apple follows
+the same rule. My account stays while I am such an owner, and is deleted once another
 owner is named or nobody else is left in the team.
 
 ```quint

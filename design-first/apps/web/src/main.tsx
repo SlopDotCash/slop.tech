@@ -11,7 +11,7 @@ widgets?.installTurnstileTwin(window)
 const twin = import.meta.env.DEV
   ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage, helper: (await import("./dev/sample.ts")).sampleHelper, staff: ["staff@slop.tech"], turnstile: widgets?.turnstileTestKeys.pass })
   : undefined
-const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch, redirect: (url: string) => window.location.assign(twin.stripe(url)) } : {}), storage: () => localStorage })
+const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch, redirect: (url: string) => window.location.assign(twin.finishProvider(url) ?? twin.stripe(url)) } : {}), storage: () => localStorage })
 
 applyTheme(readTheme(localStorage))
 

@@ -425,7 +425,7 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
     if (account?.id === current?.id) return Option.none()
     return Option.some(account && workspace ? try withOrganizations(account) : account)
   })
-  const onResume = (workspace: boolean) => Stream.drain(Stream.mapEffect(Stream.drop(Stream.changes(accessChecks), 1), (available) => effect {
+  const onResume = (workspace: boolean) => Stream.drain(Stream.mapEffect(Stream.drop(accessChecks, 1), (available) => effect {
     if (!available) return
     const checked = try Effect.result(recheck(workspace))
     if (Result.isFailure(checked)) {
@@ -435,8 +435,7 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
   }))
   const identity = Stream.unwrap(effect {
     try Effect.uninterruptible(SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none())))
-    const users = Stream.map(people, (current) => current && { id: current.id, workspaceTourPending: current.workspaceTourPending })
-    return Stream.merge(users, onResume(false))
+    return Stream.merge(Stream.map(people, (current) => current && { id: current.id, workspaceTourPending: current.workspaceTourPending }), onResume(false))
   })
   const viewerStream = Stream.unwrap(effect {
     const loaded = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => {
@@ -583,7 +582,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
   }
 }
 
-function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: AuthRequests, { ref }: ViewerState) {
+function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: AuthRequests, { ref, refreshViewer, changed }: ViewerState) {
   return {
     effect askOf(code: string) {
       const current = try SubscriptionRef.get(ref)
@@ -636,9 +635,17 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
     effect respondToDevice(request: DeviceRequest, decision: DeviceDecision) {
       const user = try fetchUser
       if (user?.id !== request.person) {
-        throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
+        try refreshViewer
+        throw changed
       }
-      const res = try jsonReq(`/auth/device/${decision}`, { method: "POST", body: JSON.stringify({ userCode: request.code }) })
+      const res = try jsonReq(`/auth/device/${decision}`, {
+        method: "POST", cache: "no-store", redirect: "error", headers: actorHeaders(request.person),
+        body: JSON.stringify({ userCode: request.code }),
+      })
+      if (res.status === 401 || (isRecord(res.body) && res.body.code === "ACCOUNT_CHANGED")) {
+        try refreshViewer
+        throw changed
+      }
       if (res.status !== 200 || !isRecord(res.body) || res.body.success !== true) {
         throw new SignInRefused({ reason: "Could not confirm your decision. Check the code and try again." })
       }
@@ -724,8 +731,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
       effect finishWorkspaceTour(person: PersonId) {
-        try SubscriptionRef.update(ref, (current) => current?.id === person ? { ...current, workspaceTourPending: false } : current)
         try accountRequest(person, "update-user", { workspaceTourPending: false })
+        try SubscriptionRef.update(ref, (current) => current?.id === person ? { ...current, workspaceTourPending: false } : current)
       },
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
         const callbackURL = typeof returnTo === "object"
@@ -737,10 +744,12 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
             catch: () => new SignInRefused({ reason: "Open a valid workspace link to continue." }),
           })
           : returnTo ?? (mode === "join" ? "/start" : "/")
+        const retry = callbackURL === "/" ? "/signin?mode=in" : callbackURL
+        const errorCallbackURL = `${retry}${retry.includes("?") ? "&" : "?"}signInFailed=${door.kind}`
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
-            body: JSON.stringify({ email: door.email, callbackURL }),
+            body: JSON.stringify({ email: door.email, callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
           return { kind: "linkSent", email: door.email } satisfies Entry
@@ -751,21 +760,16 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           const draft = try Effect.sync(() => loadHomeDraft())
           const res = try jsonReq("/auth/sign-in/social", {
             method: "POST",
-            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL }),
+            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
-          const target = isRecord(res.body) && typeof res.body.url === "string" ? res.body.url : undefined
-          if (target) try Effect.mapError(verifySignInDraft(), (reason) => new SignInRefused({ reason, draft: true }))
+          const target = isRecord(res.body) && res.body.redirect === true && typeof res.body.url === "string" ? URL.parse(res.body.url) : null
+          if (!target || target.protocol !== "https:" || target.username || target.password) throw new SignInRefused({ reason: `Could not open ${door.provider}. Try again.` })
+          try Effect.mapError(verifySignInDraft(), (reason) => new SignInRefused({ reason, draft: true }))
           const current = try Effect.sync(() => stillHere() && draft === loadHomeDraft())
           if (!current) throw new SignInRefused({ reason: "Check your draft and start sign-in again." })
-          if (target) {
-            try Effect.try({ try: () => redirect(target), catch: () => new SignInRefused({ reason: "Could not open the sign-in page." }) })
-            return { kind: "redirecting", provider: door.provider } satisfies Entry
-          }
-          const who = try fetchViewer
-          if (who === undefined) throw new SignInRefused({ reason: "Session could not be established." })
-          try SubscriptionRef.set(ref, who)
-          return { kind: "signedIn", viewer: who } satisfies Entry
+          try Effect.try({ try: () => redirect(target.href), catch: () => new SignInRefused({ reason: "Could not open the sign-in page." }) })
+          return { kind: "redirecting", provider: door.provider } satisfies Entry
         }
 
         try verifyPasskey()

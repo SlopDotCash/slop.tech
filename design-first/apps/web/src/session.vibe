@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"
 import { ids, spaceOf, type OrgId, type PersonId } from "@vc/kit"
+import type { Door as IdentityDoor } from "../gen/identity.ts"
 import { browserRedirect, defaultFetch, requestPasskeyAssertion, requestPasskeyCreation } from "./shell/browser.ts"
 import { invalidated } from "./transport.vibe"
 
@@ -16,7 +17,8 @@ export interface Viewer {
   readonly orgs: ReadonlyArray<OrgLink>
 }
 
-export type Provider = "Google" | "Apple"
+export const providers = ["GitHub", "Google"] as const satisfies ReadonlyArray<Exclude<IdentityDoor, "Passkey">>
+export type Provider = (typeof providers)[number]
 
 export type Door =
   | { readonly kind: "passkey" }
@@ -33,7 +35,12 @@ export type HumanCheck = typeof HumanCheckGiven.Type
 
 const humanCheckOf = Schema.decodeUnknownOption(HumanCheckGiven)
 
-export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string }
+export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "redirecting" } | { readonly kind: "linkSent"; readonly email: string }
+
+export interface SignInReturn {
+  readonly callbackURL: string
+  readonly retry: string
+}
 
 export error SignInRefused { reason: string }
 
@@ -42,17 +49,18 @@ export error SessionUnreachable { status: number }
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined, SessionUnreachable>
   humanCheck(): HumanCheck!SignInRefused
-  signIn(door: Door, back?: string): Entry!SignInRefused
-  signOut(): void!!
+  signIn(door: Door, returnTo: SignInReturn): Entry!SignInRefused
+  signOut(): void!SignInRefused
+  accountDeleted(): void!!
   signOutDevice(token: string): void!SignInRefused
   signOutOthers(): void!SignInRefused
   addPasskey(): void!SignInRefused
   removePasskey(id: string): void!SignInRefused
 }
 
-export effect function signIn(door: Door, back?: string) {
+export effect function signIn(door: Door, returnTo: SignInReturn) {
   const session = try Session
-  return try session.signIn(door, back)
+  return try session.signIn(door, returnTo)
 }
 
 export effect function signOutDevice(token: string) {
@@ -284,6 +292,18 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       return { kind: "signedIn", viewer: who } satisfies Entry
     }
 
+    const clearViewer = effect {
+      loaded = true
+      try SubscriptionRef.set(ref, undefined)
+    }
+
+    const revokeHere = jsonReq("/auth/sign-out", { method: "POST", body: "{}" })
+    const endSession = effect {
+      const res = try revokeHere
+      if (!res.ok || !isRecord(res.body) || res.body.success !== true) throw new SignInRefused({ reason: "Could not confirm sign-out. Try again." })
+      try clearViewer
+    }
+
     const withAFreshPasskey = <A>(change: { readonly ok: boolean; readonly status: number; readonly body: unknown }!SignInRefused, done: (body: unknown) => A!SignInRefused) => effect {
       const first = try change
       if (first.ok) return try done(first.body)
@@ -292,8 +312,11 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       const now = try presentedPasskey
       loaded = true
       if (was !== undefined && now.id !== was.id) {
-        jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
-        try SubscriptionRef.set(ref, undefined)
+        const failed = endSession catch () => true
+        if (failed) {
+          try SubscriptionRef.set(ref, now)
+          throw new SignInRefused({ reason: "That passkey signed in to another account. Sign out and try again with your own." })
+        }
         throw new SignInRefused({ reason: "That passkey belongs to another account, so nothing changed and this device is signed out. Sign in again with your own." })
       }
       try SubscriptionRef.set(ref, now)
@@ -327,44 +350,36 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
         if (given === undefined) throw new SignInRefused({ reason: "Could not get the email link ready." })
         return given
       },
-      effect signIn(door: Door, back?: string) {
-        const callbackURL = back ?? "/projects"
+      effect signIn(door: Door, { callbackURL, retry }: SignInReturn) {
+        if (door.kind === "passkey") return try passkeySignIn
+        const errorCallbackURL = `${retry}${retry.includes("?") ? "&" : "?"}signInFailed=${door.kind}`
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
-            body: JSON.stringify({ email: door.email, callbackURL }),
+            body: JSON.stringify({ email: door.email, callbackURL, errorCallbackURL }),
             ...(door.proof === undefined ? {} : { headers: { "cf-turnstile-response": door.proof } }),
           })
           if (refusedAsAPerson(res.body)) throw new SignInRefused({ reason: "We could not tell that you are a person, so no link was sent. Do the check again, then send." })
-          if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
+          if (!res.ok) throw new SignInRefused({ reason: "Could not send your sign-in link. Try again." })
           return { kind: "linkSent", email: door.email } satisfies Entry
         }
 
-        if (door.kind === "provider") {
-          const res = try jsonReq("/auth/sign-in/social", {
-            method: "POST",
-            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL }),
-          })
-          if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
-          if (isRecord(res.body) && typeof res.body.url === "string") {
-            const target = res.body.url
-            Effect.try(() => redirect(target)) catch () => undefined
-          }
-          const who = try signedInViewer
-          if (who === undefined) {
-            throw new SignInRefused({ reason: `Continue in ${door.provider} to finish signing in.` })
-          }
-          loaded = true
-          try SubscriptionRef.set(ref, who)
-          return { kind: "signedIn", viewer: who } satisfies Entry
-        }
-
-        return try passkeySignIn
+        const res = try jsonReq("/auth/sign-in/social", {
+          method: "POST",
+          body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
+        })
+        const unavailable = new SignInRefused({ reason: `Could not open ${door.provider}. Try again or request an email link.` })
+        if (!res.ok || !isRecord(res.body) || res.body.redirect !== true || typeof res.body.url !== "string" || !res.body.url.startsWith("https://")) throw unavailable
+        const target = res.body.url
+        try Effect.try({ try: () => redirect(target), catch: () => unavailable })
+        return { kind: "redirecting" } satisfies Entry
       },
       effect signOut() {
-        jsonReq("/auth/sign-out", { method: "POST", body: "{}" }) catch () => undefined
-        loaded = true
-        try SubscriptionRef.set(ref, undefined)
+        try endSession
+      },
+      effect accountDeleted() {
+        revokeHere catch () => undefined
+        try clearViewer
       },
       effect signOutDevice(token: string) {
         const res = try jsonReq("/auth/revoke-session", { method: "POST", body: JSON.stringify({ token }) })

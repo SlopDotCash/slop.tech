@@ -10,7 +10,7 @@ import { oauthDeviceAuthorization, verifyOAuthQueryParams } from "@better-auth/o
 import { passkey } from "@better-auth/passkey"
 import { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl, ids, isReservedSlug } from "@vc/kit"
 import type { AskId, ClockShape, Endpoints, PersonId } from "@vc/kit"
-import { appoints, builds, inviteLifeDays } from "../gen/identity.effect.vibe"
+import { appoints, builds, inviteLifeDays, linkLifeMinutes } from "../gen/identity.effect.vibe"
 import type { OrganizationBootstrap } from "./organization.auth.vibe"
 import { type AuthD1Database, isAuthD1 } from "./db.vibe"
 import { agentClaims, agentConnections, ensureAgentConnections, generateAgentRefreshToken } from "./agent-connections.auth.vibe"
@@ -102,6 +102,11 @@ schema ActiveOrganization { readonly activeOrganizationId: string }
 schema OrganizationReference { readonly organizationId: string }
 schema InvitationGrant { readonly id: string; readonly organizationId: string; readonly inviterId: string; readonly role: string }
 const rosterPaths = new Set(["/organization/list-members", "/organization/get-full-organization", "/organization/get-active-member-role", "/organization/list-invitations"])
+
+const managementPaths = new Set([
+  "/organization/update", "/organization/remove-member", "/organization/update-member-role",
+  "/organization/cancel-invitation", "/organization/leave", "/organization/invite-member",
+])
 
 export const agentScope = "mcp"
 
@@ -256,12 +261,12 @@ export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Re
   return { endpoint, secret }
 }
 
-function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets): SocialOAuthSecrets {
+function socialProviders(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets) {
+  const client = (clientId?: string, clientSecret?: string) =>
+    clientId && clientSecret ? { clientId, clientSecret, requireEmailVerification: true } : undefined
   return {
-    githubClientId: override?.githubClientId ?? secrets?.GITHUB_CLIENT_ID,
-    githubClientSecret: override?.githubClientSecret ?? secrets?.GITHUB_CLIENT_SECRET,
-    googleClientId: override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID,
-    googleClientSecret: override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET,
+    google: client(override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID, override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET),
+    github: client(override?.githubClientId ?? secrets?.GITHUB_CLIENT_ID, override?.githubClientSecret ?? secrets?.GITHUB_CLIENT_SECRET),
   }
 }
 
@@ -384,8 +389,9 @@ function passkeysNeedAPasskey(clock: ClockShape, stepUps?: AuthPasskeyStepUps) {
         handler: createAuthMiddleware(async (context) => {
           const signedIn = await getSessionFromCtx(context)
           if (signedIn === null) return
-          const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
           const removing = context.path === "/passkey/delete-passkey"
+          if (!removing && !signedIn.user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email before adding a passkey." })
+          const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
           if (held === 0 && !removing) return
           const at = presentedAt(signedIn.session)
           const time = await now()
@@ -549,27 +555,34 @@ function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig)
   } satisfies BetterAuthPlugin
 }
 
-function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets): Array<GenericOAuthConfig> {
+schema GitHubProfile { id: Schema.Int; login: Schema.NonEmptyString; name: string | null; email: string | null }
+schema GitHubAddress { email: Schema.NonEmptyString; verified: boolean; primary: boolean }
+
+effect function githubIdentity(base: string, token: string) {
+  provide FetchHttpClient.layer {
+    const get = (path: string) => effect {
+      const response = try HttpClient.execute(HttpClientRequest.get(`${base}/github/${path}`)
+        |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${token}`))
+      return response.status === 200 ? try response.json : undefined
+    }
+    const [user, emails] = try Effect.all([get("user"), get("user/emails")], { concurrency: 2 })
+    const profile = try Schema.decodeUnknownEffect(GitHubProfile)(user)
+    const addresses = try Schema.decodeUnknownEffect(Schema.Array(GitHubAddress))(emails)
+    const address = addresses.find((row) => profile.email === null ? row.primary : row.email === profile.email)
+    if (!address) return null
+    return { id: profile.id, name: profile.name || profile.login, email: address.email, emailVerified: address.verified }
+  }
+}
+
+function buildGenericOAuthConfigs(oauthBase: string, social: ReturnType<typeof socialProviders>): Array<GenericOAuthConfig> {
   const base = oauthBase.replace(/\/+$/, "")
   const configs: Array<GenericOAuthConfig> = []
-  if (social.githubClientId && social.githubClientSecret) {
-    configs.push({
-      providerId: "github",
-      clientId: social.githubClientId,
-      clientSecret: social.githubClientSecret,
-      authorizationUrl: `${base}/github/login/oauth/authorize`,
-      tokenUrl: `${base}/github/login/oauth/access_token`,
-      userInfoUrl: `${base}/github/user`,
-      scopes: ["read:user", "user:email"],
-      pkce: true,
-    })
-  }
-  if (social.googleClientId && social.googleClientSecret) {
+  if (social.google) {
     configs.push({
       providerId: "google",
-      clientId: social.googleClientId,
-      clientSecret: social.googleClientSecret,
+      ...social.google,
       discoveryUrl: `${base}/google/.well-known/openid-configuration`,
+      requireIdTokenVerification: true,
       authorizationUrl: `${base}/google/o/oauth2/v2/auth`,
       tokenUrl: `${base}/google/token`,
       userInfoUrl: `${base}/google/v1/userinfo`,
@@ -577,18 +590,20 @@ function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets)
       pkce: true,
     })
   }
+  if (social.github) {
+    configs.push({
+      providerId: "github",
+      ...social.github,
+      authorizationUrl: `${base}/github/login/oauth/authorize`,
+      tokenUrl: `${base}/github/login/oauth/access_token`,
+      getUserInfo: async ({ accessToken }) => accessToken
+        ? Effect.runPromise(githubIdentity(base, accessToken).pipe(Effect.catch(() => succeed(null))))
+        : null,
+      scopes: ["read:user", "user:email"],
+      pkce: true,
+    })
+  }
   return configs
-}
-
-function nativeSocialProviders(social: SocialOAuthSecrets): BetterAuthOptions["socialProviders"] {
-  const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {}
-  if (social.githubClientId && social.githubClientSecret) {
-    providers.github = { clientId: social.githubClientId, clientSecret: social.githubClientSecret }
-  }
-  if (social.googleClientId && social.googleClientSecret) {
-    providers.google = { clientId: social.googleClientId, clientSecret: social.googleClientSecret }
-  }
-  return Object.keys(providers).length > 0 ? providers : undefined
 }
 
 const minuteS = 60
@@ -602,7 +617,7 @@ export const signInLimits = {
 function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombstones) {
   const sendMagicLink = magicLinkSenderOf(setup)
   const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
-  const social = socialSecretsFrom(setup.secrets, setup.social)
+  const social = socialProviders(setup.secrets, setup.social)
   const oauthEndpoint = setup.endpoints?.oauth ?? ""
   const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
   const extraPlugins: Array<BetterAuthPlugin> = []
@@ -664,10 +679,11 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
           }
         }),
       }, {
-        matcher: (context) => context.path === "/organization/leave" || context.path === "/organization/invite-member",
+        matcher: (context) => managementPaths.has(context.path ?? ""),
         handler: createAuthMiddleware(async (context) => {
           const session = await getSessionFromCtx(context)
           if (!session?.user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email first" })
+          if (context.path !== "/organization/leave" && context.path !== "/organization/invite-member") return
           if (context.path === "/organization/invite-member" && !invitationMail) {
             throw new APIError("SERVICE_UNAVAILABLE", { message: "Invitation email is not configured" })
           }
@@ -730,7 +746,6 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     },
   })
   if (genericConfigs.length > 0) extraPlugins.push(genericOAuth({ config: genericConfigs }))
-  const nativeSocial = oauthEndpoint === "" ? nativeSocialProviders(social) : undefined
 
   return {
     appName: "slop.tech",
@@ -738,19 +753,32 @@ function options(setup: AuthSetup, storedSlug: StoredSlug, tombstones: SlugTombs
     basePath: authPaths.base,
     secret: setup.secret,
     database: setup.database,
-    user: { additionalFields: {
-      workspaceTourPending: { type: "boolean", required: false, defaultValue: () => true, validator: { input: Schema.toStandardSchemaV1(Schema.Literal(false)) } },
-    } },
     trustedOrigins: [setup.origin],
+    user: {
+      additionalFields: {
+        workspaceTourPending: { type: "boolean", required: false, defaultValue: () => true, validator: { input: Schema.toStandardSchemaV1(Schema.Literal(false)) } },
+      },
+      validateUserInfo: async ({ user, source }, ctx) => {
+        if (source.method !== "oauth") return
+        const verifyByEmail = { error: "email_not_verified", errorDescription: "Sign in with an email link to verify your address." }
+        if (!user.email || user.emailVerified !== true) return verifyByEmail
+        if (source.action === "create-user") return
+        const owner = user.id && await ctx.context.internalAdapter.findUserById(user.id)
+        if (!owner || owner.email.toLowerCase() !== user.email.toLowerCase()) {
+          return { error: "email_does_not_match", errorDescription: "Sign in with a link sent to your original email address." }
+        }
+        if (owner.emailVerified !== true) return verifyByEmail
+      },
+    },
     disabledPaths: ["/token"],
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
-    ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
+    ...(oauthEndpoint === "" ? { socialProviders: social } : {}),
     plugins: [
       bindSession,
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock, setup.passkeyStepUps),
-      magicLink({ storeToken: "hashed", sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
+      magicLink({ storeToken: "hashed", expiresIn: linkLifeMinutes * minuteS, sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       organization({
         roles: orgRoles,
         schema: { invitation: { additionalFields: {
@@ -857,6 +885,12 @@ export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   if (db === undefined) return
   await ensureTombstoneTable(db)
   await ensureAgentConnections(db)
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_replace_magic_link AFTER INSERT ON verification
+    WHEN NEW.identifier GLOB 'magic-link:*' AND json_valid(NEW.value)
+    BEGIN
+      DELETE FROM verification WHERE id <> NEW.id AND identifier GLOB 'magic-link:*'
+        AND CASE WHEN json_valid(value) THEN lower(json_extract(value, '$.email')) END = lower(json_extract(NEW.value, '$.email'));
+    END`).run()
   await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_keep_last_passkey BEFORE DELETE ON passkey
     WHEN EXISTS (SELECT 1 FROM user WHERE id = OLD.userId)
       AND NOT EXISTS (SELECT 1 FROM passkey WHERE userId = OLD.userId AND id <> OLD.id)

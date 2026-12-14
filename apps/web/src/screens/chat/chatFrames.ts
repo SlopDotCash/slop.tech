@@ -59,9 +59,9 @@ export const BuildStateSchema = Schema.Struct({
   sandboxId: Schema.optional(Schema.String),
   branch: Schema.optional(Schema.String),
   runKey: Schema.optional(Schema.String),
-  repairable: Schema.optional(Schema.Boolean),
   developing: Schema.optional(Schema.Boolean),
   developError: Schema.optional(Schema.String),
+  repairable: Schema.optional(Schema.Boolean),
   mergeError: Schema.optional(Schema.String),
   sha: Schema.optional(Schema.String),
   threadSha: Schema.optional(SourceRevisionSchema.fields.sha),
@@ -287,13 +287,15 @@ export function buildProblem(active: Thread) {
   return error?.includes(legacySetupFailure) ? "Setup stopped before checks ran." : error
 }
 
-export function retryRevision(active: Thread) {
+export function retryFor(active: Thread) {
   const build = active.buildState
   if (active.workerGoal !== undefined || active.savedBuild || active.requiresFreshInstruction || active.paused || active.starterLeft ||
-      active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
-      !build.sha || (build.threadSha ?? build.sha) !== build.sha || (build.branch && build.branch !== `thread/${active.id}`) ||
-      build.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, build.sha)) return undefined
-  return build.sha
+      (active.state !== "waiting" && active.state !== "review")) return undefined
+  if (active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
+      (!build.sha && !build.runKey)) return { kind: "build" } as const
+  if (active.draftAttachments?.length || !build.sha || (build.threadSha ?? build.sha) !== build.sha ||
+      build.branch !== `thread/${active.id}` || build.runKey !== checksRunKey(`refs/heads/${build.branch}`, build.sha)) return { kind: "instruction" } as const
+  return { kind: "checks", sha: build.sha } as const
 }
 
 export const sendActionFor = (active: Thread, goalActive: boolean): { readonly tool: SendTool; readonly label: string } => {
@@ -343,7 +345,7 @@ export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint)
   `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
 
 export type ResolvedPreview =
-  | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
+  | { readonly state: "Live"; readonly sha: string; readonly url: string; readonly displayUrl: string }
   | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
   | {
       readonly state: "Building" | "Failed" | "Stopped"
@@ -373,7 +375,7 @@ export const resolvePreview = (
   if (current.state === "Lapsed") return { state: "Lapsed" }
   if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
-  return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
+  return url ? { state: "Live", sha: checks.sha, url, displayUrl: new URL(url).host } : { state: "Failed" }
 }
 
 export interface ResolvedChecks {

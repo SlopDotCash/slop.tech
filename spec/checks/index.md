@@ -217,8 +217,8 @@ pure def sometimesFailedAtProofs(r: Run): bool = r.result == Failed and upNext(r
 
 It is opened once and stays where it stopped, and its Checks open at the
 stage that failed. A failed run on a thread's branch opens in that thread. A
-failed run on main opens in the project chat and on the merged thread's
-strip. Only a failed run is opened. The thread records it as failed checks,
+failed run on main opens in the project chat and in Build for the
+merged thread. Only a failed run is opened. The thread records it as failed checks,
 and goes back to work once its project has a free place and is not paused;
 until then it waits as ready for review, marked Checks failed
 ([Chat](../chat/index.md#a-thread-marked-checks-failed-stays-ready-for-review-until-its-project-has-a-free-place-then-goes-back-to-work)).
@@ -316,8 +316,8 @@ pure def lawARuleNotReachedKeepsItsLastState(r: Run, named: bool, hasProof: bool
 
 ### The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread
 
-What a run on a thread's branch finds shows only in that thread's Checks
-and Changes, beside the stories and rules the thread has not merged; it
+What a run on a thread's branch finds shows in Build for that thread,
+beside the stories and rules the thread has not merged. It
 never sets the state the PRD shows. The PRD shows each section's stories
 and rules as they stand on main, each with what the latest run on main that
 passed or failed found of it.

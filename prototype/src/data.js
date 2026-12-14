@@ -76,7 +76,7 @@ const VC_PILOT_THREADS = ["t6", "t5", "t4", "t1", "t2", "t3", "t7"];
 const VC_SEED = {
   ui: {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
-    thread: "root", buildMode: "build", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
+    thread: "root", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
     prdSection: "booking", prdEdit: null,
     designVersion: 4, pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
     keyDraft: "", joinKey: null,

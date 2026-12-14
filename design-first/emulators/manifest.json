@@ -43,7 +43,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "e4adb6dab1fb6dfe30186e1c33ddc69900362d1db9955ca133dc31b21af5e396",
+      "contractHash": "291deb97d7719b57c48da848ec362fab638c79cc1dc08424e07e93adef0d2203",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -121,8 +121,8 @@
         "packages/twins/src/oauth.vibe"
       ],
       "status": "unverified",
-      "contractHash": "466ea5f54c4f23361a5000702b7d398daa416160502d05626dc1f85068392841",
-      "notes": "OAuth 2.0 / OIDC emulator for Google and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
+      "contractHash": "707d5d4a709b8ef51c46aecb19da755ffb27c5841b69c9901331faa1a7f87dcf",
+      "notes": "OAuth 2.0 / OIDC emulator for GitHub, Google and legacy Apple clients, with PKCE, GitHub profile and primary email, JWKS, device flow and token revocation (mounted at /oauth).",
       "capturesDir": "emulators/captures/oauth"
     },
     {

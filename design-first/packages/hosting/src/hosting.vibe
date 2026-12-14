@@ -269,7 +269,9 @@ function withReleases(raw: unknown): unknown {
 }
 
 function withPlan(raw: unknown): unknown {
-  return typeof raw !== "object" || raw === null || "plan" in raw ? raw : { ...raw, plan: Hosting.initial.plan, planHeard: Hosting.initial.planHeard }
+  if (typeof raw !== "object" || raw === null || "planRevision" in raw) return raw
+  const { plan, planHeard, planRevision } = Hosting.initial
+  return { plan, ...raw, planHeard, planRevision }
 }
 
 function withPuzzleOnly(raw: unknown): unknown {
@@ -1568,7 +1570,7 @@ const hostingAccepts = [
   accept<HostingEvent, HostingSender, void, typeof OwnersPlanSchema.Type>(
     Hosting.acceptBillingPlanHosting.instance,
     OwnersPlanSchema,
-    (m) => ({ event: { type: "hearPlan", plan: m.plan }, detail: undefined }),
+    (m, cause) => ({ event: { type: "hearPlan", plan: m.plan, planRevision: cause.seq }, detail: undefined }),
     () => Effect.succeed("Billing" as HostingSender),
   ),
 ]

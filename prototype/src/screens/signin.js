@@ -30,6 +30,7 @@
       <form class="signin-email" data-submit="signin-email"><label class="sr" for="signin-email">Email</label><input class="input" type="email" id="signin-email" data-model="ui.signinEmail" value="${esc(s.ui.signinEmail)}" placeholder="you@example.com" autocomplete="email"><button type="submit" class="btn">Email me a link</button></form>
     </div>`;
   const sent = (s, act) => `<div class="stack" data-email-act="${act}"><strong>Check your email</strong><span class="small quiet clip">${esc(s.ui.signinEmail)}</span>
+      <span class="small quiet">Only the latest link works. Use it once within 15 minutes.</span>
       <div class="row">${ui.btn("Back", "set", { kind: "ghost", data: { path: "ui.signinStep", value: "choose" } })}</div></div>`;
   const doors = (s, act, passkey) => (s.ui.signinStep === "sent" ? sent(s, act) : ids(s, act, passkey));
 
@@ -282,7 +283,6 @@
     const s = VC.state;
     const before = s.projects.length;
     Object.assign(s.ui.newProject, { start: "browser", from: "prompt", repo: null });
-    s.ui.buildMode = "build";
     VC.act("create-project");
     if (s.projects.length > before) s.ui.startDone = null;
   });

@@ -804,7 +804,7 @@ it.live(`GitHub verification authenticates an App and lists only its installatio
   }
 })
 
-it.live(`Work as a team: the oauth twin signs people in through Google and Apple with PKCE, signed ID tokens and refusals on cue (spec/identity/index.md, "Story: Work as a team")`, () => effect {
+it.live(`Work as a team: the OAuth twin handles GitHub and Google sign-in, legacy Apple callbacks, PKCE and refused grants (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
   provide startTwins(["oauth"]) {
     const { endpoints } = try Twins
     const oauth = endpoints.oauth
@@ -941,6 +941,42 @@ it.live(`Work as a team: the oauth twin signs people in through Google and Apple
         claims: [claims?.aud, claims?.nonce, claims?.email, claims?.iss === `${oauth}/google`], profile: profile.json.email, denied: new URL(denied.headers.location).searchParams.get("error"),
       },
       { discovery: true, badVerifier: [400, "invalid_grant"], signedIn: [302, "s-1", true], claims: ["vc-web", "n-1", "ada@example.com", true], profile: "ada@example.com", denied: "access_denied" },
+    )
+
+    const github = oauthTwinClients.github
+    const githubBack = `${back}/github`
+    const githubSignIn = (scope: string, callback = githubBack) => get(`${oauth}/github/login/oauth/authorize?${new URLSearchParams({ client_id: github.id, redirect_uri: callback, scope, state: "g-1", code_challenge: pkce(verifier), code_challenge_method: "S256" })}`)
+    const githubExchange = (code: string, secret = github.secret) => form(`${oauth}/github/login/oauth/access_token`, { client_id: github.id, client_secret: secret, code, redirect_uri: githubBack, code_verifier: verifier })
+    const githubGet = (path: string, token: string) => promise(() => http("GET", `${oauth}/github/${path}`, { headers: { authorization: `Bearer ${token}` } }))
+    const misplaced = new URL((try githubSignIn("user:email", elsewhere)).headers.location)
+    try promise(() => http("POST", `${oauth}/__twin/script`, { body: { provider: "github", user: { id: "2002", login: "grace", email: "grace@example.com", privateEmail: true } } }))
+    const callback = new URL((try githubSignIn("read:user user:email")).headers.location)
+    const code = codeOf(callback.href)
+    const refusedSecret = try githubExchange(code, "wrong")
+    const githubToken = try githubExchange(code)
+    const reused = try githubExchange(code)
+    const githubProfile = try githubGet("user", githubToken.json.access_token)
+    const githubEmails = try githubGet("user/emails", githubToken.json.access_token)
+    const limitedToken = try githubExchange(codeOf((try githubSignIn("read:user")).headers.location))
+    const noEmailScope = try githubGet("user/emails", limitedToken.json.access_token)
+    const wrongProvider = try githubGet("user", deviceTokens.json.access_token)
+    try promise(() => http("POST", `${oauth}/__twin/script`, { body: { provider: "github", user: { emailVerified: false } } }))
+    const unverifiedToken = try githubExchange(codeOf((try githubSignIn("user:email")).headers.location))
+    const unverifiedEmails = try githubGet("user/emails", unverifiedToken.json.access_token)
+    try same(
+      {
+        mismatch: [`${misplaced.origin}${misplaced.pathname}`, misplaced.searchParams.get("error"), misplaced.searchParams.has("code")],
+        callback: [`${callback.origin}${callback.pathname}`, callback.searchParams.get("state")],
+        grants: [refusedSecret.json.error, githubToken.json.token_type, reused.json.error],
+        profile: [githubProfile.json.login, githubProfile.json.id, githubProfile.json.email], emails: githubEmails.json,
+        limited: [noEmailScope.status, wrongProvider.status], unverified: unverifiedEmails.json,
+      },
+      {
+        mismatch: [githubBack, "redirect_uri_mismatch", false], callback: [githubBack, "g-1"],
+        grants: ["incorrect_client_credentials", "bearer", "bad_verification_code"],
+        profile: ["grace", 2002, null], emails: [{ email: "grace@example.com", primary: true, verified: true, visibility: "private" }],
+        limited: [404, 401], unverified: [{ email: "ada@example.com", primary: true, verified: false, visibility: "public" }],
+      },
     )
 
     const appleClient = oauthTwinClients.apple

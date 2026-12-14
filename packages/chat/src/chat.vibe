@@ -720,14 +720,12 @@ function pendingContext(turns: ReadonlyArray<StoredTurn>) {
 
 type ChatJob = Job<Event, Thread, ChatProviders>
 
-function handIn(
-  { sandboxId, sha }: Extract<WorkspaceExecResult, { pushed: true }>,
-  changes: Omit<Extract<CoordinateJobResult, { kind: "coded" }>, "kind" | "sandboxId" | "sha">,
-) {
-  return {
-    events: [{ type: "handIn" as const }],
-    result: { kind: "coded" as const, ...changes, sandboxId, sha },
-  }
+function askForDirection(result: Extract<CoordinateJobResult, { kind: "held" | "reported" | "question" | "error" }>) {
+  return { events: [{ type: "ask" as const, what: "Question" as const }], result }
+}
+
+function stopped(message: string, options: { refreshSha?: string; retirePreview?: boolean } = {}) {
+  return askForDirection({ kind: "error", message, ...options })
 }
 
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
@@ -736,10 +734,6 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const jobInput = input as CoordinateJobInput | undefined
     if (!jobInput || cell.kind !== "thread" || jobInput.org !== cell.org || jobInput.project !== cell.project ||
         jobInput.thread !== cell.thread || cell.thread !== String(key)) return []
-    const stopped = (message: string, options: { refreshSha?: string; retirePreview?: boolean } = {}) => ({
-      events: [{ type: "ask" as const, what: "Question" as Need }],
-      result: { kind: "error" as const, message, ...options },
-    })
     const check = (operation: ProjectOperation) => effect {
       const ready = admit ? try admit({ ...cell, queuedAt: jobInput.queuedAt ?? 0 }, operation, jobInput.person, jobInput.owner) : "ready" as const
       if (ready === "removed") return "superseded" as const
@@ -757,7 +751,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const status = try check("deliverReply")
       if (status === "superseded") return []
       if (status !== "ready") return stopped(blockedWork[status])
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result: { kind: "held" as const, publication, message } }
+      return askForDirection({ kind: "held", publication, message })
     }
     const blocked = (status: Exclude<ProjectReadiness, "ready" | "removed"> | "superseded") => effect {
       if (status === "superseded") return []
@@ -766,10 +760,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const ready = try admission
     if (ready === "superseded") return []
-    if (jobInput.reportOnly) return {
-      events: [{ type: "ask" as const, what: "Question" as Need }],
-      result: { kind: "reported" as const },
-    }
+    if (jobInput.reportOnly) return askForDirection({ kind: "reported" })
     if (ready === "provisioning" && now - jobInput.queuedAt < 10 * 60_000) {
       return { events: [], result: { kind: "queued" as const } }
     }
@@ -783,7 +774,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!result?.pushed) return stopped(result?.message ?? "The repository is unavailable. Compare the changes again.")
       const refreshed = providers.readWorkspace({ ...jobInput, operationId, canPublish, threadSha: result.sha }) catch () => undefined
       const workspace = refreshed?.kind === "ready" ? refreshed : undefined
-      return handIn(result, {
+      const recovered: CoordinateJobResult = {
+        kind: "coded",
         summary: recovery.action === "undo" ? "I undid the selected change." : "I restored the selected version.",
         files: workspace?.files ?? {},
         requirements: workspace?.project?.requirements,
@@ -791,16 +783,20 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         diffFiles: [],
         diff: result.diff ?? "",
         diffSummary: result.stats ?? "",
-      })
+        sandboxId: result.sandboxId,
+        sha: result.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result: recovered }
     }
     if (jobInput.retryChecks) {
       const result = providers.recheckBranch({ ...jobInput, operationId, canPublish, sha: jobInput.retryChecks }) catch () => undefined
       if (!result?.pushed) return stopped(result?.message ?? "Could not reach the repository. Try checking again.", { retirePreview: result?.changed })
-      return handIn(result, {
-        summary: "Running checks again on the same files.",
+      const checked: CoordinateJobResult = {
+        kind: "coded", summary: "Running checks again on the same files.",
         files: jobInput.previousFiles, requirements: jobInput.requirements, listing: jobInput.listing,
-        diffFiles: [], diff: "", diffSummary: "",
-      })
+        diffFiles: [], diff: "", diffSummary: "", sandboxId: result.sandboxId, sha: result.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result: checked }
     }
     if (jobInput.rebaseSha !== undefined) {
       const failed = { pushed: false as const, message: "Could not verify the branch to rebase. Check the thread revision and retry." }
@@ -811,19 +807,23 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         const result: CoordinateJobResult = rebased.conflict
           ? { kind: "question", text: rebased.message }
           : { kind: "error", message: rebased.message }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+        return askForDirection(result)
       }
       const refreshed = providers.readWorkspace({ ...jobInput, operationId, canPublish, threadSha: rebased.sha }) catch () => undefined
       if (refreshed?.kind !== "ready") {
         return stopped(refreshed?.kind === "blocked" ? refreshed.message : "The branch was rebased but I could not verify the updated files. Retry to reload the branch.", { refreshSha: rebased.sha })
       }
-      return handIn(rebased, {
+      const result: CoordinateJobResult = {
+        kind: "coded",
         summary: "Rebased the thread on main and submitted the new revision for checks.",
         files: refreshed.files,
         requirements: refreshed.project?.requirements,
         listing: refreshed.project?.listing,
         ...computeUnifiedDiff(jobInput.previousFiles, refreshed.files),
-      })
+        sandboxId: rebased.sandboxId,
+        sha: rebased.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result }
     }
     const effectivePrompt = jobInput.latestText.trim()
     const commitMessage = jobInput.commitMessage ?? (effectivePrompt !== ""
@@ -904,7 +904,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
           kind: "error",
           message: "The model did not return a valid set of project files. Retry or describe the change in smaller steps.",
         }
-        return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+        return askForDirection(result)
       }
       if (jobInput.owner) {
         const prepared = {
@@ -923,7 +923,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         kind: "error",
         message: "The model returned no changes or an incomplete app. Retry with a description of the expected page.",
       }
-      return { events: [{ type: "ask" as const, what: "Question" as Need }], result }
+      return askForDirection(result)
     }
     const beforePush = try admission
     if (beforePush !== "ready") return try blocked(beforePush)
@@ -959,9 +959,11 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (exec.changed && jobInput.publication) return stopped("The branch changed since this build was saved. Review the latest version and send a new instruction.", { retirePreview: true })
       if (jobInput.expectedSha && exec.changed) return stalePreview()
       if (jobInput.prepared && !exec.changed) return try hold(exec.message)
-      return stopped(exec.message)
+      const result: CoordinateJobResult = { kind: "error", message: exec.message }
+      return askForDirection(result)
     }
-    return handIn(exec, {
+    const result: CoordinateJobResult = {
+      kind: "coded",
       summary: generated.summary,
       listing: context.listing,
       requirements: context.requirements,
@@ -969,7 +971,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       diffFiles,
       diff,
       diffSummary,
-    })
+      sandboxId: exec.sandboxId,
+      sha: exec.sha,
+    }
+    return { events: [{ type: "handIn" as const }], result }
   }
 
 const workerProgress = {
@@ -1036,6 +1041,10 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   }
   if (event.type !== "startThread" && (try managedByGoal(key))) {
     throw { kind: "NotAnInput" as const, issues: "This task is managed by a swarm. Use the task controls in the project goal." }
+  }
+  if (event.type === "discard") {
+    const current = try requireAvailableRevision(key)
+    try writeBuildState(key, { ...current, phase: "done", developing: undefined, developError: undefined, currentStep: "Closed without merging", updatedAt: now })
   }
   if (goalActions.has(event.type)) return { kind: "skip" as const }
   if (event.type === "answer" || event.type === "steer") {
@@ -1467,6 +1476,7 @@ effect function requireAvailableRevision(key: InstanceKey, expectedSha?: string)
   if (expectedSha !== undefined && (expectedSha !== build.sha || !(try readThreadState(key)).checksPassed)) {
     throw { kind: "NotAnInput" as const, issues: "This build changed. Review the latest checked version before merging." }
   }
+  return build
 }
 
 effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | AnswerInput, current: Thread, actor: Actor) {
@@ -1736,10 +1746,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        try requireAvailableRevision(key)
         const { after } = try send(key, { type: "discard" }, actorFor(acting), { ...baseDetail(acting, input), worker: try readWorker(key) })
-        const current = try readBuildState(key)
-        try writeBuildState(key, { ...current, phase: "done", developing: undefined, developError: undefined, currentStep: "Closed without merging", updatedAt: Date.now() })
         return try snapshotFor(key, after as Thread, acting)
       },
     },

@@ -66,9 +66,9 @@ up. What an empty wallet cannot pay is not owed later. A stage already
 running when its project pauses may finish
 ([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
 the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Free prompts and calls on
-the user's key or subscription have no usage charge. Metered inference
-costs 2.5 times actual provider cost.
+container but charged nothing, here or later. Calls on the user's key
+or subscription and prompts reserved as free have no usage charge.
+Metered inference costs 2.5 credits per dollar of actual provider cost.
 While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
@@ -125,7 +125,7 @@ pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, in
 
 Each default machine reports seconds. Free build time is applied before
 adding billable seconds to that project's machine meter. Its price already includes markup, so the
-wallet pays whole cents directly, using the same funding order as builds.
+wallet pays in hundredths of a credit, using the same funding order as builds.
 If the wallet runs out or either spending cap is reached, the rest
 of that debit is forgiven. A default
 machine costs one thousandth of a cent per accepted second before markup.
@@ -172,8 +172,9 @@ model usage are refused. GitHub Actions never submits a wallet receipt.
 Each project carries fractional credit and provider cost between readings.
 All accepted seconds and model calls count toward provider cost. Only time
 beyond the remaining free allowance and generation without a free prompt
-reservation enter the charge or its fractional carry. Recovering a receipt
-uses the original reservation even if a plan has since started.
+reservation enter the charge or its fractional carry. Retries, repairs and
+recovered receipts keep the original free reservation even if a plan has
+since started.
 A paused or empty wallet records provider cost without debiting any funds. Unpayable usage stays forgiven after a refill. Provider costs remain
 visible when only part of the quote was payable. Billing shows the monthly
 totals separately from the latest 100 receipts. Each receipt retains its
@@ -342,7 +343,8 @@ term on two zero-dollar proration lines. This adds no credit midterm.
 A missing line or unverified invoice never unlocks a seat. A revoked
 invitation with no matching checkout releases the quote for replacement.
 An initial quote or positive proration below the USD card minimum of
-50 cents cannot proceed. A seat reduction still removes the departed
+50 cents cannot proceed. Only a verified renewal of an earlier term can
+post a positive payment below that minimum. A seat reduction still removes the departed
 members from renewal. If that puts the next charge below the minimum,
 show the potential balance carry and keep the paid term intact. A deferred
 charge without a payment receipt needs review and cannot grant access.
@@ -426,6 +428,7 @@ pure val buildersValues = Set(0, 1, 3)
 pure val billersValues = Set(0, 2)
 
 pure def planFee(builders: int): int = planPrice * planUnits(builders)
+pure def belowStripeMinimum(cents: int): bool = cents > 0 and cents < 50
 pure def discountedPlanFee(builders: int, percent: int): int =
   if (percent == 0) planFee(builders) else planFee(builders) * (100 - percent) / 100
 pure def invoiceBase(previousBuilders: int, paidSeats: int, amount: int): int =
@@ -454,6 +457,7 @@ pure val discountPercentValues = Set(0, 60, 100)
 pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, discountPercent: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool =
   by == Staff and w.made and not(w.dormantClosed) and paidSeats > 0 and
     0 <= amount and amount <= planFee(paidSeats) and 0 <= discountPercent and discountPercent <= 100 and
+    (belowStripeMinimum(amount) implies w.paidFor == 0 and w.paidThroughMs > 0) and
     reversedCredit >= 0 and reversedCredit <= planCredit(invoiceBase(w.paidFor, paidSeats, amount)) and
     (amount == 0 implies discountPercent == 100 and creditState == Spendable and reversedCredit == 0) and
     (if (w.paidFor == 0) termEnd > w.paidThroughMs and amount == discountedPlanFee(paidSeats, discountPercent)

@@ -33,7 +33,8 @@ The app keeps a list of published versions. It also knows the run whose checks m
 newest version uploaded to answer at the preview address. What staff took
 down is kept as the reason they gave, and nothing while it is up. It also
 knows the plan of the project's owner, which sets how much each of its
-addresses keeps, and whether billing has told it that plan yet, and which of
+addresses keeps. It remembers the latest plan revision and whether billing
+has answered since the app was created or restored. It also knows which of
 its versions take sign-in asks only with a puzzle, as [the sign-in
 rules](#an-address-whose-version-asks-for-sign-in-mail-only-with-a-worked-puzzle-takes-no-ask-without-one-and-hosting-notes-such-a-version-from-its-pages-as-it-puts-it-up)
 say.
@@ -57,14 +58,14 @@ type App = {
   preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
   audience: Audience, epoch: int,
   paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool,
-  plan: Pr::Plan, planHeard: bool, puzzleOnly: List[int]
+  plan: Pr::Plan, planHeard: bool, planRevision: int, puzzleOnly: List[int]
 }
 
 pure val initial: App = {
   preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
   audience: Invited, epoch: 0,
   paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false,
-  plan: Pr::Free, planHeard: false, puzzleOnly: List()
+  plan: Pr::Free, planHeard: false, planRevision: 0, puzzleOnly: List()
 }
 
 pure def roleOf(by: Sender): I::Role =
@@ -493,21 +494,31 @@ its addresses keep what the new plan gives at once. Until it has heard, its
 address record names no plan, and its addresses keep 1 GiB each, what an
 address record written before plans keeps, so an app older than plans or
 just restored is never squeezed into Free's room by a plan it has not
-heard. Only billing tells the plan.
+heard. Only billing tells the plan. Use the position of the sending
+event in the owner's billing history, including for notices queued
+before an upgrade. The app starts at revision zero and applies
+only newer notices. It remembers the latest revision across a restore,
+so a late answer or a repeated delivery cannot undo a later change.
 
 ```quint
-pure def canHearPlan(a: App, plan: Pr::Plan, by: Sender): bool = by == Billing and not(a.gone)
-pure def hearPlan(a: App, plan: Pr::Plan, by: Sender): App = { ...a, plan: plan, planHeard: true }
+pure def canHearPlan(a: App, plan: Pr::Plan, planRevision: int, by: Sender): bool =
+  by == Billing and not(a.gone) and planRevision > a.planRevision
+pure def hearPlan(a: App, plan: Pr::Plan, planRevision: int, by: Sender): App =
+  { ...a, plan: plan, planHeard: true, planRevision: planRevision }
 
 pure def asksForPlan(a: App): bool = not(a.planHeard) and not(a.gone)
 
 pure def stepOnlyBillingTellsThePlan(before: App, via: str, after: App): bool =
   (after.plan != before.plan or (after.planHeard and not(before.planHeard))) implies via == "hearPlan"
 
+pure def alwaysPlanRevisionIsNonnegative(a: App): bool = a.planRevision >= 0
+pure def stepOnlyANewerPlanIsHeard(before: App, via: str, after: App): bool =
+  if (via == "hearPlan") after.planRevision > before.planRevision else after.planRevision == before.planRevision
+
 pure def sometimesOnTheLargestPlan(a: App): bool = a.planHeard and a.plan == Pr::P200 and a.published > 0
 
 pure val eval_witness_sometimesOnTheLargestPlan =
-  (("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("hearPlan", Pr::P200, Billing))
+  (("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("hearPlan", Pr::P200, 1, Billing))
 ```
 
 ## Story: Keep what my app's users save
@@ -851,14 +862,18 @@ pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: in
 ### An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up
 
 As hosting puts a version up, at the preview address or as the published
-app, it reads that version's pages and scripts together, for a build
-bundles many pages into one script, and notes the version as asking only
-with a puzzle when it fetches a sign-in puzzle at least as often as it asks
-for sign-in mail, or never asks. A place asks for sign-in mail where it
-names the ask's path, `/_slop/sign-in`; a class, an id or a page's own route
+app, it checks each of that version's pages and scripts. It notes the
+version only when every file that asks for sign-in mail names the puzzle
+endpoint at least as often as the mail endpoint. An unrelated page such
+as `/sign-in/puzzle` never counts as `/_slop/sign-in/puzzle`. Extra
+puzzle calls in one script cannot cover a second script that still
+asks without one. Both `/_slop/sign-in` and the relative path
+`_slop/sign-in` count as requests. A class, an id or a page's own route
 that only holds the words sign-in asks for nothing. Code that builds its
-`/_slop` paths from parts hides which of its sign-in paths ask, so there
-each one counts as an ask. A version that asks anywhere without a puzzle of
+`/_slop` paths from parts can share its base across files. If any file
+uses a separate base, each sign-in path counts as an ask in the file
+where it appears. Only the full puzzle endpoint counts as evidence for
+an ask, including one built from parts. A version that asks anywhere without a puzzle of
 its own, such as a second sign-in page left as it was, bundled beside one
 that fetches a puzzle, is not noted, nor is one hosting has not put up since
 it began noting versions, so the people using it keep the allowance of the
@@ -915,7 +930,11 @@ pure val eval_witness_sometimesPublishedAsksOnlyWithAPuzzle =
 
 ### A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
 
-The room is the plan's
+If the database itself runs out of space, adding or changing a record or
+copying a Site fails as full. The previous contents and byte count remain
+intact. A larger plan cannot increase the capacity of the database.
+
+The room for record contents is the plan's
 ([Plans](../billing/prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)),
 as the app last heard it, and a larger plan lifts an address that was full
 on a smaller one at once. A full address still takes a record small enough

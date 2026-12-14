@@ -1,16 +1,12 @@
 // spec/billing/index.md, "Story: Never be surprised by a bill"; spec/billing/index.md, "Story: Know what everything costs"
 import { ids, type Endpoints, type IdemKey, type OrgId } from "@vc/kit"
-import { discountedPlanFee, minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
+import { belowStripeMinimum, discountedPlanFee, minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 import { BuilderDiscount, DiscountTerms, type Invite, type InviteAction, InviteCode, type InvitePage, PromotionId, type PlanAdjustment, type PlanObservation, type PlanProbe, type PlanRelease } from "./plan.ts"
 
 export const walletCheckoutPurpose = "slop-wallet-top-up"
 export const planCheckoutPurpose = "slop-builder-plan"
-
-export function belowStripeMinimum(cents: number) {
-  return cents > 0 && cents < 50
-}
 
 export error StripeProviderError {
   readonly message: string

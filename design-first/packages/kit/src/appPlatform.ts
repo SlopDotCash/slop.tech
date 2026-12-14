@@ -39,19 +39,17 @@ export const callsAppData = (files: ReadonlyArray<AppFile>): boolean =>
     return ["/", '"', "'", "`", "${"].some((suffix) => source.includes(appDataRoot.slice(0, -1) + suffix))
   })
 
-const pageCode = (files: ReadonlyArray<AppFile>): string =>
-  files.filter((file) => /\.(?:m?js|html?)$/i.test(file.path)).map((file) => atob(file.base64)).join("\n")
-
-const signInPuzzles = /sign-in\/puzzle/g
-const signInAsks = /_slop\/sign-in(?=["'`?])/g
-const signInPaths = /(?<![\w.#-])sign-in(?=["'`?])/g
+const signInPuzzles = /\/_slop\/sign-in\/puzzle(?=["'`?#])/g
+const signInAsks = /(?:^|[/"'`])_slop\/sign-in(?=["'`?#])/g
+const signInPaths = /(?<![\w.#-])sign-in(?=["'`?#])/g
 const slopPathInParts = /_slop\/?(?=["'`]|\$\{)/
 
 const countOf = (code: string, pattern: RegExp): number => code.match(pattern)?.length ?? 0
 
 export const asksOnlyWithPuzzle = (files: ReadonlyArray<AppFile>): boolean => {
-  const code = pageCode(files)
-  return countOf(code, slopPathInParts.test(code) ? signInPaths : signInAsks) <= countOf(code, signInPuzzles)
+  const pages = files.filter((file) => /\.(?:m?js|html?)$/i.test(file.path)).map((file) => atob(file.base64))
+  const asks = pages.some((code) => slopPathInParts.test(code)) ? signInPaths : signInAsks
+  return pages.every((code) => countOf(code, asks) <= countOf(code, signInPuzzles))
 }
 
 export const shelfNames = ["mine", "shared", "site", "inbox"] as const
