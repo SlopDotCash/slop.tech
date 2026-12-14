@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
+import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import { getMigrations } from "better-auth/db/migration"
 import { genericOAuth, magicLink, type GenericOAuthConfig } from "better-auth/plugins"
 import { passkey } from "@better-auth/passkey"
@@ -12,7 +12,13 @@ import { readiedOnce } from "./db.vibe"
 export interface TurnstileConfig {
   readonly endpoint: string
   readonly secret: string
+  readonly siteKey: string
 }
+
+export type HumanCheck =
+  | { readonly check: "none" }
+  | { readonly check: "turnstile"; readonly siteKey: string; readonly script: string }
+  | { readonly check: "unready" }
 
 export interface TurnstileOutcome {
   readonly success: boolean
@@ -167,7 +173,13 @@ export function turnstileConfigFrom(endpoints?: Partial<Endpoints>, secrets?: Re
   const endpoint = endpoints?.turnstile ?? ""
   const secret = secrets?.TURNSTILE_SECRET ?? ""
   if (endpoint === "" || secret === "") return undefined
-  return { endpoint, secret }
+  return { endpoint, secret, siteKey: secrets?.TURNSTILE_SITE_KEY ?? "" }
+}
+
+function humanCheckOf(config: TurnstileConfig | undefined): HumanCheck {
+  if (config === undefined) return { check: "none" }
+  if (config.siteKey === "") return { check: "unready" }
+  return { check: "turnstile", siteKey: config.siteKey, script: `${config.endpoint.replace(/\/+$/, "")}/turnstile/v0/api.js?render=explicit` }
 }
 
 function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets): SocialOAuthSecrets {
@@ -289,6 +301,15 @@ function turnstileGuard(config: TurnstileConfig) {
   } satisfies BetterAuthPlugin
 }
 
+function humanCheck(config: TurnstileConfig | undefined) {
+  return {
+    id: "human-check",
+    endpoints: {
+      humanCheck: createAuthEndpoint("/human-check", { method: "GET" }, async (context) => context.json(humanCheckOf(config))),
+    },
+  } satisfies BetterAuthPlugin
+}
+
 const defaultEmailRateLimit: EmailRateLimitConfig = { windowMs: 10 * 60 * 1000, max: 10 }
 
 function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig) {
@@ -371,7 +392,7 @@ function options(setup: AuthSetup, invitees: Invitees | undefined) {
   const social = socialSecretsFrom(setup.secrets, setup.social)
   const oauthEndpoint = setup.endpoints?.oauth ?? ""
   const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
-  const extraPlugins: Array<BetterAuthPlugin> = []
+  const extraPlugins: Array<BetterAuthPlugin> = [humanCheck(turnstileCfg)]
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   if (genericConfigs.length > 0) extraPlugins.push(genericOAuth({ config: genericConfigs }))

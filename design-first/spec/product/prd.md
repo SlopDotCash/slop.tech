@@ -654,7 +654,11 @@ Spec area: `hosting`. Prototype: `#project/app`, `#project/app/domain`,
    the ones they tick, a whole collection or a person with what they saved,
    download everything as one file, and copy what they put up on the
    preview's Site to the published app. Going back or downloading the
-   project leaves what the app's users saved where it is.
+   project leaves what the app's users saved where it is. How much each
+   address keeps follows the owner's plan (see [Plans](#plans)), and a new
+   plan changes it at once. When an address is full, the App tab says so
+   beside it, with how much the plan keeps, and what to do: remove what it
+   no longer needs in See what your app keeps, or move to a larger plan.
 10. Domain offers two ways: connect a domain the person owns, or search for
     one and buy it.
 11. Connecting shows the one record to add at the person's domain company and
@@ -789,14 +793,14 @@ is outside the customer product and no customer menu leads to it.
 
 Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/index.md`.
 
-| Plan | Monthly price | Included credits | Generation choices |
-|---|---|---|---|
-| Free | $0 | 10 trial equivalent | Normal |
-| Builder | $25 | 37.5 | Normal, High |
-| Pro | $100 | 150 | Normal, High |
-| Max | $200 | 300 | Normal, High |
+| Plan | Monthly price | Included credits | Generation choices | A built app keeps, at each address |
+|---|---|---|---|---|
+| Free | $0 | 10 trial equivalent | Normal | 100 MiB |
+| Builder | $25 | 37.5 | Normal, High | 1 GiB |
+| Pro | $100 | 150 | Normal, High | 5 GiB |
+| Max | $200 | 300 | Normal, High | 10 GiB |
 
-Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
+Legacy $20 subscriptions remain recognized and receive 30 credits per $20 paid, and their apps keep 1 GiB at each address. New purchases offer Builder. A $25 top-up grants 37.5 credits after payment.
 
 | Choice | Model | Gateway id |
 |---|---|---|
@@ -879,7 +883,7 @@ money. The table says what each need runs on and where it stands today.
 | Build machines | Sandboxes from Boat, each made from the helper image (a Boat saved snapshot named by `BOAT_TASK_IMAGE`, published with `pnpm cli box image`) and running the helper `vc-box task` from `apps/box`; warm spares from `containers`; one machine per check run, made from the same image, whose tests and click-through run under `vc-box app-api`, a local `/_slop/` | Exists; egress narrows to the gateway proxy and package sources, a check machine's to package sources and the repository; no task or check machine is made without the image |
 | Build cache | Checks verify each R2 receipt against a successful stage recorded by the project. The Box daemon uses the signed cache gateway when configured. The task image runs checks through Control. | Exists, unseen |
 | The apps people build | Workers for Platforms, one script per app and per preview or published; the dispatch Worker routes by address (`apps/dispatch`) | Built: hosting writes each app's routes, dispatch lets an invite-only preview open only with a pass from slop.tech, and it ends every page of a preview or published app with its address and "Report this page". Public pages can also name the app and maker |
-| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link asked for with a browser-worked puzzle instead of a captcha, makers through slop.tech's preview pass, each pass and puzzle taken once, erased by the purge; Postgres and long-running services on Railway are removed |
+| An app's storage and its users' sign-in | A SQLite Durable Object of the dispatch Worker per app address (`AppStore`), at `/_slop/` on the app's own address | Built: four shelves (mine, shared, site, inbox), sign-in by emailed link asked for with a browser-worked puzzle instead of a captcha (an app built before the puzzle keeps tighter limits without one until a version that works it answers, and App tells its makers to update it), makers through slop.tech's preview pass, each pass and puzzle taken once, erased by the purge; Postgres and long-running services on Railway are removed |
 | Connected domains | Cloudflare for SaaS custom hostnames, with the dispatch Worker as origin | Built |
 | Bought domains | A registrar reseller's API, behind one interface | Built: search, buy, renew and move out, paid through Stripe |
 | Sign-in | Better Auth on Workers | Exists; device codes and agent sign-in are removed |
@@ -1006,6 +1010,7 @@ change.
 | What does generation cost? | 2.5 times actual Surplus buyer microdollars; no fixed per-tier debit. |
 | What do builds use? | Each generation receipt at 2.5x and compute receipt at 1.80x; buttons show estimates. |
 | What happens to published apps after a cancellation? | They run to the end of the paid month and then for 30 days with reminders, and are then paused, not deleted. |
+| How much does a built app keep for its users? | Each address, the preview and the published app, keeps up to 100 MiB on Free, 1 GiB on $25 (and legacy $20), 5 GiB on $100 and 10 GiB on $200, by its owner's plan. |
 
 ### Defaults this document chose
 

@@ -39,6 +39,21 @@ export const callsAppData = (files: ReadonlyArray<AppFile>): boolean =>
     return ["/", '"', "'", "`", "${"].some((suffix) => source.includes(appDataRoot.slice(0, -1) + suffix))
   })
 
+const pageCode = (files: ReadonlyArray<AppFile>): string =>
+  files.filter((file) => /\.(?:m?js|html?)$/i.test(file.path)).map((file) => atob(file.base64)).join("\n")
+
+const signInPuzzles = /sign-in\/puzzle/g
+const signInAsks = /_slop\/sign-in(?=["'`?])/g
+const signInPaths = /(?<![\w.#-])sign-in(?=["'`?])/g
+const slopPathInParts = /_slop\/?(?=["'`]|\$\{)/
+
+const countOf = (code: string, pattern: RegExp): number => code.match(pattern)?.length ?? 0
+
+export const asksOnlyWithPuzzle = (files: ReadonlyArray<AppFile>): boolean => {
+  const code = pageCode(files)
+  return countOf(code, slopPathInParts.test(code) ? signInPaths : signInAsks) <= countOf(code, signInPuzzles)
+}
+
 export const shelfNames = ["mine", "shared", "site", "inbox"] as const
 export type ShelfName = (typeof shelfNames)[number]
 
@@ -171,7 +186,7 @@ export const appGuide = [
   ...appDataRoutes.map((route) => `  - ${route.method} ${route.path}: ${route.says}.`),
   `- An error answers {error, message}, one of ${Object.keys(appDataErrors).join(", ")}. Show its message to the user as it is.`,
   "- The app works signed out: show what a signed-out visitor may see and a Sign in form that sends the email and says to check the inbox.",
-  "- Every sign-in ask carries a proof that a browser asked: src/slop.ts fetches GET /_slop/sign-in/puzzle, works it out with this function, copied into src/slop.ts as it is, and sends the answer as proof with the email. Fetch a new puzzle for every ask, and never show a captcha:",
+  "- Every sign-in ask carries a proof that a browser asked: src/slop.ts fetches GET /_slop/sign-in/puzzle, works it out with this function, copied into src/slop.ts as it is, and sends the answer as proof with the email. Fetch a new puzzle for every ask, never ask without its answer, even when the puzzle fails, and never show a captcha. Every page asks for sign-in only through src/slop.ts, which writes each `/_slop` path whole where it fetches it, as `${base}/_slop/sign-in`. Whatever the task, when src/slop.ts or any page asks for sign-in without fetching a puzzle, bring it up to this:",
   "```ts",
   puzzleSolver,
   "```",

@@ -6,8 +6,10 @@ import { appRuntime } from "./runtime.vibe"
 import { applyTheme, readTheme } from "./shell/theme.ts"
 import "./main.css"
 
+const widgets = import.meta.env.DEV ? await import("./dev/turnstileTwin.ts") : undefined
+widgets?.installTurnstileTwin(window)
 const twin = import.meta.env.DEV
-  ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage, helper: (await import("./dev/sample.ts")).sampleHelper, staff: ["staff@slop.tech"] })
+  ? (await import("./dev/control.ts")).makeControlTwin({ storage: localStorage, helper: (await import("./dev/sample.ts")).sampleHelper, staff: ["staff@slop.tech"], turnstile: widgets?.turnstileTestKeys.pass })
   : undefined
 const runtime = appRuntime({ ...(twin ? { fetch: twin.fetch, redirect: (url: string) => window.location.assign(twin.stripe(url)) } : {}), storage: () => localStorage })
 

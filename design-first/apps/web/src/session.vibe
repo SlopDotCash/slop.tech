@@ -21,7 +21,17 @@ export type Provider = "Google" | "Apple"
 export type Door =
   | { readonly kind: "passkey" }
   | { readonly kind: "provider"; readonly provider: Provider }
-  | { readonly kind: "email"; readonly email: string }
+  | { readonly kind: "email"; readonly email: string; readonly proof?: string }
+
+const HumanCheckGiven = Schema.Union([
+  Schema.Struct({ check: Schema.Literal("none") }),
+  Schema.Struct({ check: Schema.Literal("turnstile"), siteKey: Schema.String, script: Schema.String }),
+  Schema.Struct({ check: Schema.Literal("unready") }),
+])
+
+export type HumanCheck = typeof HumanCheckGiven.Type
+
+const humanCheckOf = Schema.decodeUnknownOption(HumanCheckGiven)
 
 export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string }
 
@@ -31,6 +41,7 @@ export error SessionUnreachable { status: number }
 
 export service Session {
   readonly viewer: Stream.Stream<Viewer | undefined, SessionUnreachable>
+  humanCheck(): HumanCheck!SignInRefused
   signIn(door: Door, back?: string): Entry!SignInRefused
   signOut(): void!!
   signOutDevice(token: string): void!SignInRefused
@@ -70,6 +81,8 @@ export effect function signOut() {
 }
 
 export const viewer = Stream.unwrap(Session.use((session) => succeed(session.viewer)))
+
+export const humanCheck = Stream.fromEffect(Session.use((session) => session.humanCheck()))
 
 export interface HttpSessionOptions {
   readonly baseUrl?: string
@@ -123,6 +136,8 @@ const errorReason = (raw: unknown, fallback: string): string => {
   if (isRecord(raw) && typeof raw.error === "string" && raw.error.length > 0) return raw.error
   return fallback
 }
+
+const refusedAsAPerson = (raw: unknown) => errorReason(raw, "").startsWith("human verification failed")
 
 const serializeAttestation = (credential: PublicKeyCredential) => {
   const response = credential.response as AuthenticatorAttestationResponse
@@ -184,8 +199,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       try: async () => {
         const res = await fetcher(`${baseUrl}${path}`, {
           credentials: "include",
-          headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string, string> | undefined) },
           ...init,
+          headers: { accept: "application/json", ...(init.body ? { "content-type": "application/json" } : {}), ...(init.headers as Record<string, string> | undefined) },
         })
         let body: unknown
         try {
@@ -306,13 +321,21 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
 
     return {
       viewer: viewerStream,
+      effect humanCheck() {
+        const res = try jsonReq("/auth/human-check", { method: "GET" })
+        const given = res.ok ? Option.getOrUndefined(humanCheckOf(res.body)) : undefined
+        if (given === undefined) throw new SignInRefused({ reason: "Could not get the email link ready." })
+        return given
+      },
       effect signIn(door: Door, back?: string) {
         const callbackURL = back ?? "/projects"
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
             body: JSON.stringify({ email: door.email, callbackURL }),
+            ...(door.proof === undefined ? {} : { headers: { "cf-turnstile-response": door.proof } }),
           })
+          if (refusedAsAPerson(res.body)) throw new SignInRefused({ reason: "We could not tell that you are a person, so no link was sent. Do the check again, then send." })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
           return { kind: "linkSent", email: door.email } satisfies Entry
         }

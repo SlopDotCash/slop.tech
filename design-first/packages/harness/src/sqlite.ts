@@ -66,7 +66,7 @@ function ran(db: DatabaseSync, op: SqlStatement): ReadonlyArray<Record<string, u
   const statement = db.prepare(op.sql)
   const binds = op.binds.map(sqlInput)
   const lowered = op.sql.trim().toLowerCase()
-  if (lowered.startsWith("select") || lowered.includes(" returning ")) return statement.all(...binds)
+  if (lowered.startsWith("select") || lowered.startsWith("pragma") || lowered.includes(" returning ")) return statement.all(...binds)
   statement.run(...binds)
   return []
 }

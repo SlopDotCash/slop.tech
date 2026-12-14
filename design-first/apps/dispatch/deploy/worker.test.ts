@@ -183,7 +183,7 @@ const ask = (url: string, host: string, method: string, path: string, cookie = "
 
 const readJson = (answered: Response) => Effect.promise(() => answered.json() as Promise<Record<string, unknown>>);
 
-test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, takes a sign-in ask with a puzzle its browser worked out, once, and one with no puzzle, as an app built before the puzzle sends, up to 3 times an hour for one email, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address")`, Effect.gen(function* () {
+test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each address's records and users in its own SQLite Durable Object behind /_slop/, takes a sign-in ask with a puzzle its browser worked out, once, and one with no puzzle, as an app built before the puzzle sends, up to 3 times an hour for one email, signs a user in when they press Sign in on the page the link mailed from slop.tech opens, ignores a spoofed store header, never shows the sign-in to the app, keeps the records when a new version is uploaded, and the sweep erases them once the purge left its tombstone, after which the address keeps nothing, and records what each address keeps in a rooms table made before plans (spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Asking for sign-in mail carries a puzzle the asker's browser worked out, made for that address within five minutes and taken once"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address")`, Effect.gen(function* () {
   const url = yield* gatewayUrl;
   const host = "soup.apps.example.net";
   const app: AppRoute = {
@@ -229,6 +229,8 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
   const afterUpload = yield* readJson(yield* ask(url, host, "GET", "/_slop/mine/bowls", cookie));
   const previewSees = yield* readJson(yield* ask(url, "soup--preview.apps.example.net", "GET", "/_slop/mine/bowls", cookie));
 
+  const roomsBeforePlans = yield* Effect.promise(() => fetch(`${url}/__test/rooms-before-plans`, { method: "POST" }).then((r) => r.json() as Promise<{ readonly results: unknown }>));
+
   yield* put(url, "erase:org_acme/prj_soup", { app: "org_acme/prj_soup", at: 1 });
   const swept = yield* Effect.promise(() => fetch(`${url}/__test/sweep`, { method: "POST" }).then((r) => r.json()));
   const afterSweep = yield* readJson(yield* ask(url, host, "GET", "/_slop/me", cookie));
@@ -244,6 +246,7 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     previewSees: previewSees.error,
     swept,
     afterSweep: afterSweep.error,
+    roomsBeforePlans: roomsBeforePlans.results,
   }).toEqual({
     asked: [[{ sent: true }, { sent: true }, { sent: true }, "too_many"], 202, "puzzle_needed"],
     subject: "Sign in to soup.apps.example.net",
@@ -255,5 +258,9 @@ test(`Keep what my app's users save: in workerd the Dispatch Worker keeps each a
     previewSees: "sign_in_needed",
     swept: { erased: ["org_acme/prj_soup"] },
     afterSweep: "not_found",
+    roomsBeforePlans: [
+      { app: "org_acme/prj_old", part: "preview", bytes: 8192, kept: 2048, at: 2 },
+      { app: "org_acme/prj_old", part: "published", bytes: 4096, kept: 4096, at: 3 },
+    ],
   });
 }));
