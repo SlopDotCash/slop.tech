@@ -11,13 +11,16 @@ thread runs on is set by the person's order, as for any new thread
 
 Splitting a goal uses the same Normal or High model, live price limits
 and receipt-based workspace credits as [chat](../chat/index.md#story-talk-to-one-chat-per-project).
-The scheduler saves one paid plan and its selected tier with the goal.
+The scheduler saves the builder's instruction, one paid plan and its
+selected tier with the goal. The planner receives the instruction on
+every attempt. A goal identifier alone never authorizes paid work.
 Workers use that plan when dispatched, including after a rejected handoff.
 Scheduling a worker again leaves the existing plan and its debit unchanged.
 If planning itself failed, the person can request another attempt using
 the goal's selected model.
-If no worker service is configured, do not spend credits planning a
-goal that cannot be handed off.
+Planning and dispatch require a configured worker service and its
+credential. Hosted services use HTTPS. Local test credentials work only
+with their loopback services. A test worker cannot trigger live planning.
 
 The scheduler reserves a separate branch, thread identifier and delivery
 for each task it starts. A retry after a lost response uses the same

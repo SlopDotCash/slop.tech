@@ -374,14 +374,33 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       const poolStopped = try readPool(cells, projectRef, project)
       const whileStopped = try sandboxesOf("task")
       try Effect.try(() => assert.deepStrictEqual([poolStopped.stopped, poolStopped.held.map((h) => h.container), whileStopped], [true, [secondTask], []]))
-      try fromSwarm("swarmReleasePool", { container: secondTask })
-      try cells.advance(60_000)
-      try setPoolStopped(false)
+      const resumeHeld = (closed: number) => effect {
+        try cells.advance(60_000)
+        try Effect.tryPromise(() => sendHttp("POST", `${cells.endpoints.boat}/__twin/fail`, { namespace, body: { route: "/sandboxes", named: `task-${secondTask}`, status: 503, times: 1 } }))
+        try setPoolStopped(false)
+        try cells.advance(2_000)
+        const resumed = try readPool(cells, projectRef, project)
+        const running = try sandboxesOf("task")
+        const machine = running[0] ?? assert.fail("The held task was not resumed")
+        const charges = (try accountNow).usages.filter((entry) => entry.id.includes(`/task:${secondTask}/g1/1`))
+        const open = charges.filter((entry) => !entry.final)
+        try Effect.try(() => {
+          assert.deepStrictEqual([resumed.stopped, resumed.held, running.length], [false, poolStopped.held, 1])
+          assert.deepStrictEqual([machine.labels?.container, machine.labels?.goal, machine.labels?.task], [secondTask, "g1", "1"])
+          assert.deepStrictEqual([charges.length, open.length, open[0]?.pending], [closed + 1, 1, false])
+          assert.strictEqual(open[0]?.id, `${open[0]?.source}/${machine.labels?.billingOperation}`)
+          assert.isAbove(open[0]?.reserved ?? 0, 0)
+        })
+        return machine.id
+      }
+      const resumedId = try resumeHeld(1)
+      try setPoolStopped(true)
+      const replacementId = try resumeHeld(2)
+      try Effect.try(() => assert.strictEqual(new Set([poolAfterTask.spare, resumedId, replacementId]).size, 3))
       const restart = (task: number) => effect {
         try fromSwarm("swarmStartPool", { container: secondTask, goal: "g2", task })
         return (try sandboxesOf("task")).find((s) => s.labels?.container === secondTask)?.id ?? assert.fail("Missing replacement task sandbox")
       }
-      const replacementId = try restart(0)
 
       const body = JSON.stringify({
         type: "sandbox.ready",
@@ -469,7 +488,11 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
       try Effect.try(() => assert.deepStrictEqual([replay.status, replay.accepted, afterReplay.map((s) => s.id)], [200, 0, [retriedId]]))
       try failSandbox("sandbox.error", retriedId)
       try cells.advance(600_000)
+      const releasedId = try restart(2)
+      try fromSwarm("swarmReleasePool", { container: secondTask })
       const deletedId = try restart(2)
+      const reassigned = (try accountNow).usages.filter((entry) => entry.id.includes(`/task:${secondTask}/g2/2`))
+      try Effect.try(() => assert.deepStrictEqual([releasedId !== deletedId, reassigned.map((entry) => entry.final)], [true, [true, false]]))
       try (BoatProvider.use((boat) => boat.deleteSandbox(deletedId)) |> Effect.provide(%, boatLayer))
       try cells.advance(60_000)
       const afterDelete = try readPool(cells, projectRef, project)

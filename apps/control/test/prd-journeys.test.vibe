@@ -1813,7 +1813,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           }
           const planGoal = (cell: CellRuntime, goal: string) => cell.command({
             kind: "outside", type: "swarm.plan", key: goal as InstanceKey, id: ids.make("IdemKey"),
-            body: { person, tasks: 1, startable: 1, limit: 1 },
+            body: { person, instruction: "Set up a project home page.", tasks: 1, startable: 1, limit: 1 },
           })
           const goalState = (cell: typeof projectRef, goal: string) => effect {
             const frame = try firstFrame(session.watch(cell, "swarm", goal as InstanceKey))
@@ -2857,7 +2857,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(afterHandoff.length, 2)
       try check(afterHandoff[1]?.includes("Offer rentals on weekdays.") === true, "Chat received the exact PRD request")
       try same((try status(weekdays)).phase, "failed")
-      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { person, tasks: 2, startable: 1, limit: 1 }, id: "plan" })
+      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { person, instruction: "Add weekday rentals and show availability.", tasks: 2, startable: 1, limit: 1 }, id: "plan" })
       try same(planned.kind, "ack")
       try projectCell.pump
       const included = try calls()
@@ -3398,7 +3398,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text } },
       }))
       try expectStatus(script, 200, "j7 plan response")
-      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { person: owner, tasks: 3, startable: 2, limit: 8 } })
+      try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { person: owner, instruction: "Let visitors pick an available calendar date.", tasks: 3, startable: 2, limit: 8 } })
       try env.stack.cells.settle()
       try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: { person: owner } })
       try env.stack.cells.settle()

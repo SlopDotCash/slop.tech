@@ -546,7 +546,7 @@ function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, act
   effect function editorFor(input: Workspace & EditorOperation, reading = false): Editor!ProviderFailure!HttpClient.HttpClient {
     const ttlSeconds = 600
     const reservation = activeBuilds && input.owner ? try activeBuilds.reserve({
-      kind: "editor", org: input.org, project: input.project, owner: input.owner, ttlSeconds,
+      kind: "editor", org: input.org, project: input.project, thread: input.thread, owner: input.owner, ttlSeconds,
       operation: reading ? `snapshot:${ids.make("IdemKey")}` : input.operationId,
       resumePublication: reading ? undefined : input.resumePublication,
     }) : undefined

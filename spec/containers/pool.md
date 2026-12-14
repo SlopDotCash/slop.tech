@@ -38,6 +38,15 @@ pure def active(p: Pool): bool = p.quiet < C::idleLimit
 Starting a thread makes the project active from that second. No thread
 starts while the project is stopped.
 
+Hand the waiting machine to that thread's first authorized editor, including
+an editor reading a snapshot. Start it without inherited environment variables.
+The handoff stays within the same organization and project. The editor must
+match the original machine's name and allocation marker. Claiming the machine
+and removing its offer are one transaction. Retries use the same reservation,
+and the machine keeps one cumulative usage receipt from warming until deletion.
+An unclaimed offer expires at the original idle limit. A delayed stop or
+replacement may release only its own spare, never the editor or a later spare.
+
 ```quint
 pure def canStartThread(p: Pool): bool = not(p.stopped)
 pure def startThread(p: Pool): Pool = { ...p, spares: 0, waited: 0, quiet: 0, startedWarm: p.spares > 0 }

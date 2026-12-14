@@ -1,10 +1,10 @@
-import { Permits, RevisionChecksSchema, accept, bindTools, defineArea, emit, host, wholeState } from "@vc/kit"
+import { CellStore, Clock as CellClock, Permits, ProviderInputs, RevisionChecksSchema, accept, bindTools, boatAcceptsCommands, defineArea, emit, host, ids, wholeState } from "@vc/kit"
 import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, TimerTicks, Job, Lens, OrgId, ProjectId, RevisionChecks, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event, Role } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
 import type { Event as PoolEvent, Pool } from "../gen/containers__pool.effect.vibe"
-import { BoatProvider, TRIAL_OUTBOUND_ALLOWLIST, makeBoatProviderLayer, snapshotNameOf, verifyBoatWebhook } from "./providers.ts"
+import { BoatProvider, TRIAL_OUTBOUND_ALLOWLIST, boatNotice, makeBoatProviderLayer, snapshotNameOf, verifyBoatSignature } from "./providers.ts"
 import {
   SourceRevisionWithRunKey,
   legacyContainerJob,
@@ -93,14 +93,63 @@ schema StopPoolMsg {
 }
 
 schema StartThreadPoolMsg {
+  thread?: string
   threadId?: string
 }
 
 schema BoatOutsidePayload {
+  container: string
   sandboxId: string
-  state?: string
-  host?: string
-  reason?: string
+}
+
+type BoatEvent = { readonly cell: CellRef; readonly type: string; readonly body: BoatOutsidePayload }
+
+effect function verifyBoatWebhook(headers: Headers, body: Uint8Array): ReadonlyArray<BoatEvent>!{ readonly kind: "Unsigned" | "ProviderUnavailable" } {
+  const inputs = Option.getOrUndefined(try Effect.serviceOption(ProviderInputs))
+  const secret = inputs?.secrets.BOAT_WEBHOOK_SECRET
+  if (!inputs || !secret) throw { kind: "Unsigned" as const }
+  const clock = Option.getOrUndefined(try Effect.serviceOption(CellClock))
+  const now = clock ? try clock.now : Date.now()
+  const signed = Effect.tryPromise(() => verifyBoatSignature(headers, body, secret, now)) catch () => false
+  if (!signed) throw { kind: "Unsigned" as const }
+  const notice = boatNotice(body)
+  if (!notice) return []
+  let { labels, state } = notice
+  if (!labels) {
+    if (!notice.nested || !ids.parse("ContainerId", notice.name) || notice.type === "sandbox.deleted") return []
+    if (!inputs.secrets.BOAT_API_KEY) throw { kind: "ProviderUnavailable" as const }
+    const provider = makeBoatProviderLayer(inputs.secrets, inputs.endpoints)
+    const current = (BoatProvider.use((boat) => boat.getSandbox(notice.id)) |> Effect.provide(%, provider)) catch effect () => {
+      throw { kind: "ProviderUnavailable" as const }
+    }
+    if (!current || current.id !== notice.id || current.name !== notice.name) return []
+    labels = current.labels
+    state = current.state
+  }
+  const org = ids.parse("OrgId", labels?.org)
+  const project = ids.parse("ProjectId", labels?.project)
+  const container = ids.parse("ContainerId", labels?.container)
+  if (!org || !project || !container || labels?.role || labels?.slop || (notice.name && notice.name !== container)) return []
+  if (notice.type === "sandbox.ready" && !boatAcceptsCommands(state)) return []
+  if (notice.type === "sandbox.archived" && state !== "archived") return []
+  if (notice.type === "sandbox.deleted" && state !== undefined && state !== "deleted") return []
+  return [{ cell: { kind: "container", org, project, container }, type: `boat.${notice.type}`, body: { container, sandboxId: notice.id } }]
+}
+
+function boatListener(type: string, event: Event, allowed: (state: Container) => boolean) {
+  return {
+    type,
+    decode: BoatOutsidePayload,
+    sender: () => succeed("Owner" as Role),
+    event: ({ container, sandboxId }: BoatOutsidePayload) => effect {
+      const key = container as InstanceKey
+      const store = try CellStore
+      const revision = store.rows("SELECT 1 FROM row WHERE area = 'containers' AND id = ? AND kind IN ('pendingRevision', 'leasedRevision', 'revisionChecks') LIMIT 1", key)
+      if (revision.length || (try readContainerDetail(key))?.sandboxId !== sandboxId) return []
+      if (!allowed(try containerLens.load(key))) return []
+      return [{ key, event, detail: undefined }]
+    },
+  }
 }
 
 schema OrphanSweepPayload {
@@ -192,11 +241,13 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   {
     name: "boat_provision",
     when: (_accepted, event) => event.type === "provision",
-    perform: (key, accepted, idem) => effect {
+    perform: (key, accepted, idem, { cell }) => effect {
+      if (cell.kind !== "container" || String(cell.container) !== key) throw { retryable: false }
       try (try Permits).take("boatStart")
       const boat = try BoatProvider
       const created = try boat.createSandbox({
         name: key as string,
+        labels: { org: cell.org, project: cell.project, container: cell.container },
         trial: accepted.onTrial,
         ttlSeconds: gen.idleLimit,
         idempotencyKey: idem as string,
@@ -280,45 +331,87 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   },
 ]
 
+schema SparePlan {
+  marker: string
+  previous?: string
+  thread?: string
+}
+
+effect function spareMarker(key: InstanceKey) {
+  const store = try CellStore
+  return store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers__pool' AND kind = 'spare' AND id = ?", key)[0]?.body
+}
+
 const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits>> = [
   {
     name: "pool_warm_spare",
     when: (accepted, event) => event.type === "startThread" && !accepted.stopped && accepted.spares === 0,
-    perform: (_key, _accepted, idem, { cell, boatMeter, admitUsage }) => effect {
-      if (cell.kind !== "project") throw { retryable: false }
+    prepare: ({ key, accepted, detail }) => effect {
+      const store = try CellStore
+      const previous = try spareMarker(key)
+      const marker = ids.make("IdemKey").slice(-26)
+      store.run("INSERT OR REPLACE INTO row (area, kind, id, body) VALUES ('containers__pool', 'spare', ?, ?)", key, marker)
+      const thread = accepted.startedWarm ? ids.parse("ThreadId", detail) : undefined
+      return { kind: "run" as const, input: { marker, previous, thread } }
+    },
+    readForDelivery: spareMarker,
+    perform: (_key, _accepted, idem, { cell, boatMeter, admitUsage, currentState, input }) => effect {
+      if (cell.kind !== "project" || !Schema.is(SparePlan)(input) || (admitUsage && !boatMeter)) throw { retryable: false }
       const { org, project } = cell
-      const owner = `spare:${org}/${project}`
+      const { marker, previous, thread } = input
+      const owner = `spare:${org}/${project}/${marker}`
+      if (previous && boatMeter) try boatMeter.handoff(org, project, previous, thread)
+      if ((try currentState) !== marker) return []
       if (admitUsage) try admitUsage(org, project)
       const boat = try BoatProvider
-      if (boatMeter) {
-        const previous = try boatMeter.find(owner)
-        if (previous) {
-          const spare = try boat.getSandbox(previous.sandbox)
-          if (spare?.labels?.operation === idem) return [{ type: "warm" as const }]
-          try boatMeter.close(previous.sandbox)
+      const name = boatMeter ? `spare-${marker.toLowerCase()}` : `spare-${project}`
+      const existing = boatMeter ? try boatMeter.find(owner) : undefined
+      let id = existing?.sandbox
+      if (!id) {
+        try (try Permits).take("boatStart")
+        if ((try currentState) !== marker) return []
+        const sandbox = try boat.createSandbox({
+          name, noEnv: true, ttlSeconds: gen.idleLimit,
+          labels: { role: "spare", project, operation: idem, slop: marker },
+          idempotencyKey: idem as string,
+        })
+        if (sandbox.name !== name || sandbox.labels?.slop !== marker) throw { retryable: false }
+        id = sandbox.id
+        if (boatMeter) try boatMeter.open({ org, project, owner, sandbox: id, ttlSeconds: gen.idleLimit })
+      }
+      for (let attempt = 0; ; attempt += 1) {
+        if ((try currentState) !== marker) {
+          if (boatMeter) try boatMeter.handoff(org, project, marker)
+          return []
         }
+        const spare = try boat.getSandbox(id)
+        if (!spare || spare.id !== id || spare.name !== name || spare.labels?.slop !== marker ||
+            spare.labels.project !== project || spare.labels.operation !== idem) throw { retryable: false }
+        if (boatAcceptsCommands(spare.state)) return { events: [{ type: "warm" as const }], result: marker }
+        if (!["provisioning", "provisioned", "cloning"].includes(spare.state)) {
+          if (boatMeter) try boatMeter.handoff(org, project, marker)
+          return []
+        }
+        if (attempt >= 5) throw { retryable: true }
+        try sleep(attempt === 0 ? "100 millis" : "1 second")
       }
-      try (try Permits).take("boatStart")
-      const sandbox = try boat.createSandbox({
-        name: `spare-${project}`,
-        ttlSeconds: gen.idleLimit,
-        labels: { role: "spare", project, operation: idem },
-        idempotencyKey: idem as string,
-      })
-      if (boatMeter) boatMeter.open({ org, project, owner, sandbox: sandbox.id, ttlSeconds: gen.idleLimit }) catch effect (error) => {
-        boat.deleteSandbox(sandbox.id) catch () => undefined
-        throw error
-      }
-      return [{ type: "warm" as const }]
+    },
+    complete: (key, _input, marker) => effect {
+      if ((try spareMarker(key)) !== marker) return { kind: "stale" as const }
+      return { kind: "accepted" as const, detail: undefined }
     },
   },
   {
     name: "pool_release_spare",
     when: (_accepted, event) => event.type === "sleepSpare" || (event.type === "setStopped" && event.stopped),
-    perform: (_key, _accepted, _idem, { cell, boatMeter }) => effect {
-      if (cell.kind !== "project" || !boatMeter) return []
-      const spare = try boatMeter.find(`spare:${cell.org}/${cell.project}`)
-      if (spare) try boatMeter.close(spare.sandbox)
+    prepare: ({ key }) => effect {
+      const marker = try spareMarker(key)
+      const store = try CellStore
+      store.run("DELETE FROM row WHERE area = 'containers__pool' AND kind = 'spare' AND id = ?", key)
+      return marker ? { kind: "run" as const, input: marker } : { kind: "skip" as const }
+    },
+    perform: (_key, _accepted, _idem, { cell, boatMeter, input }) => effect {
+      if (cell.kind === "project" && boatMeter && typeof input === "string") try boatMeter.handoff(cell.org, cell.project, input)
       return []
     },
   },
@@ -545,38 +638,19 @@ function containersArea(revisionWork?: LeasedRevisionWork) {
     accept(
       poolGen.acceptChatStartThreadPool.instance,
       StartThreadPoolMsg,
-      () => ({
+      (msg) => ({
         event: { type: "startThread" as const } satisfies PoolEvent,
-        detail: undefined,
+        detail: msg.thread ?? msg.threadId,
       }),
       () => succeed(undefined as unknown),
     ),
   ],
   listens: [
-    {
-      type: "boat.sandbox.ready",
-      decode: BoatOutsidePayload,
-      event: () => [{ event: { type: "restore" } satisfies Event, detail: undefined }],
-      sender: () => succeed("Owner" as Role),
-    },
-    {
-      type: "boat.sandbox.archived",
-      decode: BoatOutsidePayload,
-      event: () => [{ event: { type: "sleepIdle" } satisfies Event, detail: undefined }],
-      sender: () => succeed("Owner" as Role),
-    },
-    {
-      type: "boat.sandbox.deleted",
-      decode: BoatOutsidePayload,
-      event: () => [{ event: { type: "sweep" } satisfies Event, detail: undefined }],
-      sender: () => succeed("Owner" as Role),
-    },
-    {
-      type: "boat.sandbox.egress_blocked",
-      decode: BoatOutsidePayload,
-      event: () => [{ event: { type: "requestOutbound", dest: "OtherHost" } satisfies Event, detail: undefined }],
-      sender: () => succeed("Owner" as Role),
-    },
+    boatListener("boat.sandbox.ready", { type: "restore" }, gen.canRestore),
+    boatListener("boat.sandbox.archived", { type: "sleepIdle" }, gen.canSleepIdle),
+    boatListener("boat.sandbox.deleted", { type: "sweep" }, gen.canSweep),
+    boatListener("boat.sandbox.egress_blocked", { type: "requestOutbound", dest: "OtherHost" },
+      (state) => state.onTrial && gen.canRequestOutbound(state, "OtherHost")),
     {
       type: "cron.orphan_sweep",
       decode: OrphanSweepPayload,

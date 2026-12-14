@@ -1,5 +1,5 @@
 import { CellStore, Credits, boatReserveUnits, startPaidMachine, Clock as CellClock, Permits, ProviderInputs, accept, bindTools, defineArea, emit, host, ids, wholeState } from "@vc/kit"
-import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, OrgId, ProjectId, ToolError } from "@vc/kit"
+import type { Acting, CellRef, ContainerId, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, SqlDriver, ToolError } from "@vc/kit"
 import * as gen from "../gen/containers.effect.vibe"
 import type { AtProvider, Container, Event } from "../gen/containers.effect.vibe"
 import * as poolGen from "../gen/containers__pool.effect.vibe"
@@ -98,6 +98,38 @@ schema ReleasePoolMsg {
 schema TaskLostPayload {
   project: string
   container: string
+}
+
+function taskKey(held: StartTaskPoolMsg) {
+  return `task:${held.container}/${held.goal}/${held.task}`
+}
+
+function sameAssignment(pool: Pool, task: Held) {
+  return pool.held.some((held) => held.container === task.container && held.goal === task.goal && held.task === task.task)
+}
+
+const poolState = wholeState<Pool, Pool>(poolGen.decodeState, poolGen.initial)
+const poolLens: Lens<Pool, Pool, StartTaskPoolMsg | undefined> = {
+  load: poolState.load,
+  write: (key, pool, started) => effect {
+    try poolState.write(key, pool, undefined)
+    const store = try CellStore
+    if (started) {
+      const id = taskKey(started)
+      store.run(
+        "insert into row (area, kind, id, body) select area, 'session', ?, ? || '/start:' || seq from machine where area = 'containers__pool' and key = ?",
+        id, id, key,
+      )
+    } else {
+      store.run("delete from row where area = 'containers__pool' and kind in ('session', 'stopping') and id not in (select value from json_each(?))", JSON.stringify(pool.held.map(taskKey)))
+    }
+  },
+}
+
+function taskSession(store: SqlDriver, held: Held) {
+  const key = taskKey(held)
+  const [session] = store.rows<{ readonly kind: string; readonly body: string }>("select kind, body from row where area = 'containers__pool' and kind in ('session', 'stopping') and id = ?", key)
+  return { key, allocation: session?.body ?? key, stopping: session?.kind === "stopping" }
 }
 
 effect function currentPool(key: InstanceKey, accepted: Pool): Pool!!CellStore {
@@ -341,14 +373,38 @@ const containerJobs: ReadonlyArray<Job<Event, Container, BoatProvider | Permits>
   },
 ]
 
-effect function giveContainer(cell: CellRef, held: Held): string!{retryable: boolean, reason?: string}!(BoatProvider | Permits) {
+effect function meterPoolSandbox(boat: BoatProviderShape, sandbox: BoatSandboxInfo, closing: boolean, retiring?: ReturnType<typeof taskSession>) {
+  const store = try CellStore
+  if (retiring && !retiring.stopping) {
+    if (retiring.key === retiring.allocation) {
+      store.run("insert into row (area, kind, id, body) values ('containers__pool', 'stopping', ?, ?)", retiring.key, retiring.allocation)
+    } else {
+      store.run("update row set kind = 'stopping' where area = 'containers__pool' and kind = 'session' and id = ? and body = ?", retiring.key, retiring.allocation)
+    }
+  }
+  const status = try meterSandbox(boat, sandbox, closing || Boolean(retiring))
+  if (retiring && !closing && status !== "closed") throw { retryable: true }
+  if (status !== "closed") return status
+  if (retiring) {
+    store.run(
+      "update row set kind = 'session', body = id || '/resume:' || ? where area = 'containers__pool' and kind = 'stopping' and id = ? and body = ?",
+      sandbox.id, retiring.key, retiring.allocation,
+    )
+  }
+  try boat.deleteSandbox(sandbox.id)
+  return retiring ? "retired" : status
+}
+
+effect function giveContainer(cell: CellRef, held: Held): string!{retryable: boolean, reason?: string}!(BoatProvider | Permits | CellStore) {
   const boat = try BoatProvider
   const where = projectLabels(cell)
+  const { allocation, stopping } = taskSession(try CellStore, held)
+  if (stopping) throw { retryable: true }
   if (!boat.taskImage) throw { retryable: false, reason: "task machines are not wired: BOAT_TASK_IMAGE missing" }
   const candidate = held.spare === "" ? undefined : try boat.getSandbox(held.spare)
   const tags = candidate?.labels
   const mine = tags !== undefined && tags.org === where.org && tags.project === where.project
-  if (candidate && mine && tags.role === "task" && tags.container === held.container) return candidate.id
+  if (candidate && mine && tags.role === "task" && tags.container === held.container && tags.billingOperation === allocation) return candidate.id
   const spare = mine && tags.role === "spare" ? candidate : undefined
   const reusable = spare && tags?.image === boat.taskImage && (spare.state === "ready" || spare.state === "provisioning")
   try (try Permits).take("boatStart")
@@ -359,7 +415,7 @@ effect function giveContainer(cell: CellRef, held: Held): string!{retryable: boo
   if (!reusable && !(try boat.imageReady)) throw { retryable: false, reason: "The task image is unavailable" }
   const usage = spare && reusable ? try boat.getUsage(spare.id) : undefined
   if (usage?.running) throw { retryable: false }
-  const assigned = try startPaidMachine({ allocation: `task:${held.container}/${held.goal}/${held.task}` }, TASK_TTL_SECONDS, (billing) => effect {
+  const assigned = try startPaidMachine({ allocation }, TASK_TTL_SECONDS, (billing) => effect {
     const labels = { ...taskLabels(cell, held), ...billing }
     if (spare && usage && (try boat.relabelSandbox(spare.id, { ...labels, billingBaseMicro: String(usage.buyerMicro) }, TASK_TTL_SECONDS))) {
       try boat.resumeSandbox(spare.id)
@@ -405,7 +461,7 @@ effect function launchOne(cell: Extract<CellRef, { readonly kind: "project" }>, 
   return undefined
 }
 
-effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo>, held: ReadonlyArray<Held>): ReadonlyArray<PoolEvent>!{retryable: boolean}!BoatProvider {
+effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo>, held: ReadonlyArray<Held>): ReadonlyArray<PoolEvent>!{retryable: boolean}!(BoatProvider | CellStore) {
   if (cell.kind !== "project" || held.length === 0) return []
   const clock = try Effect.serviceOption(CellClock)
   const now = Option.isSome(clock) ? (try clock.value.now) : Date.now()
@@ -414,6 +470,8 @@ effect function launchHeld(cell: CellRef, present: ReadonlyArray<BoatSandboxInfo
   for (const sandbox of present) {
     const each = byContainer.get(sandbox.labels?.container ?? "")
     if (each === undefined) continue
+    const session = taskSession(try CellStore, each)
+    if (session.stopping || sandbox.labels?.billingOperation !== session.allocation) continue
     const step = launchOne(cell, sandbox, each, now) catch effect (error) => {
       if (error.retryable) throw error
       try (Effect.logWarning("a task's helper could not be launched") |> Effect.annotateLogs(%, { sandbox: sandbox.id, container: each.container, reason: error.reason ?? "Boat refused the launch" }))
@@ -431,18 +489,19 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
     perform: (key, accepted, _idem, cell) => effect {
       const task = accepted.held.at(-1)
       const current = try currentPool(key, accepted)
-      if (!task || current.stopped || !poolGen.holds(current, task.container)) return []
+      if (!task || current.stopped || !sameAssignment(current, task)) return []
       const boat = try BoatProvider
-      const findTask = boat.listSandboxes({ ...projectLabels(cell), role: "task", container: task.container })
+      const findTask = boat.listSandboxes({ ...taskLabels(cell, task), billingOperation: taskSession(try CellStore, task).allocation })
       let present = try findTask
       if (present.length === 0) {
         if (!(try assignTask(cell, task))) return [{ type: "loseTask" as const, container: task.container }]
         present = try findTask
       }
       const live = try currentPool(key, accepted)
-      if (live.stopped || !poolGen.holds(live, task.container)) {
+      if (live.stopped || !sameAssignment(live, task)) {
+        const retiring = live.stopped && sameAssignment(live, task) ? taskSession(try CellStore, task) : undefined
         for (const sandbox of present) {
-          if ((try meterSandbox(boat, sandbox, true)) === "closed") try boat.deleteSandbox(sandbox.id)
+          try meterPoolSandbox(boat, sandbox, true, retiring?.allocation === sandbox.labels?.billingOperation ? retiring : undefined)
         }
         return []
       }
@@ -458,7 +517,8 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       const boat = try BoatProvider
       const present = try boat.listSandboxes(projectLabels(cell))
       const pool = try currentPool(key, accepted)
-      const held = new Set(pool.stopped ? [] : pool.held.map((h) => h.container))
+      const store = try CellStore
+      const held = new Map(pool.held.map((h) => [h.container, taskSession(store, h)] as const))
       const lost: Array<PoolEvent> = []
       const running = new Set<string>()
       for (const sandbox of present) {
@@ -467,17 +527,18 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
         if (role === "spare" && !pool.stopped && (pool.held.some((h) => h.spare === sandbox.id) ||
             (poolGen.active(pool) && pool.spares === 0 && sandbox.labels?.billingOperation === spareAllocation(cell, pool)))) continue
         const container = sandbox.labels?.container ?? ""
-        if (role === "task" && held.has(container) && !poolGen.holds(accepted, container)) continue
-        const closing = pool.stopped || (role === "spare" ? pool.spare !== sandbox.id : !held.has(container))
-        const status = try meterSandbox(boat, sandbox, closing)
-        if (status === "closed") try boat.deleteSandbox(sandbox.id)
-        if (role === "task" && held.has(container)) {
+        const session = role === "task" ? held.get(container) : undefined
+        const assigned = session?.allocation === sandbox.labels?.billingOperation ? session : undefined
+        if (!pool.stopped && assigned && !poolGen.holds(accepted, container)) continue
+        const closing = pool.stopped || (role === "spare" ? pool.spare !== sandbox.id : !assigned)
+        const status = try meterPoolSandbox(boat, sandbox, closing, pool.stopped || assigned?.stopping ? assigned : undefined)
+        if (!pool.stopped && assigned && status !== "retired") {
           running.add(container)
           if (status !== "running") lost.push({ type: "loseTask", container })
         }
       }
       if (pool.stopped) return []
-      const retained = accepted.held.filter((h) => held.has(h.container))
+      const retained = accepted.held.filter((h) => sameAssignment(pool, h))
       const assigned = new Map<string, string>()
       for (const each of retained.filter((h) => !running.has(h.container))) {
         const id = try assignTask(cell, each)
@@ -486,7 +547,7 @@ const poolJobs: ReadonlyArray<Job<PoolEvent, Pool, BoatProvider | Permits | Cell
       }
       const given = try boat.listSandboxes({ ...projectLabels(cell), role: "task" })
       for (const [container, id] of assigned) {
-        if (!given.some((sandbox) => sandbox.labels?.container === container) && !(try boat.getSandbox(id))) {
+        if (!given.some((sandbox) => sandbox.id === id && sandbox.labels?.container === container) && !(try boat.getSandbox(id))) {
           lost.push({ type: "loseTask", container })
         }
       }
@@ -581,7 +642,7 @@ export const containers = defineArea({
     }),
     host(poolMachine(), {
       cell: "project",
-      lens: wholeState<Pool, Pool>(poolGen.decodeState, poolGen.initial),
+      lens: poolLens,
       self: succeed(undefined as unknown),
       reads: () => "Nothing",
       clock: poolClock,
@@ -641,7 +702,7 @@ export const containers = defineArea({
       StartTaskPoolMsg,
       (started) => ({
         event: { type: "startTask" as const, container: started.container, goal: started.goal, task: started.task } satisfies PoolEvent,
-        detail: undefined,
+        detail: started,
       }),
       () => succeed(undefined as unknown),
     ),

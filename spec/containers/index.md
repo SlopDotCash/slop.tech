@@ -770,6 +770,14 @@ pure val eval_witness_sometimesTrialOutboundAllowed = (
 > declared beside its machine, so that billing stops, usage charges and machine
 > controls are checked against the spec.
 
+A signed Boat notice can update only the ordinary container that still owns
+that sandbox. Its organization, project and container labels select the
+destination. When Boat sends only a sandbox ID and container name, Slop
+checks the labels on that same live sandbox. Conflicting identities, late
+notices from a replaced sandbox and duplicate deliveries have no effect.
+Leased checks manage their own lifecycle. A notice cannot complete a check,
+start a second meter or count a blocked request as allowed.
+
 ### Containers declares its cross-area wires and external tools
 
 ```quint

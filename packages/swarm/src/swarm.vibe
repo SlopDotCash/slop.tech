@@ -109,10 +109,12 @@ interface SwarmDetail {
 }
 
 const ScheduleOrigin = Schema.Struct({ ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
+const GoalInstruction = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.trim().length > 0))
+const PlanRequest = { tier: SurplusTier, instruction: GoalInstruction }
 const GoalPlan = Schema.Union([
-  Schema.Struct({ tier: SurplusTier, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString }),
-  Schema.Struct({ tier: SurplusTier, phase: Schema.Literal("ready"), text: Schema.NonEmptyString }),
-  Schema.Struct({ tier: SurplusTier, phase: Schema.Literal("failed") }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: Schema.NonEmptyString }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("failed") }),
 ])
 type SavedPlan = typeof GoalPlan.Type
 const phases = ["Working", "Retrying", "Stuck", "Unchecked", "Passed", "ChecksFailed", "Conflicted"] as const satisfies ReadonlyArray<Mine>
@@ -221,8 +223,10 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       return batch(saved?.phase === "planning" ? [] : added.map(worker))
     }
     const plan = effect {
+      const instruction = event.type === "planGoal" ? origin?.message : saved?.instruction
+      if (!instruction) throw { kind: "NotAnInput" as const, issues: "Describe the goal before planning tasks." }
       const ticket = ids.make("IdemKey")
-      try savePlan(key, { tier, phase: "planning", ticket })
+      try savePlan(key, { tier, instruction, phase: "planning", ticket })
       return { kind: "plan" as const, ...requester, tier, ticket }
     }
     if (event.type === "planGoal") return batch([try plan])
@@ -288,9 +292,11 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       const fresh = try pending
       if (!fresh || fresh.paused) throw { retryable: false }
       if (request.kind === "plan") {
-        const generation = { org: context.cell.org, project: context.cell.project, operation: idem, tier: request.tier, usage: context.usage }
-        const paid = try providers.decompose(generation, key, Swarm.total(accepted))
-        return { tier: request.tier ?? "Normal", phase: "ready" as const, text: paid.summary }
+        if (fresh.plan?.phase !== "planning") throw { retryable: false }
+        const { instruction, tier } = fresh.plan
+        const generation = { org: context.cell.org, project: context.cell.project, operation: idem, tier, usage: context.usage }
+        const paid = try providers.decompose(generation, { instruction, tasks: Swarm.total(accepted) })
+        return { tier, instruction, phase: "ready" as const, text: paid.summary }
       }
       if (!fresh.slot || fresh.plan?.phase !== "ready") throw { retryable: false }
       const goal = key || context.cell.project
@@ -311,7 +317,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     if (input.kind === "plan") {
       const current = try readPlan(key)
       if (current?.phase !== "planning" || current.ticket !== input.ticket) return stale
-      try savePlan(key, Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : { phase: "failed", tier: current.tier })
+      try savePlan(key, Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : { phase: "failed", tier: current.tier, instruction: current.instruction })
       return { kind: "accepted" as const, detail: undefined, events: [{ type: "settlePlan" as const }] }
     }
     const slots = try slotsFor(key)
@@ -594,7 +600,7 @@ const swarmAccepts = [
   ),
 ]
 
-const PlanOutside = Schema.Struct({ ...ScheduleOrigin.fields, tasks: Schema.Int, startable: Schema.Number, limit: Schema.Number })
+const PlanOutside = Schema.Struct({ ...ScheduleOrigin.fields, instruction: GoalInstruction, tasks: Schema.Int, startable: Schema.Number, limit: Schema.Number })
 const AttemptOutside = Schema.Struct({
   attempt: Schema.Literals(["First", "Second"]), thread: Slot.fields.thread, receipt: Schema.NonEmptyString,
   source: Schema.optional(SourceRevisionSchema), unblocks: Schema.optional(Schema.Natural),
@@ -621,7 +627,7 @@ export const swarmWithAdmission = (admit: GenerationAdmission) => defineArea({
     {
       type: "swarm.plan",
       decode: PlanOutside,
-      event: (o: typeof PlanOutside.Type) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person, owner: o.owner, tier: o.tier } }],
+      event: (o: typeof PlanOutside.Type) => [{ event: { type: "planGoal" as const, tasks: o.tasks, startable: o.startable, limit: o.limit }, detail: { person: o.person, owner: o.owner, tier: o.tier, message: o.instruction } }],
       sender: () => Effect.succeed("Chat" as Actor),
     },
     {

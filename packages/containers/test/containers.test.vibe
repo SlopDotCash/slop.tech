@@ -1,7 +1,7 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/containers/index.md, "Story: Pay only for seconds that work"; spec/containers/index.md, "Story: Clean up after me"; spec/containers/index.md, "Story: Wire and tool bindings for containers"; spec/containers/pool.md, "Story: Start the next thread on a warm spare"; spec/containers/pool.md, "Story: Let an unused spare sleep"; spec/containers/pool.md, "Story: Wire and tool bindings for the container pool"
 import { assert, it } from "@effect/vitest"
-import { Clock, ProviderInputs, ids } from "@vc/kit"
-import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
+import { Clock, ProviderInputs, cellName, ids } from "@vc/kit"
+import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId, SqlDriver } from "@vc/kit"
 import { fullTwinLayer, inCells, toWebHeaders } from "@vc/harness"
 import {
   BoatProvider,
@@ -155,9 +155,80 @@ it.live(`Start working in seconds & Clean up after me: drives Boat sandbox lifec
   } |> Effect.provide(%, fullTwinLayer(["boat", "clock"])),
 )
 
+effect function assignedBoatNotices(cells: Effect.Success<ReturnType<typeof inCells>>, stores: ReadonlyMap<string, SqlDriver>, org: OrgId, project: ProjectId) {
+  const container = ids.make("ContainerId")
+  const ref: CellRef = { kind: "container", org, project, container }
+  const labels = { org, project, container }
+  const initial = try readContainer(cells, ref, container)
+  const assigned = "bx_current"
+  const storage = cellName(ref)
+  try Effect.try(() => {
+    const db = stores.get(storage)!
+    db.run("insert into machine (area, key, state, seq) values ('containers', ?, ?, 1)", container,
+      JSON.stringify({ ...initial, phase: "Provisioning", onTrial: true }))
+    db.run("insert into row (area, kind, id, body) values ('containers', 'detail', ?, ?)", container,
+      JSON.stringify({ sandboxId: assigned, updatedAt: 0 }))
+  })
+  effect function deliver(delivery: string, notice: unknown) {
+    const body = try Effect.try(() => JSON.stringify(notice))
+    const timestamp = String(Math.floor((try cells.clock.now) / 1000))
+    const signature = try Effect.tryPromise(() => hmacSha256Hex(cells.secrets.BOAT_WEBHOOK_SECRET, `${delivery}.${timestamp}.${body}`))
+    const headers = try Effect.try(() => toWebHeaders({
+      "x-ascii-delivery": delivery, "x-ascii-timestamp": timestamp, "x-ascii-signature": `v1=${signature}`,
+    }))
+    return try cells.receiveWebhook("boat", headers, body)
+  }
+  const ready = { type: "sandbox.ready", sandbox: { id: assigned, labels, state: "ready" } }
+  const conflict = try deliver("conflict", { ...ready, sandboxId: "bx_old" })
+  const foreign = try deliver("foreign", { ...ready, sandbox: { ...ready.sandbox, labels: { ...labels, project: ids.make("ProjectId") } } })
+  const replaced = try deliver("replaced", { ...ready, sandbox: { ...ready.sandbox, id: "bx_old" } })
+  const before = try readContainer(cells, ref, container)
+  try Effect.try(() => {
+    assert.strictEqual(conflict.accepted, 0)
+    assert.strictEqual(foreign.status, 200)
+    assert.strictEqual(replaced.status, 200)
+    assert.strictEqual(before.phase, "Provisioning")
+  })
+  try deliver("ready", ready)
+  const restored = try readContainer(cells, ref, container)
+  const empty = try readContainer(cells, ref, "")
+  try Effect.try(() => {
+    assert.strictEqual(restored.phase, "Ready")
+    assert.deepStrictEqual(empty, initial)
+  })
+
+  const layer = makeBoatProviderLayer(cells.secrets, cells.endpoints)
+  const box = try (BoatProvider.use((boat) => boat.createSandbox({ name: container, labels, trial: true, noEnv: true })) |> Effect.provide(%, layer))
+  try Effect.try(() => stores.get(storage)!.run("update row set body = ? where area = 'containers' and kind = 'detail' and id = ?",
+    JSON.stringify({ sandboxId: box.id, updatedAt: 1 }), container))
+  const blocked = { type: "sandbox.egress_blocked", data: { sandbox: { id: box.id, name: container } } }
+  try deliver("blocked", blocked)
+  try cells.crash(ref)
+  try deliver("blocked", blocked)
+  const trial = try readContainer(cells, ref, container)
+  try Effect.try(() => {
+    assert.strictEqual(trial.outboundRefused, 1)
+    assert.strictEqual(trial.outboundAllowed, 0)
+    const source = { org, project, id: "build", ref: "refs/heads/main", sha: "1".repeat(40) }
+    stores.get(storage)!.run("insert into row (area, kind, id, body) values ('containers', 'leasedRevision', ?, ?)",
+      container, JSON.stringify({ source, sandbox: { sandboxId: box.id } }))
+  })
+  try deliver("leased", { ...blocked, id: "leased" })
+  const leased = try readContainer(cells, ref, container)
+  try Effect.try(() => assert.strictEqual(leased.outboundRefused, 1))
+  try (BoatProvider.use((boat) => boat.deleteSandbox(box.id)) |> Effect.provide(%, layer))
+}
+
 it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webhooks, trial/stop wires, warm spare pool, role gating, and 24h orphan sweep (${paySeconds}; ${wireContainers}; ${warmSpare}; ${spareSleep}; ${wirePool})`, () =>
   effect {
-    const cells = try inCells([containers], { schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" } })
+    const stores = new Map<string, SqlDriver>()
+    const cells = try inCells([containers], {
+      schedule: "eager", namespace: `cont-wires-${ids.make("IdemKey")}`, secrets: { BOAT_API_KEY: "boat_test_key" },
+      bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "container") stores.set(cellName(ref), db)
+        return hosts
+      },
+    })
     try ensuring(effect {
       const org: OrgId = ids.make("OrgId")
       const project: ProjectId = ids.make("ProjectId")
@@ -306,6 +377,7 @@ it.live(`Pay only for seconds that work & Wire bindings: enforces Boat HMAC webh
         assert.strictEqual(signedRes.status, 200)
         assert.strictEqual(signedRes.accepted, 1)
       })
+      try assignedBoatNotices(cells, stores, org, project)
 
       const swept = try Effect.try(() => sweepOrphanProviders([
         { provider: "boat", owned: true, running: true, hours: 48, cents: 200, listed: false },
