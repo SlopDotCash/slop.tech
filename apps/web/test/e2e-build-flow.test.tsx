@@ -1104,7 +1104,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
     { story: "Share a task", method: "PATCH", path: "/api/tasks/:id", status: 403 },
   ]
-  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+  const publishRevised = () => act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
+    turns: [{ id: "a4", role: "assistant", kind: "question", mode: "Plan", text: revised, createdAt: 6 }],
     buildState: { phase: "waiting", requirements: revised, apiChecks, currentStep: "Waiting for plan confirmation", steps: [] } }]))
   publishRevised()
   await page.shows("This section changed")

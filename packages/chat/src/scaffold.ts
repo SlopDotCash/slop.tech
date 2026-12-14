@@ -290,7 +290,8 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text)
   const decoded = Schema.decodeUnknownOption(GeneratedApp)(fenced?.[1] ?? text, strict)
   if (Option.isNone(decoded)) return undefined
-  return validatedChanges(decoded.value, hasApp, staged)
+  if (staged) return parseToolCall({ name: build.name, input: decoded.value }, hasApp, true)
+  return validatedChanges(decoded.value, hasApp)
 }
 
 /** @throws {never} */

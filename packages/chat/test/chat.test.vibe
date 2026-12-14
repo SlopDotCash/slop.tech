@@ -1428,11 +1428,19 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(broken.path)).text, "export const topic: number = 199")
     try same((try tip(repo, branch))?.parents, [large.buildState.sha])
     const protectedHead = try head(repo, branch)
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },
+      { kind: "text", text: "{}" },
+    )
+    try done(try transport.tool("chat_steer", { ...address, note: "Allow forty replies." }, ids.make("IdemKey")), "Stage a new reply limit")
+    try cells.deliverAll()
+    const incomplete = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect an unfinished batch")
+    try same([incomplete.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       requirements: "Add an author to each reply.", summary: "Update the schema.",
       files: [{ path: "migrations/0001_replies.sql", content: "CREATE TABLE replies (author TEXT);" }],
     } })
-    try done(try transport.tool("chat_steer", { ...address, note: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
+    try done(try transport.tool("chat_answer", { ...address, answer: "Save reply authors." }, ids.make("IdemKey")), "Request a schema change")
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
