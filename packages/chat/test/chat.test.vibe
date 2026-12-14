@@ -1336,6 +1336,22 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     const missing = try done<ThreadSnapshot>(try transport.tool("chat_readThread", wall, ids.make("IdemKey")), "review missing writes")
     try same([missing.buildState.phase, missing.buildState.planBase, try head(repo, "thread/" + wall.thread)], ["failed", undefined, undefined])
 
+    const stalled = { org, project, thread: ids.make("ThreadId") }
+    const note = "Show today's garden suggestions."
+    const files = [{ path: "src/App.tsx", content: "export default function App() { return <main>Garden</main> }" }]
+    try scriptReplies(endpoints.llm, localPlan(note),
+      { kind: "tool_use", name: "write", input: { files } },
+      { kind: "tool_use", name: "write", input: { files, next: "Write the UI." } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx"] } },
+      { kind: "tool_use", name: "write", input: { files, next: "Finish now." } })
+    try done(try transport.tool("chat_startThread", { ...stalled, mode: "Plan", prompt: note }, ids.make("IdemKey")), "plan a garden screen")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", { ...stalled, approvePlan: true, expectedPlan: note, answer: "Build it" }, ids.make("IdemKey")), "approve the screen")
+    try cells.deliverAll()
+    const stoppedDraft = try done<ThreadSnapshot>(try transport.tool("chat_readThread", stalled, ids.make("IdemKey")), "read stalled draft")
+    try same([stoppedDraft.buildState.phase, stoppedDraft.buildState.previewUrl, try head(repo, "thread/" + stalled.thread)], ["failed", undefined, undefined])
+    try check(stoppedDraft.buildState.error?.includes("same edit") === true, "reading staged files cannot reset the recovery limit")
+
     const repeat = { org, project, thread: ids.make("ThreadId") }
     const goal = "Save daily goals and weekly totals."
     const clipped = { ...appReply("Partial totals"), stopReason: "max_tokens" }

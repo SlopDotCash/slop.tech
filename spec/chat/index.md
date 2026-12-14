@@ -399,9 +399,14 @@ approval. Never approve a plan
 or send a user reply on the person's behalf. Once approved, implement
 the plan in batches without asking the model to copy the entire plan
 into the last batch. Reuse the approved text and checks exactly.
-On a fresh application, when the agent returns the UI before its required
-server or API check, continue the draft automatically. Reject a build
-that would omit the declared server even if the client compiles.
+For a new approved application with a backend, guide the agent to the
+first missing part of the draft. Start with the server, connect the
+interface to its actual routes and exercise both through the running
+app. Show the current part in Chat. Choose it from the staged source,
+even when the agent writes the interface first or omits its next step.
+When all three are present, review them against the plan and submit
+the whole draft for checks. Keep working on an incomplete submission.
+Reject a build that omits the declared server even if the client compiles.
 Include server TypeScript modules and check JavaScript syntax even
 when no browser module imports them. A type or syntax error must
 identify the module to repair before bundling the Worker.
@@ -443,9 +448,13 @@ an authorized repair, discard that response in full, including any tool
 input. After its usage is settled, keep the approved plan and the files
 already staged. Ask for one smaller module under the same turn, subject
 to the same access check, source revision and follow-up budget. Use a
-new operation for this request. A second cutoff before a successful
-write stops the attempt. Reading files cannot reset this limit. Planning,
-an unapproved build and an unresolved charge never trigger this recovery.
+new operation for this request. If a write or incomplete submission
+repeats the same files, direct the agent to the work still missing under
+the same conditions. Cutoffs and repeated writes share one recovery.
+A second interruption before a successful change stops the attempt.
+Reading files or changing the description of the next step cannot reset
+this limit. Planning, an unapproved build and an unresolved charge never
+trigger this recovery.
 
 Keep a large draft in private, numbered parts bound to the current turn.
 Transfer larger edits to the editor in bounded parts, without repository
@@ -488,9 +497,18 @@ pure def lawClassifyBeforeApproval(server: bool, shared: bool, hasMutation: bool
 pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
   serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)
 
+type ApplicationPart = AppBackend | AppInterface | AppJourney | AppReview
+
+pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool): ApplicationPart =
+  if (not(hasServer)) AppBackend else if (not(hasClient)) AppInterface
+  else if (not(hasJourney)) AppJourney else AppReview
+
+pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
+  (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
-    (hasServer and hasJourney and hasChecks))
+    (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
 
 pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   draftComplete(true, hasClient, hasServer, hasJourney, hasChecks) implies (hasServer and hasJourney and hasChecks)

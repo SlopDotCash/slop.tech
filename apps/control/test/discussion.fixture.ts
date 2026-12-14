@@ -265,12 +265,12 @@ export default function App() {
 
 export function discussionCreation(server = discussionProject.server, ...modules: { path: string; content: string }[]) {
   const { requirements, schema, client, resources, migration, check: journey } = discussionProject;
+  const screen = { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" };
   return [
     { kind: "tool_use", name: "plan", input: { server: false, requirements } },
     { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: discussionProject.apiChecks } },
-    { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [
-      { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" },
-    ] } },
+    { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [screen] } },
+    { kind: "tool_use", name: "write", input: { files: [screen], next: "Write the screen again." } },
     { kind: "tool_use", name: "write", input: { files: [
       { path: "server/index.mjs", content: server }, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
       { path: "server/migrations/0001_jobs.sql", content: migration }, ...modules,
@@ -278,8 +278,9 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "blocks", stopReason: "max_tokens", content: [{ type: "tool_use", name: "write", input: {
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
     } }] },
+    { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
-      { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client },
+      { path: "server/check.mjs", content: journey },
     ] } },
   ];
 }

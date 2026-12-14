@@ -474,9 +474,13 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Start a workspace with a verified owner, a paid builder seat through
   the test checkout and a new project. Confirm access through the same
   membership and usage rules as a hosted build. Approve a plan with
-  nine API outcomes and start with a partial response. Cut off a later
-  response after staging the server. Recover with a smaller batch, without
-  committing the partial answer or asking for approval again.
+  nine API outcomes and start with a partial response. When the model
+  repeats its screen, guide it to the backend. Cut off a later response
+  after staging the server. Recover with a smaller batch, without
+  committing the partial answer or asking for approval again. Chat shows
+  the part in progress, from checking how data is shared through writing
+  the server, connecting the interface and checking the user journey.
+  If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
   Without another user message, check the repaired child

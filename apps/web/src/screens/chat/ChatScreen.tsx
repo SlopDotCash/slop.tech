@@ -828,7 +828,7 @@ function useThreadWorkspace(where: Where) {
   const progress = active.paused || active.stopped || active.setAside ? undefined
     : active.merging ? "Merging for release"
     : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
-    : working ? active.mode === "plan" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
+    : working ? active.mode === "plan" && active.buildState?.phase !== "writing" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
     : active.buildState?.developing ? "Saving your changes"
     : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activeStage ? `Checking ${checks.activeStage}` : "Running checks"
     : undefined
