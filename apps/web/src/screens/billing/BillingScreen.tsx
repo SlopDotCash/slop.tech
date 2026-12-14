@@ -181,7 +181,7 @@ function UsageCard({ meter }: { readonly meter: MeterFrame }) {
     <Card className="gap-4 p-0">
       <CardTitle className="px-4 pt-4">{meter.month} usage breakdown</CardTitle>
       {lines.length === 0 ? (
-        <p className="px-4 pb-4 text-sm text-muted-foreground">Itemized usage is unavailable for this month.</p>
+        <p className="px-4 pb-4 text-sm text-muted-foreground">{meter.spentCents === 0 ? "No usage recorded this month." : "Itemized usage is unavailable for this month."}</p>
       ) : (
         <Table aria-label="Itemized usage table">
           <TableHeader>
@@ -1143,7 +1143,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
               <dd className="text-right">{points(meter.trialCreditCents)}</dd>
             </>}
             {meter.includedCents === undefined ? null : <><dt>Included points remaining</dt><dd className="text-right">{points(meter.includedCents)}</dd></>}
-            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.builderPlan?.offer || meter.paidFor === undefined ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
+            {meter.planChargedCents === undefined ? null : <><dt>Plan charged{meter.builderPlan?.offer || !meter.paidFor ? "" : ` · ${meter.paidFor} ${meter.paidFor === 1 ? "builder" : "builders"}`}</dt><dd className="text-right">{usd(meter.planChargedCents)}</dd></>}
           </dl>
           {canTopUp && !where.orgFrame?.suspended && (meter.builderPlan?.paidThrough || meter.builderPlan?.endingAt || (meter.planDeclined && meter.builderPlan?.offer)) ? <ManagePaymentMethod key={JSON.stringify([where.viewer.id, meter.builderPlan.revision, meter.builderPlan.paidThrough, meter.builderPlan.endingAt])} where={where} /> : null}
           {!active ? <p role="status">This wallet is inactive.</p> : meter.planDeclined ? <p role="status">Plan payment declined. Builds are paused.</p> : null}

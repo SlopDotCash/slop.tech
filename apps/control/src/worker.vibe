@@ -193,9 +193,10 @@ effect function openWalletCheckout(cell: CellRef, viewer: Acting, value: unknown
   if (purpose === "domain") {
     const registrars = frame?.rows?.filter(Schema.is(DomainRegistrar)) ?? []
     const pilot = registrars.length === 1 && registrars[0]?.sandbox === false
+    const used = pilot && (try sure(() => liveRegistrationUsed(frame?.rows?.filter(Schema.is(DomainOrderSchema)) ?? [])))
     if (status.value.organizationSuspended || (viewer.role !== "Owner" && viewer.role !== "Billing") ||
         !canQuoteDomain(wallet, viewer.role) || (live && !pilot) ||
-        (pilot && (approved.value.amount > liveRegistrationLimitCents || liveRegistrationUsed(frame?.rows?.filter(Schema.is(DomainOrderSchema)) ?? [])))) {
+        used || (pilot && approved.value.amount > liveRegistrationLimitCents)) {
       return { status: 409, reply: refused({ kind: "NotAnInput", issues: "Domain deposits are unavailable for this workspace or amount. Check registration in Ship." }) }
     }
   }
