@@ -916,6 +916,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
               paused: false, stopped: productionStatus === "stopped",
             },
+            publication: customDomainsAvailable ? "platformAndCustom" : "platform",
             customDomainsAvailable: customDomainsAvailable && productionStatus === "live",
             quotes: { domain: { resource: "DomainFee", quotedMonthlyCents: 137 } },
             customDomain: hostname ? {
