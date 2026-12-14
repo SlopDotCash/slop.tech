@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
 import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, RepairFocus, SourceRecovery } from "@vc/kit"
+import { mayWriteSource } from "../gen/chat.effect.vibe"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
 import { chatSystemPrompt, coordinatorTools, migrationPath, readablePath, sourcePath, type CoordinatorContext, type GeneratedAppFile, type ParsedCodePlan } from "./scaffold.ts"
@@ -828,6 +829,9 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
   effect function publish(input: Publication): WorkspaceExecResult!!HttpClient.HttpClient {
     if (Boolean(activeBuilds) !== Boolean(input.owner) || !(try input.canPublish)) return blocked
     if (!boatKey || !boatBase) return { pushed: false, message: "Build machines are not configured. Ask your administrator to connect Boat and retry." }
+    if ("files" in input && input.baseSha === null && input.files.some(file => !mayWriteSource(false, file.path))) {
+      return { pushed: false, invalid: true, message: "The initial build cannot replace the app setup." }
+    }
     if ("files" in input && input.context && !Schema.is(StudioContext)(input.context)) {
       return { pushed: false, message: "The project requirements or sharing details are too long. Shorten them and retry." }
     }

@@ -378,6 +378,11 @@ Start new projects with a neutral request lifecycle. A late response must
 not close a newer request. Show a failure and allow a retry. Verify this
 lifecycle independently of the app's own behavior. Never present a
 template's checks as evidence that a product requirement works.
+When creating a project, keep the startup module, request lifecycle
+and its checks intact. A reply replacing them is discarded as a whole.
+Give an approved build the same one chance to recover as after a cutoff.
+New screens, modules, styles and tests belong to the app. An existing
+repository owns its runtime and can change it in a reviewed edit.
 Carry a plan's server requirement through approval, edits and repairs.
 Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
@@ -404,8 +409,12 @@ first missing part of the draft. Start with the server, connect the
 interface to its actual routes and exercise both through the running
 app. Show the current part in Chat. Choose it from the staged source,
 even when the agent writes the interface first or omits its next step.
-When all three are present, review them against the plan and submit
-the whole draft for checks. Keep working on an incomplete submission.
+When all three are present, review them together against the plan and
+submit the whole draft for checks. A response that adds the final part
+stages that part for a separate review turn even if it asks to submit.
+Check that imports exist, routes and data agree, and the browser check
+uses the actual controls. The reviewer can correct files in the final
+submission. Keep working on an incomplete submission.
 Reject a build that omits the declared server even if the client compiles.
 Include server TypeScript modules and check JavaScript syntax even
 when no browser module imports them. A type or syntax error must
@@ -450,7 +459,8 @@ already staged. Ask for one smaller module under the same turn, subject
 to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
-the same conditions. Cutoffs and repeated writes share one recovery.
+the same conditions. Cutoffs, repeated writes and conflicts with the
+supplied runtime share one recovery.
 A second interruption before a successful change stops the attempt.
 Reading files or changing the description of the next step cannot reset
 this limit. Planning, an unapproved build and an unresolved charge never
@@ -497,6 +507,18 @@ pure def lawClassifyBeforeApproval(server: bool, shared: bool, hasMutation: bool
 pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused: bool): bool =
   serverPlanReady(readOk, true, changed, refused) implies (readOk and changed and refused)
 
+pure def mayWriteSource(existing: bool, path: str): bool =
+  existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
+    path != "test/app.test.vibe" and path != "test/drivers/index.ts")
+
+pure def lawFirstRevisionKeepsRuntime(existing: bool): bool =
+  (mayWriteSource(existing, "src/main.tsx") == existing) and
+    (mayWriteSource(existing, "src/Screen.tsx") == existing) and
+    (mayWriteSource(existing, "src/workspace.vibe") == existing) and
+    (mayWriteSource(existing, "test/app.test.vibe") == existing) and
+    (mayWriteSource(existing, "test/drivers/index.ts") == existing) and
+    mayWriteSource(existing, "src/App.tsx") and mayWriteSource(existing, "src/main.css")
+
 type ApplicationPart = AppBackend | AppInterface | AppJourney | AppReview
 
 pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool): ApplicationPart =
@@ -509,6 +531,12 @@ pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bo
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
+
+pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool): bool =
+  complete and (not(firstServerBuild) or reviewing)
+
+pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool): bool =
+  maySubmitDraft(complete, true, reviewing) implies (complete and reviewing)
 
 pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   draftComplete(true, hasClient, hasServer, hasJourney, hasChecks) implies (hasServer and hasJourney and hasChecks)

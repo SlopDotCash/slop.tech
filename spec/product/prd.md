@@ -480,6 +480,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
+  Give the model the complete draft for a final review before the first
+  server build. The same approval covers this review and its corrections.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
@@ -502,6 +504,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   It accepts omitted and null optional arguments
   consistently with the JSON contract it sends, rejects unexpected
   fields and never treats an invalid call as permission to change files.
+  On an empty project, Slop installs its own startup and request handling.
+  If an approved generation tries to replace that setup, discard the
+  batch and ask the model for the application files only. Leave imported
+  projects free to use their existing setup.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an

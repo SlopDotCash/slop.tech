@@ -269,6 +269,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
   return [
     { kind: "tool_use", name: "plan", input: { server: false, requirements } },
     { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements, apiChecks: discussionProject.apiChecks } },
+    { kind: "tool_use", name: "write", input: { files: [
+      { path: "src/main.tsx", content: "throw new Error('Replaced startup')" },
+      { path: "src/unrequested.ts", content: "export const incomplete = true" },
+    ] } },
     { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [screen] } },
     { kind: "tool_use", name: "write", input: { files: [screen], next: "Write the screen again." } },
     { kind: "tool_use", name: "write", input: { files: [
@@ -279,6 +283,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
     } }] },
     { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
+    { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
+      { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
+    ] } },
+    { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx", "server/check.mjs", "server/index.mjs"] } },
     { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
       { path: "server/check.mjs", content: journey },
     ] } },
