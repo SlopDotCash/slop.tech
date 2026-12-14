@@ -342,9 +342,9 @@ const VC_SEED = {
   traffic: [4270, 4640, 4430, 4350, 4860, 3650, 3410, 4870, 5440, 5410, 5090, 5460, 4290, 4100, 5510, 6090, 6400, 5970, 6020, 4830, 4850, 6280, 6630, 7270, 6990, 6670, 5250, 5560, 7220, 7190],
   /* A deploy with a migration takes a restore point of the production database first. */
   deploys: [
-    { v: "v41", what: "Import NOAA tide tables", minutesAgo: 1440, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v40", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
-    { v: "v39", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
+    { v: "v41", storage: "databaseAndFiles", what: "Import NOAA tide tables", minutesAgo: 1440, by: "Mara Okafor", state: "live", migration: true },
+    { v: "v40", storage: "database", what: "Fix double booking on back-to-back stays", minutesAgo: 2840, by: "Mara Okafor", state: "ok" },
+    { v: "v39", storage: "database", what: "Checkout with deposit", minutesAgo: 4300, by: "Jonas Lind", state: "ok", migration: true },
   ],
   secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 12000 }, { name: "STRIPE_WEBHOOK_SECRET", env: "Production", setMin: 12000 }, { name: "NOAA_TOKEN", env: "Both", setMin: 1600 }],
   targets: [
@@ -777,9 +777,9 @@ VC_SEED.records.ledgerline = {
   ],
   traffic: [410, 388, 402, 395, 120, 96, 430, 445, 418, 409, 391, 102, 88, 452, 470, 433, 421, 407, 110, 94, 468, 480, 455, 437, 902, 1210, 640, 470, 452, 461],
   deploys: [
-    { v: "v12", what: "Moorage statements as PDF", minutesAgo: 4380, by: "Mara Okafor", state: "live", migration: true },
-    { v: "v11", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
-    { v: "v10", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
+    { v: "v12", storage: "databaseAndFiles", what: "Moorage statements as PDF", minutesAgo: 4380, by: "Mara Okafor", state: "live", migration: true },
+    { v: "v11", storage: "database", what: "Invoice reminders", minutesAgo: 12000, by: "Jonas Lind", state: "ok" },
+    { v: "v10", storage: "database", what: "Refunds", minutesAgo: 26000, by: "Mara Okafor", state: "ok", migration: true },
   ],
   secrets: [{ name: "STRIPE_SECRET_KEY", env: "Production", setMin: 26000 }],
   targets: [{ id: "web", name: "Web", icon: "globe", state: "ok", status: "Live", detail: "ledger.tidewater.example", needs: [] }],

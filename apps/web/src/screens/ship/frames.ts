@@ -2,6 +2,14 @@
 import type { InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import type { Watch } from "../../frames.vibe"
+import type { ReleaseCandidate } from "./release.vibe"
+
+export const storageNames = {
+  database: "SQLite",
+  databaseAndFiles: "SQLite and private files",
+  postgres: "PostgreSQL",
+  postgresAndFiles: "PostgreSQL and private files",
+} satisfies Record<NonNullable<ReleaseCandidate["storage"]>, string>
 
 export const targets = [
   ["web", "Web"],

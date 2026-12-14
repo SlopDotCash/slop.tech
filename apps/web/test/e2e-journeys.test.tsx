@@ -192,7 +192,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let checkoutIdem: string | ReadonlyArray<string> | undefined
   let approvedCheckout = false
   let expireCheckout = false
-  let releaseCandidate = { revisionId: options.workspaceApproval ? "repo:harbor/refs/heads/main" : "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13 }
+  let releaseCandidate = { revisionId: options.workspaceApproval ? "repo:harbor/refs/heads/main" : "verified-main-push", sha: "b".repeat(40), branch: 0, version: 13, storage: "postgresAndFiles" }
   const releaseAsk = ids.make("AskId")
   let packageAsk = ids.make("AskId")
   let packageRequest: ToolRecord | undefined
@@ -211,7 +211,8 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let hostname = ""
   let domainStatus: "pending" | "active" | "removing" = "pending"
   let productionStatus: "live" | "stopped" | undefined = "live"
-  let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
+  let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live", storage: "database" }
+  const history = [{ revisionId: "archived-main-push", sha: "1".repeat(40), version: 11, storage: "databaseAndFiles" }]
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
 
@@ -578,7 +579,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               replaceOnAssertion = undefined
             } else if (replaceOnAssertion === "candidate") {
               releaseStatus = undefined
-              releaseCandidate = { revisionId: "new-main-push", sha: "c".repeat(40), branch: 0, version: 14 }
+              releaseCandidate = { revisionId: "new-main-push", sha: "c".repeat(40), branch: 0, version: 14, storage: "postgres" }
             }
           } else if (ask === packageAsk && packageRequest?.idem !== undefined) verifiedPackage = true
           else if (ask === deletionAsk && deletionIdem !== undefined) deletionApproved = true
@@ -913,7 +914,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
-            release: { candidate: releaseCandidate, approval, production: productionStatus && { ...liveRelease, status: productionStatus } },
+            release: { candidate: releaseCandidate, approval, history, production: productionStatus && { ...liveRelease, status: productionStatus } },
             app: {
               hostname: domainStatus === "removing" ? "" : hostname,
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
@@ -1247,7 +1248,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
-      liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
+      liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live", storage: releaseCandidate.storage }
     },
     scenes,
     devices,
@@ -3909,11 +3910,16 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   assert.deepStrictEqual([request?.input, first.input, publishing.input], [target, approved, approved])
   await page.shows("Publishing")
   await page.shows("v12 live")
+  await page.shows("v12 uses SQLite.")
+  await page.shows("PostgreSQL and private files")
   assert.notInclude(page.text(), "v13 live")
   page.srv.interruptReleaseRead()
   await waitForUi(() => assert.isTrue(page.srv.interruptedReleaseRead()), { timeout: 4000 })
   page.srv.completeRelease()
   await page.shows("v13 live")
+  await page.shows("v13 uses PostgreSQL and private files.")
+  await page.shows("SQLite and private files")
+  assert.notInclude(page.text(), "v12 uses SQLite.")
   assert.notInclude(page.text(), "Request production approval")
   assert.notInclude(page.text(), "Deploy to production")
 

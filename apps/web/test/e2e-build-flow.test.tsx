@@ -652,6 +652,13 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(userBubbles.length, 1)
 
   const next = "d".repeat(40)
+  const plan = {
+    requirements: "## Tasks\n### Complete a task\nMark a task complete.\n## Dates\nShow due dates in the local timezone.",
+    apiChecks: [
+      { story: "Complete a task", method: "PATCH", path: "/api/tasks/:id", status: 204 },
+      { story: "List deadlines", method: "GET", path: "/api/deadlines", status: 200 },
+    ],
+  }
   act(() => {
     checked(next, { sha })
     hosting("Live", previewFor(next), next)
@@ -669,7 +676,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       draftAttachments: [],
       buildState: {
         phase: "checking", runKey: runKey(next), sha: next, currentStep: "Checking the commit", steps: [],
-        requirements: "## Tasks\n### Complete a task\nMark a task complete.\n## Dates\nShow due dates in the local timezone.",
+        ...plan,
       },
     }])
   })
@@ -692,6 +699,8 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const task = document.querySelector<HTMLAnchorElement>('a[href*="/prd/plan-tasks?story=complete-a-task"]') ?? assert.fail("Missing story")
   act(() => task.click())
   await page.shows("View in Design")
+  await page.shows("PATCH /api/tasks/:id · 204")
+  assert.notInclude(document.body.textContent ?? "", "/api/deadlines")
   const design = document.querySelector<HTMLAnchorElement>(`a[href*="/design?"][href*="revision=${next}"]`) ?? assert.fail("Missing checked design")
   act(() => design.click())
   await waitForUi(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), previewFor(next)))
@@ -773,7 +782,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       { id: "t-sum-2", role: "assistant", kind: "summary", text: "Added due dates and dark mode toggle.", createdAt: 5 },
       { id: "t-success", role: "system", kind: "summary", text: "Merged to main." },
     ],
-    buildState: { phase: "done", sha: merged, threadSha: next, currentStep: "Merged to main", steps: [] },
+    buildState: { phase: "done", sha: merged, threadSha: next, currentStep: "Merged to main", steps: [], ...plan },
   }]))
   await page.shows("Checking merged revision")
   const releaseLink = () => document.querySelector<HTMLAnchorElement>('main a[href*="/ship?"]')
@@ -784,6 +793,14 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   act(() => checked(merged, {}, true))
   await page.shows("Ready for release review")
   assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(releaseLink()?.search)), { thread: threadId, revision: merged })
+  const allChecks = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "2 backend checks in Plan") ?? assert.fail("Missing plan checks")
+  act(() => allChecks.click())
+  await page.shows("GET /api/deadlines · 200")
+  await page.shows("List deadlines")
+  await page.shows("Mark a task complete.")
+  assert.strictEqual(window.location.pathname + window.location.search, `/${srv.orgId}/${projectId}/prd?thread=${threadId}`)
+  visit("Build")
+  await page.shows("Ready for release review")
   await reviewUndo("main", merged)
   const bell = document.querySelector<HTMLButtonElement>('header button[aria-label*="waiting on you" i]') ?? assert.fail("No project notifications")
   act(() => bell.click())

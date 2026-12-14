@@ -37,7 +37,7 @@ import { to, type Where } from "../../shell/where.ts"
 import { buildSendInput } from "../chat/chatFrames.ts"
 import { DomainRegistration } from "./DomainRegistration.tsx"
 import { launchTool } from "../../transport.vibe"
-import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
+import { type ShipAct, stateVariant, storageNames, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
 import { type DomainInfo, type HostingRelease, refreshHosting, releasePending, type ReleaseProject, watchHosting } from "./release.vibe"
 
@@ -49,20 +49,21 @@ function ReleaseHistory({ web, release, act, canApprove }: {
   readonly act: ShipAct
   readonly canApprove: boolean
 }) {
-  const earlier = release?.history?.map(({ sha, version }) => ({
-    version, what: sha.slice(0, 12), minutesAgo: undefined,
+  const earlier = release?.history?.map(({ sha, version, storage }) => ({
+    version, what: sha.slice(0, 12), storage, minutesAgo: undefined,
   })) ?? web?.deploys.filter((d) => !d.live && /^v?[1-9]\d*$/.test(d.v)).map((d) => ({
-    ...d, version: Number(d.v.replace(/^v/, "")),
+    ...d, version: Number(d.v.replace(/^v/, "")), storage: undefined,
   })) ?? []
   const current = release?.production?.version ?? Number(web?.production?.version.replace(/^v/, ""))
   const rollback = release?.rollback
   const switching = releasePending(release)
-  if (!web && earlier.length === 0) return null
+  if (!web && !rollback && earlier.length === 0) return null
   return (
     <section aria-label="Release history" className="flex flex-col gap-4">
       <Card className="gap-0 p-0">
         {rollback ? <Alert variant={rollback.status === "failed" ? "destructive" : undefined}>
           {rollback.status === "failed" ? "Could not confirm the switch to" : "Switching traffic to"} v{rollback.release.version} · {rollback.release.sha.slice(0, 12)}
+          {rollback.release.storage ? ` · ${storageNames[rollback.release.storage]}` : null}
         </Alert> : null}
         {web ? <div className="px-4 pt-4 pb-2 text-sm font-medium text-muted-foreground">Previews</div> : null}
         {web?.previews.length === 0 ? <p className="px-4 pb-4 text-sm text-muted-foreground">Checked thread previews appear here.</p> : null}
@@ -81,6 +82,7 @@ function ReleaseHistory({ web, release, act, canApprove }: {
           <div key={d.version} className="flex flex-wrap items-center gap-3 border-t border-border px-4 py-2.5 text-sm">
             <span className="font-mono text-xs">v{d.version}</span>
             <span className="min-w-0 flex-1 truncate">{d.what}</span>
+            {d.storage ? <span className="text-xs text-muted-foreground">{storageNames[d.storage]}</span> : null}
             {d.minutesAgo !== undefined ? <span className="text-xs text-muted-foreground">{agoText(d.minutesAgo)} ago</span> : null}
             {canApprove ? (
               <Button size="sm" variant="ghost" aria-label={`Roll back to v${d.version}`} disabled={act.busy || switching || !Number.isSafeInteger(current) || release?.production?.status === "stopped" || web?.production?.state === "stopped"}

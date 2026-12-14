@@ -195,15 +195,29 @@
     items: [...extra, { label: "Remove story", act: "open-dialog", data: { name: "prd-remove-story", arg: key }, danger: true }],
   });
 
-  const story = (s, { spec, story: st, at }) => {
+  const checksByStory = (s) => {
+    const stories = Map.groupBy(s.prd.flatMap((sec) => linked(s, sec)), ({ story }) => story.title.trim());
+    const expected = s.threads.flatMap((t) => (t.apiChecks || []).map(([result, request]) => ({ story: t.checkStory, result, request })));
+    return Map.groupBy(expected, (check) => {
+      const matches = stories.get(check.story.trim());
+      return matches?.length === 1 ? matches[0].story : undefined;
+    });
+  };
+  const backendChecks = (expected, unassigned = false) => {
+    if (!expected) return "";
+    const detail = unassigned || VC.route().seg;
+    return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
+      ${expected.map(({ story, result, request }) => `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${detail ? `<code>${esc(request)}</code>` : ""}</li>`).join("")}
+    </ul></div>`;
+  };
+  const story = (s, { spec, story: st, at }, checks) => {
     const key = keyOf(spec, st);
     const active = s.ui.prdStory === st.title;
-    const expected = s.threads.find((thread) => thread.checkStory === st.title)?.apiChecks;
     const selected = s.ui.prdDiagram === key;
     return `<li class="prd-story"${active ? ' aria-current="true"' : ""}>
       <div class="prd-story-head"><div class="prd-story-title"><h3 class="grow">${esc(st.title)}</h3>${count(s, st.rules)}</div>${VC.may("build") ? storyMenu(key, st.title) : ""}</div>
       <div class="prd-story-body">${st.as ? `<p class="quiet">${esc(st.as)}</p>` : ""}${rules(s, spec, st, at)}
-        ${expected ? `<div class="small"><b>Expected backend checks</b><ul class="quiet">${expected.map(([result, request]) => `<li class="row wrap">${esc(result)}${VC.route().seg ? `<code>${esc(request)}</code>` : ""}</li>`).join("")}</ul></div>` : ""}
+        ${backendChecks(checks.get(st))}
         <div class="row wrap">${spec.diagram ? ui.btn(selected ? "Hide states" : "View states", "prd-diagram", { kind: "ghost", size: "sm", data: { key } }) : ""}${ui.btn("View design", null, { go: "design", kind: "ghost", size: "sm" })}${ui.btn("View checks", null, { go: "build", kind: "ghost", size: "sm" })}</div>
         ${selected ? diagram(spec) : ""}
       </div>
@@ -247,14 +261,14 @@
     </form>`;
   };
 
-  const section = (s, sec, routed) => {
+  const section = (s, sec, routed, checks) => {
     const editing = s.ui.prdEdit === sec.id;
     const stories = linked(s, sec);
     return `<section class="prd-row prd-sec" id="prd-${sec.id}" aria-labelledby="prd-h-${sec.id}"${routed === sec.id ? ' aria-current="true"' : ""}>
       ${editing ? editor(s, sec) : `<div class="prd-title"><h2 id="prd-h-${sec.id}">${esc(sec.title)}</h2>${VC.may("build") ? ui.btn("", "prd-edit", { kind: "ghost icon sm prd-pencil", icon: "pencil", label: `Edit ${sec.title}`, data: { id: sec.id } }) : ""}</div>
         <p class="prd-text${sec.body ? "" : " empty"}"${VC.may("build") ? ` data-act="prd-edit" data-id="${sec.id}"` : ' style="cursor:auto"'}>${esc(sec.body)}</p>`}
       ${note(s, sec)}
-      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x)).join("")}</ul>` : ""}
+      ${stories.length ? `<ul class="prd-stories" aria-label="Stories">${stories.map((x) => story(s, x, checks)).join("")}</ul>` : ""}
     </section>`;
   };
 
@@ -287,13 +301,15 @@
       const jump = late.length && !routed ? `<button type="button" class="plain link small prd-jump" data-act="prd-jump" data-id="${late[0].id}">${ui.plural(late.length, "section")} out of date ↓</button>` : "";
       const index = [["prd", "Full PRD"], ...s.prd.map((sec) => ["prd/" + sec.id, sec.title || "New section"])];
       const list = routed ? s.prd.filter((sec) => sec.id === routed || sec.fresh) : s.prd;
+      const checks = checksByStory(s);
       const approve = VC.pendingPlan?.(s) && VC.may("build") && !s.ui.prdEdit;
       return `<div class="page prd-page">
         <nav class="prd-index" aria-label="PRD sections">${index.map(([go, text]) => `<a href="#${go}" data-go="${go}"${go === (routed ? "prd/" + routed : "prd") ? ' aria-current="page"' : ""}>${esc(text)}</a>`).join("")}</nav>
         <article class="prd-paper"><div class="row wrap prd-head"><h1 class="grow prd-stage">Product requirements</h1>${approve ? ui.modelPicker(VC.chatDraft(s, "root").fields.tier, "bottom") + ui.btn("Approve plan & build", "approve-plan", { kind: "primary" }) : ui.btn("View design", null, { go: "design", size: "sm" })}</div>
         ${s.prd.length ? "" : `<p class="prd-row quiet">No PRD yet. Add a section, or describe the app in Chat and the agent drafts it.</p>`}
       <div class="prd-row prd-head"><div>${jump}${VC.may("build") ? ui.btn("Add section", "prd-add", { kind: "ghost", size: "sm", icon: "plus" }) : ui.readOnly()}</div></div>
-        ${list.map((sec) => section(s, sec, routed)).join("")}
+        ${list.map((sec) => section(s, sec, routed, checks)).join("")}
+        ${!routed && checks.has(undefined) ? `<section class="prd-row">${backendChecks(checks.get(undefined), true)}</section>` : ""}
         ${routed ? "" : unlinked(s)}</article>
       </div>`;
     },

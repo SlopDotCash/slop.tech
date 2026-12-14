@@ -164,7 +164,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
   const deployWhat = (s, e) => {
     const { thread } = promotion(s, e);
-    return { v: e.version, what: thread.title, title: ui.deployTitle(e.version, thread.state === "done", VC.project().name), detail: `${thread.title}, checks passed. Preview data stays separate.`, verb: thread.state === "done" ? "Deploy" : "Merge and deploy" };
+    return { v: e.version, what: thread.title, title: ui.deployTitle(e.version, thread.state === "done", VC.project().name), detail: ui.deployDetail(s, thread.title), verb: thread.state === "done" ? "Deploy" : "Merge and deploy" };
   };
   const merged = (s, e) => { const p = promotion(s, e); return p.stale && /^Merged/.test(p.thread.summary || ""); };
   const previews = (s) => s.envs.filter((e) => e.id !== "production" && !merged(s, e)).sort((a, b) => vnum(b.version) - vnum(a.version));
@@ -226,6 +226,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const stopped = stoppedLive(s);
     const pwa = s.targets.find((t) => t.id === "pwa" && t.state === "ok");
     const next = featured(s);
+    const storage = live && s.deploys.find((d) => d.v === live.version)?.storage;
+    const pending = next && ui.releaseStorage(s);
     const main = s.envs.find((e) => e.id === "preview-root" && e.state === "run");
     const checking = main && (!next || vnum(main.version) > vnum(next.version));
     const sv = s.ship.service;
@@ -239,6 +241,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     return `<section class="stack" aria-label="Production">
       <div class="ship-top"><div class="stack tight grow"><a class="ship-addr" href="https://${esc(addr)}" target="_blank" rel="noopener">${esc(addr)}</a>${facts}</div>
         ${stopped ? "" : checking ? ui.btn(s.runs.some((r) => r.env === main.id && r.state === "run" && r.held) ? `${main.version} waits for builds to resume` : `Checking ${main.version}…`, null, { kind: "primary", disabled: true }) : next ? deployButton(s, next, { kind: "primary" }) : ""}</div>
+      ${storage ? `<p class="small quiet">${esc(live.version)} uses ${Studio.storageNames[storage]}. Preview data stays separate from production.</p>` : ""}
+      ${pending && !stopped && !checking ? `<p class="small quiet">${esc(next.version)} ships with ${Studio.storageNames[pending]}.${storage ? "" : " Preview data stays separate from production."}</p>` : ""}
       ${s.ship.failed && !stopped ? `<div class="well row wrap" role="alert">${ui.dot("fail", "deploy failed")}<span class="grow">${esc(s.ship.failed.v)} failed to deploy: the database migration timed out. Production stays on ${esc(s.ship.failed.on)}.</span></div>` : ""}
       ${sv && sv.state === "off" && !stopped ? `<div class="well row wrap">${ui.icon("cloud")}<span class="grow">${esc(sv.what)} needs starting</span>${VC.pauseWord(s, VC.project()) === "Wallet empty" ? `<span class="small quiet">Wallet empty</span>` : held() ? VC.raiseAction(s, VC.project(), { size: "sm" }) : VC.may("build") ? ui.btn(`Start · ${ui.usd(sv.monthCents)} a month`, "open-dialog", { size: "sm", data: { name: "ship-fee", arg: "service" } }) : ""}</div>` : ""}
     </section>`;
@@ -266,7 +270,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const row = (d) => {
       const i = s.deploys.indexOf(d);
       const back = i > liveAt;
-      return `<div class="ship-ver">${ui.dot("off", "earlier")}<span class="mono small">${d.v}</span><span class="grow clip">${esc(d.what)}</span><span class="num small quiet">${ui.ago(d.minutesAgo)}</span>
+      return `<div class="ship-ver">${ui.dot("off", "earlier")}<span class="mono small">${d.v}</span><span class="stack tight grow"><span class="clip">${esc(d.what)}</span>${d.storage ? `<span class="small quiet">${Studio.storageNames[d.storage]}</span>` : ""}</span><span class="num small quiet">${ui.ago(d.minutesAgo)}</span>
         ${approver() && !stoppedLive(s) ? ui.btn(back ? "Roll back" : "Roll forward", "ship-rollback", { kind: "ghost", size: "sm", label: `${back ? "Roll back to" : "Roll forward to"} ${d.v}`, data: { v: d.v } }) : ""}</div>`;
     };
     if (!list.length && !live && !earlier.length) return `<section class="ship-sec" aria-labelledby="ship-versions"><h2 class="ship-h" id="ship-versions">Versions</h2><p class="small quiet">No versions yet. A merged thread's preview appears here.</p></section>`;
@@ -573,7 +577,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const me = VC.state.me.name;
     c.deploys.forEach((d) => { if (d.state === "live") d.state = "ok"; });
     const known = c.deploys.find((d) => d.v === v);
-    if (known) known.state = "live"; else c.deploys.unshift({ v, what, channel, minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
+    if (known) known.state = "live"; else c.deploys.unshift({ v, what, channel, storage: ui.releaseStorage(c), minutesAgo: 0, ...VC.activityStamp(), by: me, state: "live" });
     if (!production(c)) {
       c.envs.unshift({ id: "production", name: "Production", url: p.url, state: "ok", version: v, deployedMin: 0, by: me });
       if (!c.ship.domains.length) c.ship.domains.push({ name: p.url, state: "ok" });
