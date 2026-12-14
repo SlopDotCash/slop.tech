@@ -130,7 +130,7 @@ export const AppService = Schema.Struct({
 })
 export const AppResources = Schema.Struct({
   database: Schema.NullOr(AppBinding),
-  buckets: Schema.Array(AppBinding).check(Schema.isMaxLength(4)),
+  buckets: Schema.Array(AppBinding).check(Schema.isMaxLength(8)),
   postgres: Schema.optionalKey(AppBinding),
   services: Schema.optionalKey(Schema.Array(AppService).check(Schema.isMaxLength(16))),
   secrets: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(32))),

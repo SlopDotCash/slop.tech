@@ -190,8 +190,15 @@ Build compatible Node modules for the Worker runtime. Use disposable
 PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
 requested schedules where present. Use isolated test values for credentials.
 A check may supply local values for its declared settings and secret bindings,
-for example to route test delivery to an offline email inbox. The runner
-assigns a fresh HTTPS preview host. A project cannot substitute a host
+for example to route test delivery to an offline email inbox.
+For a declared HTTP service the check can link a Worker from the same
+checkout with its own local settings. Both Workers may use the same
+temporary SQLite database under different binding names. After migrations
+and before measuring writes, the check can insert test records such as an
+expiring identity assertion. Setup cannot count as an app action. Keep
+unlinked services offline. Exclude test data, settings and linked Workers
+from the release. Require the actual service grant before publishing.
+The runner assigns a fresh HTTPS preview host. A project cannot substitute a host
 it already trusts. Bind the site's public URL to that host. Route all
 requests to the isolated Worker with outbound network access disabled.
 Open the packaged homepage in Chromium before the journey, using those

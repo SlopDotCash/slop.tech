@@ -183,7 +183,7 @@ export function tenantRequest(request: Request, asset: string | undefined, serve
   })
 }
 
-const appHeaders = ["accept", "accept-language", "range", "content-type", "if-match", "if-none-match", "idempotency-key", "x-app-token"]
+const appHeaders = ["accept", "accept-language", "range", "content-type", "if-match", "if-none-match", "idempotency-key", "x-app-token", "x-slop-expected-github-id"]
 export const appMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
 
 /** @throws {never} */

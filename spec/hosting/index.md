@@ -192,8 +192,9 @@ of main.
 An application with a server has a separate SQLite database for each
 preview branch and for production, scoped to its project and hosting
 environment. If the app uses object storage it also has a separate private
-bucket per binding in each scope. New versions and rollbacks within a
-scope reuse the data. Never bind a production bucket to a preview.
+bucket per binding in each scope, with up to eight distinct names.
+New versions and rollbacks within a scope reuse the data. Never bind a
+production bucket to a preview.
 Only the platform assigns resource identities. An app can request a
 binding by name and cannot supply an account, an existing resource ID,
 or the routing database. Reclaim its managed resources on project purge
@@ -409,6 +410,9 @@ origin for browser writes. Scope the cookie to the host, project and
 current domain claim or preview grant audience.
 Keep it secure, HTTP-only and inaccessible to sibling sites. Preserve
 logout and expiry. A new claim cannot use the previous claim's sessions.
+Forward the application's expected GitHub account header to its server
+so a stale tab can detect an account switch. This value is a precondition
+supplied by the client. It never grants access or identifies a session.
 An app can declare names for public URL bindings. Derive each URL from
 the validated host, never from source configuration or a forwarded header.
 

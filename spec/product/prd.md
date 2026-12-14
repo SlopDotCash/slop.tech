@@ -534,11 +534,15 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
-- Generated APIs use `env.DB` and can declare private object stores in
+- Generated APIs use `env.DB` and can declare up to eight private object stores in
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
 - Builds exercise database setup and the project's API before preview.
+  The slop.cash check runs its account and identity Workers together
+  with synthetic sign-in data. Verify one-time use, account changes,
+  separation between browsers and sign-out. Keep live GitHub access and
+  payment authorization outside this check.
   Existing PostgreSQL, mail, Worker and secret bindings need a grant for
   the project and environment. Scheduled handlers run on the live release.
   A failed migration keeps the previous release active.

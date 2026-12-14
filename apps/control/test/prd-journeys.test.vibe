@@ -672,7 +672,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const blocked = try promise(() => serve(url.replace(first.sha, "0".repeat(40)) + "api/join", { method: "POST" }))
     try same(blocked.status, 404)
     const preflight = try promise(() => serve(url + "api/posts", { method: "OPTIONS", headers: {
-      origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-app-token",
+      origin: "null", "access-control-request-method": "POST", "access-control-request-headers": "content-type, x-app-token, x-slop-expected-github-id",
     } }))
     try same(preflight.status, 204)
     const joined = try promise(() => serve(url + "api/join", { method: "POST", headers: {
@@ -2328,7 +2328,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               const managed = { ...build("unpublished"), server: {
                 mode: "api" as const, code: new TextEncoder().encode("export default { fetch() { return new Response() } }"),
-                database: "DB", buckets: ["UPLOADS"],
+                database: "DB", buckets: ["BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"],
               } }
               const inventory = () => routesDb.rows<{ readonly name: string; readonly binding: string }>(
                 "SELECT name, binding FROM dispatch_storage WHERE project_id = ? ORDER BY binding", project)
@@ -2348,7 +2348,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               try outage("POST", "**")
               try check(Result.isFailure(try Effect.result(uploadRevision(tracked, managed))), "an unavailable asset upload must be retryable")
               const resources = inventory()
-              try same(resources.map(resource => resource.binding), ["", "UPLOADS"])
+              try same(resources.map(resource => resource.binding), ["", "BLOG_MEDIA", "PRIVATE_TRACES", "PUBLIC_DATA", "SECURITY_REPORTS", "UPLOADS"])
+              try same(new Set(resources.map(resource => resource.name)).size, resources.length)
               const unpublished = try uploadRevision(tracked, managed)
               try same(inventory(), resources)
               const other = try uploadRevision(tracked, build("unpublished", draft))
