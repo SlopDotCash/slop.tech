@@ -118,7 +118,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
       </Bare>
     )
     const mode = target.offer && target.mode === "in" ? "in" : "join"
-    const signInTo = target.offer ? startHref({ ...target, mode: "in" }) : undefined
+    const signInTo = target.offer ? startHref({ place: "start", offer: target.offer, mode: "in" }) : undefined
     return (
       <PublicLayout place="start" viewer={viewer} joining={!viewer && mode === "join"} signInTo={signInTo}>
         {viewer
