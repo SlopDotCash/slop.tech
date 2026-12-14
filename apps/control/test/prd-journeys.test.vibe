@@ -922,7 +922,8 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
       const installation = try Effect.tryPromise(() => checksInstallation(endpoints, checksWorkflow))
       const org = ids.make("OrgId")
       const project = ids.make("ProjectId")
-      const owner = releaseOwner(org, ids.make("PersonId"))
+      const person = ids.make("PersonId")
+      const owner = { ...releaseOwner(org, person), owner: { person, tenure: "active" } }
       const ref = { kind: "project" as const, org, project }
       const dispatch = { apiUrl: endpoints.cloudflare, accountId: "00000000000000000000000000000001", token: "cf_twin_token", dispatchNamespace: "actions-tenants" }
       try Effect.promise(() => ensureDispatchNamespace(dispatch))
@@ -950,20 +951,34 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           db.close()
         })
         try connect("one")
-        for (const branch of ["main", "thread/one", "thread/two", "thread/three"]) {
+        const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
+          "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
+        const requests = new Set<string>()
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/three"]) {
+          const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
           const id = pushId(source, source.ref, sha)
-          const key = checksRunKey(source.ref, sha)
+          const original = checksRunKey(source.ref, sha)
+          let key = original
           const active = try cells.at(ref)
           const push = { kind: "outside" as const, type: "repo.pushed", id, body: { ...source, id, thread: branch, via: "edge" } }
-          try active.command(push)
+          if (scenario === "main") {
+            const reply = try retry(original)
+            if (reply.kind !== "done") return try Effect.die("Expected an Actions retry")
+            const attempt = try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(reply.value)
+            key = attempt.runKey as InstanceKey
+          } else {
+            try active.command(push)
+          }
           try cells.settle()
           const prior = try Effect.promise(() => installation.runs())
           const run = prior[0]
           if (!run) return try Effect.die("Expected an Actions workflow dispatch")
           try same(run.head_sha, installation.main)
           const request = run.display_title.slice("Slop checks ".length)
+          try same(requests.has(request), false)
+          requests.add(request)
           const box = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
           try active.command({ kind: "signal", signal: {
             id: "attempt-" + id, from: box, to: ref, key,
@@ -977,14 +992,14 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           try reopened.command(push)
           try cells.advance(15_000)
           try same((try Effect.promise(() => installation.runs())).length, prior.length)
-          const read = () => effect {
-            const frame = try firstFrame(reopened.watch("checks", key, owner))
+          const read = (selected = key) => effect {
+            const frame = try firstFrame(reopened.watch("checks", selected, owner))
             return try Schema.decodeUnknownEffect(Schema.Struct({
               external: Schema.Boolean, position: Schema.Int, billed: Schema.Int, result: Schema.String,
             }))(frame?.state)
           }
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
-          const fails = branch === "thread/two"
+          const fails = scenario === "first" || branch === "thread/two"
           const receipt = { sha, request, branch, seconds: Array.from({ length: fails ? 5 : 10 }, () => 2), ...(fails ? { failedSeconds: 3 } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
@@ -997,8 +1012,15 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
-          try same(try read(), { external: true, position: branch === "main" ? 10 : fails ? 5 : 0,
-            billed: 0, result: branch === "main" ? "Passed" : "Failed" })
+          try same(try read(), { external: true, position: scenario === "main" ? 10 : fails ? 5 : 0,
+            billed: 0, result: scenario === "main" ? "Passed" : "Failed" })
+          if (scenario === "main") {
+            try same(try read(original), { external: true, position: 5, billed: 0, result: "Failed" })
+            try same(try read(source.ref as InstanceKey), try read())
+          } else if (branch === "thread/two") {
+            const refused = retry(original) catch (why) => why
+            try same(refused.kind, "NotAnInput")
+          }
           const result = try firstFrame(reopened.watch("checks", key, owner))
           const detail = try Schema.decodeUnknownEffect(Schema.Struct({
             github: Schema.Struct({ runId: Schema.Int, mainSha: Schema.String, evidence: Schema.optional(Schema.Struct({
