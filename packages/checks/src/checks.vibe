@@ -201,7 +201,6 @@ const StoredStageMeta = Schema.Struct({
   secs: Schema.optional(Schema.Number),
   log: Schema.optional(Schema.String),
 })
-type StoredStageMeta = typeof StoredStageMeta.Type
 
 schema StoredChecksDetail {
   runKey: string
@@ -400,7 +399,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   const sha = detailField(detail, "sha") ?? existing?.sha
   const previewUrl = detailField(detail, "previewUrl") ?? existing?.previewUrl
   const previewHtml = detailField(detail, "previewHtml") ?? existing?.previewHtml
-  const stages: Record<string, StoredStageMeta> = { ...(existing?.stages ?? {}) }
+  const stages: Record<string, typeof StoredStageMeta.Type> = { ...(existing?.stages ?? {}) }
 
   const stageResult = Schema.decodeUnknownOption(StageJobResult)(detail)
   if (Option.isSome(stageResult)) {

@@ -136,7 +136,7 @@ it(`Connect the agent I already use: home shows slop.tech branding, Open in your
       await setup.shows(`${target}/mcp`)
       await setup.shows(`slop connect codex --url ${target}`)
       const connect = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop connect codex "]') ?? assert.fail("no command to copy")
-      await act(() => connect.click())
+      act(() => connect.click())
       assert.strictEqual(await navigator.clipboard.readText(), `slop connect codex --url ${target} --open`)
     } else {
       await vi.waitFor(() => assert.isNotNull(document.querySelector(`a[href="${target}/connect?agent=codex"]`)))

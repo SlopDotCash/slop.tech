@@ -900,7 +900,7 @@ it(`Chat screen renders grouped threads, swarm goal, handoff banner, conflict re
   await checked.shows("slop handoff --target local")
   await pairAction("Claude Code")
   const handoff = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop handoff --target local"]') ?? assert.fail("no handoff")
-  await act(() => handoff.click())
+  act(() => handoff.click())
   assert.strictEqual(await navigator.clipboard.readText(), "slop handoff --target local --agent claude")
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [

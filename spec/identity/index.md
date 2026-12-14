@@ -33,8 +33,10 @@ refresh the session even when both people belong to the same organization.
 This includes opening source history, comparing versions and starting a
 GitHub connection. Never retry the action as the replacement user. Clients
 visiting a review link continue to use their own visitor permission.
+Pin each page of workspace results and each reconnected live feed to the
+account that opened it. Only that person can see their pending projects.
 
-Private pages identify the destination while access is checked. Billing,
+Pages keep a heading for the destination while code loads or access is checked. Billing,
 Team, Settings, Publish and Staff load their own screens on first visit.
 A failed download offers a reload at the same destination. Moving
 between projects in one organization keeps its navigation and membership

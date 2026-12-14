@@ -68,7 +68,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
   const inactive = orgFrame?.phase === "Deleted" || orgFrame?.phase === "Purged" || orgFrame?.suspended === true
   const canBuild = !inactive && may(orgFrame?.role, "build")
   const projectsLive = useFrame(runtime, canBuild ? projectsOf(org) : undefined)
-  const projects = canBuild ? mergeSeededProjects(org, valueOf(projectsLive)?.projects) : undefined
+  const projects = canBuild ? mergeSeededProjects(viewer.id, org, valueOf(projectsLive)?.projects) : undefined
   const wallet = valueOf(useFrame(runtime, !inactive && may(orgFrame?.role, "billing") ? meterOf(org) : undefined, "missing"))
   const meter = wallet?.made === false ? undefined : wallet
   const canReview = canBuild || (!inactive && may(orgFrame?.role, "caps"))
