@@ -483,6 +483,11 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["timeout", 7, "Tests", false],
           ["invalidReport", 7, "Tests", false],
           ["invalidArtifact", 9, "Preview", false],
+          ["serverCheckMissing", 9, "Preview", true],
+          ["serverEntry", 9, "Preview", true],
+          ["serverJourney", 9, "Preview", true],
+          ["serverPostgres", 9, "Preview", false],
+          ["serverBinding", 9, "Preview", false],
           ["network", 9, "Preview", false],
           [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],
@@ -503,6 +508,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
                 source, outcome: {
                   kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
+                  ...(issue === "serverJourney" ? { probe: { request: 3, method: "POST", status: 409, body: "private-token" } } : {}),
                 },
               } },
               cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
@@ -520,6 +526,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           })))(notice.message)
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
+          if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
         const startup = try fail(failures.length, undefined, 0, "checkout")

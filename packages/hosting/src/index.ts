@@ -25,6 +25,10 @@ export {
   deleteWorkerSecret,
   ensureDispatchNamespace,
   listCustomHostnameIds,
+  provisionAppDatabase,
+  retireAppDatabase,
+  provisionAppBucket,
+  retireAppBucket,
   putWorkerSecret,
   queryCloudflareObservability,
   rollbackDispatchWorker,
@@ -45,7 +49,7 @@ export type {
   WorkerUploadResult,
 } from "./cloudflare.ts";
 export { retireRevision, revisionUploadMs, uploadRevision } from "./revision.vibe";
-export type { BuiltRevision, RevisionAsset, RevisionTarget, UploadedRevision } from "./revision.vibe";
+export type { BuiltRevision, RevisionAsset, RevisionServer, RevisionTarget, UploadedRevision } from "./revision.vibe";
 export {
   createRailwayBackup,
   createRailwayProject,

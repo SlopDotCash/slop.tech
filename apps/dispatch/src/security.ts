@@ -119,18 +119,41 @@ export function sanitizeForwardRequest(request: Request, verifiedHost: string, e
 }
 
 /** @throws {never} */
-export function staticTenantRequest(request: Request, asset?: string): Request {
+export function tenantRequest(request: Request, asset: string | undefined, server: boolean): Request {
   const headers = new Headers()
-  for (const name of ["accept", "accept-language", "range"]) {
+  for (const name of server ? appHeaders : ["accept", "accept-language", "range"]) {
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
-  const url = asset === undefined ? request.url : new URL(request.url).origin + asset
-  return new Request(url, { method: request.method, headers, redirect: "manual" })
+  const url = new URL(request.url)
+  if (asset !== undefined) {
+    url.pathname = asset
+    if (!server) url.search = ""
+  }
+  return new Request(url, {
+    method: request.method, headers, redirect: "manual",
+    ...(server && request.body ? { body: request.body, duplex: "half" } : {}),
+  })
+}
+
+const appHeaders = ["accept", "accept-language", "range", "content-type", "if-match", "if-none-match", "idempotency-key", "x-app-token"]
+export const appMethods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+
+/** @throws {never} */
+export function appPreflight(request: Request): Response {
+  const method = request.headers.get("access-control-request-method") ?? ""
+  const requested = request.headers.get("access-control-request-headers")
+  if (!appMethods.includes(method) || (requested && requested.split(",").some((name) => !appHeaders.includes(name.trim().toLowerCase())))) {
+    return new Response(null, { status: 403, headers: { "cache-control": "no-store" } })
+  }
+  return new Response(null, { status: 204, headers: {
+    "access-control-allow-origin": "*", "access-control-allow-methods": appMethods.join(", "),
+    "access-control-allow-headers": appHeaders.join(", "), "cache-control": "no-store",
+  } })
 }
 
 /** @throws {never} */
-export function staticTenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = ""): Response {
+export function tenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = ""): Response {
   if (!sha || response.headers.get("x-slop-revision") !== sha || response.status < 200 || (response.status >= 300 && response.status < 400)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } })
   }
@@ -149,7 +172,7 @@ export function staticTenantResponse(response: Response, host: string, sha: stri
     "x-slop-revision": sha,
   })
   if (preview) headers.set("x-robots-tag", "noindex, nofollow")
-  for (const name of ["content-type", "content-encoding", "content-range", "accept-ranges"]) {
+  for (const name of ["content-type", "content-encoding", "content-range", "accept-ranges", "etag", "retry-after"]) {
     const value = response.headers.get(name)
     if (value !== null) headers.set(name, value)
   }

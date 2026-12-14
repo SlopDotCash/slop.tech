@@ -448,11 +448,14 @@ Spec: [checks](../checks/). Prototype: `#build`.
   attention. A failed thread check starts up to three automatic repairs
   per instruction. A repeated failure asks the person for direction.
   Remaining requirements stay visible through release review.
-- The built-in editor works on React views and sharing metadata in Slop
-  starter projects. Imported repositories use Git for code changes. Their
-  source and checks remain tied to the imported revision. The example
-  workspaces distinguish local packaging, tested service behavior and
-  hosted delivery.
+- Chat reads the project's actual source, including imported workspaces.
+  It can edit screens, server modules and their tests independently in
+  one revision. The agent builds and exercises shared behavior against an
+  isolated database and private file storage before a preview is ready.
+  Build identifies a missing
+  service or failed API check. A working browser bundle alone cannot pass
+  for a working application. Example workspaces distinguish local packaging,
+  tested service behavior and hosted delivery.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.
@@ -488,6 +491,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   idle; sleeping does not change the fee.
 - Every thread has a preview at its own address. A preview expires 7 days
   after its last deploy.
+- Generated APIs use `env.DB` and can declare private object stores in
+  `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
+  gets independent storage in each thread and in production. Source may
+  declare names only. The platform assigns all backing resources.
 - Publish reviews the checked revision on main. The preview and release
   have separate checks. The person can inspect the page title, search
   description and social image and request a change in Chat. A follow-up

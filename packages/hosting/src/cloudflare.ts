@@ -10,7 +10,7 @@ export interface CloudflareConfig {
   readonly namespace?: string;
 }
 
-export type DispatchConfig = Omit<CloudflareConfig, "zoneId">;
+export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & { readonly r2ApiUrl?: string };
 
 export interface WorkerModule {
   readonly name: string;
@@ -138,6 +138,105 @@ async function parseEnvelope<T>(response: Response, label: string): Promise<T> {
 
 function scriptBaseUrl(config: DispatchConfig, scriptName: string): string {
   return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/workers/dispatch/namespaces/${encodeURIComponent(config.dispatchNamespace)}/scripts/${encodeURIComponent(scriptName)}`;
+}
+
+const TenantDatabase = Schema.Struct({
+  uuid: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{16,64}$/)),
+  name: Schema.NonEmptyString,
+});
+
+function databases(config: DispatchConfig) {
+  return `${trimSlash(config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/d1/database`;
+}
+
+async function findDatabase(config: DispatchConfig, name: string, signal?: AbortSignal) {
+  const response = await fetch(`${databases(config)}?name=${encodeURIComponent(name)}`, {
+    headers: cfHeaders(config), redirect: "error", signal,
+  });
+  const rows = Schema.decodeUnknownSync(Schema.Array(TenantDatabase))(await parseEnvelope<unknown>(response, "list app databases"));
+  return rows.find((row) => row.name === name);
+}
+
+export async function provisionAppDatabase(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
+  const existing = await findDatabase(config, name, signal);
+  if (expected && existing?.uuid !== expected) throw new Error("Application database changed");
+  if (existing) return existing.uuid;
+  const response = await fetch(databases(config), {
+    method: "POST", headers: cfHeaders(config, { "content-type": "application/json" }),
+    body: JSON.stringify({ name }), redirect: "error", signal,
+  });
+  if (response.status === 400 || response.status === 409) {
+    const concurrent = await findDatabase(config, name, signal);
+    if (concurrent) return concurrent.uuid;
+  }
+  const created = Schema.decodeUnknownSync(TenantDatabase)(await parseEnvelope<unknown>(response, "create app database"));
+  if (created.name !== name) throw new Error("Unexpected application database");
+  return created.uuid;
+}
+
+export async function retireAppDatabase(config: DispatchConfig, name: string, id: string | null): Promise<void> {
+  const current = await findDatabase(config, name);
+  if (!current) return;
+  if (id !== null && id !== current.uuid) throw new Error("Database identity changed");
+  const response = await fetch(`${databases(config)}/${current.uuid}`, {
+    method: "DELETE", headers: cfHeaders(config), redirect: "error",
+  });
+  if (response.status !== 404) await parseEnvelope<unknown>(response, "delete app database");
+}
+
+const TenantBucket = Schema.Struct({ name: Schema.NonEmptyString, creation_date: Schema.NonEmptyString });
+const ObjectKeys = Schema.Array(Schema.Struct({ key: Schema.NonEmptyString }));
+
+function buckets(config: DispatchConfig) {
+  return `${trimSlash(config.r2ApiUrl ?? config.apiUrl)}/client/v4/accounts/${encodeURIComponent(config.accountId)}/r2/buckets`;
+}
+
+async function findBucket(config: DispatchConfig, name: string, signal?: AbortSignal) {
+  const response = await fetch(`${buckets(config)}/${encodeURIComponent(name)}`, {
+    headers: cfHeaders(config), redirect: "error", signal,
+  });
+  if (response.status === 404) return;
+  const row = Schema.decodeUnknownSync(TenantBucket)(await parseEnvelope<unknown>(response, "read app storage"));
+  if (row.name !== name) throw new Error("Unexpected bucket");
+  return row.creation_date;
+}
+
+export async function provisionAppBucket(config: DispatchConfig, name: string, signal: AbortSignal, expected?: string | null): Promise<string> {
+  const existing = await findBucket(config, name, signal);
+  if (expected && existing !== expected) throw new Error("Application storage changed");
+  if (existing) return existing;
+  const response = await fetch(buckets(config), {
+    method: "POST", headers: cfHeaders(config, { "content-type": "application/json" }),
+    body: JSON.stringify({ name }), redirect: "error", signal,
+  });
+  if (response.status === 409) {
+    const concurrent = await findBucket(config, name, signal);
+    if (concurrent) return concurrent;
+  }
+  const created = Schema.decodeUnknownSync(TenantBucket)(await parseEnvelope<unknown>(response, "create app storage"));
+  if (created.name !== name) throw new Error("Unexpected bucket");
+  return created.creation_date;
+}
+
+export async function retireAppBucket(config: DispatchConfig, name: string, created: string | null): Promise<boolean> {
+  const current = await findBucket(config, name);
+  if (!current) return true;
+  if (created !== null && current !== created) throw new Error("Bucket identity changed");
+  const url = `${buckets(config)}/${encodeURIComponent(name)}`;
+  const headers = cfHeaders(config);
+  const list = await fetch(`${url}/objects?per_page=8`, { headers, redirect: "error" });
+  const objects = Schema.decodeUnknownSync(ObjectKeys)(await parseEnvelope<unknown>(list, "list app files"));
+  if (created === null && objects.length) throw new Error("Unconfirmed bucket contains files");
+  for (const { key } of objects.slice(0, 8)) {
+    const encoded = encodeURIComponent(key);
+    if (encoded === "." || encoded === "..") throw new Error("Unexpected object key");
+    const response = await fetch(`${url}/objects/${encoded}`, { method: "DELETE", headers, redirect: "error" });
+    if (!response.ok && response.status !== 404) throw new Error("Could not purge application file");
+  }
+  if (objects.length) return false;
+  const response = await fetch(url, { method: "DELETE", headers, redirect: "error" });
+  if (!response.ok && response.status !== 404) throw new Error("Could not purge application storage");
+  return !(await findBucket(config, name));
 }
 
 export async function ensureDispatchNamespace(config: DispatchConfig): Promise<void> {

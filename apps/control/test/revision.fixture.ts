@@ -10,6 +10,152 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
 import { Schema } from "effect";
+import { chromium } from "playwright";
+import { build } from "esbuild";
+
+export const discussionProject = {
+  requirements: "Members publish a post, follow each other and reply. Contributors upload private evidence. Only the owner can approve a submitted bounty.",
+  resources: JSON.stringify({ buckets: ["EVIDENCE"] }),
+  client: `import { useState } from "react"
+    export default function App() {
+      const [posts, update] = useState<string[]>([])
+      async function refresh() {
+        const result = await fetch("./api/posts?limit=10", { credentials: "omit" })
+        update(await result.json())
+      }
+      async function publish() {
+        const { token } = await (await fetch("./api/join", { method: "POST", credentials: "omit" })).json()
+        await fetch("./api/posts", { method: "POST", credentials: "omit", headers: { "X-App-Token": token, "Content-Type": "application/json" }, body: JSON.stringify({ text: "First post" }) })
+        await refresh()
+      }
+      return <main><button onClick={publish}>Publish</button><button onClick={refresh}>Read</button>{posts.map((text,i) => <p key={i}>{text}</p>)}</main>
+    }`,
+  schema: `export const schema = [
+    "CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE)",
+    "CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, author INTEGER, text TEXT, parent INTEGER)",
+    "CREATE TABLE IF NOT EXISTS follows (reader INTEGER, author INTEGER, PRIMARY KEY (reader, author))",
+    "CREATE TABLE IF NOT EXISTS bounty (id INTEGER PRIMARY KEY, owner INTEGER, contributor INTEGER, approved INTEGER NOT NULL DEFAULT 0)"
+  ]`,
+  server: `import { schema } from "./schema.mjs"
+    export default { async fetch(request,{DB, EVIDENCE}) {
+      const url = new URL(request.url)
+      if (request.headers.has("cookie") || request.headers.has("authorization") || request.headers.has("referer") ||
+          url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
+      const path = url.pathname.slice(5)
+      await DB.batch(schema.map(sql => DB.prepare(sql)))
+      const sql = (text,...values) => DB.prepare(text).bind(...values)
+      if (path === "join" && request.method === "POST") {
+        const token = crypto.randomUUID()
+        const member = await sql("INSERT INTO members(token) VALUES (?) RETURNING id", token).first()
+        return Response.json({ token, id: member.id }, { headers: { "Set-Cookie": "app=private" } })
+      }
+      if (path === "posts" && request.method === "GET") {
+        const limit = Number(url.searchParams.get("limit"))
+        return Response.json((await sql("SELECT text FROM posts ORDER BY id LIMIT ?", limit).all()).results.map(p => p.text))
+      }
+      const member = await sql("SELECT id FROM members WHERE token=?",request.headers.get("x-app-token") ?? "").first()
+      if (!member) return new Response(null,{status:401})
+      const actor = member.id
+      if (path === "evidence") {
+        const key = "private/" + actor
+        if (request.method === "PUT") {
+          const body = await request.text()
+          if (!body || body.length > 4096) return new Response(null,{status:400})
+          await EVIDENCE.put(key,body)
+          return new Response(null, { status:204 })
+        }
+        const record = await EVIDENCE.get(key)
+        return record ? new Response(record.body) : new Response(null,{status:404})
+      }
+      if (path === "feed" && request.method === "GET") {
+        const rows = await sql("SELECT text FROM posts JOIN follows USING (author) WHERE reader=? ORDER BY id",actor).all()
+        return Response.json(rows.results)
+      }
+      if (request.method !== "POST") return new Response(null,{status:405})
+      const data = await request.json()
+      if (path === "posts") return Response.json(await sql("INSERT INTO posts(author,text,parent) VALUES (?,?,?) RETURNING id",actor,data.text,data.parent ?? null).first())
+      if (path === "follow") return Response.json(await sql("INSERT INTO follows VALUES (?,?) RETURNING reader",actor,data.author).first())
+      if (path === "offer") return Response.json(await sql("INSERT INTO bounty(owner) VALUES (?) RETURNING id",actor).first())
+      if (path === "submit" || path === "approve") {
+        const row = path === "submit"
+          ? await sql("UPDATE bounty SET contributor=? WHERE id=? AND owner!=? AND contributor IS NULL RETURNING id",actor,data.id,actor).first()
+          : await sql("UPDATE bounty SET approved=1 WHERE id=? AND owner=? AND contributor IS NOT NULL AND approved=0 RETURNING id",data.id,actor).first()
+        return row ? Response.json(row) : new Response(null,{status:409})
+      }
+      return new Response(null,{status:404})
+    } }`,
+  check: `import assert from "node:assert/strict"
+    export default async function check(request) {
+      const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
+      const writer = await (await post("join")).json()
+      const reader = await (await post("join")).json()
+      const entry = await (await post("posts",writer.token,{ text: "Hello" })).json()
+      assert.equal((await post("posts",null,{ text: "Spoof" })).status, 401)
+      await post("follow", reader.token, { author: writer.id })
+      await post("posts", reader.token, { text: "Hi", parent: entry.id })
+      assert.deepEqual(await (await request("/api/feed", { headers: { "x-app-token": reader.token } })).json(), [{ text: "Hello" }])
+      assert.deepEqual(await (await request("/api/posts?limit=2")).json(), ["Hello","Hi"])
+      const bounty = await (await post("offer",writer.token,{})).json()
+      const headers = { "x-app-token": reader.token }
+      assert.equal((await request("/api/evidence",{ method:"PUT", headers, body: "review attachment" })).status,204)
+      assert.equal((await request("/api/evidence",{ headers: { "x-app-token": writer.token } })).status,404)
+      assert.equal(await (await request("/api/evidence",{ headers })).text(),"review attachment")
+      assert.equal((await post("submit",reader.token,bounty)).status,200)
+      assert.equal((await post("approve",reader.token,bounty)).status,409)
+      assert.deepEqual((await Promise.all([post("approve",writer.token,bounty),post("approve",writer.token,bounty)])).map(r => r.status).sort(), [200,409])
+    }`,
+};
+
+export async function packageCommit(remote: string, branch: string, sha: string, token: string, pack: (output: string, tools: string) => string) {
+  const cwd = mkdtempSync(join(tmpdir(), "slop-branch-"));
+  const env = { PATH: process.env.PATH, SLOP_DIST: "dist" };
+  const run = (program: string, args: string[]) => promisify(execFile)(program, args, { cwd, env });
+  try {
+    await run("git", ["init", "-q"]);
+    await run("git", ["-c", "credential.helper=", "-c", "http.extraHeader=Authorization: Bearer " + token,
+      "fetch", "--no-tags", "--depth=1", remote, branch]);
+    await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
+    assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
+    mkdirSync(join(cwd, "dist"));
+    writeFileSync(join(cwd, "dist/index.html"), '<main id="root"></main><script type="module" src="./app.js"></script>');
+    await build({
+      absWorkingDir: cwd, nodePaths: [join(import.meta.dirname, "../../web/node_modules")],
+      stdin: { contents: 'import App from "./src/App.tsx";import {createRoot} from "react-dom/client";createRoot(document.querySelector("#root")).render(<App/>)', loader: "tsx", resolveDir: cwd },
+      jsx: "automatic", format: "esm", minify: true, bundle: true, outfile: "dist/app.js",
+    });
+    await run("sh", ["-ec", pack("app.bin", import.meta.dirname)]);
+    const body = new Response(readFileSync(join(cwd, "app.bin"))).body;
+    assert.isNotNull(body);
+    return body;
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>) {
+  const browser = await chromium.launch();
+  try {
+    const open = async () => {
+      const page = await browser.newPage();
+      await page.route("**/*", async route => {
+        const input = route.request();
+        if (!input.url().startsWith(url)) return route.abort();
+        const response = await request(input.url(), { method: input.method(), headers: input.headers(), body: input.postData() });
+        await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
+      });
+      await page.goto(url);
+      return page;
+    };
+    const author = await open();
+    await author.getByRole("button", { name: "Publish" }).click();
+    await author.getByText("First post").waitFor();
+    const reader = await open();
+    await reader.getByRole("button", { name: "Read" }).click();
+    await reader.getByText("First post").waitFor();
+  } finally {
+    await browser.close();
+  }
+}
 
 const BoatCommand = Schema.Struct({
   command: Schema.String,
@@ -23,7 +169,7 @@ const BoatCreate = Schema.Struct({
   ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
-export function packWorkspace(prepare: string, command: string) {
+export function packWorkspace(prepare: string, pack: (outputPath: string, tools: string) => string) {
   const cwd = mkdtempSync(join(tmpdir(), "slop-pack-"));
   const env = { PATH: process.env.PATH, SLOP_DIST: "apps/app/dist/web" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -40,9 +186,20 @@ export function packWorkspace(prepare: string, command: string) {
     execFileSync("sh", ["-ec", prepare], { cwd, env });
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
-    writeFileSync(join(dist, "_worker.js"), "private worker");
-    writeFileSync(join(dist, "notify.js"), "private worker");
-    execFileSync("sh", ["-ec", command], { cwd, env });
+    writeFileSync(join(dist, "_worker.js"), `import { publish } from "./notify.js";
+      export default { async fetch(request, { DB }) {
+        await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
+        if (request.method === "POST") await publish(DB, await request.text());
+        return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
+      } }`);
+    writeFileSync(join(dist, "notify.js"), `export const publish = (db, text) => db.prepare("INSERT INTO posts VALUES (?)").bind(text).run()`);
+    mkdirSync(join(cwd, "server"));
+    writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
+      export default async function check(request) {
+        await request("/api/posts", { method: "POST", body: "Published" });
+        assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
+      }`);
+    execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
     return { sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")) };
   } finally {
     rmSync(cwd, { force: true, recursive: true });

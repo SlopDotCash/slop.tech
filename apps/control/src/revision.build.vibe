@@ -1,8 +1,9 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
 import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
-import { boatAcceptsCommands, downloadPinnedTool, type Endpoints, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, downloadPinnedTool, RevisionServerIssue, ServerProbe, type Endpoints, type SourceRevision } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
-import { assetLimits, assetPath, downloadManifest, InvalidManifest } from "./revision.platform.ts"
+import { applicationPackSource } from "@vc/checks"
+import { downloadManifest, InvalidManifest } from "./revision.platform.ts"
 
 export interface BuildRepository {
   readonly remote: string
@@ -17,7 +18,8 @@ export interface RevisionBuildConfig {
 export error RevisionBuildFailed {
   readonly retryable: boolean
   readonly stage: "sandbox" | "checkout" | "build" | "artifact"
-  readonly issue?: "network" | "timeout" | "invalidReport"
+  readonly issue?: "network" | "timeout" | "invalidReport" | typeof RevisionServerIssue.Type
+  readonly probe?: typeof ServerProbe.Type
 }
 
 export function commandIssue(command: BoatCommandResult): "network" | "timeout" | "invalidReport" | undefined {
@@ -103,60 +105,26 @@ export const prepareWorkspace = [
 ].join("\n")
 
 const webBuildCommand = [
-  "if test -f apps/app/package.json; then",
-  `  rm -rf -- apps/app/dist || exit ${artifactFailure}`,
-  '  if node -e \'process.exit(typeof require("./apps/app/package.json").scripts?.["build:web"] === "string" ? 0 : 1)\'; then',
-  "    pnpm --dir apps/app run build:web",
-  "    if test -f apps/app/dist/web/index.html; then export SLOP_DIST=apps/app/dist/web; else export SLOP_DIST=apps/app/dist; fi",
-  "  else",
-  "    pnpm --dir apps/app build",
-  "    export SLOP_DIST=apps/app/dist",
-  "  fi",
-  "else",
-  `  rm -rf -- dist || exit ${artifactFailure}`,
-  "  pnpm build",
-  "  export SLOP_DIST=dist",
-  "fi",
+  "app=.",
+  "if test -f apps/app/package.json; then app=apps/app; fi",
+  `rm -rf -- "$app/dist" || exit ${artifactFailure}`,
+  'has_build() { node -e \'process.exit(typeof require("./" + process.argv[1] + "/package.json").scripts?.[process.argv[2]] === "string" ? 0 : 1)\' "$app" "$1"; }',
+  'if has_build build:web; then pnpm --dir "$app" run build:web; else (cd "$app" && pnpm build); fi',
+  'if has_build build:worker; then pnpm --dir "$app" run build:worker; fi',
+  'export SLOP_DIST="$app/dist"',
+  'if test "$app" = .; then export SLOP_DIST=dist; fi',
+  'if test -f "$SLOP_DIST/web/index.html"; then export SLOP_DIST="$SLOP_DIST/web"; fi',
 ].join("\n")
 
-export function packCommand(outputPath: string): string {
+export function packCommand(outputPath: string, tools = "/tmp/slop-verifier"): string {
   return `node --input-type=module <<'SLOP_PACK'
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-const sha = execFileSync("git", ["rev-parse", "HEAD"], {encoding: "utf8"}).trim();
-const root = process.env.SLOP_DIST;
-const limits = ${JSON.stringify(assetLimits)};
-const pattern = ${assetPath};
-const serverFiles = fs.existsSync(root + "/_worker.js") ? new Set(["_worker.js", "notify.js", "_headers", "_redirects", "_routes.json"]) : new Set();
-const files = [];
-let total = 0;
-function walk(directory, prefix) {
-  for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
-    if (!prefix && serverFiles.has(entry.name)) continue;
-    const filename = directory + "/" + entry.name;
-    const path = prefix + "/" + entry.name;
-    if (path.length > limits.pathLength) throw new Error("Unsupported asset path");
-    if (entry.isDirectory()) {
-      walk(filename, path);
-    } else {
-      if (!entry.isFile() || !pattern.test(path)) throw new Error("Expected a public asset");
-      const size = fs.statSync(filename).size;
-      total += size;
-      if (size > limits.fileBytes || total > limits.siteBytes || files.length >= limits.files) throw new Error("Dist exceeds the deployment size limit");
-      files.push({path, size});
-    }
-  }
-}
-if (!fs.lstatSync(root).isDirectory() || fs.realpathSync(root) !== process.cwd() + "/" + root) throw new Error("Expected a dist directory");
-walk(root, "");
-if (!files.some(({path}) => path === "/index.html")) throw new Error("Expected dist/index.html");
-const index = Buffer.from(JSON.stringify({sha, files}));
-const length = Buffer.alloc(4);
-length.writeUInt32BE(index.length);
+${applicationPackSource}
+const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const parts = await packageApplication(process.env.SLOP_DIST, sha, ${JSON.stringify(tools)});
 const output = fs.openSync(${JSON.stringify(outputPath)}, "wx");
-fs.writeFileSync(output, length);
-fs.writeFileSync(output, index);
-for (const file of files) fs.writeFileSync(output, fs.readFileSync(root + file.path));
+for (const part of parts) fs.writeFileSync(output, part);
 fs.closeSync(output);
 SLOP_PACK`
 }
@@ -166,13 +134,17 @@ function buildCommand(restored: boolean): string {
   return [
     "set -eu",
     revisionEnvironment,
-    restored ? unchanged : [restoreDependencies, "pnpm --if-present run gen", prepareWorkspace].join("\n"),
+    restored ? unchanged : [
+      "(mkdir /tmp/slop-verifier && cd /tmp/slop-verifier && printf '{\"private\":true}' > package.json && pnpm add --ignore-scripts esbuild@0.28.2 miniflare@5.20261113.0-beta)",
+      restoreDependencies, "pnpm --if-present run gen", prepareWorkspace,
+    ].join("\n"),
     webBuildCommand,
     unchanged,
     `rm -f -- ${manifestPath} || exit ${artifactFailure}`,
     "(",
     packCommand(manifestPath),
     `) || exit ${artifactFailure}`,
+    unchanged,
   ].join("\n")
 }
 
@@ -213,12 +185,17 @@ export effect function buildRevisionInSandbox(
     |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
   const issue = commandIssue(built)
   if (issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "build", issue })
-  if (!built.success) throw new RevisionBuildFailed({ retryable: false, stage: built.exitCode === artifactFailure ? "artifact" : "build" })
-  const assets = try Effect.tryPromise({
+  if (!built.success) {
+    const [, code, raw] = /SLOP_SERVER:(\w+)(?: (\{[^\n]{1,160}\}))?/.exec(built.stderr) ?? []
+    const server = Option.getOrUndefined(Schema.decodeUnknownOption(RevisionServerIssue)(code))
+    const probe = server === "serverJourney" ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ServerProbe))(raw)) : undefined
+    throw new RevisionBuildFailed({ retryable: false, stage: !server && built.exitCode === artifactFailure ? "artifact" : "build", issue: server, probe })
+  }
+  const bundle = try Effect.tryPromise({
     try: () => downloadManifest({ apiUrl: config.endpoints.boat, apiKey: config.apiKey }, sandboxId, manifestPath, revision.sha),
     catch: (error) => new RevisionBuildFailed({ retryable: !(error instanceof InvalidManifest), stage: "artifact" }),
   })
-  return { revision, assets }
+  return { revision, ...bundle }
 }
 
 export effect function buildRevision(config: RevisionBuildConfig, revision: SourceRevision, source: BuildRepository): BuiltRevision!RevisionBuildFailed {

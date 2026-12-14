@@ -145,6 +145,7 @@ export function makeLeasedRevisionWork(
             outcome: {
               kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started),
               ...(issue ? { issue } : {}),
+              ...(bundle.failure.probe ? { probe: bundle.failure.probe } : {}),
             },
           }
         }

@@ -196,6 +196,7 @@ schema RepoPushedBody {
 }
 
 const StoredStageMeta = Schema.Struct({
+  backend: Schema.optional(Schema.Boolean),
   setupFailure: Schema.optional(RevisionSetupFailure),
   cached: Schema.optional(Schema.Boolean),
   secs: Schema.optional(Schema.Number),
@@ -346,6 +347,11 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   timeout: "The check reached its time limit. Look for a stalled task or a test waiting for an unavailable service.",
   invalidReport: "The verifier did not return a complete result. Check the Vibestack version and rerun verification.",
   invalidArtifact: "The preview bundle is incomplete or belongs to a different revision. Rebuild from the current commit.",
+  serverEntry: "The backend did not build. Check the Worker entry point, its imports and the server build output.",
+  serverBinding: "This backend needs additional services. Review the bindings in its deployment configuration before publishing.",
+  serverPostgres: "This backend requires a PostgreSQL connection. Connect it before publishing or migrate the application to the managed SQLite database.",
+  serverJourney: "The backend check failed. Exercise the API in server/check.mjs and verify the result with a second request against a fresh database.",
+  serverCheckMissing: "Add server/check.mjs to test a real action and verify its result through the API before publishing.",
   incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
@@ -372,9 +378,12 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
     return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
   }
-  const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes"
+  const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
+    issue === "serverEntry" || issue === "serverJourney" || issue === "serverCheckMissing"
+  const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   return {
-    diagnostic: issue ? issueGuidance[issue] : started
+    diagnostic: probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
+      : issue ? issueGuidance[issue] : started
       ? stageGuidance[stage]
       : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again.",
     repairable: mayRepairSource(stage, started, sourceFailure),
@@ -419,6 +428,10 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         ...(stages[stageName] ?? {}),
         cached: false,
         secs: outcome.seconds[i],
+        ...(stageName === "Preview" && outcome.kind === "passed" && outcome.artifact.storage
+          ? { backend: true, log: outcome.artifact.storage === "databaseAndFiles"
+            ? "The API check passed with an isolated database and file storage."
+            : "The API check passed with an isolated database." } : {}),
       }
     }
     if (outcome.kind === "failed" && outcome.seconds.length < orderedStages.length) {
@@ -480,7 +493,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
     }
     return {
       name: stage,
-      label: stageDisplayNames[stage],
+      label: meta?.backend ? "Check API and package app" : stageDisplayNames[stage],
       status,
       ...(meta?.setupFailure && { setupFailure: meta.setupFailure }),
       ...(meta?.cached !== undefined ? { cached: meta.cached } : {}),

@@ -24,6 +24,7 @@ const releases = {
   "0.3.5": "8d3c59ed17df8034d257de78f762de6267e129df43a63ceffa2e0f84058e2c13",
   "0.3.8": "5dd3ef07044fe69bf6a0f47d6a518d49f01a07431abb3eba39787d7ec6182593",
   "0.4.3": "575cc522eac47e6aef66df0d3ca8584986ac441f060d4f5ae1444939913930d7",
+  "0.4.7": "17b20181d6f90ace14e75817d9ba3741a037d474645bcc487198a4657a1ac035",
 }
 const selectVerifier = `release=$(node --input-type=module <<'SLOP_RELEASE'
 import fs from "node:fs";
@@ -51,7 +52,7 @@ const restoreCommand = [
   'printf \'{"private":true}\' > package.json',
   `${downloadPinnedTool} --location "https://github.com/lalalune/vibestack/releases/download/v$release/vibestack-$release.tgz" -o vibestack.tgz`,
   'printf "%s  vibestack.tgz\\n" "$digest" | sha256sum --check --strict',
-  "pnpm add --ignore-scripts ./vibestack.tgz playwright@1.65.0",
+  "pnpm add --ignore-scripts ./vibestack.tgz playwright@1.65.0 esbuild@0.28.2 miniflare@5.20261113.0-beta",
   "node node_modules/playwright/cli.js install-deps chromium",
   ")",
   restoreDependencies,

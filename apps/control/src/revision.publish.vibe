@@ -1,10 +1,11 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget } from "@vc/hosting"
+import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget } from "@vc/hosting"
 import { CellStore, ids } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
+import { applicationResourceName } from "./revision.platform.ts"
 
 // spec/projects/index.md, "After 30 days the sweeper purges a deleted project, and a purged project is gone for ever"
 async function ensureScripts(db: D1DatabaseLike) {
@@ -19,9 +20,47 @@ async function ensureScripts(db: D1DatabaseLike) {
 
 const sameScript = "org_id = ? AND project_id = ? AND account_id = ? AND namespace = ? AND script = ? AND claim = ?"
 
+async function ensureStorage(db: D1DatabaseLike) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_storage (
+    org_id TEXT NOT NULL, project_id TEXT NOT NULL, account_id TEXT NOT NULL, namespace TEXT NOT NULL,
+    scope TEXT NOT NULL, binding TEXT NOT NULL, name TEXT NOT NULL UNIQUE, resource_id TEXT, pending_until INTEGER NOT NULL,
+    PRIMARY KEY (org_id, project_id, account_id, namespace, scope, binding)
+  )`).bind().run()
+}
+
+const ManagedStorage = Schema.Struct({
+  name: Schema.String.check(Schema.isPattern(/^slop-[a-f0-9-]{36}$/)),
+  resource_id: Schema.NullOr(Schema.NonEmptyString),
+})
+
+async function tenantStorage(db: D1DatabaseLike, dispatch: DispatchConfig, source: SourceRevision, binding: string | null, signal: AbortSignal, clock: () => number) {
+  const { org, project, ref } = source
+  if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project)) throw new Error("Invalid application scope")
+  await ensureStorage(db)
+  const key = [org, project, dispatch.accountId, dispatch.dispatchNamespace, ref, binding ?? ""]
+  const until = clock() + revisionUploadMs + 60_000
+  const active = "EXISTS (SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 1 AND seq > 0)"
+  const row = await db.prepare(`INSERT INTO dispatch_storage (org_id, project_id, account_id, namespace, scope, binding, name, pending_until)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${active}
+    ON CONFLICT(org_id, project_id, account_id, namespace, scope, binding) DO UPDATE SET
+      pending_until = MAX(dispatch_storage.pending_until, excluded.pending_until)
+    RETURNING name, resource_id`).bind(...key, applicationResourceName(), until, org, project).first()
+  const { name, resource_id } = Schema.decodeUnknownSync(ManagedStorage)(row)
+  const provision = binding ? provisionAppBucket : provisionAppDatabase
+  const id = await provision(dispatch, name, signal, resource_id)
+  if (clock() >= until) throw new Error("Storage reservation expired")
+  if (resource_id) return binding ? name : id
+  const confirmed = await db.prepare(`UPDATE dispatch_storage SET resource_id = ?
+    WHERE org_id = ? AND project_id = ? AND account_id = ? AND namespace = ? AND scope = ? AND binding = ? AND name = ?
+      AND (resource_id IS NULL OR resource_id = ?) AND ${active} RETURNING name`).bind(id, ...key, name, id, org, project).first()
+  if (!confirmed) throw new Error("Storage reservation changed")
+  return binding ? name : id
+}
+
 export function trackedDispatch(db: D1DatabaseLike, dispatch: DispatchConfig, clock: () => number = Date.now): RevisionTarget {
   return {
     ...dispatch,
+    storage: (source, binding, signal) => tenantStorage(db, dispatch, source, binding, signal, clock),
     reserve: async ({ org, project, sha }, name) => {
       if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !verifiedArtifact(sha, name)) throw new Error("Invalid Worker reservation")
       await ensureScripts(db)
@@ -92,7 +131,23 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
                 .bind(now, Number(status === "unverified"), ...target).run()
             if (!written.success) throw new Error("Could not retire Worker reservation")
           }
-          return pending ? 60_000 : scripts.length === scriptPage ? 1 : 0
+          if (pending || scripts.length === scriptPage) return pending ? 60_000 : 1
+          await ensureStorage(db)
+          const remaining = await db.prepare("SELECT * FROM dispatch_storage WHERE org_id = ? AND project_id = ? ORDER BY pending_until LIMIT ?")
+            .bind(org, project, scriptPage).all()
+          if (!remaining.success) throw new Error("Could not read application storage")
+          const resources = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+            ...ManagedStorage.fields, binding: Schema.String, account_id: Schema.String, namespace: Schema.String, pending_until: Schema.Int,
+          })))(remaining.results)
+          for (const item of resources) {
+            if (!dispatch || item.account_id !== dispatch.accountId || item.namespace !== dispatch.dispatchNamespace || item.pending_until > now) return 60_000
+            if (item.binding) {
+              if (!(await retireAppBucket(dispatch, item.name, item.resource_id))) return 1
+            } else await retireAppDatabase(dispatch, item.name, item.resource_id)
+            const removed = await db.prepare("DELETE FROM dispatch_storage WHERE org_id = ? AND project_id = ? AND name = ?").bind(org, project, item.name).run()
+            if (!removed.success) throw new Error("Could not retire application storage")
+          }
+          return resources.length === scriptPage ? 1 : 0
         },
         catch: () => ({ retryable: true }),
       })
@@ -227,7 +282,7 @@ export function tenantPublication(
     }),
     activate: (candidate, generation, rollback) => effect {
       const source = candidate.source
-      if (!target || !verifiedArtifact(source.sha, candidate.artifact.scriptName)) throw { retryable: false }
+      if (!target || !verifiedArtifact(source.sha, candidate.artifact.scriptName, "production")) throw { retryable: false }
       const org = ids.parse("OrgId", source.org)
       const project = ids.parse("ProjectId", source.project)
       if (org === undefined || project === undefined || source.ref !== "refs/heads/main") throw { retryable: false }

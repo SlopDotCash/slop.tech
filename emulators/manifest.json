@@ -69,7 +69,7 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "0bea41214fc908f64497f8400ed0f01e320a583e52b3ed559e1fed558b41df65",
+      "contractHash": "df60c9696a7bc6f4ad3a76fc592be1178b7e655f7a5a27eaae860cfe2a1eeee4",
       "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, and workerd preview runtime emulator (mounted at /cloudflare)."
     },
     {
@@ -196,7 +196,7 @@
         "packages/twins/src/r2.vibe"
       ],
       "status": "unverified",
-      "contractHash": "c7a7437a85af4f8f135f54ae33026dca415a69f219a10c754db71f247d980ab5",
+      "contractHash": "0ede71884028b54dfaa5f6dd5cb4813cf6da7e30dad1d0e800c36fc6bab5e286",
       "notes": "Cloudflare R2 S3-compatible object storage and presigned URL emulator for logs, uploads, and build artifacts (mounted at /r2)."
     },
     {

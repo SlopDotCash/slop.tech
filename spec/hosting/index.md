@@ -189,6 +189,19 @@ live or was deleted when it expired. The next deploy from its thread
 creates it again at the same address. Production runs the checked version
 of main.
 
+An application with a server has a separate SQLite database for each
+preview branch and for production, scoped to its project and hosting
+environment. If the app uses object storage it also has a separate private
+bucket per binding in each scope. New versions and rollbacks within a
+scope reuse the data. Never bind a production bucket to a preview.
+Only the platform assigns resource identities. An app can request a
+binding by name and cannot supply an account, an existing resource ID,
+or the routing database. Reclaim its managed resources on project purge
+after retiring scripts. Verify ownership before deleting data.
+The Build result identifies a checked backend. Publish shows which
+storage the app uses and explains that preview data stays separate.
+Keep that information with each release, including after a rollback.
+
 ```quint
 pure def alwaysEachThreadKeepsItsPreview(a: App): bool =
   ((a.passed.length() > 0) iff (a.threads.length() > 0 or checkedOf(0, a) > 0)) and
@@ -287,7 +300,7 @@ deployed on its own. A newer pass on a thread closes only that thread's
 request ([above](#a-pass-closes-only-the-request-for-the-branch-that-passed)),
 so one thread can ship while another's newer push is being checked.
 
-Studio publishes static apps only from checked main. Review a thread's
+Studio publishes the client and its optional server together from checked main. Review a thread's
 preview in Design before merging it. After the merge, Build checks main.
 An imported project may already have a checked main without a thread.
 Publish identifies the version and commit being reviewed. It links to a
@@ -311,13 +324,20 @@ check for another commit leaves the prior passing candidate unchanged.
 
 An Owner or Admin approves that exact main revision with a passkey.
 Publishing installs its checked artifact without merging a thread. A new
-candidate needs its own approval. Slop serves the static production
+candidate needs its own approval. Slop serves the production
 release at `org-<id>--prj-<id>.slop.tech`.
 The public route identifies the organization, project, checked commit and
 immutable Worker. Dispatch serves only the matching release, strips credentials
 and isolates scripts from the Slop session. The wildcard excludes staging,
 both cache services and both dedicated tenant hosts. Staging can publish
 its configured test release only to its own dedicated tenant host.
+
+For a server release the immutable Worker identity includes private code
+and its resource scope. Pass application requests, including their method,
+query, body and application credentials, only after resolving the same
+grant and lifecycle policy as the page. Strip the mount, preview grant
+and platform credentials. Static sites remain read-only. A browser in
+the sandbox can send JSON to the mounted API without Slop cookies.
 
 Before uploading a checked Worker, reserve its exact name in the dispatch
 account and namespace for the active project. A Worker carries independent

@@ -100,7 +100,8 @@ export function resolveIngress(request: WebRequest, env: DispatchEnv) {
         !request.url.startsWith(`https://${rawHost}/`)) return undefined
     const match = /^\/_slop\/(?:preview|review)\/([a-f0-9]{64})\/([a-f0-9]{40})(\/(?:[a-zA-Z0-9_.@-]+\/)*[a-zA-Z0-9_.@-]*)$/.exec(path)
     if (!match || !match[1] || !match[2] || !match[3]) return undefined
-    return { kind: "preview", mode: "private", host: rawHost, token: match[1], sha: match[2], asset: match[3], review: path.startsWith("/_slop/review/") } as const
+    return { kind: "preview", mode: "private", host: rawHost, token: match[1], sha: match[2], asset: match[3],
+      mount: path.slice(0, -match[3].length) + "/", review: path.startsWith("/_slop/review/") } as const
   }
   if (domain !== undefined && rawHost !== domains.exactHost) {
     const target = parseDispatchHost(rawHost)
@@ -242,7 +243,7 @@ export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<t
       : { route: productionRouteKey(parsed.orgSlug, parsed.projectSlug) }, clockNow(env))
     if (route?.env !== "production" ||
         route.customHostname !== undefined || route.threadId !== undefined ||
-        !verifiedArtifact(route.revisionSha, route.scriptName)) return undefined
+        !verifiedArtifact(route.revisionSha, route.scriptName, "production")) return undefined
     if (parsed.kind === "custom") {
       if (!ids.parse("OrgId", route.orgId) || !ids.parse("ProjectId", route.projectId)) return undefined
     } else if (route.orgId !== parsed.orgId || route.projectId !== parsed.projectId) return undefined

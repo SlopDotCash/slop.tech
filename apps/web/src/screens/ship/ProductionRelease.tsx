@@ -154,6 +154,9 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
             <Badge variant="success" dot>Main checks passed</Badge>
           </div>
           <span className="break-all font-mono text-xs text-muted-foreground">{candidate.sha}</span>
+          {candidate.storage ? <p className="text-sm text-muted-foreground">
+            The app and API ship together. Preview {candidate.storage === "databaseAndFiles" ? "records and files stay" : "data stays"} separate from production.
+          </p> : null}
           {combined ? <p className="text-sm text-muted-foreground">This version includes a merge on main. The plan and sharing details describe the original chat.</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             {preview ? <Button asChild size="sm" variant="outline"><a href={preview} target="_blank" rel="noopener noreferrer">Review preview ↗</a></Button>

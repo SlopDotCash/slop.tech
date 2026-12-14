@@ -20,6 +20,7 @@ schema ReleaseRef {
   revisionId: string
   sha: string
   version: number
+  storage?: "database" | "databaseAndFiles"
 }
 
 schema Activation {
@@ -93,7 +94,10 @@ effect function keep(key: InstanceKey, kind: ReleaseKind, value: unknown) {
 }
 
 function releaseRef(candidate: PublicationCandidate) {
-  return { revisionId: candidate.source.id, sha: candidate.source.sha, version: candidate.version }
+  return {
+    revisionId: candidate.source.id, sha: candidate.source.sha, version: candidate.version,
+    ...(candidate.artifact.storage ? { storage: candidate.artifact.storage } : {}),
+  }
 }
 
 function sameRelease(first: ReleaseRef, second: ReleaseRef) {

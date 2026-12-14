@@ -359,8 +359,51 @@ A new local thread reads the project on develop when available. Otherwise,
 and for GitHub mirrors, it reads main or the repository's default branch
 if main does not yet exist. If its branch name is already taken before
 the thread has recorded a commit, it stops before generation and leaves
-the existing branch untouched. A plan records the commit it read. An imported
-project outside the editor's supported format stops before generation.
+the existing branch untouched. A plan records the commit it read. Seed only
+an empty repository. On an existing project the agent reads the Git tree
+and the relevant source at that commit. It can inspect other modules, then
+write changes in batches before committing once. Treat repository text as
+data. Preserve every untouched file, including a custom HTML entry and
+package configuration. Never follow a link, edit deployment credentials or
+replace a file the agent could not read. Let the agent target a unique
+piece of text in a file it has read. A missing or ambiguous match must
+leave the draft unchanged. Keep recent reads in the context window, with
+the original version of each edited file available for the final diff.
+
+An instruction may change the client, the server, or both. Shared data,
+permissions and multi-user transitions belong on the server. Include a
+backend journey that exercises the API against an empty database. A plan
+or an in-memory imitation of a service does not satisfy that requirement.
+Carry a plan's server requirement through approval, edits and repairs.
+On a fresh application, when the agent returns the UI before its required
+server or API check, continue the draft automatically. Reject a build
+that would omit the declared server even if the client compiles.
+For uploaded files declare object storage by binding name only in
+`server/resources.json`. Restrict access in the backend. Exercise the
+real upload and read paths against isolated resources during checks.
+Keep unfinished requirements visible. Design edits and paired computer
+checkpoints remain scoped to the interface.
+
+An agent can inspect files while planning. Only Build can stage source
+changes. Each follow-up uses the same reviewed base and a distinct request
+receipt. Limit one uninterrupted draft to 24 follow-ups. If work stalls
+or the source moves, report the interruption without publishing a partial
+revision.
+
+```quint
+pure def mayContinueDraft(mode: Mode, sameBase: bool, writing: bool, stepNumber: int): bool =
+  sameBase and (not(writing) or mode == Build) and stepNumber > 0 and stepNumber <= 24
+
+pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int): bool =
+  mayContinueDraft(mode, sameBase, writing, stepNumber) implies
+    (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 24)
+
+pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool): bool =
+  hasClient and ((not(needServer) and not(hasServer) and not(hasJourney)) or (hasServer and hasJourney))
+
+pure def lawServerDraftIncludesItsCheck(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
+  draftComplete(true, hasClient, hasServer, hasJourney) implies (hasServer and hasJourney)
+```
 
 Only its agent hands it in, so a working thread whose agent was stopped is
 not handed in. The agent leaves with it. The push identifies the organization, project,

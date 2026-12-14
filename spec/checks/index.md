@@ -94,7 +94,17 @@ verifying the project happen on that commit. Public GitHub submodules are checke
 at the commit recorded in the parent repository without its credentials.
 When the workspace includes Eliza and declares its generation step, that
 step runs before the app dependencies build. The final stage also needs the built
-artifact uploaded. A report from an earlier push leaves the current run alone.
+artifact uploaded. Build the browser and any declared Worker from the same
+commit. Check the bundled server against disposable resources and exercise
+its HTTP journey. A missing Worker, an unmet binding or a failed server
+journey must stop the release. Report the kind of failure so the agent can
+repair source errors without retrying a missing provider indefinitely.
+For a failed API check, report the request number, method and status.
+Never copy a URL, credentials, request body or a stack trace from the app
+into the chat. If an API check changes data, test the result with another
+request on the same disposable database.
+Keep private modules outside both the public site and the native package.
+A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
 stage starts, the initial report fails the run with zero elapsed seconds.

@@ -261,9 +261,10 @@ export type PreviewHost = StoredPreview["host"]
 type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId">>
 
 /** @throws {never} */
-export function verifiedArtifact(sha: string | undefined, scriptName: string): boolean {
-  return !!sha && /^[a-f0-9]{40}$/.test(sha) && /^tenant-[a-f0-9]{12}-[a-f0-9]{36}$/.test(scriptName) &&
-    scriptName.startsWith(`tenant-${sha.slice(0, 12)}-`)
+export function verifiedArtifact(sha: string | undefined, scriptName: string, env?: RouteEnv): boolean {
+  return !!sha && /^[a-f0-9]{40}$/.test(sha) && /^tenant-[a-f0-9]{12}-[a-f0-9]{36}(?:-live|-test)?$/.test(scriptName) &&
+    scriptName.startsWith(`tenant-${sha.slice(0, 12)}-`) &&
+    !(env === "preview" && scriptName.endsWith("-live")) && !(env === "production" && scriptName.endsWith("-test"))
 }
 
 function hex(bytes: Uint8Array): string {
@@ -273,7 +274,7 @@ function hex(bytes: Uint8Array): string {
 function verifiedPreview(payload: unknown) {
   const row = Schema.decodeUnknownSync(Preview)(payload)
   if (!ids.parse("OrgId", row.org) || !ids.parse("ProjectId", row.project) || !ids.parse("ThreadId", row.threadId) ||
-      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName)) throw new Error("Invalid preview receipt")
+      row.thread !== threadNumberOf(row.threadId) || !verifiedArtifact(row.sha, row.scriptName, "preview")) throw new Error("Invalid preview receipt")
   return row
 }
 

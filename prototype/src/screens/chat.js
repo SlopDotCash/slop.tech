@@ -76,7 +76,7 @@
   const runDot = (r) => (r.cancelled ? ui.dot("off", "cancelled") : ui.dot(r.state, WORD[r.state]));
   const TARGET = { ios: "iOS", android: "Android", web: "Web", macos: "macOS", windows: "Windows" };
   const DEVICE_TARGET = { ios: "ios", android: "android", browser: "web", desktop: "macos" };
-  const GOAL_PIECES = ["Stories and rules", "Screens", "Checks and preview"];
+  const GOAL_PIECES = ["Stories and rules", "Screens and backend", "Checks and preview"];
   const STARTED = "Just started.";
   const SPLIT_WORDS = 9;
   const FIRST_PIECES = ["PRD and first spec", "First screen"];

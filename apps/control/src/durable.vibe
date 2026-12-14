@@ -410,7 +410,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
       : undefined
     const dispatch = publicationTarget && accountId && token && dispatchNamespace
-      ? { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", accountId, dispatchNamespace, token }
+      ? { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", r2ApiUrl: endpoints.r2 || undefined, accountId, dispatchNamespace, token }
       : undefined
     if (git && isD1Like(routes) && publicationTarget && dispatch) {
       const target = trackedDispatch(routes, dispatch)

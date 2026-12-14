@@ -164,7 +164,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   };
   const deployWhat = (s, e) => {
     const { thread } = promotion(s, e);
-    return { v: e.version, what: thread.title, title: ui.deployTitle(e.version, thread.state === "done", VC.project().name), detail: `${thread.title}, checks passed`, verb: thread.state === "done" ? "Deploy" : "Merge and deploy" };
+    return { v: e.version, what: thread.title, title: ui.deployTitle(e.version, thread.state === "done", VC.project().name), detail: `${thread.title}, checks passed. Preview data stays separate.`, verb: thread.state === "done" ? "Deploy" : "Merge and deploy" };
   };
   const merged = (s, e) => { const p = promotion(s, e); return p.stale && /^Merged/.test(p.thread.summary || ""); };
   const previews = (s) => s.envs.filter((e) => e.id !== "production" && !merged(s, e)).sort((a, b) => vnum(b.version) - vnum(a.version));

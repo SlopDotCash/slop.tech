@@ -80,12 +80,19 @@ export type RevisionSetupFailure = typeof RevisionSetupFailure.Type
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
+  storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles"])),
 })
 
-const revisionIssue = Schema.Literals([
+export const RevisionServerIssue = Schema.Literals(["serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverCheckMissing"])
+export const ServerProbe = Schema.Struct({
+  request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
+  status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
+})
+const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "incompatibleTypes", "unproved", "staleSpec",
-])
+])])
 export type RevisionIssue = typeof revisionIssue.Type
 
 export const RevisionChecksSchema = Schema.Struct({
@@ -101,6 +108,7 @@ export const RevisionChecksSchema = Schema.Struct({
       seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
       failedSeconds: stageSeconds,
       issue: Schema.optionalKey(revisionIssue),
+      probe: Schema.optionalKey(ServerProbe),
     }),
     Schema.Struct({
       kind: Schema.Literal("failed"),

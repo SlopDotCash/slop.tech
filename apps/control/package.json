@@ -42,6 +42,8 @@
     "@effect/vitest": "catalog:",
     "@repo/cli": "workspace:*",
     "@types/node": "catalog:",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261113.0-beta",
     "vibelang": "catalog:",
     "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.5/vibestack-0.3.5.tgz",
     "vitest": "catalog:",
