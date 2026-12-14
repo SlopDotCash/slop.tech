@@ -779,7 +779,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const recovered = try control()
     const integrated = try control(undefined, builds)
     const metered = activeBuilds(mem.db, provider, undefined, cells.usage)
-    const pool = try inCells([containers], { secrets: buildKeys, boatMeter: metered.boatMeter })
+    const pool = try inCells([containers], { secrets: buildKeys, boatMeter: metered.boatMeter, webhooks: false })
     try cells.settle()
     const now = try clock.now
     const staffPerson = ids.make("PersonId")
@@ -4310,6 +4310,21 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const runningAfterMerge = try promise(() => httpCall(handler, `${base}/api/v1/lists/running?org=${createdOrg}`, { headers: { cookie } }))
     const projectsAfterMerge = try listProjects()
 
+    const readyNotices = () => cells.webhookDeliveries().filter((entry) =>
+      entry.vendor === "boat" && entry.status === 200 && entry.body.includes('"type":"sandbox.ready"'))
+    assert.isTrue(readyNotices().some((entry) => entry.accepted === 0 && entry.body.includes('"name":"slop-')))
+    provide provider {
+      const boat = try BoatProvider
+      const container = ids.make("ContainerId")
+      const sandbox = try boat.createSandbox({
+        name: container, labels: { org: createdOrg, project: projectId, container }, noEnv: true,
+      })
+      try ensuring(effect {
+        const arrived = () => readyNotices().find((entry) => entry.body.includes(sandbox.id))
+        for (let attempt = 0; attempt < 100 && !arrived(); attempt += 1) try sleep("20 millis")
+        assert.strictEqual(arrived()?.accepted, 1)
+      }, Effect.ignore(boat.deleteSandbox(sandbox.id)))
+    }
     try cells.close()
     const delivered = cells.webhookDeliveries()
     for (const provider of ["artifacts", "boat"]) {
