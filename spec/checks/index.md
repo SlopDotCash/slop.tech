@@ -429,6 +429,12 @@ type mismatch or an ordinary failure of that stage qualifies. A reported
 problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
 
+Types includes server modules even if no browser code imports them.
+An older generated project can have a compiler configuration that covers
+only the client and tests. For that exact configuration, check the server
+separately with the project's compiler and options. Leave the checkout
+and custom configurations untouched.
+
 When Types fails on a source file, the two runners can report the
 compiler's diagnostic number, line and column with a digest of a tracked
 file name at the checked commit. Never pass through compiler text,
