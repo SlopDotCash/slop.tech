@@ -1,5 +1,5 @@
-// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
-import { linkMs, maySeeTheData, recordBytes, sessionMs, type AppShelf, type AppVisitor } from "@vc/hosting"
+// spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"; spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "Each address keeps its own saved data and users; publishing, going back, stopping, a pause, a takedown, deleting, restoring and renaming keep them; only the purge erases them"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"; spec/hosting/index.md, "An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up"
+import { PlanSchema, linkMs, maySeeTheData, needsAnAnswer, recordBytes, sessionMs, type AppShelf, type AppVisitor, type Plan } from "@vc/hosting"
 import {
   RecordSent,
   SignInAsked,
@@ -62,6 +62,7 @@ import {
 export const appCookie = "__Host-slop_app"
 export const storeHeader = "x-slop-store"
 const roomHeader = "x-slop-room"
+const keptHeader = "x-slop-kept"
 const storeOrigin = "https://store.invalid"
 
 const StoreAsk = Schema.Struct({
@@ -77,6 +78,8 @@ const StoreAsk = Schema.Struct({
   toAUser: Schema.Boolean,
   worked: Schema.Boolean,
   report: Schema.String,
+  plan: PlanSchema,
+  planHeard: Schema.Boolean,
 })
 export type StoreAsk = typeof StoreAsk.Type
 
@@ -316,11 +319,11 @@ async function signIn(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk
 
 const sitePage = 100
 
-async function siteMoved(sql: Sql, request: Request, now: () => number): Promise<Response> {
+async function siteMoved(sql: Sql, request: Request, now: () => number, plan: Plan): Promise<Response> {
   const moved = await bodyOf(request, SiteMoved, sitePageBytes)
   if (moved === undefined || moved === "too_large") return problem("bad_request")
   if (!ready(sql)) return problem("not_found")
-  const result = siteIn(sql, moved, now())
+  const result = siteIn(sql, moved, now(), plan)
   if (result === "stale") return problem("unavailable")
   return result === "full" ? problem("full") : json({ copied: moved.records.length })
 }
@@ -341,7 +344,7 @@ function dataSeen(sql: Sql, url: URL, asked: StoreAsk, visitor: AppVisitor): Res
   if (query.get("people") === "1") return peopleSeenPage({ host: asked.host, ...peoplePage(sql, 50, after), done })
   const shelved = shelvedOf({ shelf: query.get("shelf") ?? "", collection: query.get("collection") ?? "" })
   const shelf = query.get("shelf")
-  if (shelved === undefined || shelf === null || !Object.hasOwn(shelves, shelf)) return overviewPage({ host: asked.host, preview: asked.preview, room: roomOf(sql), done, count })
+  if (shelved === undefined || shelf === null || !Object.hasOwn(shelves, shelf)) return overviewPage({ host: asked.host, preview: asked.preview, room: roomOf(sql), plan: asked.plan, planHeard: asked.planHeard, done, count })
   return shelfSeenPage({ host: asked.host, shelf: shelf as ShelfName, collection: shelved.collection, ...shelfPage(sql, shelved, 50, after), done, count })
 }
 
@@ -392,8 +395,11 @@ export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pru
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
   const answer = await answerAsked(sql, env, request, asked, pruneAt)
-  const room = changesTheRoom(asked, request.method.toUpperCase()) ? roomToRecord(sql, asked.now, asked.kind === "erase") : undefined
-  return room === undefined ? answer : withHeaders(answer, (headers) => headers.set(roomHeader, String(room)))
+  const room = changesTheRoom(asked, request.method.toUpperCase()) ? roomToRecord(sql, asked.now, asked.kind === "erase", asked.plan) : undefined
+  return room === undefined ? answer : withHeaders(answer, (headers) => {
+    headers.set(roomHeader, String(room.bytes))
+    headers.set(keptHeader, String(room.kept))
+  })
 }
 
 async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: StoreAsk, pruneAt: ScheduleExpiry): Promise<Response> {
@@ -422,7 +428,7 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
     case "siteOut":
       return ready(sql) ? json(siteOut(sql, Number(new URL(request.url).searchParams.get("after") ?? "0") || 0, sitePage)) : problem("not_found")
     case "siteIn":
-      return siteMoved(sql, request, env.CLOCK_NOW ?? Date.now)
+      return siteMoved(sql, request, env.CLOCK_NOW ?? Date.now, asked.plan)
     case "answer":
       break
     default: {
@@ -493,7 +499,7 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
       const body = await bodyOf(request, RecordSent)
       if (body === "too_large") return problem("too_large")
       const data = body === undefined ? undefined : stored(body.data)
-      return data === undefined ? problem("bad_request") : answered(change(sql, shelved, visitor, id, data, asked.now))
+      return data === undefined ? problem("bad_request") : answered(change(sql, shelved, visitor, id, data, { now: asked.now, plan: asked.plan }))
     }
     case "add": {
       const shelved = shelvedOf(route.params)
@@ -501,7 +507,7 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
       const body = await bodyOf(request, RecordSent)
       if (body === "too_large") return problem("too_large")
       const data = body === undefined ? undefined : stored(body.data)
-      return data === undefined ? problem("bad_request") : answered(add(sql, shelved, visitor, data, { now: asked.now, from: asked.from }), 201)
+      return data === undefined ? problem("bad_request") : answered(add(sql, shelved, visitor, data, { now: asked.now, from: asked.from, plan: asked.plan }), 201)
     }
     default: {
       const _exhaustive: never = route.kind
@@ -550,16 +556,29 @@ export interface Answering {
   readonly secret: string
   readonly takeOnce: TakeOnce
   readonly keepRoom: KeepRoom
+  readonly plan: Plan
+  readonly planHeard: boolean
+  readonly puzzleOnly: boolean
+}
+
+/** @throws {never} */
+function sizeIn(answer: Response, header: string): number | undefined {
+  const size = Number(answer.headers.get(header) ?? "")
+  return answer.headers.has(header) && Number.isSafeInteger(size) && size >= 0 ? size : undefined
 }
 
 async function roomKept(answer: Response, keepRoom: KeepRoom, app: string, address: string, at: number): Promise<Response> {
-  const bytes = Number(answer.headers.get(roomHeader) ?? "")
-  if (!answer.headers.has(roomHeader) || !Number.isSafeInteger(bytes) || bytes < 0) return answer
-  await keepRoom({ app, part: address === appAddress(app, "preview") ? "preview" : "published", bytes, at })
-  return withHeaders(answer, (headers) => headers.delete(roomHeader))
+  const bytes = sizeIn(answer, roomHeader)
+  const kept = sizeIn(answer, keptHeader)
+  if (bytes === undefined || kept === undefined) return answer
+  await keepRoom({ app, part: address === appAddress(app, "preview") ? "preview" : "published", bytes, kept, at })
+  return withHeaders(answer, (headers) => {
+    headers.delete(roomHeader)
+    headers.delete(keptHeader)
+  })
 }
 
-const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, worked: false, report: "" }
+const asking: StoreAsk = { kind: "answer", app: "", host: "", maker: false, preview: false, now: 0, from: "", network: "", email: "", toAUser: false, worked: false, report: "", plan: "Free", planHeard: false }
 
 /** @throws {never} */
 function storeRequest(path: string, asked: StoreAsk, init: { readonly method: string; readonly headers?: Headers; readonly body?: string } = { method: "POST" }): Request {
@@ -616,6 +635,7 @@ async function signInAsked(stores: AppStores, answering: Answering, asked: Store
   const signing = signInOf(body)
   if (signing === undefined) return problem("bad_request")
   if (answering.secret === "") return problem("unavailable")
+  if (needsAnAnswer(answering.puzzleOnly, signing.proof !== undefined)) return problem("puzzle_needed")
   const refused = signing.proof === undefined ? undefined : await puzzleTaken(answering, signing.proof)
   if (refused !== undefined) return problem(refused)
   const email = signing.email
@@ -657,6 +677,8 @@ export async function answerApp(request: Request, answering: Answering): Promise
     from: await keyedOf(answering.secret, placeOf(ip)),
     network: await keyedOf(answering.secret, networkOf(ip)),
     report: answering.report,
+    plan: answering.plan,
+    planHeard: answering.planHeard,
   }
   const answered = async () => roomKept(await stores.at(answering.address).fetch(storeRequest(`${url.pathname}${url.search}`, asked, { method, headers, ...(body === undefined ? {} : { body }) })), answering.keepRoom, answering.app, answering.address, answering.now)
   if (route?.kind === "signIn") return signInAsked(stores, answering, asked, body ?? "", answered)

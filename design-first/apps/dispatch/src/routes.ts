@@ -1,3 +1,4 @@
+import { PlanSchema, type Plan } from "@vc/hosting"
 import { Schema } from "effect"
 import * as Option from "effect/Option"
 import type { ParsedHost } from "./hostname.ts"
@@ -14,8 +15,18 @@ const AppRoute = Schema.Struct({
   epoch: Schema.Number,
   previewDown: Schema.Boolean,
   publishedState: Schema.Literals(["none", "answers", "stopped", "paused", "down"]),
+  plan: Schema.optionalKey(PlanSchema),
+  previewPuzzleOnly: Schema.optionalKey(Schema.Boolean),
+  publishedPuzzleOnly: Schema.optionalKey(Schema.Boolean),
 })
 export type AppRoute = typeof AppRoute.Type
+
+const unplannedRoom: Plan = "Builder"
+
+/** @throws {never} */
+function planOf(app: AppRoute): Plan {
+  return app.plan ?? unplannedRoom
+}
 
 const NameRoute = Schema.Struct({ name: Schema.String, app: Schema.String })
 export type NameRoute = typeof NameRoute.Type
@@ -87,8 +98,8 @@ async function readAs<A>(store: RouteStore, schema: Schema.Codec<A>, key: string
 }
 
 export type Resolved =
-  | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly epoch: number }
-  | { readonly kind: "preview"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly audience: AppRoute["audience"]; readonly epoch: number }
+  | { readonly kind: "serve"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly epoch: number; readonly plan: Plan; readonly planHeard: boolean; readonly puzzleOnly: boolean }
+  | { readonly kind: "preview"; readonly org: string; readonly project: string; readonly script: string; readonly env: RouteEnv; readonly audience: AppRoute["audience"]; readonly epoch: number; readonly plan: Plan; readonly planHeard: boolean; readonly puzzleOnly: boolean }
   | { readonly kind: "refuse"; readonly org?: string; readonly project?: string; readonly refusal: RefusalSpec }
   | { readonly kind: "forward"; readonly host: string }
 
@@ -106,7 +117,7 @@ function refuse(app: AppRoute, refusal: RefusalSpec): Resolved {
 function servePublished(app: AppRoute): Resolved {
   switch (app.publishedState) {
     case "answers":
-      return { kind: "serve", org: app.org, project: app.project, script: app.published, env: "production", epoch: app.epoch }
+      return { kind: "serve", org: app.org, project: app.project, script: app.published, env: "production", epoch: app.epoch, plan: planOf(app), planHeard: app.plan !== undefined, puzzleOnly: app.publishedPuzzleOnly === true }
     case "none":
     case "stopped":
       return refuse(app, { status: 404, code: "not_published", title: "Not Published", detail: "This app is not published right now." })
@@ -125,7 +136,7 @@ function servePublished(app: AppRoute): Resolved {
 function servePreview(app: AppRoute): Resolved {
   if (app.preview === "") return refuse(app, { status: 404, code: "no_preview", title: "No Preview Yet", detail: "This app has no preview yet." })
   if (app.previewDown) return refuse(app, { status: 410, code: "taken_down", title: "Taken Down", detail: "This preview was taken down for breaking the rules." })
-  return { kind: "preview", org: app.org, project: app.project, script: app.preview, env: "preview", audience: app.audience, epoch: app.epoch }
+  return { kind: "preview", org: app.org, project: app.project, script: app.preview, env: "preview", audience: app.audience, epoch: app.epoch, plan: planOf(app), planHeard: app.plan !== undefined, puzzleOnly: app.previewPuzzleOnly === true }
 }
 
 async function appNamed(store: RouteStore, name: string): Promise<string | undefined> {

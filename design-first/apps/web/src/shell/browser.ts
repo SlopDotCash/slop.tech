@@ -47,3 +47,47 @@ export const installerFrom = async (response: Response, checksum: string) => {
   if (actual !== checksum || bytes.byteLength !== Number(response.headers.get("x-installer-size"))) return undefined
   return new Blob([bytes], { type: "application/octet-stream" })
 }
+
+export interface TurnstileParams {
+  readonly sitekey: string
+  readonly theme: "auto"
+  readonly size: "flexible"
+  readonly callback: (token: string) => void
+  readonly "error-callback": () => boolean
+  readonly "expired-callback": () => void
+}
+
+export interface TurnstileWidgets {
+  readonly render: (container: HTMLElement, params: TurnstileParams) => string | undefined
+  readonly remove: (widget: string) => void
+}
+
+const isTurnstile = (value: unknown): value is TurnstileWidgets =>
+  typeof value === "object" && value !== null && typeof Reflect.get(value, "render") === "function" && typeof Reflect.get(value, "remove") === "function"
+
+const turnstileLoads = new Map<string, Promise<TurnstileWidgets>>()
+
+export const turnstileFrom = (script: string): Promise<TurnstileWidgets> => {
+  const present: unknown = Reflect.get(window, "turnstile")
+  if (isTurnstile(present)) return Promise.resolve(present)
+  const known = turnstileLoads.get(script)
+  if (known !== undefined) return known
+  const loading = new Promise<TurnstileWidgets>((resolve, reject) => {
+    const tag = document.createElement("script")
+    tag.src = script
+    tag.async = true
+    tag.onload = () => {
+      const loaded: unknown = Reflect.get(window, "turnstile")
+      if (isTurnstile(loaded)) resolve(loaded)
+      else reject(new Error("Turnstile loaded without its widgets"))
+    }
+    tag.onerror = () => {
+      turnstileLoads.delete(script)
+      tag.remove()
+      reject(new Error("Turnstile did not load"))
+    }
+    document.head.append(tag)
+  })
+  turnstileLoads.set(script, loading)
+  return loading
+}

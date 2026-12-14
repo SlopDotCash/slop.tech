@@ -23,6 +23,7 @@ lemma settleUsage_ensures(a: Account, operation: string, source: string, buyerMi
   ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepOnlyFinishedWorkUsesCalls(a, "settleUsage", settleUsage(a, operation, source, buyerMicro, request, final, by_)))
   ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepOnlyALapsedGracePausesApps(a, "settleUsage", settleUsage(a, operation, source, buyerMicro, request, final, by_)))
   ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepAppsArePausedOnlyAfterTheGrace(a, "settleUsage", settleUsage(a, operation, source, buyerMicro, request, final, by_)))
+  ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepAskingForThePlanChangesNothing(a, "settleUsage", settleUsage(a, operation, source, buyerMicro, request, final, by_)))
   ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepSettledUsageNeverReopens(a, settleUsage(a, operation, source, buyerMicro, request, final, by_)))
   ensures (inv(a) ==> canSettleUsage(a, operation, source, buyerMicro, request, final, by_) ==> stepAnOrderLeavesThePlan(a, "settleUsage", settleUsage(a, operation, source, buyerMicro, request, final, by_)))
 {
@@ -64,6 +65,7 @@ lemma lapsed_ensures(a: Account, eventId: string, sub: string, at: int, ends: in
   ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepOnlyFinishedWorkUsesCalls(a, "lapsed", lapsed(a, eventId, sub, at, ends, by_)))
   ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepOnlyALapsedGracePausesApps(a, "lapsed", lapsed(a, eventId, sub, at, ends, by_)))
   ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepAppsArePausedOnlyAfterTheGrace(a, "lapsed", lapsed(a, eventId, sub, at, ends, by_)))
+  ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepAskingForThePlanChangesNothing(a, "lapsed", lapsed(a, eventId, sub, at, ends, by_)))
   ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepSettledUsageNeverReopens(a, lapsed(a, eventId, sub, at, ends, by_)))
   ensures (inv(a) ==> canLapsed(a, eventId, sub, at, ends, by_) ==> stepAnOrderLeavesThePlan(a, "lapsed", lapsed(a, eventId, sub, at, ends, by_)))
 {
@@ -109,6 +111,7 @@ lemma strayed_ensures(a: Account, eventId: string, sub: string, by_: Party)
   ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepOnlyFinishedWorkUsesCalls(a, "strayed", strayed(a, eventId, sub, by_)))
   ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepOnlyALapsedGracePausesApps(a, "strayed", strayed(a, eventId, sub, by_)))
   ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepAppsArePausedOnlyAfterTheGrace(a, "strayed", strayed(a, eventId, sub, by_)))
+  ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepAskingForThePlanChangesNothing(a, "strayed", strayed(a, eventId, sub, by_)))
   ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepSettledUsageNeverReopens(a, strayed(a, eventId, sub, by_)))
   ensures (inv(a) ==> canStrayed(a, eventId, sub, by_) ==> stepAnOrderLeavesThePlan(a, "strayed", strayed(a, eventId, sub, by_)))
 {
@@ -157,6 +160,7 @@ lemma undone_ensures(a: Account, sub: string, by_: Party)
   ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepOnlyFinishedWorkUsesCalls(a, "undone", undone(a, sub, by_)))
   ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepOnlyALapsedGracePausesApps(a, "undone", undone(a, sub, by_)))
   ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepAppsArePausedOnlyAfterTheGrace(a, "undone", undone(a, sub, by_)))
+  ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepAskingForThePlanChangesNothing(a, "undone", undone(a, sub, by_)))
   ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepSettledUsageNeverReopens(a, undone(a, sub, by_)))
   ensures (inv(a) ==> canUndone(a, sub, by_) ==> stepAnOrderLeavesThePlan(a, "undone", undone(a, sub, by_)))
 {

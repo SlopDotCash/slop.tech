@@ -31,32 +31,40 @@ directory cannot prevent the page opening. See
 
 The app keeps a list of published versions. It also knows the run whose checks made its newest preview, and the
 newest version uploaded to answer at the preview address. What staff took
-down is kept as the reason they gave, and nothing while it is up.
+down is kept as the reason they gave, and nothing while it is up. It also
+knows the plan of the project's owner, which sets how much each of its
+addresses keeps, and whether billing has told it that plan yet, and which of
+its versions take sign-in asks only with a puzzle, as [the sign-in
+rules](#an-address-whose-version-asks-for-sign-in-mail-only-with-a-worked-puzzle-takes-no-ask-without-one-and-hosting-notes-such-a-version-from-its-pages-as-it-puts-it-up)
+say.
 
 Who is asking is what they are to the project, its owner, someone who can
 edit or someone who can view, and what that may do is the permission table
 of [Identity](../identity/index.md#each-role-may-do-what-its-row-of-the-permission-table-says-and-nothing-else).
 Checks deliver a passed run as the Owner. The sharing of the App preview
-part is Review's, Billing pauses the published app, Staff take a preview or
+part is Review's, Billing pauses the published app and tells it the owner's plan, Staff take a preview or
 a published app down, Projects withdraws both while the project is
 deleted and takes them away for good when it is purged, and Domains tells
 the app whenever its domain moves.
 
 ```quint
 import identity as I from "../identity"
+import prices as Pr from "../billing/prices"
 type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Projects | Domains
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
   preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
   audience: Audience, epoch: int,
-  paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool
+  paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool,
+  plan: Pr::Plan, planHeard: bool, puzzleOnly: List[int]
 }
 
 pure val initial: App = {
   preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
   audience: Invited, epoch: 0,
-  paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false
+  paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false,
+  plan: Pr::Free, planHeard: false, puzzleOnly: List()
 }
 
 pure def roleOf(by: Sender): I::Role =
@@ -386,14 +394,15 @@ pure def sometimesPaused(a: App): bool = a.paused and a.published > 0
 
 Nothing else changes: the versions, what is published and whether it is
 online stay as they were, so a restore brings the app back at the same
-addresses.
+addresses. While the project was deleted its owner's plan may have changed
+unheard, so a restored app asks billing for it again.
 
 ```quint
 pure def canWithdraw(a: App, by: Sender): bool = by == Projects and not(a.withdrawn)
 pure def withdraw(a: App, by: Sender): App = { ...a, withdrawn: true }
 
 pure def canBringBack(a: App, by: Sender): bool = by == Projects and a.withdrawn and not(a.gone)
-pure def bringBack(a: App, by: Sender): App = { ...a, withdrawn: false }
+pure def bringBack(a: App, by: Sender): App = { ...a, withdrawn: false, planHeard: false }
 
 pure def alwaysAWithdrawnAppAnswersNothing(a: App): bool =
   a.withdrawn implies (not(previewAnswers(a)) and not(publishedAnswers(a)))
@@ -470,6 +479,35 @@ pure def hearDomain(a: App, by: Sender): App = a
 
 pure def stepHearingADomainChangesNothing(before: App, via: str, after: App): bool =
   via == "hearDomain" implies after == before
+```
+
+### Billing tells the app its owner's plan whenever that plan changes and whenever the app asks, and the app asks until it has heard it
+
+The plan sets how much each address keeps
+([Plans](../billing/prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)).
+A new app has not heard it, nor has one just restored, so after each of its
+changes it asks its owner's billing until billing answers. Every move of the
+plan, a larger plan, a lapse to Free or a new plan after it, is told to each
+app the owner has, and hearing it writes the app's address record again, so
+its addresses keep what the new plan gives at once. Until it has heard, its
+address record names no plan, and its addresses keep 1 GiB each, what an
+address record written before plans keeps, so an app older than plans or
+just restored is never squeezed into Free's room by a plan it has not
+heard. Only billing tells the plan.
+
+```quint
+pure def canHearPlan(a: App, plan: Pr::Plan, by: Sender): bool = by == Billing and not(a.gone)
+pure def hearPlan(a: App, plan: Pr::Plan, by: Sender): App = { ...a, plan: plan, planHeard: true }
+
+pure def asksForPlan(a: App): bool = not(a.planHeard) and not(a.gone)
+
+pure def stepOnlyBillingTellsThePlan(before: App, via: str, after: App): bool =
+  (after.plan != before.plan or (after.planHeard and not(before.planHeard))) implies via == "hearPlan"
+
+pure def sometimesOnTheLargestPlan(a: App): bool = a.planHeard and a.plan == Pr::P200 and a.published > 0
+
+pure val eval_witness_sometimesOnTheLargestPlan =
+  (("passMainChecks", "build-1/main-0", Owner), ("publish", Owner), ("hearPlan", Pr::P200, Billing))
 ```
 
 ## Story: Keep what my app's users save
@@ -590,11 +628,17 @@ data. If either Site changes between pages, the transfer fails or the
 copy would exceed the limit, the copy leaves the published Site untouched.
 An unfinished copy stays private and expires. Anyone else who opens the
 page is offered to open it as a maker and sees none of it. The App tab
-links each address's page as "See what your app keeps".
+links each address's page as "See what your app keeps". The page names the
+plan whose room the address keeps, and offers a larger plan when it is full
+below the largest, only once the app has heard its owner's plan; until then
+it gives the room the address keeps and names no plan, for it would name one
+the owner may not have.
 
 ```quint
 pure def maySeeTheData(v: AppVisitor): bool = v.appMaker
 pure def copiedToThePublishedApp(s: AppShelf): bool = s == SiteShelf
+pure def dataPageOffersALargerPlan(heard: bool, plan: Pr::Plan): bool =
+  heard and Pr::priceOf(plan) < Pr::priceOf(Pr::P200)
 
 pure def lawWhoSeesTheDataReadsAndTidiesEveryRecord(s: AppShelf, v: AppVisitor, owner: str): bool =
   maySeeTheData(v) implies (mayReadRecord(s, v, owner) and mayChangeRecord(s, v, owner))
@@ -726,8 +770,10 @@ address or purpose, one more than five minutes old, or one sent again is
 refused before any limit counts it and before any mail goes, so every mail
 asked for with an answer costs whoever asks for it a puzzle of its own. An
 ask with no answer at all, which is what an app built before the puzzle
-sends, is held to the tighter limits of the next rule instead of being
-refused, so the people using such an app still sign in. The same puzzle, made for
+sends, is held at such an app's address to the tighter limits of the next
+rule instead of being refused, so the people using it still sign in; at an
+address whose version asks only with a puzzle it is refused as a wrong
+answer is. The same puzzle, made for
 the page reported, guards a report sent while nobody is signed in, as
 [Sharing](../review/index.md#a-report-sent-while-nobody-is-signed-in-carries-a-puzzle-the-reporters-browser-worked-out-for-that-page-taken-once)
 says.
@@ -774,7 +820,9 @@ ran out asks again within the hour, a few people behind one shared
 connection sign in to one app together, and a sender that skips the puzzle
 gets no more than 10 mails an hour from each place it holds at each
 address. An ask that carries an answer is never held to these two, and the
-app's builder tells the next version of it to send one.
+app's builder tells the next version of it to send one. The allowance
+lasts only while a version that may send such an ask answers at the
+address, as the next rule says.
 
 ```quint
 pure val unworkedMailsPerEmailHour = 3
@@ -800,50 +848,153 @@ pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: in
   mayAskForMail(true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
 ```
 
-### A record holds at most 64 KiB, an address keeps at most 1 GiB, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
+### An address whose version asks for sign-in mail only with a worked puzzle takes no ask without one, and hosting notes such a version from its pages as it puts it up
 
-One place is one IPv4 address or one IPv6 network of 64 bits, so a sender
-that changes addresses within its network is still one place. A flood of
-inbox records therefore fills only the inbox's quarter, and slowly: Mine,
-Shared and Site keep the rest of the room, and the makers clear what a flood
-left with one press on the data page.
+As hosting puts a version up, at the preview address or as the published
+app, it reads that version's pages and scripts together, for a build
+bundles many pages into one script, and notes the version as asking only
+with a puzzle when it fetches a sign-in puzzle at least as often as it asks
+for sign-in mail, or never asks. A place asks for sign-in mail where it
+names the ask's path, `/_slop/sign-in`; a class, an id or a page's own route
+that only holds the words sign-in asks for nothing. Code that builds its
+`/_slop` paths from parts hides which of its sign-in paths ask, so there
+each one counts as an ask. A version that asks anywhere without a puzzle of
+its own, such as a second sign-in page left as it was, bundled beside one
+that fetches a puzzle, is not noted, nor is one hosting has not put up since
+it began noting versions, so the people using it keep the allowance of the
+rule above. While a newer version that passed is going up at the preview
+address, that address may already serve its code, so the preview is noted
+only once the newest version that passed is live there and noted: a note
+the served code does not have never refuses its pages. Reading a page cannot tell what it does
+when the puzzle fails, so the guide tells every build never to ask without
+an answer, even then. At
+an address whose version is noted, an ask with no answer is refused as a
+wrong answer is, before any limit counts it: a page that follows the guide
+never sends one, so only a sender that skips the pages does. The note belongs to the
+version and is never taken back, so publishing, going back and restoring
+take the allowance away or bring it back with the version that answers.
+The guide every build follows tells it to bring an app's sign-in up to the
+puzzle whatever else it builds, and App tells the makers of an address
+whose version is not noted how to turn the protection on
+([Web](../web/index.md#an-address-whose-version-may-ask-for-sign-in-mail-without-a-puzzle-tells-its-makers-on-app-how-to-turn-on-the-newest-sign-in-protection)).
+
+```quint
+pure def puzzleOnlyAt(a: App, part: Part): bool =
+  if (part == ThePreview) a.live == a.preview and a.puzzleOnly.includes(a.live)
+  else a.puzzleOnly.includes(a.published)
+
+pure def needsAnAnswer(puzzleOnlyHere: bool, worked: bool): bool = puzzleOnlyHere and not(worked)
+pure def mayAskAt(puzzleOnlyHere: bool, worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  not(needsAnAnswer(puzzleOnlyHere, worked)) and mayAskForMail(worked, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+
+pure def canNotePuzzleOnly(a: App, version: int, by: Sender): bool =
+  by == Owner and 1 <= version and version <= a.preview and not(a.puzzleOnly.includes(version))
+pure def notePuzzleOnly(a: App, version: int, by: Sender): App = { ...a, puzzleOnly: a.puzzleOnly.append(version) }
+
+pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(v => 1 <= v and v <= a.preview)
+
+pure def alwaysThePreviewIsNotedOnlyWhenWhatItMayServeIs(a: App): bool =
+  puzzleOnlyAt(a, ThePreview) implies (a.puzzleOnly.includes(a.live) and a.puzzleOnly.includes(a.preview))
+
+pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
+  before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
+    (after.puzzleOnly.length() != before.puzzleOnly.length() implies via == "notePuzzleOnly")
+
+pure def lawANotedAddressTakesNoAskWithoutAnAnswer(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  not(mayAskAt(true, false, unworkedToEmailThisHour, unworkedFromPlaceThisHour))
+pure def lawAnAddressNotNotedKeepsTheAllowance(unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  mayAskAt(false, false, unworkedToEmailThisHour, unworkedFromPlaceThisHour) iff mayAskForMail(false, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+pure def lawAWorkedAskIsNeverRefusedForTheNote(puzzleOnlyHere: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
+  mayAskAt(puzzleOnlyHere, true, unworkedToEmailThisHour, unworkedFromPlaceThisHour)
+
+pure def sometimesPublishedAsksOnlyWithAPuzzle(a: App): bool = a.published > 0 and puzzleOnlyAt(a, ThePublished)
+
+pure val eval_witness_sometimesPublishedAsksOnlyWithAPuzzle =
+  (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner), ("notePuzzleOnly", 1, Owner), ("publish", Owner))
+```
+
+### A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
+
+The room is the plan's
+([Plans](../billing/prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)),
+as the app last heard it, and a larger plan lifts an address that was full
+on a smaller one at once. A full address still takes a record small enough
+to fit what is left, and refuses any that would go past the room. An address
+that keeps more than its room, as after its owner moves to a smaller plan,
+still takes every change that does not make it keep more: an edit that
+leaves a record the same size or smaller, in the inbox too, and a copy of the
+preview's Site no larger than the Site it replaces. The app's people can
+then still tick a todo, fix a typo and remove what they like; only what
+would grow the address is refused until the owner's plan gives it room. One place is one IPv4 address or one IPv6 network
+of 64 bits, so a sender that changes addresses within its network is still
+one place. A flood of inbox records therefore fills only the inbox's
+quarter, and slowly: Mine, Shared and Site keep the rest of the room, and
+the makers clear what a flood left with one press on the data page.
 
 ```quint
 pure val recordBytes = 65536
-pure val addressBytes = 1073741824
-pure val inboxBytes = 268435456
+pure def inboxBytes(plan: Pr::Plan): int = Pr::addressBytesOf(plan) / 4
 pure val inboxAddsPerMinute = 30
 pure val inboxAddsPerPlaceDay = 200
 pure val inboxAddsPerMinuteInAll = 300
 
-pure def recordFits(bytes: int, kept: int): bool = bytes <= recordBytes and kept + bytes <= addressBytes
-pure def inboxFits(bytes: int, inboxKept: int, kept: int): bool = recordFits(bytes, kept) and inboxKept + bytes <= inboxBytes
+pure def recordFits(bytes: int, kept: int, plan: Pr::Plan): bool = bytes <= recordBytes and kept + bytes <= Pr::addressBytesOf(plan)
+pure def inboxFits(bytes: int, inboxKept: int, kept: int, plan: Pr::Plan): bool = recordFits(bytes, kept, plan) and inboxKept + bytes <= inboxBytes(plan)
+pure def roomFull(kept: int, plan: Pr::Plan): bool = not(recordFits(recordBytes, kept, plan))
+pure def neverGrows(bytes: int, was: int): bool = bytes <= was and bytes <= recordBytes
+pure def changeFits(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or recordFits(bytes, kept - was, plan)
+pure def inboxChangeFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or inboxFits(bytes, inboxKept - was, kept - was, plan)
+pure def siteCopyFits(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  kept - prior + staged <= (if (kept > Pr::addressBytesOf(plan)) kept else Pr::addressBytesOf(plan))
 pure def mayAddToInbox(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
   fromPlaceThisMinute < inboxAddsPerMinute and inAllThisMinute < inboxAddsPerMinuteInAll and
   fromPlaceToday < inboxAddsPerPlaceDay
 
 pure val bytesValues = Set(0, 1, 65536, 65537)
-pure val inboxKeptValues = Set(0, 268369920, 268435455, 268435456)
-pure val keptValues = Set(0, 268435456, 1073676288, 1073741823)
+pure val wasValues = Set(0, 1, 65536)
+pure val priorValues = Set(0, 1, 1048576)
+pure val stagedValues = Set(0, 1, 1048576, 2097152)
+pure val inboxKeptValues = Set(0, 26148864, 26214399, 26214400, 268369920, 268435455, 268435456)
+pure val keptValues = Set(0, 26214400, 104792064, 104792065, 104857599, 268435456, 1073676288, 1073741823, 10737418239)
 pure val fromPlaceThisMinuteValues = Set(0, 29, 30)
 pure val inAllThisMinuteValues = Set(0, 299, 300)
 pure val fromPlaceTodayValues = Set(0, 199, 200)
 
-pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: int): bool =
-  inboxFits(bytes, inboxKept, kept) implies inboxKept + bytes < addressBytes
+pure def lawAnInboxNeverTakesTheWholeAddress(bytes: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
+  inboxFits(bytes, inboxKept, kept, plan) implies inboxKept + bytes < Pr::addressBytesOf(plan)
+pure def lawALargerPlanNeverFillsSooner(kept: int, smaller: Pr::Plan, larger: Pr::Plan): bool =
+  (Pr::priceOf(smaller) <= Pr::priceOf(larger) and roomFull(kept, larger)) implies roomFull(kept, smaller)
+pure def lawAFullAddressStillTakesARecordThatFitsWhatIsLeft(kept: int, plan: Pr::Plan): bool =
+  (roomFull(kept, plan) and kept < Pr::addressBytesOf(plan)) implies recordFits(Pr::addressBytesOf(plan) - kept, kept, plan)
+pure def lawNoRecordGoesPastTheRoom(bytes: int, kept: int, plan: Pr::Plan): bool =
+  kept + bytes > Pr::addressBytesOf(plan) implies not(recordFits(bytes, kept, plan))
+pure def lawAChangeThatDoesNotGrowAlwaysFits(bytes: int, was: int, inboxKept: int, kept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies (changeFits(bytes, was, kept, plan) and inboxChangeFits(bytes, was, inboxKept, kept, plan))
+pure def lawAChangeThatGrowsStopsAtTheRoom(bytes: int, was: int, kept: int, plan: Pr::Plan): bool =
+  (bytes > was and kept - was + bytes > Pr::addressBytesOf(plan)) implies not(changeFits(bytes, was, kept, plan))
+pure def lawASiteCopyNoLargerAlwaysLands(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  staged <= prior implies siteCopyFits(prior, staged, kept, plan)
+pure def lawASiteCopyThatGrowsStopsAtTheRoom(prior: int, staged: int, kept: int, plan: Pr::Plan): bool =
+  (staged > prior and kept - prior + staged > Pr::addressBytesOf(plan)) implies not(siteCopyFits(prior, staged, kept, plan))
+pure def lawFreeIsFullJustShortOf100MiB(kept: int): bool =
+  roomFull(kept, Pr::Free) iff kept > 104857600 - recordBytes
 pure def lawTheInboxStopsAtEveryRate(fromPlaceThisMinute: int, inAllThisMinute: int, fromPlaceToday: int): bool =
   (fromPlaceThisMinute >= 30 or inAllThisMinute >= 300 or fromPlaceToday >= 200) implies
     not(mayAddToInbox(fromPlaceThisMinute, inAllThisMinute, fromPlaceToday))
 ```
 
-### An address records how much it keeps when that moved by 1 MiB or a minute after it last recorded, once its answer has gone, and as nothing when the purge empties it
+### An address records how much it keeps when that moved by 1 MiB, a minute after it last recorded or when it fills or stops being full, once its answer has gone, and as nothing when the purge empties it
 
 Staff's Cost reads what each address keeps from a record of every
 address's room
-([Billing](../billing/index.md#staff-see-what-each-app-address-keeps-and-what-that-costs-a-month-and-are-told-what-hosting-cost-is-not-measured)).
-An address writes that record after a change only when its room moved by 1
-MiB or more since it last recorded, or a minute or more has passed, and the
-first change it saves records it. A copy of the preview's Site still
+([Billing](../billing/index.md#staff-see-what-each-app-address-keeps-and-what-that-costs-a-month-and-are-told-what-hosting-cost-is-not-measured)),
+and the App tab reads from the same record what its records count against
+its plan's room, to say when the address is full. An address writes that
+record after a change only when its room moved by 1 MiB or more since it
+last recorded, a minute or more has passed, or the change filled it or made
+room in a full one, and the first change it saves records it. A copy of the preview's Site still
 arriving is not part of what the address keeps: while one is part-way in,
 the address does not record, and it records again when that copy lands or
 is refused, or when a new copy starts and throws the unfinished one away.
@@ -861,6 +1012,8 @@ pure val roomEveryMs = 60000
 
 pure def roomWorthRecording(bytes: int, recorded: int, sinceRecordedMs: int): bool =
   bytes - recorded >= roomStepBytes or recorded - bytes >= roomStepBytes or sinceRecordedMs >= roomEveryMs
+pure def roomRecordDue(bytes: int, recorded: int, sinceRecordedMs: int, full: bool, wasFull: bool): bool =
+  roomWorthRecording(bytes, recorded, sinceRecordedMs) or full != wasFull
 
 pure val roomBytesValues = Set(0, 1, 1048575, 1048576, 2097152)
 pure val recordedValues = Set(0, 1, 1048576)
@@ -871,7 +1024,9 @@ pure def lawARoomThatMovedAMebibyteIsRecorded(recorded: int, sinceRecordedMs: in
 pure def lawAMinuteLaterAnyRoomIsRecorded(roomBytes: int, recorded: int): bool =
   roomWorthRecording(roomBytes, recorded, roomEveryMs)
 pure def lawASmallChangeWithinAMinuteIsNotRecorded(recorded: int, sinceRecordedMs: int): bool =
-  sinceRecordedMs < roomEveryMs implies not(roomWorthRecording(recorded + roomStepBytes - 1, recorded, sinceRecordedMs))
+  sinceRecordedMs < roomEveryMs implies not(roomRecordDue(recorded + roomStepBytes - 1, recorded, sinceRecordedMs, false, false))
+pure def lawFillingUpOrMakingRoomIsRecorded(roomBytes: int, recorded: int, sinceRecordedMs: int): bool =
+  roomRecordDue(roomBytes, recorded, sinceRecordedMs, true, false) and roomRecordDue(roomBytes, recorded, sinceRecordedMs, false, true)
 ```
 
 ### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day
@@ -879,36 +1034,44 @@ pure def lawASmallChangeWithinAMinuteIsNotRecorded(recorded: int, sinceRecordedM
 Signing in costs only an email address, so no one user may fill the app's
 room or flood a guestbook: past either limit they are told so, while
 everyone else keeps adding. Nor may many users together: Mine and Shared
-hold at most half the address, and the inbox at most a quarter, so strangers
-never take the room the makers' Site needs. Someone who signs in for the
+hold at most half the address, and the inbox at most a quarter, of whatever
+room the owner's plan gives, so strangers never take the room the makers'
+Site needs. On Free that half is less than one user's share, so there it is
+the half that holds. Someone who signs in for the
 first time at an address joins it; one place joins at most 10 new users to
 an address a day, and past that is told to try again tomorrow while the
 app's users go on signing in. What a user keeps counts until they remove it,
 delete themselves or a maker removes them. The app's makers are never held
-to it.
+to it. Like the room, the half takes every change that leaves a record the
+same size or smaller, even while users together keep more than it, as after
+the owner moves to a smaller plan.
 
 ```quint
 pure val userBytes = 67108864
 pure val userAddsPerMinute = 60
-pure val allUsersBytes = 536870912
+pure def allUsersBytes(plan: Pr::Plan): int = Pr::addressBytesOf(plan) / 2
 pure val newUsersPerPlaceDay = 10
 
 pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
-pure def usersFit(bytes: int, usersKept: int): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes
+pure def usersFit(bytes: int, usersKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes(plan)
+pure def usersChangeFit(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or usersFit(bytes, usersKept - was, plan)
 pure def mayJoin(joinedFromPlaceToday: int): bool = joinedFromPlaceToday < newUsersPerPlaceDay
 
 pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
 pure val addedThisMinuteValues = Set(0, 59, 60, 61)
-pure val usersKeptValues = Set(0, 536805376, 536870911, 536870912)
+pure val usersKeptValues = Set(0, 52363264, 52428799, 52428800, 536805376, 536870911, 536870912)
 pure val joinedFromPlaceTodayValues = Set(0, 9, 10, 11)
 
-pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int): bool =
-  userFits(bytes, userKept) implies userKept + bytes < addressBytes
+pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int, plan: Pr::Plan): bool =
+  userFits(bytes, userKept) implies userKept + bytes < Pr::addressBytesOf(plan)
 pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
-pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int): bool =
-  (usersFit(bytes, usersKept) and inboxKept <= inboxBytes) implies usersKept + bytes + inboxKept < addressBytes
+pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int, plan: Pr::Plan): bool =
+  (usersFit(bytes, usersKept, plan) and inboxKept <= inboxBytes(plan)) implies usersKept + bytes + inboxKept < Pr::addressBytesOf(plan)
+pure def lawUsersChangingWithoutGrowingAlwaysFitTheHalf(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies usersChangeFit(bytes, was, usersKept, plan)
 pure def lawThe11thNewUserADayFromOnePlaceIsRefused(joinedFromPlaceToday: int): bool =
   joinedFromPlaceToday >= newUsersPerPlaceDay implies not(mayJoin(joinedFromPlaceToday))
 ```
@@ -980,6 +1143,15 @@ pure val acceptBillingPauseHosting: W::Wire = {
 pure val acceptBillingResumeHosting: W::Wire = {
   name: "billingResumeHosting", side: W::Accept, from: "billing",
   after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptBillingPlanHosting: W::Wire = {
+  name: "billingPlanHosting", side: W::Accept, from: "billing",
+  after: Set("subscribed", "changed", "renewed", "newPeriod", "lapsed", "askPlan"), to: "hosting", does: "hearPlan", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitHostingAskBilling: W::Wire = {
+  name: "hostingAskBilling", side: W::Emit, from: "hosting",
+  after: Set("passMainChecks", "goLive", "setAudience", "publish", "goBack", "restoreRelease", "stopPublishing", "republish", "pausePublished", "resumePublished", "withdraw", "bringBack", "takeDown", "reinstate", "hearDomain"),
+  to: "billing", does: "askPlan", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptDomainsMovedHosting: W::Wire = {

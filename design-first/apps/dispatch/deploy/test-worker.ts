@@ -8,6 +8,7 @@ import {
   type DispatchWorkerFetcher,
   type ExecutionContextLike,
 } from "../src/index.ts";
+import { recordRoomFromEnv } from "../src/platform.ts";
 
 export { AppStore } from "../src/index.ts";
 
@@ -50,6 +51,18 @@ export default {
 
     if (url.pathname === "/__test/sweep" && request.method === "POST") {
       return json({ erased: await sweep({ DISPATCHER: { get: () => ({ fetch: async () => new Response(null, { status: 404 }) }) }, ...(env.ROUTES === undefined ? {} : { ROUTES: env.ROUTES }), ...(env.APP_STORES === undefined ? {} : { APP_STORES: env.APP_STORES }) }) });
+    }
+
+    if (url.pathname === "/__test/rooms-before-plans" && request.method === "POST") {
+      const db = env.ROUTES_DB;
+      if (db === undefined) return json({ ok: false, error: "rooms_unavailable" }, 500);
+      await db.exec("DROP TABLE IF EXISTS app_rooms");
+      await db.exec("CREATE TABLE app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (app, part))");
+      await db.prepare("INSERT INTO app_rooms (app, part, bytes, at) VALUES (?, ?, ?, ?)").bind("org_acme/prj_old", "published", 4096, 1).run();
+      const fresh = () => ({ exec: (sql: string) => db.exec(sql), prepare: (sql: string) => db.prepare(sql) });
+      await recordRoomFromEnv({ DISPATCHER: { get: () => ({ fetch: async () => new Response(null, { status: 404 }) }) }, ROUTES_DB: fresh() })({ app: "org_acme/prj_old", part: "preview", bytes: 8192, kept: 2048, at: 2 });
+      await recordRoomFromEnv({ DISPATCHER: { get: () => ({ fetch: async () => new Response(null, { status: 404 }) }) }, ROUTES_DB: fresh() })({ app: "org_acme/prj_old", part: "published", bytes: 4096, kept: 4096, at: 3 });
+      return json(await db.prepare("SELECT app, part, bytes, kept, at FROM app_rooms ORDER BY part").bind().all());
     }
 
     const testHost = request.headers.get("x-test-host");

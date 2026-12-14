@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Makers see, download and tidy everything an address keeps on slop.tech's own page"
-import { addressBytes, allUsersBytes, inboxBytes, type AppShelf } from "@vc/hosting"
+import { addressBytesOf, allUsersBytes, dataPageOffersALargerPlan, inboxBytes, roomFull, type AppShelf, type Plan } from "@vc/hosting"
 import { shelfNames, type ShelfName } from "@vc/kit"
 import { escapeHtml } from "./security.ts"
 import type { Collection, KeptRecord, Person, Room } from "./store.ts"
@@ -69,7 +69,8 @@ export function dataPage(host: string, body: string, status = 200): Response {
 function size(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`
   if (bytes < 1_048_576) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1_048_576).toFixed(1)} MB`
+  if (bytes < 1_073_741_824) return `${(bytes / 1_048_576).toFixed(1)} MB`
+  return `${(bytes / 1_073_741_824).toFixed(1)} GB`
 }
 
 /** @throws {never} */
@@ -114,13 +115,18 @@ export interface Overview {
   readonly host: string
   readonly preview: boolean
   readonly room: Room
+  readonly plan: Plan
+  readonly planHeard: boolean
   readonly done: Done | undefined
   readonly count: number
 }
 
+const planSaid: Readonly<Record<Plan, string>> = { Free: "Free", P20: "$20", Builder: "$25", P100: "$100", P200: "$200" }
+
 /** @throws {never} */
 export function overviewPage(seen: Overview): Response {
-  const { room } = seen
+  const { room, plan, planHeard } = seen
+  const full = roomFull(room.bytes, plan)
   const shelves = shelfNames.map((name) => {
     const [title, says] = shelfSaid[name]
     const kept = room.collections.filter((each) => each.shelf === shelfOfName[name])
@@ -134,7 +140,8 @@ export function overviewPage(seen: Overview): Response {
   return dataPage(seen.host, [
     `<h1>What ${escapeHtml(seen.host)} keeps</h1>`,
     noteOf(seen.done, seen.count),
-    `<p>${size(room.bytes)} of ${size(addressBytes)} used. The Inbox may take ${size(inboxBytes)}, and what people save on Mine and Shared ${size(allUsersBytes)} together (${size(room.usersBytes)} now).</p>`,
+    full ? `<p role="status"><strong>Full.</strong> What people using the app save next may be refused. Remove what it no longer needs below${dataPageOffersALargerPlan(planHeard, plan) ? ", or move the app's owner to a larger plan" : ""}.</p>` : "",
+    `<p>${size(room.bytes)} of ${size(addressBytesOf(plan))} used${planHeard ? `, which the ${planSaid[plan]} plan of the app's owner keeps here` : " here"}. The Inbox may take ${size(inboxBytes(plan))}, and what people save on Mine and Shared ${size(allUsersBytes(plan))} together (${size(room.usersBytes)} now).</p>`,
     `<p><a href="${link({ people: "1" })}">People signed up here</a> <small>${room.people}</small> · <a href="${escapeHtml(`${dataPath}/export`)}" download>Download everything</a></p>`,
     ...shelves,
     copy,

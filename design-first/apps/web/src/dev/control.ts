@@ -12,6 +12,7 @@ import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwi
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
 import { makeShareTwin, projectSub, type Role, type ShareKept, type Visitor } from "./shareTwin.ts"
+import { turnstileTestToken } from "./turnstileTwin.ts"
 
 export type TwinPhase = "Provisioning" | "Active" | "Deleted"
 
@@ -59,9 +60,16 @@ export interface ControlTwinOptions {
   readonly helper?: Helper
   readonly buildByHand?: boolean
   readonly staff?: ReadonlyArray<string>
+  readonly turnstile?: string
 }
 
 const storageKey = "slop.control-twin"
+
+const humanCheckAt = (siteKey: string | undefined, path: string, method: string, headers: Headers): Response | undefined => {
+  if (path === "/auth/human-check") return json(siteKey === undefined ? { check: "none" } : { check: "turnstile", siteKey, script: "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" })
+  const unproven = siteKey !== undefined && path === "/auth/sign-in/magic-link" && method === "POST" && headers.get("cf-turnstile-response") !== turnstileTestToken
+  return unproven ? json({ message: "human verification failed: invalid-input-response" }, 403) : undefined
+}
 
 const restore = (storage: Storage | undefined): Kept => {
   const raw = storage?.getItem(storageKey)
@@ -470,7 +478,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const body = raw ? parseJson(raw) : undefined
     const method = init?.method ?? "GET"
     const headers = new Headers(init?.headers)
-    return (await answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save, puzzles }, url, method, body, person(), headers)) ?? handle(url, method, body, headers, init?.signal ?? undefined)
+    return humanCheckAt(options.turnstile, url.pathname, method, headers) ?? (await answerPage({ kept, pageAt: app.pageAt, granted: share.granted, isStaff: staff.isStaff, now, save, puzzles }, url, method, body, person(), headers)) ?? handle(url, method, body, headers, init?.signal ?? undefined)
   }
 
   return {
