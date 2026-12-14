@@ -32,7 +32,7 @@ import { SmokeTarget, customerDomains, publicationStage, runApplicationSchedules
 import { tenantInvoker } from "./revision.platform.ts"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
 import { githubActions } from "./github-actions.vibe"
-import { actionsAccess, isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
+import { actionsAccess, drainArchives, isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
 import { dispatchQueue, dispatchScheduled, usageCron, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
@@ -359,7 +359,7 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
     const smoke = readSmoke(secrets.VC_STAGING_TENANT_SMOKE)
     const env = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const lists = isD1Like(env?.DB) ? persistentListsStore(env.DB) : undefined
-    const git = isD1Like(env?.DB) ? buildGitConfig(wired, env.DB) : undefined
+    const git = isD1Like(env?.DB) ? buildGitConfig(wired, env.DB, env.STORAGE) : undefined
     const routes = env?.DISPATCH_ROUTES_DB
     const boatKey = secrets.BOAT_API_KEY?.trim() || (Option.isSome(smoke) ? smoke.value.boatKey : "")
     const accountId = secrets.WFP_ACCOUNT_ID?.trim() || secrets.CLOUDFLARE_ACCOUNT_ID?.trim() || secrets.CF_ACCOUNT_ID?.trim()
@@ -481,7 +481,7 @@ function resolveDatabase(env: Record<string, unknown> | undefined, namespaces: N
   return platformSqlDatabase(namespaces)
 }
 
-function buildGitConfig(wired: Wiring, db: D1DatabaseLike): GitEdgeConfig | undefined {
+function buildGitConfig(wired: Wiring, db: D1DatabaseLike, archiveStorage?: unknown): GitEdgeConfig | undefined {
   const apiUrl = wired.inputs.endpoints.artifacts
   const token = wired.inputs.secrets.ARTIFACTS_TOKEN ?? wired.inputs.secrets.CF_API_TOKEN ?? ""
   if (apiUrl === "" || token === "") return undefined
@@ -494,6 +494,7 @@ function buildGitConfig(wired: Wiring, db: D1DatabaseLike): GitEdgeConfig | unde
     pushBodyLimit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : defaultPushBodyLimit,
     permits: d1PermitStore(db),
     exportDb: db,
+    archiveStorage,
     clock: wired.clock,
   }
 }
@@ -511,7 +512,7 @@ export function controlWorker(
     const workerEnv = Option.getOrUndefined(try Effect.serviceOption(Cloudflare.Workers.WorkerEnvironment)) as Record<string, unknown> | undefined
     const db = resolveDatabase(workerEnv, namespaces)
     const listsStore = persistentListsStore(db)
-    const gitConfig = buildGitConfig(wired, db)
+    const gitConfig = buildGitConfig(wired, db, workerEnv?.STORAGE)
     const runtimeCells: Cells.Shape = {
       command: (ref: CellRef, command: Command) => effect {
         const staged = try Effect.result(stageAttachments(workerEnv?.STORAGE, ref, command))
@@ -554,13 +555,17 @@ export function controlWorker(
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
           const smoke = readSmoke(inputs.secrets.VC_STAGING_TENANT_SMOKE)
           const target = publicationStage(inputs.secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim(), Option.getOrUndefined(smoke)?.target)
+          const archives = controller.cron === usageCron
+            ? drainArchives(db, workerEnv?.STORAGE, controller.scheduledTime).pipe(
+                Effect.catch(() => Effect.logWarning("Expired export cleanup will retry on the next sweep.")))
+            : Effect.void
           const applications = controller.cron === usageCron && routes && target
             ? runApplicationSchedules(routes, workerEnv?.DISPATCHER, controller.scheduledTime, target).pipe(
                 Effect.catch(() => Effect.logWarning("The application scheduler could not complete its sweep.")))
             : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), applications], { concurrency: 2, discard: true }),
+              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), applications, archives], { concurrency: 3, discard: true }),
               Cells,
               cells,
             ),
