@@ -88,6 +88,9 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
         Owners can also export deployment files and production data. Static sites have no managed data.
         Missing snapshots block the complete export. Managed secrets appear by name only.
       </p>
+      <p className="text-sm text-muted-foreground">
+        Preparing a copy uses workspace compute. You can download it again for 10 minutes without using more points.
+      </p>
       {busy ? <span role="status">Preparing archive…</span> : null}
       {state && "error" in state ? <Alert variant="warn">{state.error}</Alert> : null}
       {receipt ? (
