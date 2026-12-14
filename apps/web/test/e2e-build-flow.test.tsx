@@ -593,6 +593,27 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await clickButton("Mobile")
   assert.strictEqual(tablet.getAttribute("aria-pressed"), "false")
   assert.include(iframe.className, "w-[375px]")
+  const hostingReads = () => srv.watchRequests.filter((sub) => sub === hostingSub).length
+  const beforeRefresh = hostingReads()
+  const refreshPreview = async (state: string, url: string) => {
+    srv.cells.set(hostingSub, { state: { pushed: 1, production: 0, paused: false, stopped: false }, rows: [{
+      kind: "hosting_detail", previews: [{ thread, threadId, sha, scriptName: "prev-todo-t1", previewUrl: url, state }],
+    }] })
+    await clickButton("Refresh")
+  }
+  await refreshPreview("Live", previewUrl)
+  await waitForUi(() => {
+    const current = document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("Missing refreshed preview")
+    assert.isFalse(iframe.isConnected)
+    assert.strictEqual(current.getAttribute("src"), previewUrl)
+    assert.include(current.className, "w-[375px]")
+  })
+  assert.strictEqual(hostingReads(), beforeRefresh + 1)
+  await refreshPreview("Lapsed", "")
+  await page.shows("This preview has expired.")
+  noPreview()
+  act(() => hosting("Live"))
+  await page.shows("Open preview")
   act(() => hosting("Lapsed"))
   await page.shows("This preview has expired.")
   noPreview()
@@ -635,6 +656,16 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.isFalse(srv.toolCalls.some((c) => c.tool === "chat_steer"))
   act(() => hosting("Live"))
   await mark()
+  const renewed = previewUrl.replace("f".repeat(64), "f".repeat(32) + "e".repeat(32))
+  const actionsBeforeRefresh = srv.toolCalls.length
+  await refreshPreview("Live", renewed)
+  await waitForUi(() => {
+    assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), renewed)
+    assert.isNotNull(document.querySelector('[aria-label="Marked spot"]'))
+    assert.isTrue([...document.querySelectorAll<HTMLAnchorElement>("a")].some(link => link.textContent === "Open preview" && link.href === renewed))
+  })
+  assert.strictEqual(composer.value, "add due dates and dark mode")
+  assert.strictEqual(srv.toolCalls.length, actionsBeforeRefresh)
   const marked = "Tablet preview (768 × 460) · 50% from the left, 50% from the top\nadd due dates and dark mode"
   await clickButton("Send")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_steer").map(({ input }) =>

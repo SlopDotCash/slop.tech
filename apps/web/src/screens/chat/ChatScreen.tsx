@@ -16,7 +16,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, previewAddress, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -39,7 +39,7 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { Settle } from "../../Settle.tsx"
 import { may } from "../../shell/may.ts"
-import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
+import { refreshFrame, threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
@@ -501,7 +501,7 @@ function WaitingActions({ active, busy, onRetry, onApprove, onApprovePlan }: {
 
 interface ChatDraft {
   readonly tier?: SurplusTier
-  readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly url: string }
+  readonly mark?: { readonly point: PreviewPoint; readonly sha: string; readonly registration: string }
   readonly text: string
   readonly attachments?: ReadonlyArray<PromptAttachment>
   readonly stagedIds?: ReadonlyArray<string>
@@ -808,7 +808,7 @@ function useThreadWorkspace(where: Where) {
   const pushed = branchChanged && projectActive && checksLive?.result === "Passed" ? checksLive.sha : undefined
   const needHosting = canBuild && Boolean(projectId) && (branchChanged ? !!pushed : design || active.state === "review")
   const hostingFrame = useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing")
-  const hostingLive = valueOf(hostingFrame)
+  const hostingLive = hostingFrame.kind === "value" && hostingFrame.refreshing ? undefined : valueOf(hostingFrame)
   const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const threads = projectThreads(liveThreads, listedThreads, active)
@@ -987,15 +987,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction && !active.applyingCheckpoint
     ? active.savedBuild?.turnId : undefined
   const sha = active.buildState?.sha
-  const target = !managed && canBuild && canMerge && preview.state === "Live" && thread && sha && sendAction.tool === "chat_steer"
-    ? { sha, url: preview.url } : undefined
+  const registration = preview.state === "Live" ? previewAddress(preview.url)?.token.slice(0, 32) : undefined
+  const target = !managed && canBuild && canMerge && registration && thread && sha && sendAction.tool === "chat_steer"
+    ? { sha, registration } : undefined
   const { mark } = draftFiles
   const checkpointBase = active.state === "review" && active.checksPassed && checks.result === "Passed" && !stale &&
     active.buildState?.branch === `thread/${active.id}` && active.mode === "build" && !active.merging && !active.buildState.developing &&
     live?.autoMerge === false && !active.paused && !active.starterLeft &&
     !active.conflict && !active.savedBuild && !active.draftAttachments?.length && !busy && !mark &&
     !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry ? sha : undefined
-  const changedPreview = !!mark && (mark.sha !== target?.sha || mark.url !== target.url)
+  const changedPreview = !!mark && (mark.sha !== target?.sha || mark.registration !== target.registration)
   const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
   const { task, steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild } = createChatActions({
@@ -1055,6 +1056,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "min-h-full max-w-screen-2xl items-start xl:grid-cols-[minmax(0,1fr)_24rem]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
       {design ? (
         <DesignPreview key={active.id} preview={preview}
+          onRefresh={() => refreshFrame(where.runtime, hostingOf(where.org, projectId))}
           point={changedPreview ? undefined : mark?.point}
           onPoint={target && !busy && !draftFiles.retry ? (point) => draftFiles.update({ mark: { ...target, point } }) : undefined}
           previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`} />

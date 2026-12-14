@@ -209,6 +209,12 @@ interface StoredTurn extends ThreadTurn {
 const freshRequest = (text: string | undefined, attachments: ReadonlyArray<unknown>) =>
   attachments.length > 0 || (!!text?.trim() && !/^retry(?: build)?$/i.test(text.trim()))
 
+const retriesFailure = (turn: Pick<StoredTurn, "text" | "attachments">, previous?: StoredTurn) =>
+  previous?.kind === "error" && !freshRequest(turn.text, turn.attachments)
+
+const latestInstruction = (turns: ReadonlyArray<StoredTurn>) =>
+  turns.findLast((turn, index) => turn.role === "user" && !retriesFailure(turn, turns[index - 1]))
+
 const requiresFreshInstruction = (turns: ReadonlyArray<StoredTurn>) =>
   turns.findLast((turn) => turn.kind !== "progress" && turn.kind !== "ack")?.preview?.kind === "retired"
 
@@ -243,6 +249,7 @@ effect function appendTurn(
   const seq = existing.length + 1
   const entry: ThreadTurn = {
     ...turn,
+    ...(turn.role === "user" && retriesFailure(turn, existing.at(-1)) ? { tier: latestInstruction(existing)?.tier ?? "Normal" } : {}),
     seq,
     id: turnId(seq),
   }
@@ -1362,8 +1369,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     })
   }
   const { latest, ...pending } = pendingContext(turns)
-  const instruction = turns.findLast((turn, index) => turn.role === "user" &&
-    (turns[index - 1]?.kind !== "error" || freshRequest(turn.text, turn.attachments)))
+  const instruction = latestInstruction(turns) ?? latest
   if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
   }
@@ -1373,7 +1379,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     focus,
     queuedAt: checking ? requester?.queuedAt ?? 0 : origin?.queuedAt ?? now,
     reviewSource: buildState.threadSha || buildState.sha ? undefined : (try readRowJson<ThreadLink>("link", key))?.reviewSource,
-    promptSeq: instruction?.seq ?? latest?.seq,
+    promptSeq: instruction?.seq,
     person: requester?.person,
     owner: requester?.owner,
     org,
@@ -1384,7 +1390,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     retryChecks: origin?.retryChecks,
     planBase: buildState.planBase,
     threadSha: buildState.threadSha ?? buildState.sha,
-    tier: requester?.tier ?? latest?.tier ?? "Normal",
+    tier: requester?.tier ?? instruction?.tier ?? "Normal",
     mode: repairing ? "Build" : accepted.mode,
     steers: accepted.steers,
     repairs: origin?.retryChecks ? buildState.repairs : repairs,

@@ -1483,6 +1483,7 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
     try done<ThreadSnapshot>(try transport.tool("chat_startThread", {
       ...errBase,
       mode: "build",
+      tier: "High",
       prompt: "a weather dashboard",
     }, ids.make("IdemKey")), "startThread under LLM 400 fault")
     try cells.deliverAll()
@@ -1510,15 +1511,20 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
       try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), `retry during ${failure}`)
       const refused = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), `read during ${failure}`)
       try same([refused.state.stage, refused.buildState.phase, refused.messages.at(-1)?.kind, refused.buildState.sha, refused.buildState.previewUrl], ["Waiting", "failed", "error", undefined, undefined])
+      try same(refused.turns.at(-1)?.tier, "High")
       try same(try head(repo, `thread/${errThread}`), undefined)
     }
 
-    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry build" }, ids.make("IdemKey")), "retry after LLM error")
+    try done<ThreadSnapshot>(try transport.tool("chat_answer", { ...errBase, answer: "Retry", tier: "Normal" }, ids.make("IdemKey")), "retry after LLM error")
     try cells.deliverAll()
 
     const recovered = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "readThread after retry")
     try same(recovered.state.stage, "Review")
     try same(recovered.messages.at(-1)?.text, "Implemented Weather.")
+    try same(recovered.turns.at(-1)?.tier, "High")
+    const receiptModels = () => cells.usageReadings().flatMap((reading) => reading.kind === "surplus" ? [reading.model] : [])
+    const retries = receiptModels()
+    try check(retries.length > 0 && retries.every((model) => model === "gpt-6.3-astra"), "all retries use the original model")
     try same(recovered.buildState.sha, try head(repo, `thread/${errThread}`))
     try same(recovered.buildState.phase, "checking")
     try same(recovered.buildState.previewUrl, undefined)
@@ -1555,8 +1561,10 @@ it.live(`Decide what waits on me: retry a failed response or push without losing
     }
     try same(try editors(), beforeRejected)
     try same(try head(repo, write.branch), undefined)
-    try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...errBase, note: "Add today's forecast" }, ids.make("IdemKey")), "steer during rejected push")
+    const beforeSteer = receiptModels().length
+    try done<ThreadSnapshot>(try transport.tool("chat_steer", { ...errBase, note: "Add today's forecast", tier: "Normal" }, ids.make("IdemKey")), "steer during rejected push")
     try cells.deliverAll()
+    try same(receiptModels().slice(beforeSteer), ["gpt-6.2-sol"])
     const unpushed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", errBase, ids.make("IdemKey")), "read after rejected push")
     try same(unpushed.state.stage, "Waiting")
     try same(unpushed.buildState.phase, "failed")

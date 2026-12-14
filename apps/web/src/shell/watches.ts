@@ -1,7 +1,7 @@
 import type { InstanceKey, OrgId, PersonId, ProjectId, Transport } from "@vc/kit"
 import { Cause, Effect, type ManagedRuntime, Option, Schema, Stream } from "effect"
 import { addressOf, Forbidden, type Lists, MeterFrame, nameOf, PrdFrame, ProjectsFrame, RunningFrame, ThreadsFrame, type Watch, WaitingFrame, watched } from "../frames.vibe"
-import { useLive } from "../live.ts"
+import { refreshLive, useLive } from "../live.ts"
 import type { AliasFacts } from "../routes.ts"
 import type { Session } from "../session.vibe"
 
@@ -47,7 +47,7 @@ export const sectionFacts = (org: OrgId, project: ProjectId) => factsOf(prdOf(or
 
 export const runningFacts = (org: OrgId, project: ProjectId) => factsOf(runningOf(org, project), (frame) => ({ running: frame.running }), { running: [] })
 
-export type Frame<A> = { readonly kind: "waiting" } | { readonly kind: "value"; readonly value: A } | { readonly kind: "failed"; readonly trouble: Trouble }
+export type Frame<A> = { readonly kind: "waiting" } | { readonly kind: "value"; readonly value: A; readonly refreshing?: true } | { readonly kind: "failed"; readonly trouble: Trouble }
 
 export const useFrame = <A>(runtime: AppRuntime, watch: Watch<A> | undefined, refusal: Refusal = "refused"): Frame<A> => {
   const live = useLive(runtime, watch === undefined ? "unopened" : addressOf(watch), () => (watch === undefined ? Stream.never : guarded(nameOf(watch), watched(watch), refusal)))
@@ -55,3 +55,5 @@ export const useFrame = <A>(runtime: AppRuntime, watch: Watch<A> | undefined, re
 }
 
 export const valueOf = <A>(frame: Frame<A>) => (frame.kind === "value" ? frame.value : undefined)
+
+export const refreshFrame = <A>(runtime: AppRuntime, watch: Watch<A>) => refreshLive(runtime, addressOf(watch))
