@@ -178,6 +178,28 @@ missing names together with their environment. Keep that revision
 available to retry after setup. Never ask the agent to remove a service
 or change the app to work around a missing credential.
 Keep private modules outside both the public site and the native package.
+
+To reproduce a check on a trusted checkout, run
+`pnpm cli app-check --directory <checkout> --json` on an isolated builder
+with Node 26, pnpm, Git and Chromium's system dependencies. Use the
+committed revision in an independent repository. Never copy an uncommitted
+change, an origin credential or a private environment into the check.
+Run the same workflow and validate the same receipt and artifact used
+by hosted verification. A source snapshot or an earlier bundle cannot
+stand in for this run.
+
+With `--case feed` or `--case cash` start at the recorded source commit
+for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
+reviewed plan, approval, source inspections and edits through Chat
+using scripted model replies. Build the commit fetched from the thread.
+Check the tree against the reviewed adaptation before running it.
+Report both revisions, the verified tree, the workflow and artifact
+digests, the API expectations and the provider names still needed.
+This exercise covers the editor, the application and disposable services.
+It cannot establish unaided model generation, provider authorization,
+live delivery or payments. Keep application-specific data out of the
+hosted generator. Never update the original checkout or publish the run.
+
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any

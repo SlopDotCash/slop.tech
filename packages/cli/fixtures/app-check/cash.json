@@ -1,0 +1,79 @@
+{
+  "source": "d93303ad6bb5e6de4ab9f6e7e7e92c2c61cfaba3",
+  "tree": "a39b23c385b5d37d8deac4af0a3024ad1f66d299",
+  "plan": {
+    "requirements": "## Discover projects\n### Browse as a contributor or maintainer\nShow projects and people. Switching to the maintainer view survives a reload.\n## Account\n### Start a wallet login\nIssue a distinct expiring challenge for each login attempt. Settings require a signed-in user. Guests can open the login page.\n## Launch\nConnect identity, notifications and review services before publishing. Live GitHub sign-in, wallet authorization, rewards and settlement stay outside this disposable run.",
+    "apiChecks": [
+      {
+        "story": "Browse as a contributor or maintainer",
+        "method": "GET",
+        "path": "/api/v1/projects",
+        "status": 200
+      },
+      {
+        "story": "Browse as a contributor or maintainer",
+        "method": "GET",
+        "path": "/api/v1/points/people",
+        "status": 200
+      },
+      {
+        "story": "Start a wallet login",
+        "method": "POST",
+        "path": "/api/v1/points/wallet-sign-in/challenge",
+        "status": 200
+      },
+      {
+        "story": "Start a wallet login",
+        "method": "POST",
+        "path": "/api/v1/points/wallet-sign-in/challenge",
+        "status": 200
+      },
+      {
+        "story": "Start a wallet login",
+        "method": "GET",
+        "path": "/api/v1/points/wallet-sign-in/setting",
+        "status": 401
+      }
+    ],
+    "resources": {
+      "settings": [
+        "SLOP_ENVIRONMENT"
+      ],
+      "secrets": [
+        "TRACE_AUTH_SECRET"
+      ],
+      "origins": [
+        "PUBLIC_SITE_URL",
+        "PAYMENTS_ALLOWED_ORIGIN"
+      ],
+      "sessionCookie": "__Host-slop_points"
+    },
+    "edits": [
+      {
+        "path": "packages/platform/src/config.vibe",
+        "before": "export function localDevelopmentOrigin",
+        "after": "export function hostedApplicationOrigin(origin: string) {\n  return /^https:\\/\\/(?:app-[a-f0-9]{32}--(?:stage|preview)|[a-z0-9]{26}--[a-z0-9]{26}--stage|org-[a-z0-9]{26}--prj-[a-z0-9]{26})\\.slop\\.tech$/.test(origin)\n}\n\nexport function localDevelopmentOrigin"
+      },
+      {
+        "path": "apps/backend/src/accounts/routes/admission.vibe",
+        "before": "deploymentOrigins, localDevelopmentOrigin",
+        "after": "deploymentOrigins, hostedApplicationOrigin, localDevelopmentOrigin"
+      },
+      {
+        "path": "apps/backend/src/accounts/routes/admission.vibe",
+        "before": "stagingOrigins.includes(configured)",
+        "after": "hostedApplicationOrigin(configured) || stagingOrigins.includes(configured)"
+      },
+      {
+        "path": "packages/frontend/src/platform/config.vibe",
+        "before": "deploymentOrigins, localDevelopmentOrigin",
+        "after": "deploymentOrigins, hostedApplicationOrigin, localDevelopmentOrigin"
+      },
+      {
+        "path": "packages/frontend/src/platform/config.vibe",
+        "before": "const origins = localBackendOrigin === undefined ? base",
+        "after": "const origins = hostedApplicationOrigin(origin) ? { ...base, site: origin, api: origin, browserOrigins: new Set([origin]), traceBrowserOrigins: new Set([origin]) } : localBackendOrigin === undefined ? base"
+      }
+    ]
+  }
+}
