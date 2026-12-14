@@ -10,7 +10,7 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, registerPasskey, verifyStepUp } from "../../session.vibe"
 import { useFrame, valueOf } from "../../shell/watches.ts"
-import { studioSelection, type Where } from "../../shell/where.ts"
+import { studioSelection, workspaceName, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { chatOf } from "../chat/chatFrames.ts"
 import { watchDevice, type PackageFile, type Target, type Track } from "./device.vibe"
@@ -131,7 +131,7 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
       {active ? (
         <div className="flex flex-col items-start gap-3">
           <p className="text-sm">Approve build {active.file.build} of {where.project?.name ?? project.project} for {active.track ? channels[active.track] : "public download"}.</p>
-          <p className="text-sm">Publisher · {where.orgFrame?.name ?? project.org}</p>
+          <p className="text-sm">Publisher · {project.org === where.org ? workspaceName(where) : project.org}</p>
           <p className="text-sm">Audience · {active.track ? audiences[active.track] : "Anyone with the public download link"}</p>
           <p className="break-all font-mono text-xs">SHA-256 {active.file.sha256}</p>
           <div className="flex gap-2">

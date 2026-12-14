@@ -12,7 +12,7 @@ import { Menu, MenuLink } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { MeterAmount } from "./meter/Meter.tsx"
 import { type Frame } from "./watches.ts"
-import { studioFocus, studioThread, to, type Where } from "./where.ts"
+import { studioFocus, studioThread, to, workspaceName, type Where } from "./where.ts"
 
 interface TopBarProps {
   readonly where: Where
@@ -75,7 +75,7 @@ export function TopBar(props: TopBarProps) {
   const { where, railId, openRunning, progress } = props
   const { route, project, org } = where
   if (route.shell !== "project" || project === undefined) {
-    const orgName = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || route.title
+    const orgName = workspaceName(where)
     const title = route.place === "projects" ? orgName : route.place === "settings" && project ? `${project.name} settings` : route.title
     return (
       <header className={bar}>
