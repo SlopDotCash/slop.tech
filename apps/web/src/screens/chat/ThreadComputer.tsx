@@ -1,7 +1,6 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
 import {
-  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DropdownMenu, DropdownMenuContent,
-  DropdownMenuItem, DropdownMenuTrigger, Input, Label, Spinner,
+  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, Input, Label, Spinner,
 } from "@repo/ui"
 import { CheckpointSchema, checkpointId, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -62,7 +61,7 @@ function CheckpointReview({ pairing, thread, base, saving, apply }: {
   readonly apply: (id: string) => void
 }) {
   const { checkpoint } = pairing
-  if (!base) return <p className="text-sm">Use a checked Build in review with no pending work, no draft and automatic merge off.</p>
+  if (!base) return <p className="text-sm">Wait for a checked build, then send or clear any draft before reviewing local edits.</p>
   if (checkpoint === undefined) return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-muted p-3 text-sm">
       In the project’s Git clone, check out this thread separately.
@@ -175,7 +174,11 @@ function PairingControls({ where, target, canPair, checkpointBase }: PairingProp
           <CheckpointReview pairing={pairing} thread={thread} base={checkpointBase} saving={saving} apply={(id) => void apply(id)} />
         ) : null}
       {pending ? (
-        <form className="flex flex-col gap-2" onSubmit={(event) => { event.preventDefault(); void submit(pairing) }}>
+        <form className="flex flex-col gap-2" onSubmit={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          void submit(pairing)
+        }}>
           <Label htmlFor="thread-pairing-code">Pairing code</Label>
           <Input id="thread-pairing-code" disabled={saving} placeholder="XXXXX-XXXXX" autoComplete="off" spellCheck={false}
             className="font-mono" value={code} onChange={(event) => setCode(event.target.value)} />
@@ -202,25 +205,20 @@ function PairingControls({ where, target, canPair, checkpointBase }: PairingProp
 export function ThreadComputer({ where, target, title, canPair, checkpointBase }: PairingProps & { readonly title: string }) {
   const [open, setOpen] = useState(false)
   return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button size="icon" variant="ghost" aria-label="Thread options" className="size-8"><span aria-hidden>•••</span></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent>
-          <DropdownMenuItem onSelect={() => setOpen(true)}><Icon name="desktop" className="size-4" />Connect computer</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogTitle>Connect computer</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
-            {where.viewer.email}
-          </DialogDescription>
-          {open ? <PairingControls where={where} target={target} canPair={canPair} checkpointBase={checkpointBase} /> : null}
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" variant="ghost" className="h-8 gap-1.5 px-2 text-xs text-muted-foreground">
+          <Icon name="desktop" />Connect computer
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Connect computer</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
+          {where.orgFrame?.name ?? target.org} / {where.project?.name ?? target.project} / {title}<br />
+          {where.viewer.email}
+        </DialogDescription>
+        {open ? <PairingControls where={where} target={target} canPair={canPair} checkpointBase={checkpointBase} /> : null}
+      </DialogContent>
+    </Dialog>
   )
 }

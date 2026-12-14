@@ -4,11 +4,11 @@ import { type ReactNode, useSyncExternalStore } from "react"
 import type { MeterFrame, WaitingFrame } from "../frames.vibe"
 import { Icon } from "../Icon.tsx"
 import { Link } from "../Link.tsx"
-import { useBuildNotice } from "./useBuildNotice.ts"
+import type { StudioProgress } from "./useBuildNotice.ts"
 import { spine } from "../routes.ts"
 import { connectionState, subscribeConnection } from "../transport.vibe"
 import { AccountMenu } from "./Account.tsx"
-import { Menu, MenuLink, MenuSeparator } from "./Menu.tsx"
+import { Menu, MenuLink } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { MeterAmount } from "./meter/Meter.tsx"
 import { type Frame } from "./watches.ts"
@@ -16,6 +16,7 @@ import { studioFocus, studioThread, to, type Where } from "./where.ts"
 
 interface TopBarProps {
   readonly where: Where
+  readonly progress: StudioProgress
   readonly railId: string
   readonly meter: MeterFrame | undefined
   readonly waiting: Frame<WaitingFrame>
@@ -23,8 +24,7 @@ interface TopBarProps {
   readonly openBell: (() => void) | undefined
 }
 
-function BuildSignal({ where }: { readonly where: Where }) {
-  const notice = useBuildNotice(where)
+function BuildSignal({ notice }: { readonly notice: StudioProgress["notice"] }) {
   const status = notice?.status
   return (
     <span role="status" aria-label={status} title={status} className="absolute top-1 right-0 md:-right-0.5 lg:right-1">
@@ -72,7 +72,7 @@ function RailButton({ railId, studio }: { readonly railId: string; readonly stud
 const bar = "flex min-h-15 shrink-0 items-center gap-1 border-b border-border bg-background px-2 py-2 md:gap-3 md:px-4"
 
 export function TopBar(props: TopBarProps) {
-  const { where, railId, openRunning } = props
+  const { where, railId, openRunning, progress } = props
   const { route, project, org } = where
   if (route.shell !== "project" || project === undefined) {
     const orgName = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || route.title
@@ -85,10 +85,9 @@ export function TopBar(props: TopBarProps) {
       </header>
     )
   }
-  const others = (where.projects ?? []).filter((p) => p.id !== project.id)
   const running = project.running > 0 ? (
     <Button variant="outline" size="sm" onClick={openRunning} aria-label={`${project.running} running`} title={`${project.running} running`}>
-      <span aria-hidden className="size-2 rounded-full bg-info motion-safe:animate-pulse" />
+      <Icon name="cycle" className="size-4 motion-safe:animate-spin" />
       <span className="tabular-nums">{project.running}</span>
       <span className="hidden md:inline">running</span>
     </Button>
@@ -98,12 +97,10 @@ export function TopBar(props: TopBarProps) {
       <RailButton railId={railId} studio />
       <h1 className="sr-only">{project.name} · {route.title}</h1>
       <div className="flex min-w-0 flex-1 md:max-w-44">
-        <Menu label={`${project.name}, switch project`} side="left" buttonClassName="max-w-full px-1.5 py-1 font-semibold" button={<><span className="truncate">{project.name}</span><Icon name="down" className="size-3.5" /></>}>
-          {others.map((p) => <MenuLink key={p.id} to={to.chat(org, p.id)}>{p.name}</MenuLink>)}
-          {others.length ? <MenuSeparator /> : null}
-          {may(where.orgFrame?.role, "build") ? <MenuLink to={to.settings(org, project.id, "code")}>History and export</MenuLink> : null}
-          <MenuLink to={to.settings(org, project.id)}>Project settings</MenuLink>
-          <MenuLink to={to.org(org)}>New project</MenuLink>
+        <Menu label={`${project.name}, project menu`} side="left" buttonClassName="max-w-full px-1.5 py-1 font-semibold" button={<><span className="truncate">{project.name}</span><Icon name="down" className="size-3.5" /></>}>
+          <MenuLink to={to.org(org)}>Workspace</MenuLink>
+          <MenuLink to={to.settings(org, project.id)}>Project Settings</MenuLink>
+          {may(where.orgFrame?.role, "build") ? <MenuLink to={to.settings(org, project.id, "history")}>Version History</MenuLink> : null}
         </Menu>
       </div>
       <nav aria-label="Project" className="hidden min-w-fit flex-1 justify-center gap-1 md:flex">
@@ -112,10 +109,12 @@ export function TopBar(props: TopBarProps) {
             key={place}
             to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
             aria-current={route.place === place ? "page" : undefined}
-            className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground lg:px-4 lg:text-base"
+            aria-disabled={progress.blocked[place] ? true : undefined}
+            title={progress.blocked[place]}
+            className="relative flex items-center gap-1.5 border-b-2 border-transparent px-2 py-2 text-sm font-medium whitespace-nowrap text-muted-foreground no-underline transition-colors hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground aria-disabled:opacity-50 lg:px-4 lg:text-base"
           >
             {label}
-            {place === "build" ? <BuildSignal where={where} /> : null}
+            {place === "build" ? <BuildSignal notice={progress.notice} /> : null}
           </Link>
         ))}
       </nav>
@@ -124,7 +123,7 @@ export function TopBar(props: TopBarProps) {
   )
 }
 
-export function TabBar({ where }: { readonly where: Where }) {
+export function TabBar({ where, progress }: Pick<TopBarProps, "where" | "progress">) {
   const { route, project, org } = where
   if (route.shell !== "project" || project === undefined) return null
   return (
@@ -134,11 +133,13 @@ export function TabBar({ where }: { readonly where: Where }) {
           key={place}
           to={to.spine(org, project.id, place, studioThread(where), studioFocus(where))}
           aria-current={route.place === place ? "page" : undefined}
-          className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary"
+          aria-disabled={progress.blocked[place] ? true : undefined}
+          title={progress.blocked[place]}
+          className="relative flex flex-1 flex-col items-center gap-0.5 px-1 pt-2 pb-1.5 text-xs text-muted-foreground no-underline aria-[current=page]:font-semibold aria-[current=page]:text-primary aria-disabled:opacity-50"
         >
           <Icon name={icon} className="size-5" />
           {label}
-          {place === "build" ? <BuildSignal where={where} /> : null}
+          {place === "build" ? <BuildSignal notice={progress.notice} /> : null}
         </Link>
       ))}
     </nav>

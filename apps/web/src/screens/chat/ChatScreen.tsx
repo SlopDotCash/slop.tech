@@ -1,25 +1,22 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/checks/index.md, "Story: Check every change"; spec/swarm/index.md, "Story: Give a goal and let it run"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"
 import {
   Alert,
-  Badge,
   Button,
   Card,
   cn,
   Disclosure,
   EmptyState,
   Input,
-  Label,
-  Progress,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
   Skeleton,
-  Spinner,
-  Switch,
-  Tabs,
-  TabsList,
-  TabsTrigger,
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type IdemKey, ids, type OrgId, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -47,183 +44,72 @@ import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { callTool, launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
-  type BuildStep,
   buildSendInput,
+  canShowImport,
   chatOf,
   checksOf,
-  containerBadgeOf,
-  containerOf,
   currentChecks,
   deriveBuildSteps,
-  type DiffFile,
   handoffOf,
   hostingOf,
   revisionChecks,
   revisionSource,
-  mergeSidebarThreads,
   modelName,
+  projectThreads,
   planReady,
   projectStateOf,
   reconcileMessages,
   remainingWork,
-  type ResolvedChecks,
-  type ResolvedPreview,
   type PreviewPoint,
   previewLocation,
   resolveChecks,
-  resolveDiffFiles,
   resolvePreview,
   sendActionFor,
   workerTask,
   type ChatMessage,
   type Thread,
 } from "./chatFrames.ts"
-import { InspectionPanel, type InspectionTab } from "./InspectionPanel.tsx"
+import { CheckResults, DesignPreview, StepIcon, StepList } from "./WorkProgress.tsx"
 import { ThreadComputer } from "./ThreadComputer.tsx"
 
-const threadBadgeVariant = (state: Thread["state"]) => {
-  switch (state) {
-    case "unstarted": return "neutral" as const
-    case "working": return "info" as const
-    case "waiting": return "warning" as const
-    case "review": return "neutral" as const
-    case "done": return "neutral" as const
-  }
-}
+const groups = [
+  ["waiting", "Waiting on you"],
+  ["working", "In progress"],
+  ["review", "Ready for review"],
+  ["unstarted", "Drafts"],
+  ["done", "Done"],
+] as const
 
-const threadStateLabel = (thread: Thread) => {
-  if (thread.state === "working" && thread.stopped) return "stopped"
-  if (thread.workerGoal !== undefined && thread.state === "working" && thread.agents === 0) return "retrying"
-  switch (thread.state) {
-    case "unstarted": return "draft"
-    case "working": return "working"
-    case "waiting": return "waiting"
-    case "review": return "review"
-    case "done": return "done"
-  }
-}
-
-const stepBadgeVariant = (status: BuildStep["status"]) => {
-  switch (status) {
-    case "done": return "success" as const
-    case "running": return "info" as const
-    case "failed": return "danger" as const
-    case "pending": return "neutral" as const
-  }
-}
-
-function ThreadGroup({ label, items, activeId, org, projectId }: {
-  readonly label: string
-  readonly items: ReadonlyArray<Thread>
-  readonly activeId: string | undefined
-  readonly org: OrgId
-  readonly projectId: string
-}) {
-  if (items.length === 0) return null
-  return (
-    <div className="flex flex-col gap-1">
-      {label ? <span className="px-2 text-xs font-medium text-muted-foreground">{label}</span> : null}
-      {items.map((thread) => (
-        <Link
-          key={thread.id}
-          to={to.chat(org, projectId, thread.id)}
-          aria-current={thread.id === activeId ? "page" : undefined}
-          className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm text-foreground no-underline hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:font-medium"
-        >
-          <span className="min-w-0 flex-1 truncate">{thread.title || "New thread"}</span>
-          <Badge variant={threadBadgeVariant(thread.state)} dot>{threadStateLabel(thread)}</Badge>
-        </Link>
-      ))}
-    </div>
-  )
-}
-
-interface BuildProgressCardProps {
-  readonly steps: ReadonlyArray<BuildStep>
-  readonly currentStep: string | undefined
-  readonly hasAssistantAck: boolean
-  readonly canStop: boolean
-  readonly busy: boolean
-  readonly onStop: () => void
-  readonly onViewChecks: () => void
-}
-
-function BuildProgressCard({
-  steps,
-  currentStep,
-  hasAssistantAck,
-  canStop,
-  busy,
-  onStop,
-  onViewChecks,
-}: BuildProgressCardProps) {
-  const completed = steps.filter((step) => step.status === "done").length
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex max-w-[92%] flex-col gap-3 rounded-lg border border-border bg-muted/70 px-3.5 py-3 text-sm text-foreground"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-medium">
-          <Spinner size="sm" aria-hidden className="text-info" />
-          <span>{currentStep || (hasAssistantAck ? "Building your changes…" : "Got it — setting up your workspace and building now…")}</span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button type="button" size="sm" variant="outline" onClick={onViewChecks}>
-            View checks
-          </Button>
-          {canStop ? (
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onStop}>
-              Stop
-            </Button>
-          ) : null}
-        </div>
-      </div>
-      <Progress value={completed} max={Math.max(1, steps.length)} aria-label="Build progress" />
-      <ol className="flex flex-col gap-1.5">
-        {steps.map((step) => (
-          <li
-            key={step.id}
-            className="flex items-center justify-between gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-xs"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              {step.status === "running" ? <Spinner size="sm" aria-hidden className="size-3 shrink-0 text-info" /> : null}
-              <span className="shrink-0 font-medium text-foreground">{step.label}</span>
-              {step.detail ? <span className="truncate text-muted-foreground">{step.detail}</span> : null}
-            </div>
-            <Badge variant={stepBadgeVariant(step.status)} dot className="shrink-0">{step.status}</Badge>
-          </li>
-        ))}
-      </ol>
-    </div>
-  )
-}
-
-interface ChatMessagesCardProps {
-  readonly active: Thread
+function ThreadPicker({ threads, active, title, select }: {
+  readonly threads: ReadonlyArray<Thread>
+  readonly active: string
   readonly title: string
-  readonly options: ReactNode
-  readonly messages: ReadonlyArray<ChatMessage>
-  readonly steps: ReadonlyArray<BuildStep>
-  readonly diffFiles: ReadonlyArray<DiffFile>
-  readonly checks: ResolvedChecks
-  readonly preview: ResolvedPreview
-  readonly containerBadge: { readonly label: string; readonly variant: "info" | "success" | "warning" | "neutral" | "danger" } | undefined
-  readonly autoMerge: boolean
-  readonly canBuild: boolean
-  readonly canMerge: boolean
-  readonly mirror?: { readonly githubRepo?: string }
-  readonly busy: boolean
-  readonly queued: boolean
-  readonly showConflict: boolean
-  readonly showProgress: boolean
-  readonly onToggleAutoMerge: (checked: boolean) => void
-  readonly onMergeReady: () => void
-  readonly onMergeThread: () => void
-  readonly onStopAgent: () => void
-  readonly onRetry: () => void
-  readonly onOpenPanel: (tab: InspectionTab) => void
+  readonly select: (id: string) => void
+}) {
+  if (threads.length <= 1) return <h2 className="truncate text-base font-semibold">{title}</h2>
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className="flex max-w-[50vw] items-center gap-1.5 rounded-md px-1 py-1 font-semibold hover:bg-muted" aria-label={`${title}, switch chat`}>
+        <span className="truncate">{title}</span><Icon name="down" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-[50dvh] w-64 overflow-y-auto">
+        {groups.map(([state, label]) => {
+          const items = threads.filter((item) => item.state === state)
+          return items.length ? (
+            <div key={state}>
+              <DropdownMenuLabel>{label}</DropdownMenuLabel>
+              {items.map((item) => (
+                <DropdownMenuItem key={item.id} onSelect={() => select(item.id)} aria-current={item.id === active ? "page" : undefined}>
+                  <span className="truncate">{item.title || "New thread"}</span>
+                  {item.id === active ? <Icon name="check" /> : null}
+                </DropdownMenuItem>
+              ))}
+            </div>
+          ) : null
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 function GitHubReview({ repo }: { repo?: string }) {
@@ -240,230 +126,72 @@ const schedulingNotice = (
   </p>
 )
 
-function ChatMessagesCard({
-  active,
-  title,
-  options,
-  messages,
-  steps,
-  diffFiles,
-  checks,
-  preview,
-  containerBadge,
-  autoMerge,
-  canBuild,
-  canMerge,
-  mirror,
-  busy,
-  queued,
-  showConflict,
-  showProgress,
-  onToggleAutoMerge,
-  onMergeReady,
-  onMergeThread,
-  onStopAgent,
-  onRetry,
-  onOpenPanel,
-}: ChatMessagesCardProps) {
-  const hasAssistantAck = messages.some((msg) => msg.from === "agent")
-  const managed = active.workerGoal !== undefined
-  const hasBuildError = active.checksFailed === true || checks.result === "Failed" || Boolean(active.error) || (active.buildState?.phase === "failed" && !active.buildState.mergeError && !(managed && showConflict))
-  const reviewing = active.state === "review" && !hasBuildError && !showConflict && !active.paused
-  const reviewStatus = mirror ? undefined : active.merging ? "Merging to main…" : !reviewing || canMerge ? undefined
-    : checks.result === "Running" ? "Checks running…"
-    : checks.result === "Cancelled" ? "Checks cancelled"
-    : checks.result !== "Passed" || !active.checksPassed ? "Waiting for checks on this commit"
-    : preview.state === "Failed" ? "Preview unavailable"
-    : preview.state === "Lapsed" ? "Preview expired"
-    : "Waiting for a published preview."
-
-  return (
-    <Card className="flex min-h-64 min-w-0 flex-1 flex-col gap-4 border-0 bg-transparent p-0 shadow-none">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="truncate text-base font-semibold">{title}</h2>
-          <Badge variant={canMerge ? "success" : threadBadgeVariant(active.state)} dot>{canMerge ? "Ready for review" : threadStateLabel(active)}</Badge>
-          {active.mode ? <Badge variant="neutral">{active.mode === "plan" ? "Plan" : "Build"}</Badge> : null}
-          {containerBadge ? <Badge variant={containerBadge.variant} dot>{containerBadge.label}</Badge> : null}
+function Conversation({ messages, active, undo }: {
+  readonly messages: ReadonlyArray<ChatMessage>
+  readonly active: Thread
+  readonly undo: ReactNode
+}) {
+  const lastRequest = messages.findLast((message) => message.from === "user")
+  return messages.map((msg) => {
+    if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
+    if (msg.kind === "error" && (msg.text === active.error || msg.text === active.buildState?.mergeError)) return null
+    const user = msg.from === "user"
+    const plan = !user && msg.mode === "plan" && msg.text === active.buildState?.requirements
+    return (
+      <div key={msg.id} className="flex min-w-0 flex-col gap-1">
+        <div className={cn(
+          "text-base leading-relaxed wrap-anywhere",
+          user ? "ml-auto max-w-[85%] rounded-xl bg-accent px-4 py-2.5 text-accent-foreground"
+            : msg.kind === "error" ? "text-destructive" : "text-foreground",
+        )}>
+          {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
+          {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
+          {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
-        {active.harness || active.where || options ? (
-          <div className="ml-auto flex min-w-0 items-center gap-2">
-            <span className="truncate text-xs text-muted-foreground">{[active.harness, active.where].filter(Boolean).join(" · ")}</span>
-            {options}
-          </div>
-        ) : null}
-        {managed && options ? schedulingNotice : null}
+        {msg === lastRequest ? undo : null}
       </div>
-
-      <div className="flex flex-1 flex-col gap-3">
-        {messages.length === 0 && !showProgress && !hasBuildError && active.state !== "review" ? (
-          <EmptyState title={managed ? active.buildState?.currentStep ?? "Waiting for a worker update" : "Describe what to build or plan next"} />
-        ) : (
-          <>
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={cn(
-                  "rounded-xl px-3.5 py-3 text-base leading-relaxed break-words",
-                  msg.from === "user"
-                    ? "ml-auto max-w-[85%] bg-accent text-accent-foreground"
-                    : msg.kind === "error"
-                      ? "max-w-[92%] border border-destructive/40 bg-destructive/10 text-foreground"
-                      : "max-w-[95%] px-0 text-foreground",
-                )}
-              >
-                {msg.kind === "ack" ? <span className="mb-1 block text-xs font-medium text-info">Acknowledged</span> : null}
-                {msg.kind === "question" && msg.mode !== "plan" ? <span className="mb-1 block text-xs font-medium text-warn">Question</span> : null}
-                {msg.kind === "error" ? <span className="mb-1 block text-xs font-medium text-destructive">Build error</span> : null}
-                {msg.text === active.buildState?.requirements && msg.mode === "plan" && msg.from === "agent"
-                  ? <p>Your plan is ready. Review it in Plan or describe a change here.</p>
-                  : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
-                {msg.tier && msg.from === "user" ? <p className="mt-1 text-xs opacity-80">{msg.tier} · {modelName(msg.tier)}</p> : null}
-                {msg.diffSummary ? <p className="mt-1.5 font-mono text-xs text-muted-foreground">{msg.diffSummary}</p> : null}
-                {msg.attachments && msg.attachments.length > 0 ? (
-                  <AttachmentChips
-                    attachments={msg.attachments}
-                    variant="sent"
-                    className={msg.text ? "mt-2" : undefined}
-                  />
-                ) : null}
-              </div>
-            ))}
-
-            {showProgress ? (
-              <BuildProgressCard
-                steps={steps}
-                currentStep={reviewStatus ?? (active.state === "working" ? active.buildState?.currentStep : undefined)}
-                hasAssistantAck={hasAssistantAck}
-                canStop={canBuild && !managed && active.state === "working" && (active.agents ?? 0) > 0}
-                busy={busy}
-                onStop={onStopAgent}
-                onViewChecks={() => onOpenPanel("checks")}
-              />
-            ) : null}
-
-            {hasBuildError ? (
-              <Alert variant="destructive">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    {active.error
-                      ?? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "This build encountered an error.")}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("checks")}>
-                      View checks
-                    </Button>
-                    {canBuild && !managed && !active.savedBuild && !active.requiresFreshInstruction && (active.state === "waiting" || active.state === "review") && !active.paused && !active.starterLeft ? (
-                      <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
-                        Retry
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              </Alert>
-            ) : null}
-
-            {active.state === "review" && preview.url && !hasBuildError ? (
-              <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3 text-sm">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <div className="flex items-center gap-2">
-                    <Badge variant="success" dot>Preview ready</Badge>
-                    {diffFiles.length > 0 ? (
-                      <span className="text-xs text-muted-foreground">
-                        {diffFiles.length} {diffFiles.length === 1 ? "file" : "files"} changed
-                      </span>
-                    ) : null}
-                  </div>
-                  <a
-                    href={preview.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="truncate font-mono text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    {preview.displayUrl}
-                  </a>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={() => onOpenPanel("preview")}>
-                    View preview
-                  </Button>
-                  <Button asChild size="sm" variant="ghost">
-                    <a href={preview.url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </>
-        )}
-      </div>
-
-      {active.state === "review" || (!managed && autoMerge) ? <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-        {!managed ? <div className="flex items-center gap-2">
-          <Switch
-            id="chat-auto-merge"
-            checked={!mirror && autoMerge}
-            disabled={!canBuild || !!mirror || busy || active.applyingCheckpoint}
-            onCheckedChange={onToggleAutoMerge}
-          />
-          <Label htmlFor="chat-auto-merge" className="text-xs text-muted-foreground">Auto-merge when checks pass</Label>
-        </div> : null}
-        {canBuild ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {reviewStatus && !showProgress ? <span role="status" className="text-xs text-muted-foreground">{reviewStatus}</span> : null}
-            {mirror && active.state === "review" ? (
-              <GitHubReview repo={mirror.githubRepo} />
-            ) : canMerge ? (
-              <Button size="sm" disabled={busy} onClick={queued ? onMergeReady : onMergeThread}>
-                {active.buildState?.mergeError ? "Retry merge" : queued ? "Merge this ready thread" : "Merge"}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </div> : null}
-    </Card>
-  )
+    )
+  })
 }
 
 interface ChatComposerProps {
+  readonly computer: ReactNode
   readonly modelPicker: ReactNode
   readonly taskOnly: boolean
-  readonly mode: "plan" | "build"
   readonly threadState: Thread["state"]
   readonly draft: string
   readonly sendBlocked: boolean
   readonly attachments: ReadonlyArray<PromptAttachment>
   readonly attachError: string | undefined
   readonly busy: boolean
-  readonly applyingCheckpoint?: true
+  readonly saving: boolean
+  readonly disabledAttach: boolean
   readonly sendLabel: string
-  readonly onModeChange: (mode: "plan" | "build") => void
   readonly onDraftChange: (value: string) => void
   readonly onAddFiles: (files: ReadonlyArray<File>) => void
   readonly onRemoveAttachment: (id: string) => void
   readonly onClearAttachments: () => void
   readonly onSend: () => void
-  readonly onStartNewThread: () => void
 }
 
 function ChatComposer({
   modelPicker,
   taskOnly,
-  mode,
+  computer,
   threadState,
   draft,
   sendBlocked,
   attachments,
   attachError,
   busy,
-  applyingCheckpoint,
+  saving,
+  disabledAttach,
   sendLabel,
-  onModeChange,
   onDraftChange,
   onAddFiles,
   onRemoveAttachment,
   onClearAttachments,
   onSend,
-  onStartNewThread,
 }: ChatComposerProps) {
   const [dragging, setDragging] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -491,15 +219,9 @@ function ChatComposer({
     onAddFiles(pasted)
   }
 
-  const isDone = threadState === "done"
-  const isWaiting = threadState === "waiting"
-  const placeholder = isDone
-    ? "Start a follow-up thread to build what comes next…"
-    : isWaiting
-      ? "Reply or describe a change…"
-      : mode === "plan"
-        ? "Describe what the app should do…"
-        : "What would you like to change?"
+  const placeholder = threadState === "done" ? "Start a follow-up chat…"
+    : threadState === "waiting" ? "Reply or describe a change…"
+    : threadState === "unstarted" ? "What would you like to make?" : "What would you like to change?"
 
   return (
     <Card
@@ -517,25 +239,10 @@ function ChatComposer({
       }}
       onDrop={handleDrop}
       className={cn(
-        "gap-3 p-3 transition-all",
+        "gap-2 rounded-xl p-2 shadow-sm focus-within:ring-1 focus-within:ring-ring",
         dragging && "border-ring bg-accent/20 ring-2 ring-ring/20",
       )}
     >
-      {isDone ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span>This thread is done. Send a message below to start a new follow-up thread.</span>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onStartNewThread}>
-            New thread
-          </Button>
-        </div>
-      ) : !isWaiting && !taskOnly ? (
-        <Tabs value={mode} variant="segmented" onValueChange={(v) => onModeChange(v as "plan" | "build")}>
-          <TabsList aria-label="Composer mode">
-            <TabsTrigger value="plan" disabled={busy || applyingCheckpoint}>Plan</TabsTrigger>
-            <TabsTrigger value="build" disabled={busy || applyingCheckpoint}>Build</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      ) : null}
       <form
         className="flex flex-col gap-2"
         onSubmit={(event) => {
@@ -555,6 +262,7 @@ function ChatComposer({
         </span> : null}
         <Textarea
           aria-label="Message coordinator"
+          className="min-h-16 resize-y border-0 bg-transparent px-2 shadow-none focus-visible:ring-0"
           placeholder={placeholder}
           value={draft}
           disabled={busy}
@@ -580,7 +288,7 @@ function ChatComposer({
               type="button"
               variant="ghost"
               size="sm"
-              disabled={busy || isDone}
+              disabled={busy || disabledAttach}
               onClick={() => fileInputRef.current?.click()}
               className="h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
             >
@@ -599,62 +307,18 @@ function ChatComposer({
                 Clear files
               </Button>
             ) : null}
-            <span className="hidden text-xs text-muted-foreground sm:inline">⌘↵ to send</span>
+            {computer}
           </div>
           <Button
             type="submit"
-            disabled={busy || applyingCheckpoint || sendBlocked || (draft.trim().length === 0 && attachments.length === 0)}
+            disabled={busy || saving || sendBlocked || (draft.trim().length === 0 && attachments.length === 0)}
             loading={busy}
           >
-            {isDone ? "Start new thread" : sendLabel}
+            {sendLabel}
           </Button>
         </div>
       </form>
     </Card>
-  )
-}
-
-function ChatSidebar({
-  threads,
-  activeId,
-  org,
-  projectId,
-  canBuild,
-  onStartNewThread,
-}: {
-  readonly threads: ReadonlyArray<Thread>
-  readonly activeId: string
-  readonly org: OrgId
-  readonly projectId: string
-  readonly canBuild: boolean
-  readonly onStartNewThread: () => void
-}) {
-  const workingThreads = threads.filter((t) => t.state === "working")
-  const waitingThreads = threads.filter((t) => t.state === "waiting")
-  const reviewThreads = threads.filter((t) => t.state === "review")
-  const draftThreads = threads.filter((t) => t.state === "unstarted")
-  const doneThreads = threads.filter((t) => t.state === "done")
-  return (
-    <aside aria-label="Threads" className="order-last flex min-w-0 flex-col gap-4 border-t border-border pt-4 lg:order-first lg:border-0 lg:pt-0">
-      <div className="flex items-center justify-between gap-2 px-1">
-        <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Threads</span>
-        {canBuild ? (
-          <Button type="button" size="sm" variant="ghost" onClick={onStartNewThread} className="h-7 gap-1 px-2 text-xs">
-            <Icon name="plus" className="size-3.5" />
-            New thread
-          </Button>
-        ) : null}
-      </div>
-      <ThreadGroup label="Working" items={workingThreads} activeId={activeId} org={org} projectId={projectId} />
-      <ThreadGroup label="Waiting on you" items={waitingThreads} activeId={activeId} org={org} projectId={projectId} />
-      <ThreadGroup label="Review queue" items={reviewThreads} activeId={activeId} org={org} projectId={projectId} />
-      <ThreadGroup label="Draft" items={draftThreads} activeId={activeId} org={org} projectId={projectId} />
-      {doneThreads.length > 0 ? (
-        <Disclosure summary={`Done (${doneThreads.length})`}>
-          <ThreadGroup label="" items={doneThreads} activeId={activeId} org={org} projectId={projectId} />
-        </Disclosure>
-      ) : null}
-    </aside>
   )
 }
 
@@ -759,25 +423,18 @@ function ChatBanners({
       ) : null}
 
       {goal ? (
-        <Card className="gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <strong className="text-sm">{goal.title}</strong>
-              <Badge variant={goalStopped || !goal.running ? "neutral" : "info"} dot>
-                {goalStopped || !goal.running ? "Stopped" : `${goal.done} of ${goal.total}`}
-              </Badge>
-            </div>
-            {canBuild && goal.running && !goalStopped ? (
-              <>
-                <Button size="sm" variant="destructive" aria-describedby="worker-scheduling-notice" disabled={busy} onClick={onStopGoal}>
-                  Stop goal
-                </Button>
-                {schedulingNotice}
-              </>
-            ) : null}
-          </div>
-          <Progress value={goal.done} max={Math.max(1, goal.total)} aria-label="Swarm goal progress" />
-        </Card>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span className="truncate" title={goal.title}>{goal.title}</span>
+          <span className="shrink-0 tabular-nums">{goalStopped || !goal.running ? "Stopped" : `${goal.done} of ${goal.total}`}</span>
+          {canBuild && goal.running && !goalStopped ? (
+            <>
+              <Button aria-describedby="worker-scheduling-notice" className="ml-auto" size="sm" variant="ghost" disabled={busy} onClick={onStopGoal}>
+                <Icon name="stop" />Stop goal
+              </Button>
+              {schedulingNotice}
+            </>
+          ) : null}
+        </div>
       ) : null}
 
       {asleepDevice && !handedOff ? (
@@ -809,24 +466,14 @@ function ChatBanners({
   )
 }
 
-function WaitingBanner({
-  active,
-  mode,
-  canBuild,
-  busy,
-  onRetry,
-  onApprove,
-  onApprovePlan,
-}: {
+function WaitingActions({ active, busy, onRetry, onApprove, onApprovePlan }: {
   readonly active: Thread
-  readonly mode: "plan" | "build"
-  readonly canBuild: boolean
   readonly busy: boolean
   readonly onRetry: () => void
   readonly onApprove: () => void
   readonly onApprovePlan: () => void
 }) {
-  if (active.state !== "waiting") return null
+  if (active.state !== "waiting" || active.paused || active.starterLeft) return null
   if (active.requiresFreshInstruction) {
     return active.error ? null : <Alert variant="warn">The preview changed. Send a new instruction for the latest version.</Alert>
   }
@@ -834,41 +481,16 @@ function WaitingBanner({
     return (
       <Alert variant="info">
         {!active.savedBuild.turnId ? "Only the original builder can resume these saved changes."
-          : active.mode === "build" && mode === "build" ? "Resume to use the saved files." : "Switch to Build to resume the saved files."}
-        {canBuild ? " A new instruction replaces the saved work." : null}
+          : "Resume to use the saved files."}
+         A new instruction replaces the saved work.
       </Alert>
     )
   }
   if (active.need === "Question" && (active.error || active.buildState?.phase === "failed")) return null
-  const ready = mode === "plan" && planReady(active)
-  return (
-    <Alert variant={active.need === "Retry" ? "destructive" : mode === "plan" ? "info" : "warn"}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span>
-          {active.need === "Retry"
-            ? "The previous build attempt stopped and needs a retry."
-            : active.need === "Approval"
-              ? "Approval is required before the coordinator can continue."
-              : ready
-                ? "Reply with changes or start building."
-                : "The coordinator is waiting on your answer. Reply below to continue."}
-        </span>
-        {canBuild && active.need === "Retry" ? (
-          <Button type="button" size="sm" disabled={busy} onClick={onRetry}>
-            Retry build
-          </Button>
-        ) : canBuild && active.need === "Approval" ? (
-          <Button type="button" size="sm" disabled={busy} onClick={onApprove}>
-            Approve & continue
-          </Button>
-        ) : canBuild && ready ? (
-          <Button type="button" size="sm" disabled={busy} onClick={onApprovePlan}>
-            Approve plan & build
-          </Button>
-        ) : null}
-      </div>
-    </Alert>
-  )
+  if (active.need === "Retry") return <Button size="sm" disabled={busy} onClick={onRetry}>Retry build</Button>
+  if (active.need === "Approval") return <Button size="sm" disabled={busy} onClick={onApprove}>Approve & continue</Button>
+  if (planReady(active)) return <Button size="sm" disabled={busy} onClick={onApprovePlan}>Approve plan & build</Button>
+  return null
 }
 
 interface ChatDraft {
@@ -882,7 +504,6 @@ interface ChatDraft {
   readonly dismissed?: boolean
   readonly retry?: {
     readonly tier: SurplusTier
-    readonly mode: "plan" | "build"
     readonly tool: ReturnType<typeof sendActionFor>["tool"]
     readonly thread: string
     readonly clientId: IdemKey
@@ -983,17 +604,15 @@ function createChatActions(args: {
   readonly where: Where
   readonly projectId: ProjectId
   readonly active: Thread
-  readonly mode: "plan" | "build"
   readonly tier: SurplusTier
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
   readonly markInvalid: boolean
   readonly draftFiles: ReturnType<typeof useChatDraft>
-  readonly setModeByThread: React.Dispatch<React.SetStateAction<Readonly<Record<string, "plan" | "build">>>>
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
   readonly toast: ReturnType<typeof useToast>["toast"]
 }) {
-  const { where, projectId, active, mode, tier, canBuild, sendAction, draftFiles, setModeByThread, setLocalMessages, toast } = args
+  const { where, projectId, active, tier, canBuild, sendAction, draftFiles, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
   const task = workerTask(active)
   const steerable = task && (task.which === "Unchecked" || task.which === "Passed" || task.which === "ChecksFailed") &&
@@ -1015,7 +634,18 @@ function createChatActions(args: {
     setBusy(true)
     const from = window.location.href
     const target = { org: where.org, project: projectId }
-    const payload = tool === "chat_answer" && typeof input.resumeBuild === "string"
+    const resuming = tool === "chat_answer" && typeof input.resumeBuild === "string"
+    if (resuming && active.mode !== "build") {
+      const changed = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setMode", {
+        ...target, thread: active.id, mode: "Build",
+      }, ids.make("IdemKey")))
+      if (changed.kind !== "ok" || changed.value.kind !== "done") {
+        setBusy(false)
+        toast({ title: replyFailureMessage(changed, "Could not resume the build") ?? "Could not resume the build", variant: "danger" })
+        return
+      }
+    }
+    const payload = resuming
       ? { ...target, thread: active.id, resumeBuild: input.resumeBuild }
       : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
     const worker = tool === "swarm_retryTask" || tool === "swarm_steerTask" ||
@@ -1038,29 +668,9 @@ function createChatActions(args: {
     toast({ title, variant: "success" })
   }
 
-  const handleModeChange = async (next: "plan" | "build") => {
-    if (draftFiles.busy || active.applyingCheckpoint) return
-    if (canBuild && ids.parse("ThreadId", active.id)) {
-      setBusy(true)
-      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_setMode", {
-        org: where.org,
-        project: projectId,
-        thread: active.id,
-        mode: next === "plan" ? "Plan" : "Build",
-      }, ids.make("IdemKey")))
-      setBusy(false)
-      if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
-        const message = "Could not switch mode"
-        toast({ title: replyFailureMessage(outcome, message) ?? message, variant: "danger" })
-        return
-      }
-    }
-    setModeByThread((prev) => ({ ...prev, [scope]: next }))
-  }
-
   const sendMessage = async () => {
     const note = draftFiles.text.trim()
-    if ((!note && !draftFiles.attachments.length) || !canBuild || draftFiles.busy || active.applyingCheckpoint || args.markInvalid) return
+    if ((!note && !draftFiles.attachments.length) || !canBuild || draftFiles.busy || active.applyingCheckpoint || active.buildState?.developing || active.merging || args.markInvalid) return
     if (active.workerGoal !== undefined && active.state !== "done") {
       if (!task || !steerable || !note || draftFiles.attachments.length || draftFiles.mark || draftFiles.retry) return
       await runAction("swarm_steerTask", { ...task, message: note }, "Task instructions queued", draftFiles.reset)
@@ -1076,8 +686,7 @@ function createChatActions(args: {
       return
     }
     const command = draftFiles.retry ?? {
-      tool: active.state === "done" ? "chat_startThread" : sendAction.tool,
-      mode,
+      tool: sendAction.tool,
       tier,
       thread: active.state === "done" ? ids.make("ThreadId") : active.id,
       clientId: ids.make("IdemKey"),
@@ -1085,7 +694,7 @@ function createChatActions(args: {
     }
     const { tool, thread, clientId, replaceBuild } = command
     const attachments = loaded.value
-    const input = buildSendInput(tool, where.org, projectId, thread, command.mode, text, attachments, clientId, command.tier)
+    const input = buildSendInput(tool, where.org, projectId, thread, undefined, text, attachments, clientId, command.tier)
     const payload = replaceBuild ? { ...input, replaceBuild } : mark ? { ...input, expectedSha: mark.sha } : input
     const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, payload, clientId))
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {
@@ -1112,7 +721,6 @@ function createChatActions(args: {
       clientId,
       from: "user",
       text,
-      mode: tool === "chat_answer" ? undefined : command.mode,
       tier: command.tier,
       ...(attachments.length > 0 ? { attachments } : {}),
     }
@@ -1128,7 +736,7 @@ function createChatActions(args: {
       await runAction("chat_answer", { thread: active.id, answer: "Retry", message: "Retry" }, "Retrying build")
       return
     }
-    await runAction("chat_steer", { thread: active.id, mode: "build", note: "Fix the failing build and re-run checks", message: "Fix the failing build and re-run checks" }, "Retrying build")
+    await runAction("chat_steer", { thread: active.id, note: "Fix the failing build and re-run checks", message: "Fix the failing build and re-run checks" }, "Retrying build")
   }
 
   const approvePlanAndBuild = async () => {
@@ -1144,11 +752,10 @@ function createChatActions(args: {
       toast({ title: failure, variant: "danger" })
       return
     }
-    setModeByThread((prev) => ({ ...prev, [scope]: "build" }))
-    if (from === window.location.href) navigate(to.spine(where.org, projectId, "design", studioThread(where)))
+    followChanges(from)
   }
 
-  return { task, steerable, runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild }
+  return { task, steerable, runAction, sendMessage, retryBuild, approvePlanAndBuild }
 }
 
 function useThreadWorkspace(where: Where) {
@@ -1164,16 +771,10 @@ function useThreadWorkspace(where: Where) {
 
   const chatLive = useFrame(where.runtime, projectId ? chatOf(where.org, projectId, threadId) : undefined, "missing")
   const live = valueOf(chatLive)
-  const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild ? projectStateOf(where.org, projectId) : undefined, "missing"))
+  const needsDetails = build || project?.settingUp !== undefined || canShowImport(live?.threads[0], selectedThread)
+  const projectLive = valueOf(useFrame(where.runtime, projectId && canBuild && needsDetails ? projectStateOf(where.org, projectId) : undefined, "missing"))
+  const projectActive = needsDetails ? projectLive?.phase === "Active" : project !== undefined
   const listedThreads = valueOf(useFrame(where.runtime, projectId ? threadsOf(where.org, projectId) : undefined, "missing"))?.threads
-
-  const [panelTabState, setPanelTabState] = useState<{ readonly threadId: string; readonly tab?: InspectionTab } | undefined>(undefined)
-
-  const initialPanel: InspectionTab = design ? "preview" : build || where.route.query.get("panel") === "checks"
-    ? "checks"
-    : where.route.query.get("panel") === "preview"
-      ? "preview"
-      : "changes"
 
   const fallbackThread: Thread = {
     id: defaultThreadId,
@@ -1185,87 +786,76 @@ function useThreadWorkspace(where: Where) {
   }
   const liveThreads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
   const active = (selectedThread ? liveThreads.find((t) => t.id === selectedThread) : liveThreads[0]) ?? fallbackThread
-  const activeTab: InspectionTab = panelTabState?.threadId === active.id ? panelTabState.tab ?? initialPanel : initialPanel
-  const setActiveTab = (tab?: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
   const source = revisionSource(active, selectedThread, projectLive)
   const mainChecks = revisionChecks(where.org, projectId, source)
   const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active) : undefined, "missing")
   const checksLive = currentChecks(active, valueOf(checkFrame), source)
-  const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
-  const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
-  const needHandoff = projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
+  const needHosting = canBuild && Boolean(projectId) && (design || active.state === "review")
+  const hostingFrame = useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing")
+  const hostingLive = valueOf(hostingFrame)
+  const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
-  const containerLive = valueOf(useFrame(where.runtime, projectId ? containerOf(where.org, projectId, active.containerId ?? active.buildState?.containerId) : undefined, "missing"))
-
-  const threads = mergeSidebarThreads(liveThreads, listedThreads, active)
+  const threads = projectThreads(liveThreads, listedThreads, active)
   const checks = resolveChecks(checksLive)
   const preview = resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
-  const diffFiles = resolveDiffFiles(active)
-  const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
-  const containerBadge = active.stopped ? undefined : containerBadgeOf(containerLive, active)
+  const buildSteps = deriveBuildSteps(active, checks, preview)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
-  const working = active.state === "working" && !active.stopped && active.agents !== 0
-  const showProgress = working || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
+  const working = active.state === "working" && !active.stopped && (active.workerGoal !== undefined || active.agents !== 0)
+  const failure = active.error ?? active.buildState?.mergeError ?? active.buildState?.developError
+    ?? (active.checksFailed || checks.result === "Failed" ? (checks.failedStage ? `Checks failed at ${checks.failedStage}.` : "Checks failed.") : undefined)
+  const pendingReview = canBuild && active.state === "review" && !active.conflict && !active.starterLeft && !failure &&
+    !hostingLive?.paused && !hostingLive?.stopped && hostingFrame.kind !== "failed" && checkFrame.kind !== "failed" &&
+    (preview.state === "Building" || (preview.state === "None" && Boolean(active.buildState?.runKey)))
+  const progress = active.paused || active.stopped || active.setAside ? undefined
+    : active.merging ? "Merging for release"
+    : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
+    : working ? active.mode === "plan" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
+    : active.buildState?.developing ? "Saving your changes"
+    : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activeStage ? `Checking ${checks.activeStage}` : "Running checks"
+    : undefined
   const focus = studioFocus(where)
   const stale = !!focus.revision && focus.revision !== (active.buildState?.sha ?? source?.sha)
-  const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
+  const canMerge = !stale && preview.state === "Live" && !active.buildState?.developing && !active.merging && !active.conflict && !active.starterLeft
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
   const go = (place: "prd" | "design" | "build" | "chat") =>
     to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
-    ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
-  const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")
+    ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
-    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+    here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source,
+    checks, checkFrame, preview, hostingLive, handoffLive, buildSteps, activeTitle,
+    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
 }
 
 function ThreadRecovery({ where, project, active }: { where: Where; project: ProjectId; active: Thread }) {
-  if (active.applyingCheckpoint) return (
-    <p role="status" className="text-sm text-muted-foreground">
-      Applying edits from a paired computer. You can keep drafting in Chat. Stop leaves the original files on the computer.
-    </p>
-  )
-  if (!active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
-  const sha = active.buildState.sha
-  const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
-  return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
+  const head = active.buildState?.sha
+  const sha = active.merged ? active.buildState?.threadSha : head
+  if (!head || !sha || active.paused || active.stopped || active.setAside || active.conflict || active.merging || active.starterLeft) return null
+  if (active.state !== "review" && !(active.state === "done" && active.merged)) return null
+  const branch = active.merged ? "main" : active.buildState?.branch ?? "thread/" + active.id
+  return <SourceHistoryPanel key={project + "/" + branch + "/" + head + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha, head }} />
 }
 
-function ThreadPlanContext({ focus, requirements, back }: { focus: ReturnType<typeof studioFocus>; requirements?: string; back: string }) {
-  if (!focus.section) return null
-  const section = requirements ? outline(requirements).find((part) => part.id === focus.section) : undefined
-  const story = section?.proposals.find((proposal) => proposal.id === focus.story)
-  return (
-    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
-      <Link to={back} className="font-medium">{story?.title ?? section?.title ?? "Back to Plan"}</Link>
-      {story ? <DocumentText body={story.body} /> : null}
-    </aside>
-  )
-}
-
-function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspector, runAction }: {
+function CheckedBuild({ workspace, busy, context, runAction }: {
   readonly workspace: ReturnType<typeof useThreadWorkspace>
   readonly busy: boolean
-  readonly reviewingPlan: boolean
   readonly context: ReactNode
-  readonly recovery: ReactNode
-  readonly inspector: ReactNode
   readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
-  const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, preview, release, canMerge, working, go, buildSteps } = workspace
-  const revision = active.buildState?.sha ?? source?.sha
-  const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+  const { active, projectLive, source, checks, checkFrame, preview, failure, working, progress, buildSteps, canBuild, canMerge, go, release } = workspace
+  const managed = active.workerGoal !== undefined
+  const reviewingPlan = planReady(active)
+  const problem = projectLive?.importError ?? failure
   const outstanding = remainingWork(active.buildState?.requirements)
   const status = problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
-    : active.merging ? "Merging changes"
+    : active.merging ? "Merging for release"
+    : active.buildState?.developing ? "Saving your changes"
     : active.conflict ? "Resolve the conflict in Chat"
     : active.paused ? "Build paused"
     : active.stopped ? "Build stopped"
@@ -1279,47 +869,36 @@ function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspe
     : active.merged ? "Checking merged revision"
     : source ? "Checking imported revision"
     : projectLive?.phase === "Provisioning" ? "Setting up project"
-    : active.workerGoal !== undefined && active.state === "waiting" ? "Retry this task in Chat"
+    : active.state === "waiting" && managed ? "Retry this task in Chat"
     : active.state === "waiting" ? "Waiting for your reply"
     : preview.state === "Failed" ? "Preview unavailable"
     : preview.state === "Lapsed" ? "Preview expired"
     : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
     : "No build yet"
   return (
-    <section className="mx-auto grid w-full max-w-6xl items-start gap-8 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:gap-14">
+    <section className="mx-auto w-full max-w-2xl">
       <div className="flex min-w-0 flex-col gap-5">
         <div role="status" aria-live="polite" className="space-y-2">
           <h2 className="text-3xl font-bold tracking-tight">{status}</h2>
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
-          {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
         </div>
         {context}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {problem ? <Alert variant="destructive">{problem}</Alert> : null}
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-        {working || (active.state === "review" && !mainChecks) ? (
-          <ol className="divide-y divide-border">
-            {buildSteps.map((step) => (
-              <li key={step.id} className="flex items-center justify-between gap-4 py-3">
-                <span>{step.label}</span>
-                <span className={cn("text-sm text-muted-foreground", step.status === "running" && "text-primary", step.status === "failed" && "text-destructive", step.status === "done" && "text-ok")}>{step.status}</span>
-              </li>
-            ))}
-          </ol>
-        ) : null}
+        {progress ? <StepList steps={buildSteps} /> : null}
+        <CheckResults checks={checks} />
         {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
           {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
-            : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id }, "Merge requested")}>Merge for release</Button> : null}
+            : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id, expectedSha: active.buildState?.sha }, "Merge requested")}>{active.buildState?.mergeError ? "Retry merge" : "Merge for release"}</Button> : null}
           {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
           {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
           {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
-          {working && canBuild && active.workerGoal === undefined && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
+          {working && canBuild && !managed && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
           <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>
         </div>
-        {recovery}
       </div>
-      {inspector}
     </section>
   )
 }
@@ -1328,24 +907,15 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const workspace = useThreadWorkspace(where)
   const {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive,
-    checks, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
-    working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
+    here, projectId, canBuild, design, build, active, threads, live, projectActive,
+    checks, preview, hostingLive, handoffLive, buildSteps, activeTitle,
+    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   } = workspace
-  const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
-  const [autoMergeOverride, setAutoMergeOverride] = useState<{ readonly value: boolean; readonly syncedFrom: boolean | undefined } | undefined>(undefined)
   const [goalStopped, setGoalStopped] = useState(false)
   const draftFiles = useChatDraft(where, projectId, active, canBuild, here.kept)
   const { scope, busy } = draftFiles
   const thread = ids.parse("ThreadId", active.id)
-
-  const serverAutoMerge = live?.autoMerge
-  const autoMerge = autoMergeOverride && autoMergeOverride.syncedFrom === serverAutoMerge
-    ? autoMergeOverride.value
-    : (serverAutoMerge ?? false)
-
-  const mode: "plan" | "build" = modeByThread[scope] ?? active.mode ?? (here.kept.sentTurn ? "plan" : "build")
 
   const messages = reconcileMessages(active, here.kept.sentTurn, localMessages[scope] ?? [])
   const tier = draftFiles.retry?.tier ?? draftFiles.tier ?? messages.findLast((message) => message.from === "user" && message.tier)?.tier ?? "Normal"
@@ -1354,7 +924,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const asleepDevice = managed ? undefined : active.asleepDevice ?? handoffLive?.asleepDevice
   const showConflict = active.conflict === true
   const goalActive = live?.goal?.running === true && !goalStopped
-  const sendAction = sendActionFor(active, mode, goalActive)
+  const sendAction = sendActionFor(active, goalActive)
   const savedTurn = active.state === "waiting" && active.need === "Question" && !active.paused && !active.starterLeft && !active.requiresFreshInstruction && !active.applyingCheckpoint
     ? active.savedBuild?.turnId : undefined
   const sha = active.buildState?.sha
@@ -1362,16 +932,16 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     ? { sha, url: preview.url } : undefined
   const { mark } = draftFiles
   const checkpointBase = active.state === "review" && active.checksPassed && checks.result === "Passed" && !stale &&
-    active.buildState?.branch === `thread/${active.id}` && active.mode === "build" && mode === "build" &&
-    !autoMerge && serverAutoMerge === false && !active.paused && !active.starterLeft &&
+    active.buildState?.branch === `thread/${active.id}` && active.mode === "build" && !active.merging && !active.buildState.developing &&
+    live?.autoMerge === false && !active.paused && !active.starterLeft &&
     !active.conflict && !active.savedBuild && !active.draftAttachments?.length && !busy && !mark &&
     !draftFiles.text && !draftFiles.attachments.length && !draftFiles.retry ? sha : undefined
   const changedPreview = !!mark && (mark.sha !== target?.sha || mark.url !== target.url)
   const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
-  const { task, steerable, runAction, handleModeChange, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
-    where, projectId, active, mode, tier, canBuild, sendAction,
-    draftFiles, markInvalid, setModeByThread, setLocalMessages, toast,
+  const { task, steerable, runAction, sendMessage, retryBuild, approvePlanAndBuild } = createChatActions({
+    where, projectId, active, tier, canBuild, sendAction,
+    draftFiles, markInvalid, setLocalMessages, toast,
   })
 
   const taskFiles = taskOnly && draftFiles.attachments.length > 0
@@ -1385,28 +955,22 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         onClick={() => void runAction("swarm_stopGoal", { goal: task.goal }, goalStoppedMessage)}>Stop goal</Button>
     </>
   ) : null
-  const inspector = (
-      <InspectionPanel
-        design={design}
-        key={active.id}
-        tab={activeTab}
-        onTabChange={setActiveTab}
-        diffFiles={diffFiles}
-        checks={checks}
-        preview={preview}
-        point={changedPreview ? undefined : mark?.point}
-        onPoint={target && !busy && !draftFiles.retry
-          ? (point) => {
-              draftFiles.update({ mark: { ...target, point } })
-              if (build) navigate(go("design"))
-            } : undefined}
-        previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`}
-        isWorking={working}
-      />
-  )
-  const reviewingPlan = mode === "plan" && planReady(active)
-  const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
-  const context = <ThreadPlanContext focus={focus} requirements={active.buildState?.requirements} back={go("prd")} />
+  const reviewingPlan = planReady(active)
+  const latest = messages.findLast((message) => message.from === "user")
+  const pending = latest?.id.startsWith("local-")
+  const settled = !pending && !progress && !showLoadingSkeleton && !watchTrouble && !busy
+  const undo = settled && canBuild && latest && messages.slice(messages.indexOf(latest) + 1).some((msg) => msg.from === "agent" && msg.kind === "summary")
+    ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
+  const selection = focus.section && active.buildState?.requirements
+    ? outline(active.buildState.requirements).find((part) => part.id === focus.section)
+    : undefined
+  const selectedStory = selection?.proposals.find((story) => story.id === focus.story)
+  const context = focus.section ? (
+    <aside className="flex flex-col gap-1 border-l-2 border-primary pl-3 text-sm">
+      <Link to={go("prd")} className="font-medium">{selectedStory?.title ?? selection?.title ?? "Back to Plan"}</Link>
+      {selectedStory ? <DocumentText body={selectedStory.body} /> : null}
+    </aside>
+  ) : null
   if (stale && !showLoadingSkeleton) {
     return (
       <EmptyState title="This build has changed">
@@ -1414,18 +978,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       </EmptyState>
     )
   }
-  if (build) {
-    return (
-      <CheckedBuild workspace={workspace} busy={busy} reviewingPlan={reviewingPlan}
-        context={context} recovery={recovery} inspector={inspector} runAction={runAction} />
-    )
-  }
+  if (build) return <CheckedBuild workspace={workspace} busy={busy} context={context} runAction={runAction} />
   const resume = !savedTurn ? null : draftFiles.attachments.length || active.draftAttachments?.length ? (
     <span>Remove your draft files to resume, or send them with a new instruction.</span>
-  ) : active.mode !== "build" || mode !== "build" ? (
-    <Button type="button" size="sm" disabled={busy} onClick={() => void handleModeChange("build")}>
-      Switch to Build
-    </Button>
   ) : (
     <Button type="button" size="sm" disabled={busy}
       onClick={() => void runAction("chat_answer", { resumeBuild: savedTurn }, "Resuming saved build")}>
@@ -1433,32 +988,23 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     </Button>
   )
   return (
-    <div className={cn("mx-auto grid w-full grid-cols-1 items-start gap-7", design ? "max-w-screen-2xl xl:grid-cols-[minmax(0,1fr)_24rem]" : showInspector ? "max-w-7xl xl:grid-cols-[13rem_minmax(0,1fr)_minmax(0,1fr)]" : "max-w-5xl lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-14")}>
-      {design ? (reviewingPlan ? (
-        <section className="space-y-4 rounded-xl border border-border bg-card p-6">
-          <h2 className="text-2xl font-bold tracking-tight">Review your plan</h2>
-          <DocumentText body={active.buildState?.requirements ?? messages.at(-1)?.text ?? ""} />
-          <Button asChild variant="outline"><Link to={go("prd")}>Edit in Plan</Link></Button>
-        </section>
-      ) : inspector) : (
-      <ChatSidebar
-        threads={threads}
-        activeId={active.id}
-        org={where.org}
-        projectId={projectId}
-        canBuild={canBuild}
-        onStartNewThread={startNewThread}
-      />
-      )}
-
-      <section aria-label={activeTitle} className="flex min-w-0 flex-col gap-4">
-        {context}
-        {projectLive?.phase === "Provisioning" ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            Setting up · {projectLive.provisioned} of 4
-            {projectLive.retryAt ? ` · Next attempt ${new Date(projectLive.retryAt).toLocaleString()}` : null}
-          </p>
+    <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "min-h-full max-w-screen-2xl items-start xl:grid-cols-[minmax(0,1fr)_24rem]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
+      {design ? (
+        <DesignPreview key={active.id} preview={preview}
+          point={changedPreview ? undefined : mark?.point}
+          onPoint={target && !busy && !draftFiles.retry ? (point) => draftFiles.update({ mark: { ...target, point } }) : undefined}
+          previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`} />
+      ) : null}
+      <section aria-label={activeTitle} className="flex min-h-0 min-w-0 flex-col gap-4">
+        {!design ? (
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <ThreadPicker threads={threads} active={active.id} title={activeTitle} select={(id) => navigate(to.chat(where.org, projectId, id))} />
+            {canBuild ? <Button size="sm" variant="ghost" onClick={startNewThread} className="gap-1.5 text-muted-foreground">
+              <Icon name="plus" />New thread
+            </Button> : null}
+          </div>
         ) : null}
+        {context}
         <ChatBanners
           key={scope + "/" + (asleepDevice ?? "")}
           where={where}
@@ -1481,63 +1027,63 @@ export function ChatScreen({ where }: { readonly where: Where }) {
         />
 
         {showLoadingSkeleton ? (
-          <Card className="flex min-h-64 min-w-0 flex-1 flex-col gap-4 border-0 bg-transparent p-0 shadow-none">
+          <Card className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 border-0 bg-transparent p-0 shadow-none">
             <Skeleton className="h-6 w-48" />
             <Skeleton className="h-16 w-3/4 self-end" />
             <Skeleton className="h-24 w-5/6" />
           </Card>
         ) : (
-          <ChatMessagesCard
-            active={active}
-            title={activeTitle}
-            options={managed ? taskActions : canBuild && !design && thread && active.state !== "unstarted" && ids.parse("OrgId", where.org) && ids.parse("ProjectId", projectId)
-              ? <ThreadComputer key={scope} where={where} target={{ org: where.org, project: projectId, thread }} title={activeTitle}
-                  checkpointBase={checkpointBase}
-                  canPair={projectLive?.phase === "Active" && !active.merged && !active.setAside} />
-              : null}
-            messages={messages}
-            steps={buildSteps}
-            diffFiles={diffFiles}
-            checks={checks}
-            preview={preview}
-            containerBadge={containerBadge}
-            autoMerge={autoMerge}
-            canBuild={canBuild}
-            canMerge={canMerge}
-            mirror={projectLive?.mirrored ? projectLive : undefined}
-            busy={busy}
-            queued={!managed && threads.some((thread) => thread.id !== active.id && thread.state === "review")}
-            showConflict={showConflict}
-            showProgress={showProgress}
-            onToggleAutoMerge={(checked) => void runAction("chat_setAutoMerge", { thread: active.id, allowed: checked }, checked ? "Auto-merge enabled" : "Auto-merge disabled", () => setAutoMergeOverride({ value: checked, syncedFrom: serverAutoMerge }))}
-            onMergeReady={() => void runAction("chat_mergeReady", { thread: active.id }, `Merge requested for ${activeTitle}`)}
-            onMergeThread={() => void runAction("chat_mergeThread", { thread: active.id }, `Merge requested for ${activeTitle}`)}
-            onStopAgent={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}
-            onRetry={() => void retryBuild()}
-            onOpenPanel={setActiveTab}
-          />
+          <div className={cn("flex flex-1 flex-col-reverse", !design && "min-h-0 overflow-y-auto overscroll-contain")}>
+            <div className="flex flex-col gap-5 px-1 py-2">
+              <Conversation active={active} messages={messages} undo={undo} />
+              {active.applyingCheckpoint ? (
+                <p role="status" className="text-sm text-muted-foreground">Applying edits from a paired computer. Stop leaves the original files on the computer.</p>
+              ) : null}
+              {managed && !messages.length && !progress ? <p>{active.buildState?.currentStep ?? "Waiting for a worker update"}</p> : null}
+              {taskActions ? <div className="flex flex-wrap gap-2">{taskActions}{schedulingNotice}</div> : null}
+              {progress ? (
+                <div className="flex items-start justify-between gap-2" aria-label="Build progress" role="status">
+                  <Disclosure summary={<span className="flex items-center gap-2"><StepIcon status="running" />{progress}</span>}>
+                    <StepList steps={buildSteps} />
+                  </Disclosure>
+                  {working && canBuild && !managed && (active.agents ?? 0) > 0 ? (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped")}>
+                      <Icon name="stop" />Stop
+                    </Button>
+                  ) : null}
+                </div>
+              ) : active.stopped ? <p role="status" className="text-sm text-muted-foreground">Stopped</p> : null}
+              {!progress && failure ? (
+                <Alert variant="destructive">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{failure}</span>
+                    {canBuild && !managed && !active.savedBuild && !active.requiresFreshInstruction && active.need !== "Retry" && !active.paused && !active.starterLeft && !active.buildState?.mergeError && !active.buildState?.developError && (active.state === "waiting" || active.state === "review")
+                      ? <Button size="sm" disabled={busy} onClick={() => void retryBuild()}>Retry</Button> : null}
+                  </div>
+                </Alert>
+              ) : null}
+              {settled ? (
+                <div className="flex flex-wrap items-center gap-2 empty:hidden">
+                  {reviewingPlan || (active.buildState?.requirements && !context && (canMerge || release)) ? <Button asChild variant="outline" size="sm"><Link to={go("prd")}>Review plan</Link></Button> : null}
+                  {release ? <Button asChild size="sm"><Link to={release}>Review release</Link></Button> : null}
+                  {canMerge && !design ? <Button asChild size="sm"><Link to={go("design")}>Open design</Link></Button> : null}
+                  {active.buildState?.sha || failure ? <Button asChild variant="ghost" size="sm"><Link to={go("build")}>Build status</Link></Button> : null}
+                  {canBuild && (!managed || task?.which === "Stuck") ? (
+                    <WaitingActions
+                      active={active}
+                      busy={busy}
+                      onRetry={() => void retryBuild()}
+                      onApprove={() => void runAction("chat_answer", { thread: active.id, answer: "Approved", message: "Approved" }, "Approved")}
+                      onApprovePlan={() => void approvePlanAndBuild()}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
         )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          {active.buildState?.requirements && !context ? <Button asChild variant="outline" size="sm"><Link to={go("prd")}>Review plan</Link></Button> : null}
-          {release ? <Button asChild size="sm"><Link to={release}>Review release</Link></Button> : null}
-          {canMerge && !design ? <Button asChild size="sm"><Link to={go("design")}>Open design</Link></Button> : null}
-          {active.buildState?.sha || active.error ? <Button asChild variant="ghost" size="sm"><Link to={go("build")}>Build status</Link></Button> : null}
-          {!design && (diffFiles.length > 0 || active.state === "review" || showInspector) ? <Button variant="ghost" size="sm" onClick={() => setActiveTab(showInspector ? undefined : "changes")}>{showInspector ? "Close inspector" : "Inspect changes"}</Button> : null}
-        </div>
-        {recovery}
-        <WaitingBanner
-          active={active}
-          mode={mode}
-          canBuild={canBuild && (!managed || (task?.which === "Stuck" && !active.paused))}
-          busy={busy}
-          onRetry={() => void retryBuild()}
-          onApprove={() => void runAction("chat_answer", { thread: active.id, answer: "Approved", message: "Approved" }, "Approved — continuing")}
-          onApprovePlan={() => void approvePlanAndBuild()}
-        />
-
         {showComposer ? (
-          <>
+          <div className={cn("flex flex-col gap-2 bg-background", design && "sticky bottom-0")}>
             {active.savedBuild?.checkpoint && resume ? <div className="text-sm">{resume}</div> : null}
             <GenerationStatus where={where} compact key={draftFiles.attachError ?? active.id}
               whenCovered={active.savedBuild?.checkpoint ? null : resume} />
@@ -1556,27 +1102,27 @@ export function ChatScreen({ where }: { readonly where: Where }) {
               taskOnly={taskOnly}
               modelPicker={taskOnly ? null : <ModelPicker runtime={where.runtime} tier={tier} disabled={busy || !!draftFiles.retry} onChange={(tier) => draftFiles.update({ tier })} />}
               sendBlocked={markInvalid || (taskOnly && (!steerable || taskFiles || !!draftFiles.retry))}
-              mode={mode}
+              computer={!managed && !design && thread && active.state !== "unstarted" && ids.parse("OrgId", where.org) && ids.parse("ProjectId", projectId)
+                ? <ThreadComputer key={scope} where={where} target={{ org: where.org, project: projectId, thread }} title={activeTitle}
+                    checkpointBase={checkpointBase} canPair={projectActive && !active.merged && !active.setAside} />
+                : null}
               threadState={active.state}
               draft={draftFiles.text}
               attachments={draftFiles.attachments}
               attachError={taskFiles ? "Remove draft files before sending text instructions to this worker." : draftFiles.attachError}
               busy={busy}
-              applyingCheckpoint={active.applyingCheckpoint}
+              saving={Boolean(active.applyingCheckpoint || active.buildState?.developing || active.merging)}
+              disabledAttach={active.state === "done"}
               sendLabel={taskOnly ? "Send changes" : mark && draftFiles.retry ? "Retry send" : sendAction.label}
-              onModeChange={(next) => void handleModeChange(next)}
               onDraftChange={draftFiles.setDraft}
               onAddFiles={(files) => void draftFiles.addFiles(files)}
               onRemoveAttachment={(id) => void draftFiles.remove(id)}
               onClearAttachments={() => void draftFiles.remove()}
               onSend={() => void sendMessage()}
-              onStartNewThread={startNewThread}
             />
-          </>
+          </div>
         ) : null}
       </section>
-
-      {showInspector && !design ? inspector : null}
     </div>
   )
 }

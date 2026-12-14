@@ -390,7 +390,7 @@ async function enrollPasskey(handler: Parameters<typeof httpCall>[0], cookie: st
   return { registered: registered.status, enrollmentCookies: enrollment.setCookies, verify }
 }
 
-schema SessionIdentity { user: { id: string }; session: { id: string; expiresAt: string } }
+schema SessionIdentity { user: { id: string; workspaceTourPending?: boolean | null }; session: { id: string; expiresAt: string } }
 
 function projectLists(lists: ReturnType<typeof d1ListsStore>): NonNullable<CellsOptions["bindHosts"]> {
   return (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts
@@ -1267,6 +1267,12 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const merged = await Effect.runPromise(chat.mergeBranch(merge))
       assert.isTrue(merged.merged)
       assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(merge)), merged)
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch({ ...merge, target: "develop" }))).merged)
+      const development = { ...merge, operationId: ids.make("IdemKey"), target: "develop" as const }
+      const developReceipt = await Effect.runPromise(chat.mergeBranch(development))
+      assert.deepStrictEqual(developReceipt, { merged: true, sha: published.sha })
+      assert.deepStrictEqual(await Effect.runPromise(replayed.mergeBranch(development)), developReceipt)
+      assert.isFalse((await Effect.runPromise(replayed.mergeBranch({ ...development, target: "main" }))).merged)
       const edited = await Effect.runPromise(replayed.executeWorkspace({
         ...first, operationId: ids.make("IdemKey"), commitMessage: "Improve planner",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Weekly planner</main> }" }],
@@ -1710,8 +1716,24 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
     const cookie = cookiePair(verified.setCookies)
     const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
-    const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
+    const account = (try Schema.decodeUnknownEffect(SessionIdentity)(sessionInfo.body)).user
+    const userId = account.id as PersonId
     roster[userId] = "Owner"
+    try promise(async () => {
+      assert.isTrue(account.workspaceTourPending)
+      const dismiss = (person: string) => httpCall(handler, `${base}/auth/update-user`, {
+        method: "POST", headers: { cookie, origin: base, "content-type": "application/json", "x-slop-person": person },
+        body: JSON.stringify({ workspaceTourPending: false }),
+      })
+      const tour = async () => Schema.decodeUnknownSync(SessionIdentity)((await httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })).body).user.workspaceTourPending
+      assert.strictEqual((await dismiss("other")).status, 403)
+      assert.isTrue(await tour())
+      assert.strictEqual((await dismiss(userId)).status, 200)
+      assert.isFalse(await tour())
+      await mem.db.prepare("ALTER TABLE user DROP COLUMN workspaceTourPending").run()
+      await Promise.all([ensureAuthSchema(auth, mem.db), ensureAuthSchema(auth, mem.db)])
+      assert.isNotTrue(await tour())
+    })
 
     const otherOrigins: ReadonlyArray<Record<string, string>> = [{}, { origin: "null" }, { origin: "https://untrusted.test" }]
     const refusedOrigins = try promise(() => Promise.all(otherOrigins.map((headers) =>

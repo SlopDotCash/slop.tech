@@ -1,0 +1,186 @@
+// spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/chat/index.md, "Story: Talk to one chat per project"
+import { Button, Card, cn, CodeBlock, CopyButton, Disclosure, EmptyState } from "@repo/ui"
+import { useRef, useState } from "react"
+import { Icon } from "../../Icon.tsx"
+import { PreviewFrame } from "../PreviewFrame.tsx"
+import { PreviewPicker } from "../PreviewPicker.tsx"
+import { type BuildStep, type PreviewPoint, type ResolvedChecks, type ResolvedPreview, viewports } from "./chatFrames.ts"
+
+const icons = {
+  done: "check",
+  running: "cycle",
+  failed: "x",
+  pending: "pending",
+} as const
+
+export function StepIcon({ status }: { readonly status: BuildStep["status"] }) {
+  return (
+    <span role="img" aria-label={status} className="inline-flex shrink-0">
+      <Icon name={icons[status]} className={cn(
+        status === "running" && "text-foreground motion-safe:animate-spin",
+        status === "done" && "text-ok",
+        status === "failed" && "text-destructive",
+        status === "pending" && "text-muted-foreground/60",
+      )} />
+    </span>
+  )
+}
+
+export function StepList({ steps }: { readonly steps: ReadonlyArray<BuildStep> }) {
+  return (
+    <ol className="flex flex-col gap-2.5 text-sm">
+      {steps.map((step) => (
+        <li key={step.id} className={cn("flex items-center gap-2", step.status !== "running" && "text-muted-foreground")}>
+          <StepIcon status={step.status} />
+          {step.label}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+const stageStatus = { ok: "done", fail: "failed", wait: "pending", run: "running", off: "pending" } as const
+
+export function CheckResults({ checks }: { readonly checks: ResolvedChecks }) {
+  if (!checks.stages.length) return null
+  return (
+    <Disclosure summary={checks.result === "Passed" ? `All ${checks.total} stages passed` : `${checks.passed} of ${checks.total} checks passed`}>
+      <StepList steps={checks.stages.map(({ name, label, state }) => ({ id: name, label: label ?? name, status: stageStatus[state] }))} />
+      {checks.checkLog ? <CodeBlock code={checks.checkLog} language="log" showLineNumbers /> : null}
+    </Disclosure>
+  )
+}
+
+const previewStatus = {
+  Building: "Building live preview…",
+  Stopped: "Build stopped.",
+  Lapsed: "This preview has expired.",
+  Failed: "This preview is unavailable.",
+  None: "Waiting for a published preview.",
+} as const
+
+export function DesignPreview({ preview, previewVersion, point, onPoint }: {
+  readonly preview: ResolvedPreview
+  readonly previewVersion: string
+  readonly point?: PreviewPoint
+  readonly onPoint?: (point: PreviewPoint) => void
+}) {
+  const [chosenViewport, setChosenViewport] = useState<(typeof viewports)[number]>()
+  const viewport = chosenViewport ?? viewports.find((size) => size.label === point?.viewport) ?? viewports[0]
+  const marked = point?.viewport === viewport.label ? point : undefined
+  const [reloadTick, setReloadTick] = useState(0)
+  const [marking, setMarking] = useState<string>()
+  const markButtonRef = useRef<HTMLButtonElement>(null)
+  const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion ?? ""}#${reloadTick}` : undefined
+  const picking = frameKey !== undefined && marking === frameKey
+  const cancel = () => {
+    setMarking(undefined)
+    markButtonRef.current?.focus({ preventScroll: true })
+  }
+
+  return (
+    <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
+      {preview.state === "Live" ? (
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <a
+                href={preview.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-w-0 truncate font-mono text-xs text-foreground"
+              >
+                {preview.displayUrl}
+              </a>
+            </div>
+            <CopyButton value={preview.url} label="Copy preview URL" />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label="Preview viewport">
+              {viewports.map((size) => (
+                <Button
+                  key={size.label}
+                  size="sm"
+                  variant={viewport === size ? "secondary" : "ghost"}
+                  aria-pressed={viewport === size}
+                  onClick={() => setChosenViewport(size)}
+                >
+                  {size.label}
+                </Button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onPoint ? (
+                <Button
+                  ref={markButtonRef}
+                  type="button"
+                  size="sm"
+                  variant={picking ? "secondary" : "outline"}
+                  aria-pressed={picking}
+                  onClick={() => setMarking(picking ? undefined : frameKey)}
+                >
+                  {picking ? "Cancel" : "Mark a spot"}
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setReloadTick((prev) => prev + 1)}
+              >
+                Refresh
+              </Button>
+              <Button asChild size="sm" variant="outline">
+                <a href={preview.url} target="_blank" rel="noopener noreferrer">Open preview</a>
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-w-0 overflow-x-auto rounded-lg border border-border bg-muted p-1">
+            <div
+              className={cn("relative isolate mx-auto", !marked && viewport.width)}
+              style={marked ? { width: marked.width, height: marked.height } : undefined}
+            >
+              <PreviewFrame
+                key={frameKey}
+                title="Live preview"
+                url={preview.url}
+                className={cn(
+                  "block rounded-md border-0 bg-background",
+                  marked ? "h-full w-full" : ["h-[62dvh]", viewport.width],
+                  viewport.label !== "Desktop" && "shadow-sm",
+                )}
+              />
+              {picking && onPoint ? (
+                <PreviewPicker label="Place a mark on the preview" onCancel={cancel} onPick={(position) => {
+                  if (position.width <= 0 || position.height <= 0) return
+                  onPoint({ ...position, viewport: viewport.label })
+                  cancel()
+                }} />
+              ) : null}
+              {marked ? (
+                <span
+                  role="img"
+                  aria-label="Marked spot"
+                  style={{ left: `${marked.x}%`, top: `${marked.y}%` }}
+                  className="pointer-events-none absolute size-4 -translate-1/2 rounded-full border-2 border-background bg-info shadow-md ring-2 ring-info"
+                />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <EmptyState title={previewStatus[preview.state]}>
+          {preview.previous ? (
+            <Button asChild size="sm" variant="outline">
+              <a href={preview.previous.url} target="_blank" rel="noopener noreferrer">
+                Previous preview
+              </a>
+            </Button>
+          ) : null}
+        </EmptyState>
+      )}
+    </Card>
+  )
+}
