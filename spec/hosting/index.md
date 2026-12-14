@@ -213,6 +213,9 @@ provider identifiers and account details private. A declaration in Settings
 or an export is not an approved runtime binding. Recheck the required
 connections and the exact uploaded script before activation, including
 a rollback. Adding an unrelated grant leaves the checked application valid.
+Older releases recorded only a digest of the entire branch grant. Keep
+those releases in history and require that exact grant for activation
+until the application passes checks again with named requirements.
 
 The optional `APP_CONNECTIONS` entry in the encrypted control configuration
 is an array of grants. Each grant names `accountId`, `namespace`, `org`,

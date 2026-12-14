@@ -183,7 +183,7 @@ export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
   storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles", "postgres", "postgresAndFiles"])),
-  connections: Schema.optionalKey(AppConnectionPin),
+  connections: Schema.optionalKey(Schema.Union([AppConnectionPin, AppConnectionPin.fields.stamp])),
   schedules: AppResources.fields.schedules,
   sessionCookie: AppResources.fields.sessionCookie,
   migrations: AppResources.fields.migrations,

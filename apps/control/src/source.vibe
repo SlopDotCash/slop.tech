@@ -153,7 +153,8 @@ const appSetup = "GitHub App credentials are missing or invalid. Check the app I
 const mirrorAccess = "Connect the GitHub App to a private repository for this project."
 const mirrorDenied = "The builder who connected this mirror no longer has access to run checks."
 const archiveLifetimeSeconds = 600
-const exportSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
+const exportSandboxSeconds = revisionSeconds.ready + revisionSeconds.bootstrap + revisionSeconds.checkout + revisionSeconds.artifact
+const exportPreparationMs = (exportSandboxSeconds + revisionSeconds.artifact) * 1000
 const requestLifetimeMs = 24 * 60 * 60 * 1000
 const archiveLimit = 32 * 1024 * 1024
 
@@ -559,7 +560,7 @@ effect function execute(
   const provider = makeBoatProviderLayer({ BOAT_API_KEY: boatConfig.apiKey }, { ...config.endpoints, boat: boatConfig.apiUrl })
   provide provider {
     const boat = try BoatProvider
-    const ttlSeconds = operation.kind === "export" ? exportSeconds : revisionLifetime
+    const ttlSeconds = operation.kind === "export" ? exportSandboxSeconds : revisionLifetime
     const sandbox = boat.createSandbox({
       name: "source-" + ids.make("IdemKey").slice(-12),
       noEnv: true,
@@ -1007,6 +1008,7 @@ const ExportRequest = Schema.Struct({
   receipt: Schema.NullOr(Schema.fromJsonString(PreparedExport)),
 })
 const retryExport = { issues: "This export is still being prepared. Retry shortly.", retryable: true } as const
+const interruptedExport = "This export did not finish. Prepare a new copy."
 const exportStoreUnavailable = { issues: "Could not confirm the export request. Retry shortly.", retryable: true } as const
 type SourceFailure = string | typeof retryExport | typeof exportStoreUnavailable
 
@@ -1050,10 +1052,10 @@ effect function prepareExport(
     return saved.receipt
   }
   if (saved.ticket !== ticket) {
-    if (!saved.ticket || now - saved.started >= exportSeconds * 1000) throw "This export did not finish. Prepare a new copy."
+    if (!saved.ticket || now - saved.started >= exportPreparationMs) throw interruptedExport
     throw retryExport
   }
-  const prepared = try Effect.result(effect {
+  const prepare = effect {
     if (!isBucket(storage) || !canPurge(storage)) throw "Private export storage is unavailable."
     const result = try execute(cell, access, try exportOptions(cell, selection, viewer))
     if (result.kind !== "archive") throw invalidArchive
@@ -1080,7 +1082,10 @@ effect function prepareExport(
     const grant = { scope, org: cell.org, project: cell.project, id: ticket, sha: archive.sha, digest: archive.digest, size: archive.size, expires }
     const params = new URLSearchParams({ grant: JSON.stringify(grant), signature: try signature(git, access.archive, grant) })
     return { ...archive, filename: cell.project + "-" + scope + ".tar.gz", expires, href: "/api/v1/git/archive?" + params.toString() }
-  })
+  }
+  const prepared = try Effect.result(Effect.timeoutOrElse(prepare, {
+    duration: exportPreparationMs, orElse: () => Effect.fail(interruptedExport),
+  }))
   const receipt = Result.isSuccess(prepared) ? JSON.stringify(prepared.success) : null
   const stored = try Effect.tryPromise({
     try: () => db.prepare("UPDATE source_exports SET receipt = ?, ticket = NULL WHERE id = ? AND ticket = ? RETURNING id")

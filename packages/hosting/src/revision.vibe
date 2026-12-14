@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
-import { AppAccessRequest, AppBinding, AppService, type AppRequirements, type AppConnectionPin, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
+import { AppAccessRequest, AppBinding, AppService, type AppRequirements, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
 import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, signApplicationInput, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface BuiltRevision {
@@ -140,8 +140,15 @@ export async function checkApplicationAccess(config: ConnectionConfig, request: 
   }
 }
 
-export async function currentConnections(config: DispatchConfig, revision: Scope, pin?: typeof AppConnectionPin.Type) {
-  if (!pin) return true
+export async function currentConnections(config: DispatchConfig, revision: Scope, pin?: UploadedRevision["connections"]) {
+  if (pin === undefined) return true
+  if (typeof pin === "string") {
+    const key = grantKey(config.accountId, config.dispatchNamespace, revision)
+    const approved = grantIndex(config.connections)?.get(key)
+    if (!approved) return false
+    const bindings = [...approved.values()].sort((a, b) => a.name.localeCompare(b.name, "en"))
+    return await sha256Hex(encoder.encode(JSON.stringify(bindings))) === pin
+  }
   if (pin.ref !== revision.ref) return false
   const resolved = await resolveConnections(config, revision, pin.requirements).catch(() => undefined)
   return resolved?.connections?.stamp === pin.stamp
