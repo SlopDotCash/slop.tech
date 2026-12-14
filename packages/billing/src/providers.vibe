@@ -6,7 +6,7 @@ import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { encodeForm } from "./crypto.ts"
 import { PaymentPortalUrl, BuilderDiscount, DiscountTerms, type Invite, type InviteAction, InviteCode, type InvitePage, PromotionId, type PlanAdjustment, type PlanObservation, type PlanProbe, type PlanRelease } from "./plan.ts"
 
-export const walletCheckoutPurpose = "slop-wallet-top-up"
+const domainCheckoutPurpose = "slop-domain-funds"
 export const planCheckoutPurpose = "slop-builder-plan"
 
 export error StripeProviderError {
@@ -135,10 +135,13 @@ const RenewalPage = Schema.Struct({
 const UnsettledStatus = Schema.Literals(["open", "void", "uncollectible"])
 schema UnsettledCycle { readonly status: UnsettledStatus; readonly amount_paid: 0 }
 export const TopUpAmount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(minimumTopUp), Schema.isLessThanOrEqualTo(99_999_999))
+export const WalletCheckoutPayment = Schema.Struct({
+  paymentIntent: StripePaymentIntentId, amount: TopUpAmount, domainOnly: Schema.optionalKey(Schema.Boolean),
+})
 const packPurpose = "slop-workspace-points"
 const packPlan = WorkspaceOffer.fields.plan
 const walletMetadata = Schema.Union([
-  Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(walletCheckoutPurpose), amount: Schema.String,
+  Schema.Struct({ orgId: Schema.String, purpose: Schema.Literals(["slop-wallet-top-up", domainCheckoutPurpose]), amount: Schema.String,
     plan: Schema.optional(Schema.Never), points: Schema.optional(Schema.Never) }),
   Schema.Struct({ orgId: Schema.String, purpose: Schema.Literal(packPurpose), amount: Schema.String,
     plan: packPlan, points: Schema.String.check(Schema.isPattern(/^[1-9][0-9]*$/)) }),
@@ -170,7 +173,8 @@ export function paidWalletNotice(value: unknown, live: boolean) {
   const { plan } = value.metadata
   const points = plan ? Number(value.metadata.points) : undefined
   if (!orgId || !packMatches(plan, points, value.amount_total)) return undefined
-  return { orgId, id: value.id, paymentIntent: value.payment_intent, amount: value.amount_total, ...(plan ? { plan, points } : {}) }
+  return { orgId, id: value.id, paymentIntent: value.payment_intent, amount: value.amount_total,
+    ...(plan ? { plan, points } : {}), ...(value.metadata.purpose === domainCheckoutPurpose ? { domainOnly: true } : {}) }
 }
 
 export const WalletAdjustment = Schema.Struct({
@@ -1664,6 +1668,7 @@ export function stripeBillingLayer(
         effect createCheckoutSession(input) {
           const { plan, points } = input
           if (!packMatches(plan, points, input.amount)) throw stale("Invalid point pack")
+          const purpose = plan ? packPurpose : domainCheckoutPurpose
           const billingUrl = `${origin}/${input.orgId}/billing`
           const raw = try planRequest(
             "/v1/checkout/sessions",
@@ -1673,19 +1678,19 @@ export function stripeBillingLayer(
               "allowed_payment_method_types[0]": "card",
               "line_items[0][price_data][currency]": "usd",
               "line_items[0][price_data][unit_amount]": input.amount,
-              "line_items[0][price_data][product_data][name]": plan ? "Slop " + plan + " · " + points + " points" : "slop.tech wallet top-up",
+              "line_items[0][price_data][product_data][name]": plan ? "Slop " + plan + " · " + points + " points" : "Slop domain funds",
               "line_items[0][quantity]": 1,
               success_url: billingUrl,
               cancel_url: billingUrl,
               "metadata[orgId]": input.orgId,
-              "metadata[purpose]": plan ? packPurpose : walletCheckoutPurpose,
+              "metadata[purpose]": purpose,
               ...(plan ? { "metadata[plan]": plan, "metadata[points]": points } : {}),
               "metadata[amount]": input.amount,
             },
             input.idempotencyKey,
           )
           const session = Schema.decodeUnknownEffect(contract.OpenWalletSession)(raw) catch effect () => { throw invalidCheckout }
-          if (session.amount_subtotal !== input.amount || session.amount_total !== input.amount ||
+          if (session.amount_subtotal !== input.amount || session.amount_total !== input.amount || session.metadata.purpose !== purpose ||
               session.metadata.plan !== plan || session.metadata.points !== points?.toString() ||
               session.metadata.orgId !== input.orgId || session.metadata.amount !== String(input.amount)) throw invalidCheckout
           return { id: session.id, status: session.status, url: try checkoutLink(base, twin, session) }

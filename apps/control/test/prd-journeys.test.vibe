@@ -3479,9 +3479,22 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         signedNotice(JSON.stringify({ id, type: "checkout.session.completed", livemode: false, data: { object: checkout } }))
       try expectStatus(try webhook("evt_checkout_paid"), 200, "j11 Stripe wallet top-up")
       const credited = try wallet()
-      try same({ balance: credited.balance, card: credited.card }, { balance: 3750, card: 0 })
+      try same([credited.balance, credited.domainCash, credited.card], [0, 3750, 0])
       try expectStatus(try webhook("evt_checkout_duplicate"), 200, "j11 Stripe wallet replay")
-      try same((try wallet()).balance, 3750)
+      try same(try wallet(), credited)
+      const priorSession = try Effect.tryPromise(() => sendHttp("POST", `${env.endpoints.stripe}/v1/checkout/sessions`, {
+        headers: { authorization: "Bearer sk_test_twin", "content-type": "application/x-www-form-urlencoded" },
+        raw: [
+          "mode=payment", "success_url=https://slop.tech/", "line_items[0][price_data][unit_amount]=2500",
+          "line_items[0][price_data][currency]=usd", "line_items[0][quantity]=1",
+          "metadata[purpose]=slop-wallet-top-up", "metadata[amount]=2500", `metadata[orgId]=${org}`,
+        ].join("&"),
+      }))
+      const priorUrl = try Schema.decodeUnknownEffect(Schema.Struct({ url: Schema.String }))(priorSession.json)
+      const legacy = try completeCheckout(priorUrl.url)
+      try expectStatus(try webhook("evt_checkout_before_domain_funding", legacy), 200, "j11 pre-existing Checkout still funds usage")
+      const mixed = try wallet()
+      try same([mixed.balance, mixed.domainCash], [3750, 3750])
       try same((try readWallet(admin)).json.value, try wallet())
       try env.stack.advanceClock(15 * minuteMs)
       const expired = try env.apiTool("billing_topUp", `session:${biller}`, topUp, checkoutIdem)
@@ -3545,7 +3558,9 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const beforeRefund = try wallet()
       try same((try listPrice())?.charged, 900)
       try check(beforeRefund.balance > 0 && beforeRefund.balance < 3750, "a refund after real wallet spend must be partial")
-      const refundable = Math.floor(beforeRefund.balance * 2500 / 3750)
+      try same(beforeRefund.domainCash, 3750)
+      const remainingCash = Math.floor(beforeRefund.balance * 2500 / 3750)
+      const refundable = remainingCash + topUp.amount
       const refundInput = { org, amount: refundable }
       const refundIdem = ids.make("IdemKey")
       try expectStatus(try env.apiTool("billing_refund", `session:${admin}`, refundInput), 403, "j11 administrator cannot request a wallet refund")
@@ -3562,16 +3577,20 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         registrar,
       ])
       const afterRefund = try wallet()
-      try same({ balance: afterRefund.balance, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
-        balance: 0, spent: beforeRefund.spent, trial: beforeRefund.trialCredit, included: beforeRefund.included,
+      try same({ balance: afterRefund.balance, domainCash: afterRefund.domainCash, spent: afterRefund.spent, trial: afterRefund.trialCredit, included: afterRefund.included }, {
+        balance: 0, domainCash: 0, spent: beforeRefund.spent, trial: beforeRefund.trialCredit, included: beforeRefund.included,
       })
       const repeated = try env.apiTool("billing_refund", `session:${biller}`, refundInput, refundIdem)
       try expectStatus(repeated, 200, "j11 approved refund replay")
       try same(repeated.json.value, requested.json.value)
       try env.stack.advanceClock(2_000)
       try env.stack.cells.settle()
-      try same(try refundOf(stripe), { refunded: false, amount_refunded: refundable })
-      const captured = env.stack.cells.webhookDeliveries().find((item) => item.vendor === "stripe" && item.body.includes('"type":"refund.created"'))
+      try same(try refundOf(stripe), { refunded: true, amount_refunded: topUp.amount })
+      try same(try refundOf(legacy), { refunded: false, amount_refunded: remainingCash })
+      const receipts = env.stack.cells.webhookDeliveries().filter((item) => item.vendor === "stripe" && item.body.includes('"type":"refund.created"'))
+      try same(receipts.length, 2)
+      const [captured, other] = receipts
+      if (other !== undefined) try expectStatus(try signedNotice(other.body), 200, "j11 second original payment receipt")
       if (captured === undefined) return try Effect.die(new Error("j11 Stripe emitted no refund receipt"))
       const refundNotice = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
         id: Schema.String, created: Schema.Int, livemode: Schema.Boolean,
@@ -3643,7 +3662,8 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
       const afterRestore = try openPhaseCheckout(ids.make("IdemKey"))
       const paidWhileActive = try completeCheckout(afterRestore)
       try expectStatus(try webhook("evt_checkout_after_restore", paidWhileActive), 200, "j11 new payment credits restored organization")
-      try same((try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey))?.balance, 1500)
+      const restored = try env.readMachineState<Wallet>(phaseRef, "billing", "" as InstanceKey)
+      try same([restored?.balance, restored?.domainCash], [0, 1500])
       try env.apiPasskeyTool("billing_refund", owner, phaseInput)
 
       const beforePurgeIdem = ids.make("IdemKey")
@@ -3704,12 +3724,12 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try expectStatus(ask, 403, "require approval for the requested hold")
         const approved = `passkey:${askIdFrom(ask.json)}:${env.stack.clockNow()}:${owner}`
         try expectStatus(try env.apiTool("billing_reserveDomain", approved, underfunded, attempt), 400, "reject a hold that confuses USD cents with credits")
-        try same([(try account())?.balance, (try order()).status], [3750, "quoted"])
+        try same([(try account())?.domainCash, (try order()).status], [3750, "quoted"])
         const idem = ids.make("IdemKey")
         try env.apiPasskeyTool("billing_reserveDomain", owner, approval, idem)
         try env.stack.cells.settle()
         const held = try account()
-        try same([held?.balance, held?.domainHold, held?.spent, (try order()).status], [2181, 1569, 0, "checking"])
+        try same([held?.balance, held?.domainCash, held?.domainHold, held?.domainCashHeld, held?.spent, (try order()).status], [0, 2181, 1569, 1569, 0, "checking"])
         const supportBill = () => effect {
           const snapshot = try env.apiTool("identity_openSupportView", `staff:${staff}`, { org: buyer })
           try expectStatus(snapshot, 200, "j11 support bill")
@@ -3732,7 +3752,8 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
         try env.stack.advanceClock(61_000)
         try env.stack.cells.settle()
         const final = try account()
-        try same([final?.balance, final?.domainHold, final?.spent], outcome === "success" ? [2181, 0, 1569] : [0, 0, 0])
+        try same([final?.balance, final?.domainCash, final?.domainHold, final?.domainCashHeld, final?.spent],
+          outcome === "success" ? [0, 2181, 0, 0, 1569] : [0, 0, 0, 0, 0])
         if (outcome === "success") {
           try same((try order()).status, "registered")
           try same(try supportBill(), { planChargedCents: 0, cashSpentCents: 1046, billCents: 1046 })
@@ -3752,7 +3773,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           try env.apiPasskeyTool("billing_refund", owner, { org: buyer, amount: 1454 })
           try env.stack.cells.settle()
           try same(try refundOf(paid), { refunded: false, amount_refunded: 1454 })
-          try same((try account())?.balance, 0)
+          try same((try account())?.domainCash, 0)
         } else {
           try same(try refundOf(paid), { refunded: true, amount_refunded: 2500 })
         }
@@ -3807,7 +3828,7 @@ it.live(`Journey 11: Team, Billing and Data — top-up, domain orders, caps, dea
           try expectStatus(try pilot.apiTool("billing_reserveDomain", approved, second, attempt), 409, "reject a second live purchase on another project")
           try expectStatus(try pilot.apiTool("billing_quoteDomain", phaseToken, { org: pilotOrg, project: second.project, hostname: "another-pilot.net" }), 409, "refuse more live quotes")
           const final = try pilot.readMachineState<Wallet>(pilotRef, "billing", "" as InstanceKey)
-          try same([final?.balance, final?.domainHold, final?.spent], [2181, 0, 1569])
+          try same([final?.balance, final?.domainCash, final?.domainHold, final?.domainCashHeld, final?.spent], [0, 2181, 0, 0, 1569])
         }, pilot.stack.close())
       }, effect {
         fixture.close()

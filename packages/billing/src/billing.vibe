@@ -105,7 +105,7 @@ import {
   type Meter,
 } from "../gen/billing__prices.effect.vibe"
 import { decodeUtf8, signStripePayload, verifyStripeSignature } from "./crypto.ts"
-import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment } from "./providers.vibe"
+import { paidPlanNotice, stripePlanMode, StripeBilling, stripeBillingLayer, stripeLivemode, paidWalletNotice, TopUpAmount, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { WorkspaceOffer } from "./offers.ts"
 import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
@@ -243,8 +243,6 @@ schema CapInput {
   readonly key?: string
   readonly cap: number
 }
-
-export const WalletCheckoutPayment = Schema.Struct({ amount: TopUpAmount, paymentIntent: StripePaymentIntentId })
 
 export class TopUpInput extends Schema.Class<TopUpInput>("TopUpInput")({
   org: shown(Schema.String),
@@ -760,7 +758,7 @@ const billingListens = [
     event: checkoutEvents,
     onRejected: (o: Schema.Schema.Type<typeof WalletCheckoutPayment>) => ({
       event: { type: "returnCheckoutPayment" as const },
-      detail: { kind: "paidCheckout" as const, amount: o.amount, paymentIntent: o.paymentIntent },
+      detail: { kind: "paidCheckout" as const, ...o },
     }),
     sender: () => succeed(ownerSender()),
   },
@@ -931,7 +929,8 @@ const stripeWebhook = {
       return [{
         cell: { kind: "org", org: paid.orgId } as CellRef,
         type: paid.plan ? "stripe.pack_paid" : "stripe.checkout.session.completed",
-        body: paid.plan && notice.created ? { ...paid, paidAt: notice.created * 1000 } : { amount: paid.amount, paymentIntent: paid.paymentIntent },
+        body: paid.plan && notice.created ? { ...paid, paidAt: notice.created * 1000 }
+          : { amount: paid.amount, paymentIntent: paid.paymentIntent, ...(paid.domainOnly ? { domainOnly: true } : {}) },
         receipt: `stripe:wallet-top-up:${paid.id}`,
       }]
     }

@@ -1332,10 +1332,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
           const fresh = try env.at(recipient)
           const frames = try (fresh.watch("billing", "" as InstanceKey, viewer) |> Stream.take(%, 1) |> Stream.runCollect(%))
           const data = try Schema.decodeUnknownEffect(Schema.Struct({
-            balance: Schema.Int, buildsPaused: Schema.Boolean, projectPaused: Schema.Boolean, spent: Schema.Int,
+            balance: Schema.Int, domainCash: Schema.Int, buildsPaused: Schema.Boolean, projectPaused: Schema.Boolean, spent: Schema.Int,
           }))(frames[0]?.state)
           const row = frames[0]?.rows?.find(Schema.is(Schema.Struct({ kind: Schema.Literal("walletRefunds"), refundableCents: Schema.Int })))
-          return [data.balance, data.spent, row?.refundableCents, data.buildsPaused, data.projectPaused]
+          return [data.balance, data.domainCash, data.spent, row?.refundableCents, data.buildsPaused, data.projectPaused]
         }
         try externalRefund(101, "evt_wallet_before_checkout", payment_intent)
         try deliver("checkout.session.completed", result.json, "evt_paid_wallet_reordered")
@@ -1349,8 +1349,8 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
         try externalRefund(1899, "evt_wallet_fully_refunded", payment_intent)
         const reversed = try funds
         try Effect.try(() => {
-          assert.deepStrictEqual(available, [2848, 0, 1899, false, false])
-          assert.deepStrictEqual(during, [0, 0, 0, true, true])
+          assert.deepStrictEqual(available, [0, 2848, 0, 1899, true, true])
+          assert.deepStrictEqual(during, [0, 0, 0, 0, true, true])
           assert.deepStrictEqual(restored, available)
           assert.deepStrictEqual(reversed, during)
         })
