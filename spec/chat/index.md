@@ -423,6 +423,10 @@ For a new app, tell the agent which runtime dependencies the project
 provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
+For a list, match the records returned by the server to the array the
+interface renders. A D1 query also returns execution metadata. Keep it
+out of the records. A failed render should lead the repair back through
+the response, the component and the check, preserving real records.
 Exercise rejected inputs as well as successes, including values just
 outside any specified limits. Check the saved result in a fresh browser
 when the plan calls for sharing across browsers.

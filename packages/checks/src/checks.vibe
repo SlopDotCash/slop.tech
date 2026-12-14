@@ -375,6 +375,8 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
+  listResponse: "A screen expected a list and received a different value. Check what the server returns and which field the screen displays.",
+  explorerTimeout: "The browser stopped responding while capturing the page. Retry the build on a fresh machine.",
 }
 
 const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
@@ -431,7 +433,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
     issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
-    issue === "serverInteraction" || issue === "serverClient"
+    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
   const diagnostic = compiler?.code === "TS2307" ? issueGuidance.missingDependency
@@ -448,7 +450,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
-    ...(repairable && compiler ? { focus: compiler } : repairable && issue?.startsWith("server") ? { focus: "backend" as const } : {}),
+    ...(repairable && compiler ? { focus: compiler } : repairable && (issue?.startsWith("server") || issue === "listResponse") ? { focus: "backend" as const } : {}),
     diagnostic,
     repairable,
   }

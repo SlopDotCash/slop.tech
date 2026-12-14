@@ -577,7 +577,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "staleSpec" | "unproved" | "staleLockfile";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "staleSpec" | "unproved" | "staleLockfile";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -848,8 +848,9 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
-        if (observations.failure === "staleSpec" || observations.failure === "unproved") {
-          const index = observations.failure === "staleSpec" ? 6 : 4;
+        if (observations.failure === "staleSpec" || observations.failure === "unproved" ||
+            observations.failure === "listResponse" || observations.failure === "explorerTimeout") {
+          const index = observations.failure === "unproved" ? 4 : 6;
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, issue: observations.failure }],
           }) });

@@ -233,6 +233,7 @@ export function updateBuildStep(
 }
 
 export const serverCheckGuide = [
+  "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
   "In server/check.mjs, site exposes only site.page and site.open(). Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
   "After a write, verify the saved values or uploaded bytes with a fresh GET. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
