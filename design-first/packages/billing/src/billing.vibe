@@ -737,10 +737,11 @@ const billingListens = [
     sender: fromStripe,
   } satisfies Listener<Event, Sender<Party>, undefined, CreditsPaid>,
   stripeListener("customer.subscription.created", (m) => [subscribedBy(m), { type: "strayed", eventId: m.eventId, sub: m.sub }]),
-  stripeListener("customer.subscription.updated", (m) => {
-    const plan = m.next ?? m.plan
-    return [subscribedBy(m), plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub, plan, ending: m.ending ?? false, made: m.made }]
-  }),
+  stripeListener("customer.subscription.updated", (m) => [
+    subscribedBy(m),
+    m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub,
+      plan: m.plan, nextPlan: m.next ?? m.plan, ending: m.ending ?? false, made: m.made },
+  ]),
   stripeListener("invoice.paid", (m) =>
     [m.plan === undefined || m.starts === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }]),
   stripeListener("invoice.payment_failed", (m) => [{ type: "pastDue", eventId: m.eventId, sub: m.sub, made: m.made }]),

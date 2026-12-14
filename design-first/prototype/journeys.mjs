@@ -1033,12 +1033,21 @@ const JOURNEYS = [
     await w.account("Settings");
     await w.press("Add a passkey");
     await w.page.evaluate(() => { VC.model.signOut(); VC.go("pricing"); VC.render(); });
+    await w.page.locator("#plan-points").selectOption("200");
+    await w.page.locator("#plan-cadence").selectOption("year");
     await w.press("Choose Business");
     await w.demo("cancel-passkey");
     await w.press("Sign in with a passkey");
-    if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-100-month")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
+    if (await w.page.evaluate(() => VC.state.signedIn || VC.state.ui.wantPlan !== "business-200-year")) throw new Error("Cancelled sign-in lost the chosen offer or signed in");
     await w.press("Sign in with a passkey");
-    await w.route("portal?plan=business-100-month");
+    await w.route("pricing?plan=business-200-year");
+    await w.value("#plan-points", "200");
+    await w.value("#plan-cadence", "year");
+    await w.page.locator("#plan-cadence").selectOption("month");
+    await w.gone("Continue to Stripe");
+    await w.page.locator("#plan-cadence").selectOption("year");
+    await w.press("Continue to Stripe");
+    await w.route("portal?plan=business-200-year");
     if (await w.page.evaluate(() => VC.state.me.plan.id) !== "builder") throw new Error("Signing in changed the plan before approval");
   }],
 

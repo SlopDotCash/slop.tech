@@ -811,6 +811,8 @@ Prices and accounting are defined by `spec/billing/prices.md` and `spec/billing/
 
 Free retains ten internal credits of monthly usage, displayed as 33.33 points. Annual invoices cost ten times the monthly price and release points monthly. The monthly allocation lasts two months from issue. All annual allocations expire one month after the term. Top-ups buy 50 points for $15 on Pro and $30 on Business and expire after twelve months. Paid points lock at cancellation's effective date and unlock when a plan resumes if still unexpired. Existing cash balances, grandfathered subscriptions and previously opened $25 top-ups retain the original permanent 1.5 credits per dollar.
 
+Sign-in preserves the chosen plan, monthly points and billing interval for review before continuing to Stripe. A change scheduled for renewal keeps the current plan and storage until then, even when the future plan offers more points.
+
 The owner's monthly list price determines storage at each address, including on yearly plans. Free keeps 100 MiB, paid plans under $100 keep 1 GiB, plans from $100 up to $200 keep 5 GiB and plans at $200 or more keep 10 GiB. Grandfathered $20 and $25 subscriptions retain 1 GiB, $100 retains 5 GiB and $200 retains 10 GiB. Free supports Normal generation. Paid plans also support High.
 
 Indexes, user accounts and in-progress Site copies also occupy the address's database. Its storage limit can stop a write before the record limit is reached.

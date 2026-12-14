@@ -1513,10 +1513,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_pro800&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
       const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_pro800&product=slop_pro800", headers: stripeKey })
       const lastLarge = try sent("High")
-      effect function forPlan(plan: "Pro400" | "Pro800") {
-        try expectStatus(try env.apiTool("billing_openPortal", `session:${owner}`, { person: owner, plan }), 200, "j11 openPortal")
+      effect function forPlan(plan: "Pro400" | "Pro800", person = owner) {
+        try expectStatus(try env.apiTool("billing_openPortal", `session:${person}`, { person, plan }), 200, "j11 openPortal")
         try env.stack.cells.settle()
-        return (try account()).account.portal
+        return (try valueOf<AccountView>(env, `session:${person}`, "billing_readAccount", { person })).account.portal
       }
       const portal = try forPlan("Pro800")
       const upgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
@@ -1645,6 +1645,13 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       const bought = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
       const untouched = try valueOf<AccountView>(env, `session:${neighbor}`, "billing_readAccount", { person: neighbor })
       try same([bought.credits, bought.account.plan, untouched.credits], [55, "Business100Annual", 40])
+      const monthly = try forPlan("Pro400", buyer)
+      const switchAtRenewal = try env.stack.http.post(monthly, undefined, { raw: `action=switch&price=${smaller.json.data[0]?.id ?? ""}`, headers: form })
+      try expectStatus(switchAtRenewal, 303, "switch from annual to monthly at renewal")
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const scheduled = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([scheduled.account.plan, scheduled.account.next, scheduled.credits], ["Business100Annual", "Pro400", bought.credits])
       const payment = bought.account.orders.find((item) => item.id === order)?.payment
       try check(!!payment, "top-up must record its payment")
       const refunded = try env.stack.fetchTwin("stripe", "/v1/refunds", { method: "POST", raw: `payment_intent=${payment}&amount=500`, headers: stripeKey })
@@ -1665,6 +1672,12 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try fromStripe("evt_year_duplicate", "invoice.payment_succeeded", changedInterval)
       const yearly = try valueOf<AccountView>(env, `session:${neighbor}`, "billing_readAccount", { person: neighbor })
       try same([yearly.account.plan, yearly.account.periodStarts, yearly.account.periodEnds, yearly.credits], ["Pro400Annual", start * 1000, end * 1000, untouched.credits + 120])
+      try env.stack.advanceClock(scheduled.account.periodEnds - env.stack.clockNow())
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: { subscription: scheduled.account.subscription } })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const switched = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([switched.account.plan, switched.account.next, switched.account.periodStarts], ["Pro400", "Pro400", scheduled.account.periodEnds])
       try env.stack.close()
     }
   },

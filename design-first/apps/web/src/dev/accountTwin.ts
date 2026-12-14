@@ -130,7 +130,7 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       later(() => {
         const current = accountOf(who.id)
         const made = now()
-        if (canChanged(current, eventId, current.subscription, current.plan, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, current.plan, true, made, "Stripe"))
+        if (canChanged(current, eventId, current.subscription, current.plan, current.plan, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, current.plan, current.plan, true, made, "Stripe"))
       })
       return { value: viewOf(a), seq: next() }
     }
@@ -167,7 +167,9 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     if (held !== undefined && b !== undefined && picked !== undefined) {
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const made = now()
-      if (canChanged(b, eventId, b.subscription, picked, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, picked, false, made, "Stripe"))
+      const scheduled = (annualPlan(b.plan) && !annualPlan(picked)) || priceOf(picked) < priceOf(b.plan)
+      const active = scheduled ? b.plan : picked
+      if (canChanged(b, eventId, b.subscription, active, picked, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, active, picked, false, made, "Stripe"))
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
   }

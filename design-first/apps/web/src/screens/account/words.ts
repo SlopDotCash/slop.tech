@@ -1,4 +1,4 @@
-import type { Plan } from "../../../gen/billing__prices.ts"
+import type { PaidPlan, Plan } from "../../../gen/billing__prices.ts"
 import { priceOf, annualPlan, businessPlan, listedPlan, tierOf } from "../../../gen/billing__prices.ts"
 
 export const priceText = (plan: Plan): string => (plan === "Free" ? "Free" : `$${(priceOf(plan) / 100).toLocaleString("en-US")}`)
@@ -7,6 +7,8 @@ export const periodText = (plan: Plan): string => annualPlan(plan) ? "a year" : 
 
 export const planName = (plan: Plan): string => plan === "Free" ? "Free"
   : listedPlan(plan) ? `${businessPlan(plan) ? "Business" : "Pro"} ${count(tierOf(plan).points)}` : `the legacy ${priceText(plan)} plan`
+
+export const offerText = (plan: PaidPlan): string => `${planName(plan)} points a month · ${priceText(plan)} ${periodText(plan)}`
 
 export const count = (n: number): string => n.toLocaleString("en-US")
 

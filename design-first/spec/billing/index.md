@@ -213,27 +213,33 @@ pure def subscribed(a: Account, eventId: str, sub: str, customer: str, plan: Pla
 
 pure def alwaysPaidExactlyWhileSubscribed(a: Account): bool = (a.subscription != "") iff isPaid(a.plan)
 
-pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, plan: Plan, starts: int, ends: int, at: int, made: int): bool =
+pure def lawAnUnmatchedEventLeavesThePlan(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, starts: int, ends: int, at: int, made: int): bool =
   not(matches(a, sub)) implies
-    not(canChanged(a, eventId, sub, plan, false, made, Stripe) or canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or
+    not(canChanged(a, eventId, sub, plan, nextPlan, false, made, Stripe) or canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or
         canPastDue(a, eventId, sub, made, Stripe) or canLapsed(a, eventId, sub, at, ends, Stripe))
 
-pure def lawAnEarlierEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, made: int): bool =
-  made < a.heardAt implies not(canChanged(a, eventId, sub, plan, ending, made, Stripe) or canPastDue(a, eventId, sub, made, Stripe))
+pure def lawAnEarlierEventChangesNothing(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int): bool =
+  made < a.heardAt implies not(canChanged(a, eventId, sub, plan, nextPlan, ending, made, Stripe) or canPastDue(a, eventId, sub, made, Stripe))
 ```
 
 ### A larger plan changes access at once, and credits arrive only after payment
 
-An upgrade changes access when confirmed by Stripe. A higher price for equal monthly points also counts as an upgrade. Credits require a paid invoice. Moving down, or back to
-the same plan, sets the plan for the next renewal. Stripe also says whether
-the subscription ends at the end of the paid term.
+An upgrade changes access when Stripe reports it as the current subscription.
+A higher price for equal monthly points also counts as an upgrade. Credits
+require a paid invoice. A scheduled plan takes effect at renewal, even if it
+offers more points or storage. Moving down or back to the same plan sets the
+plan for the next renewal. Stripe also says whether the subscription ends
+at the end of the paid term.
 
 ```quint
-pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, made: int, by: Party): bool =
-  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and inOrder(a, made)
-pure def changed(a: Account, eventId: str, sub: str, plan: Plan, ending: bool, made: int, by: Party): Account =
-  val planned = if (allowanceOf(plan) > allowanceOf(a.plan) or (allowanceOf(plan) == allowanceOf(a.plan) and priceOf(plan) > priceOf(a.plan))) { ...a, plan: plan, next: plan } else { ...a, next: plan }
-  { ...planned, ending: ending, heardAt: made, taken: a.taken.union(Set(eventId)) }
+pure def canChanged(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int, by: Party): bool =
+  by == Stripe and fresh(a, eventId) and matches(a, sub) and isPaid(plan) and isPaid(nextPlan) and inOrder(a, made)
+pure def changed(a: Account, eventId: str, sub: str, plan: Plan, nextPlan: Plan, ending: bool, made: int, by: Party): Account =
+  val upgrade = allowanceOf(plan) > allowanceOf(a.plan) or (allowanceOf(plan) == allowanceOf(a.plan) and priceOf(plan) > priceOf(a.plan))
+  { ...a, plan: if (upgrade) plan else a.plan, next: nextPlan, ending: ending, heardAt: made, taken: a.taken.union(Set(eventId)) }
+pure def lawAScheduledPlanLeavesCurrentAccess(a: Account, eventId: str, sub: str, nextPlan: Plan, ending: bool, made: int): bool =
+  val after = changed(a, eventId, sub, a.plan, nextPlan, ending, made, Stripe)
+  after.plan == a.plan and after.next == nextPlan and after.granted == a.granted
 ```
 
 ### Paid invoices add credits once and unused purchased credits carry over
@@ -386,9 +392,9 @@ pure def isStripes(via: str): bool =
   via == "subscribed" or via == "changed" or via == "renewed" or via == "pastDue" or via == "lapsed" or via == "endedFirst" or
   via == "strayed" or via == "orderPaid" or via == "orderEnded" or via == "grantCredits" or via == "creditInvoice" or via == "adjustCredits"
 
-pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, starts: int, ends: int, at: int, made: int, order: str, payment: str): bool =
+pure def lawATakenEventChangesNothing(a: Account, eventId: str, sub: str, customer: str, plan: Plan, nextPlan: Plan, starts: int, ends: int, at: int, made: int, order: str, payment: str): bool =
   a.taken.contains(eventId) implies
-    not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, made, Stripe) or canChanged(a, eventId, sub, plan, false, made, Stripe) or
+    not(canSubscribed(a, eventId, sub, customer, plan, starts, ends, made, Stripe) or canChanged(a, eventId, sub, plan, nextPlan, false, made, Stripe) or
         canRenewed(a, eventId, sub, plan, starts, ends, made, Stripe) or canPastDue(a, eventId, sub, made, Stripe) or
         canLapsed(a, eventId, sub, at, ends, Stripe) or canEndedFirst(a, eventId, sub, Stripe) or
         canStrayed(a, eventId, sub, Stripe) or canOrderPaid(a, eventId, order, payment, made, Stripe) or canOrderEnded(a, eventId, order, Stripe) or
@@ -418,11 +424,11 @@ pure val eval_witness_sometimesOnAPaidPlan = (
 pure val eval_witness_sometimesMovedUp = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P20, 0, 2592000000, 0, Stripe),
   ("authorizeUsage", "op_1", "project_1", SurplusChat, 2000000, Platform), ("settleUsage", "op_1", "project_1", 400000, "req_1", true, Platform),
-  ("changed", "evt_2", "sub_1", P200, false, 0, Stripe)
+  ("changed", "evt_2", "sub_1", P200, P200, false, 0, Stripe)
 )
 pure val eval_witness_sometimesADowngradeWaits = (
   ("subscribed", "evt_1", "sub_1", "cus_1", P100, 0, 2592000000, 0, Stripe),
-  ("changed", "evt_2", "sub_1", P20, false, 0, Stripe)
+  ("changed", "evt_2", "sub_1", P100, P20, false, 0, Stripe)
 )
 ```
 

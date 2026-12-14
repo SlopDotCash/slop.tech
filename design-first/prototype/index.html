@@ -3781,7 +3781,6 @@ const VC_SEED = VC.model.seed();
     #signin   GitHub, Google or a link by email. Once a passkey was added in Settings on this device, "Sign in with a passkey" comes first. ?with=github|google stands in for the provider's own account page;
               ?step=sent is "Check your email" (the email is in state.outbox, opened from the Demo tray); ?link=<id> is that link, good once for 15 minutes;
               ?invite=<id> says who invited the person and to what, and opens it once they are signed in with the invited address.
-              After sign-in: a kept prompt opens its new project; else a paid plan chosen while signed out (state.ui.wantPlan) opens its payment page; else Projects.
     #privacy  what is recorded, where it travels, who can read it, how to delete it.
   View state: state.ui.public = { email, problem, sent, links: [{ id, email, invite, state: "sent" | "used" | "expired", at }], bad }.
 */
@@ -3847,10 +3846,17 @@ const VC_SEED = VC.model.seed();
     const p = s.signedIn && s.ui.back && VC.project();
     return p ? `<a class="row tight small price-back" href="#${esc(s.ui.back)}" data-go="${esc(s.ui.back)}">${ui.icon("back", 14)}<span>Back to ${esc(p.name)}</span></a>` : "";
   };
+  const offerText = (plan) => `${plan.name} ${plan.points.toLocaleString("en-US")} points a month · ${ui.usd(plan.price * 100)} a ${plan.cadence}`;
+  const pendingOffer = (s, id) => {
+    const plan = s.signedIn && m.OFFERS.find((p) => p.id === id);
+    if (!plan || plan.id === m.planOf().id || plan.cadence !== s.ui.planCadence || plan.points !== Number(s.ui.planPoints)) return "";
+    return `<div class="card row wrap" role="status"><span class="grow">${esc(offerText(plan))}</span>${ui.btn("Continue to Stripe", null, { go: m.planRoute(id) })}</div>`;
+  };
   VC.screen("pricing", {
     shell: "public", signedIn: "app", title: "Pricing", ownPrimary: (s) => s.signedIn,
-    render: (s) => `<div class="page pricing">
+    render: (s, r) => `<div class="page pricing">
         <div class="stack tight">${backTo(s)}<h1 class="display">Pricing</h1></div>
+        ${pendingOffer(s, r.params.plan)}
         ${VC.parts.planCards(s, { current: s.signedIn ? m.planOf().id : null })}
         <div class="price-cols">
           <section class="card stack loose" aria-labelledby="price-call">
@@ -3919,12 +3925,15 @@ const VC_SEED = VC.model.seed();
     Object.assign(view(), { email: "", problem: "", sent: null, bad: null, filled: null });
     VC.toast(`Signed in as ${email}`);
     const inv = inviteId && m.invitation(inviteId);
-    const want = m.PLANS.find((x) => x.id === s.ui.wantPlan);
+    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
     s.ui.wantPlan = null;
     if (inv && works(inv) && inv.email === email) openInvite(inv);
     else if (inv) VC.go(`signin?invite=${inviteId}`);
     else if (first) VC.go("project/design");
-    else VC.go(want && want.id !== m.planOf().id ? m.planRoute(want.id) : "projects");
+    else if (want) {
+      Object.assign(s.ui, { planCadence: want.cadence, planPoints: want.points });
+      VC.go(`pricing?plan=${want.id}`);
+    } else VC.go("projects");
   };
   const sendLink = (email, invite) => {
     const v = view();
@@ -3939,10 +3948,10 @@ const VC_SEED = VC.model.seed();
   const doors = (s, r, inv) => {
     const v = view();
     const kept = s.ui.prompt.trim();
-    const want = m.PLANS.find((x) => x.id === s.ui.wantPlan);
+    const want = m.OFFERS.find((x) => x.id === s.ui.wantPlan);
     const head = inv ? `${inviteHead(inv)}<p class="quiet">Sign in as ${esc(inv.email)} to open it. ${inv.role === "edit" ? "Looking and commenting are free; editing needs a plan of your own." : "Looking and commenting are free."}</p>`
       : kept ? `<div class="stack signin-head"><h1>Sign in to make it</h1><blockquote class="well signin-kept">${esc(kept)}</blockquote></div>`
-      : want ? `<h1>Sign in to choose ${esc(want.name)}</h1>`
+      : want ? `<h1>Sign in</h1><p class="quiet">${esc(offerText(want))}</p>`
       : "<h1>Sign in</h1>";
     const keys = m.passkeys();
     return card(`${head}
