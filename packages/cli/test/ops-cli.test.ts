@@ -244,11 +244,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         if (fault === "malformed") return res.writeHead(200, { "content-type": "application/json" }).end("private upstream detail");
         return sendJson(res, 200, fault === "health" ? { ok: false, details: { ok: true } } : { ok: true });
       }
+      if (headers.accept !== "text/html") return res.writeHead(406).end();
       if (path === "/") {
         const prefix = fault === "home" ? "</body>" : "";
-        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + "</body></html>");
+        const beacon = '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/v1" data-cf-beacon="{}"></script>\n';
+        return res.writeHead(200, { "content-type": "text/html" }).end(prefix + shell + beacon + "</body></html>");
       }
-      if (headers.accept !== "text/html") return res.writeHead(406).end();
       if (fault === "links" && path === "/examples/feed") return res.writeHead(302, { location: "/" }).end();
       if (fault === "links" && path === "/examples/operator") return res.writeHead(410).end();
       let page = shell;

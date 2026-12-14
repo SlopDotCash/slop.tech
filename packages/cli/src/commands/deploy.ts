@@ -35,7 +35,7 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
   const revision = process.env.DEPLOY_SHA;
   if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
   const html = /^text\/html(?:;|$)/i;
-  const document = { redirect: "manual", expectedHeaders: { "content-type": html } } as const;
+  const document = { redirect: "manual", headers: { accept: "text/html" }, expectedHeaders: { "content-type": html } } as const;
   const pages = new Map<string, string>();
   const receipt = await verifyDeploymentEndpoints(url, [
     { ...document, path: "/" },
@@ -46,7 +46,7 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
       expectJson: (body) => typeof body === "object" && body !== null && "ok" in body && body.ok === true,
     },
     ...Object.keys(guestBuilds).map((project) => ({
-      ...document, path: `/examples/${project}`, headers: { accept: "text/html" },
+      ...document, path: `/examples/${project}`,
     })),
   ], {
     throwOnFailure: false,
@@ -59,7 +59,7 @@ async function verifyRelease(url: string): Promise<DeploymentReceipt> {
   });
   const home = pages.get(receipt.probes[0].url) ?? "";
   const end = home.indexOf("</body>");
-  const shell = end > 0 ? home.slice(0, end) : "";
+  const shell = end > 0 ? home.slice(0, end).replace(/<script\b[^>]*\ssrc="https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js(?:\/[^"]*)?"[^>]*><\/script>\s*$/, "") : "";
   const valid = /<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell);
   const probes = receipt.probes.map((probe) => {
     const path = new URL(probe.url).pathname;
