@@ -58,6 +58,10 @@ const SectionSchema = Schema.Struct({
 
 const PrdDetailSchema = Schema.Struct({
   sections: Schema.Array(SectionSchema),
+  orphans: Schema.optional(Schema.Array(Schema.Struct({
+    id: Schema.String,
+    stories: Schema.Array(Schema.Struct({ story: Schema.String, specVersion: Schema.Int })),
+  }))),
 })
 
 type RuleRow = Schema.Schema.Type<typeof RuleSchema>
@@ -385,7 +389,9 @@ function PlanDocument({ where }: { readonly where: Where }) {
   const [selection, setSelection] = useState<{ thread: string; tier: SurplusTier }>()
   const tier = selection?.thread === threadId ? selection.tier : (active && messagesFromThread(active).findLast((msg) => msg.from === "user")?.tier) ?? "Normal"
   const [filter, setFilter] = useState("")
-  const linked = valueOf(live)?.sections ?? []
+  const plan = valueOf(live)
+  const linked = plan?.sections ?? []
+  const orphans = plan?.orphans ?? []
   const document = active?.buildState?.requirements ?? (active && messagesFromThread(active).find((msg) => msg.from === "user")?.text)
   const proposals = document && (active?.buildState?.requirements || !linked.length) ? outline(document) : []
   const stories = Map.groupBy(proposals.flatMap((part) => part.proposals), (story) => story.title.trim())
@@ -429,7 +435,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
   }
 
 
-  if (!sections.length && !editing) {
+  if (!sections.length && !orphans.length && !editing) {
     if (live.kind === "waiting" || (canBuild && chat.kind === "waiting")) return <EmptyState title="Loading the PRD" />
     if (live.kind === "failed" && live.trouble !== "missing") return <EmptyState title="Could not load the PRD" />
     if (!canBuild) return <EmptyState title="No requirements yet" />
@@ -447,7 +453,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
               {section.title}
             </Link>
           ))}
-          {!matches.length ? <span className="text-sm text-muted-foreground">No sections match</span> : null}
+          {query && !matches.length ? <span className="text-sm text-muted-foreground">No sections match</span> : null}
         </div>
       </nav>
       <article className="min-w-0">
@@ -489,6 +495,19 @@ function PlanDocument({ where }: { readonly where: Where }) {
           )
         })}
         {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked /> : null}
+        {!focused && orphans.length > 0 ? (
+          <section aria-labelledby="unlinked-stories" className="grid gap-4 border-t border-border py-7">
+            <h2 id="unlinked-stories" className="text-2xl font-bold tracking-tight">Stories with no PRD section</h2>
+            <ul className="grid gap-3">
+              {orphans.flatMap(({ id, stories }) => stories.map(({ story, specVersion }) => (
+                <li key={`${id}:${story}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 break-words">
+                  <span className="font-semibold">Story {story}</span>
+                  <span className="text-sm text-muted-foreground">Former section {id} · Version {specVersion}</span>
+                </li>
+              )))}
+            </ul>
+          </section>
+        ) : null}
       </article>
     </div>
   )

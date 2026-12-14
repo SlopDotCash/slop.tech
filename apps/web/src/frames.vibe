@@ -473,7 +473,10 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   if ("list" in watch || !isRecord(raw)) return raw
   if (watch.area === "review") return rows?.find((row) => isRecord(row) && row.kind === "reviewBoard") ?? raw
   if (watch.area === "prd" && watch.key === "" && !Array.isArray(raw.sections)) {
-    return { sections: rows?.filter((row) => isRecord(row) && row.kind === "section") ?? [] }
+    return {
+      sections: rows?.filter((row) => isRecord(row) && row.kind === "section") ?? [],
+      orphans: rows?.filter((row) => isRecord(row) && row.kind === "orphan") ?? [],
+    }
   }
   if (watch.area === "identity" && watch.schema === (OrgFrame as unknown)) {
     return {
