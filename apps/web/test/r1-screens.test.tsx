@@ -651,11 +651,16 @@ it(`Recover the requested account page after session and organization failures a
 })
 
 it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast, and the first workspace tour (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
-  let projectList: "offline" | "empty" | "ready" = "offline"
+  let projectList: "offline" | "empty" | "ready" | "malformed" | "forbidden" = "offline"
   let failedReads = 0
   const page = mountApp("/tidewater?missing=project", {
     authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
     projectsResponse() {
+      if (projectList === "forbidden") return jsonResponse({}, 403)
+      if (projectList === "malformed") {
+        projectList = "empty"
+        return jsonResponse({ seq: 2, state: { projects: null } })
+      }
       if (projectList === "empty") return jsonResponse({ seq: 1, state: { projects: [] } })
       if (projectList === "ready") return undefined
       failedReads += 1
@@ -677,6 +682,21 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   act(() => setConnectionState("reconnecting"))
   await page.shows("Reconnecting")
   act(() => setConnectionState("connected"))
+
+  clickByText("New project")
+  const projectName = () => document.querySelector<HTMLInputElement>("#project-name")
+  setInputValue(await waitForUi(() => projectName() ?? assert.fail("no project name")), "Harbor Weather")
+  projectList = "malformed"
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await page.shows("Start your first project")
+  assert.strictEqual(projectName()?.value, "Harbor Weather")
+  projectList = "forbidden"
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await page.shows("Try again")
+  assert.isNull(projectName())
+  projectList = "ready"
+  clickByText("Try again")
+  await page.shows("Harbor Booking")
 
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no prompt input")
   setInputValue(promptInput, "Dockside Weather")
