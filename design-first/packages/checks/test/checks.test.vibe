@@ -55,6 +55,7 @@ const signsInAndSaves = [
   "const api = process.env.SLOP_API",
   "const json = { \"content-type\": \"application/json\" }",
   "const puzzle = await (await fetch(`${api}/_slop/sign-in/puzzle`)).json()",
+  "const unworked = await fetch(`${api}/_slop/sign-in`, { method: \"POST\", headers: json, body: JSON.stringify({ email: \"ada@example.com\" }) })",
   "const asked = await fetch(`${api}/_slop/sign-in`, { method: \"POST\", headers: json, body: JSON.stringify({ email: \"ada@example.com\", proof: await solvePuzzle(puzzle) }) })",
   "const { mails } = await (await fetch(`${api}/_slop/test/inbox?email=ada@example.com`)).json()",
   "const signed = await fetch(`${api}/_slop/sign-in/link`, { method: \"POST\", redirect: \"manual\", headers: { \"content-type\": \"application/x-www-form-urlencoded\" }, body: new URLSearchParams({ token: mails[0]?.token ?? \"\" }) })",
@@ -70,8 +71,8 @@ const signsInAndSaves = [
   "  const [mail] = (await (await fetch(`${api}/_slop/test/inbox?email=${email}`)).json()).mails",
   "  joined.push((await fetch(`${api}/_slop/sign-in/link`, { method: \"POST\", redirect: \"manual\", headers: { \"content-type\": \"application/x-www-form-urlencoded\" }, body: new URLSearchParams({ token: mail?.token ?? \"\" }) })).status)",
   "}",
-  "const seen = [asked.status, mails.length, signed.status, added.status, saved.records?.[0]?.data?.name, me.user?.email, joined.join(\",\")].join(\" \")",
-  "if (seen !== \"202 1 303 201 Sea kayak ada@example.com 303,303,303,303,303,303,303,303,303,303,303,303\") throw new Error(`the app did not sign in and save: ${seen}`)",
+  "const seen = [unworked.status, asked.status, mails.length, signed.status, added.status, saved.records?.[0]?.data?.name, me.user?.email, joined.join(\",\")].join(\" \")",
+  "if (seen !== \"403 202 1 303 201 Sea kayak ada@example.com 303,303,303,303,303,303,303,303,303,303,303,303\") throw new Error(`the app did not sign in and save: ${seen}`)",
 ].join("\n")
 
 const helperImage = "slop-box-checks"
