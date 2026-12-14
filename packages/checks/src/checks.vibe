@@ -389,7 +389,16 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   report: "The verifier did not confirm this revision. Retry verification.",
 }
 
-function failureGuidance(stage: Stage, report?: RevisionChecks, external = false) {
+interface FailureGuidance {
+  readonly diagnostic: string
+  readonly log?: string
+  readonly expectation?: number
+  readonly repairable: boolean
+  readonly focus?: typeof RepairFocus.Type
+  readonly setupFailure?: RevisionSetupFailure
+}
+
+function failureGuidance(stage: Stage, report?: RevisionChecks, external = false): FailureGuidance {
   const outcome = report?.outcome
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
   const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
