@@ -1,8 +1,9 @@
 // spec/checks/index.md, "The leased container reports results for the revision it actually checked"
 import workflow from "@vc/checks/slop-checks.json" with { type: "json" };
 import { Schema } from "effect";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -52,7 +53,12 @@ const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const names = Schema.Array(Schema.NonEmptyString);
 const seconds = Schema.Array(Schema.Int);
 const Receipt = Schema.fromJsonString(Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("failed"), seconds, failedSeconds: Schema.Int, issue: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({
+    kind: Schema.Literal("failed"), seconds, failedSeconds: Schema.Int, issue: Schema.optionalKey(Schema.String),
+    probe: Schema.optionalKey(Schema.Struct({
+      method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
+    })),
+  }),
   Schema.Struct({
     kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,
     worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
@@ -60,7 +66,15 @@ const Receipt = Schema.fromJsonString(Schema.Union([
   }),
 ]));
 
-function verify(context: CliContext, input: string, scenario: "feed" | "cash" | undefined, scratch: string, step: (name: string) => void): CommandResult {
+async function verify(context: CliContext, input: string, scenario: "feed" | "cash" | undefined, scratch: string, step: (name: string) => void): Promise<CommandResult> {
+  const minutes = Number(workflow.find(line => line.startsWith("    timeout-minutes: "))?.split(": ")[1]);
+  if (!Number.isSafeInteger(minutes) || minutes < 1) throw new Error("Missing workflow deadline");
+  const deadline = performance.now() + minutes * 60_000;
+  const remaining = () => {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw new DOMException("Check deadline exceeded", "TimeoutError");
+    return ms;
+  };
   const dir = join(scratch, "checkout");
   const home = join(scratch, "home");
   mkdirSync(home);
@@ -70,7 +84,7 @@ function verify(context: CliContext, input: string, scenario: "feed" | "cash" | 
     GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", npm_config_manage_package_manager_versions: "false",
   };
   const execute = (cwd: string, command: string, args: string[]) =>
-    execFileSync(command, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    execFileSync(command, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: remaining(), killSignal: "SIGKILL" }).trim();
   const runControl = (program: string, ...args: string[]) => execute(join(context.rootDir, "apps/control"), process.execPath,
     ["--import", "vibelang/register", "--input-type=module", "--eval", program, ...args]);
   const git = (...args: string[]) => execute(dir, "git", args);
@@ -103,18 +117,41 @@ function verify(context: CliContext, input: string, scenario: "feed" | "cash" | 
   if (start < 0 || end <= start) throw new Error("Missing workflow");
   const request = randomUUID();
   step("Running the application workflow");
-  const job = spawnSync(process.execPath, [], {
-    input: workflow.slice(start + 1, end).map(line => line.slice(10)).join("\n") + "\n",
+  const script = join(scratch, "check.mjs");
+  writeFileSync(script, workflow.slice(start + 1, end).map(line => line.slice(10)).join("\n") + "\n");
+  const signal = AbortSignal.timeout(remaining());
+  const grouped = process.platform !== "win32";
+  const job = spawn(process.execPath, [script], {
     cwd: dir, env: { ...env, SLOP_REQUEST: request, SLOP_SHA: sha, SLOP_BRANCH: branch },
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: "ignore", detached: grouped,
   });
-  if (job.error || job.signal || job.status === null) throw new Error("Check interrupted");
+  const stop = () => {
+    if (job.pid === undefined || job.exitCode !== null || job.signalCode !== null) return;
+    if (!grouped) return job.kill("SIGKILL");
+    try {
+      process.kill(-job.pid, "SIGKILL");
+    } catch {
+      job.kill("SIGKILL");
+    }
+  };
+  signal.addEventListener("abort", stop);
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    await once(job, "exit");
+    signal.throwIfAborted();
+    if (job.exitCode === null) throw new Error("Check interrupted");
+  } finally {
+    signal.removeEventListener("abort", stop);
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
   step("Validating the check result and artifact");
-  const conclusion = job.status === 0 ? "success" : "failure";
+  const conclusion = job.exitCode === 0 ? "success" : "failure";
   const checked = Schema.decodeUnknownSync(Receipt)(runControl(receipt, join(scratch, "result.bin"), JSON.stringify({ request, sha, branch, conclusion })));
   const data = {
     source, original, sha, tree, workflow: createHash("sha256").update(workflow.join("\n")).digest("hex"),
-    ...(scenario ? { scenario, model: "scripted", expectations } : {}), scope: "isolated", ...checked,
+    ...(selected ? { scenario, model: "scripted", expectations, apiChecks: selected.plan["apiChecks"] } : {}), scope: "isolated", ...checked,
   };
   if (checked.kind === "failed") return { ok: false, message: `Application check stopped at stage ${String(checked.seconds.length + 1)}.`, data };
   if (scenario && !checked.worker) return { ok: false, message: "The import did not produce a Worker.", data };
@@ -134,7 +171,7 @@ export const appCheckCommand = defineCommand({
     directory: { kind: "string", once: true, description: "Trusted Git checkout on an isolated builder" },
     case: { kind: "string", once: true, description: "Replay a recorded Chat import of feed or cash" },
   },
-  run: ({ flags, positionals }, context) => {
+  run: async ({ flags, positionals }, context) => {
     const scenario = flags.case;
     if (!flags.directory || positionals.length || (scenario !== undefined && scenario !== "feed" && scenario !== "cash")) {
       return { ok: false, message: "Specify a trusted --directory and optionally --case feed or --case cash." };
@@ -142,11 +179,14 @@ export const appCheckCommand = defineCommand({
     const scratch = mkdtempSync(join(tmpdir(), "slop-verify-"));
     let stage = "Reading the committed source";
     try {
-      return verify(context, flags.directory, scenario, scratch, name => {
+      return await verify(context, flags.directory, scenario, scratch, name => {
         stage = name;
         if (!context.json) context.io.writeErr(name + "\n");
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"))) {
+        return { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } };
+      }
       return { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
     } finally {
       rmSync(scratch, { recursive: true, force: true });
