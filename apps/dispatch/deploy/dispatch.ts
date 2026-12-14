@@ -77,6 +77,9 @@ export const dispatch = (options: DispatchDeployOptions = {}) =>
       main,
       workersDev: true,
       ...(options.exactHost === undefined ? {} : { domain: options.exactHost }),
+      ...(options.exactHost === "tenant-stage.slop.tech" ? {
+        routes: [{ pattern: "*--stage.slop.tech/*", zoneName: "slop.tech" }],
+      } : {}),
       ...(hasEnv ? { env: env as never } : {}),
     });
   });

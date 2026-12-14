@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
 import { appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
-import { AppSchedule, CellStore, ids } from "@vc/kit"
+import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
@@ -437,6 +437,7 @@ export function tenantPublication(
         return `https://${route.hostname}`
       }
       if (active.revisionSha !== source.sha) throw { retryable: false }
+      if (target !== "production" && active.scriptName.endsWith("-live")) return stagingAppOrigin(org, project)
       if (target !== "production") return `https://${ingress}${stagingAppPath(orgSlug, projectSlug)}`
       return `https://${orgSlug}--${projectSlug}.slop.tech`
     },

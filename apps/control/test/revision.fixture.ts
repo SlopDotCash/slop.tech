@@ -1,11 +1,14 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, verify, X509Certificate } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { snapshotHost } from "@repo/cli";
+import { createServer } from "node:https";
+import { buffer } from "node:stream/consumers";
+import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
+import { ApiChecks } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -32,12 +35,12 @@ export const discussionProject = {
     export default function App() {
       const [posts, update] = useState<string[]>([])
       async function refresh() {
-        const result = await fetch("./api/posts?limit=10", { credentials: "omit" })
+        const result = await fetch("/api/posts?limit=10")
         update(await result.json())
       }
       async function publish() {
-        const { token } = await (await fetch("./api/join", { method: "POST", credentials: "omit" })).json()
-        await fetch("./api/posts", { method: "POST", credentials: "omit", headers: { "X-App-Token": token, "Content-Type": "application/json" }, body: JSON.stringify({ text: "First post" }) })
+        const { token } = await (await fetch("/api/join", { method: "POST" })).json()
+        await fetch("/api/posts", { method: "POST", headers: { "X-App-Token": token, "Content-Type": "application/json" }, body: JSON.stringify({ text: "First post" }) })
         await refresh()
       }
       return <main><button onClick={publish}>Publish</button><button onClick={refresh}>Read</button>{posts.map((text,i) => <p key={i}>{text}</p>)}</main>
@@ -148,11 +151,13 @@ export async function packageCommit(remote: string, branch: string, sha: string,
       "fetch", "--no-tags", "--depth=1", remote, branch]);
     await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
     assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
-    const plan = JSON.parse(readFileSync(join(cwd, "slop.project.json"), "utf8"));
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ apiChecks: ApiChecks, requirements: Schema.String })))(
+      readFileSync(join(cwd, "slop.project.json"), "utf8"),
+    );
     assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
     assert.equal(plan.requirements, discussionProject.requirements);
     mkdirSync(join(cwd, "dist"));
-    writeFileSync(join(cwd, "dist/index.html"), '<main id="root"></main><script type="module" src="./app.js"></script>');
+    writeFileSync(join(cwd, "dist/index.html"), '<main id="root"></main><script type="module" src="/app.js"></script>');
     await build({
       absWorkingDir: cwd, nodePaths: [join(import.meta.dirname, "../../web/node_modules")],
       stdin: { contents: 'import App from "./src/App.tsx";import {createRoot} from "react-dom/client";createRoot(document.querySelector("#root")).render(<App/>)', loader: "tsx", resolveDir: cwd },
@@ -167,23 +172,80 @@ export async function packageCommit(remote: string, branch: string, sha: string,
   }
 }
 
-export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>, ownDomain = false) {
-  const browser = await chromium.launch();
+type Site = (address: string, init: RequestInit) => Promise<Response>;
+
+async function localBrowser(hosts: readonly string[], serve: Site) {
+  const dir = mkdtempSync(join(tmpdir(), "slop-browser-"));
+  const tls = await deviceCertificate(dir, hosts).finally(() => rmSync(dir, { recursive: true, force: true }));
+  const key = new X509Certificate(tls.cert).publicKey.export({ type: "spki", format: "der" });
+  const thumbprint = createHash("sha256").update(key).digest("base64");
+  const server = createServer(tls, (req, res) => {
+    const respond = async () => {
+      const host = req.headers.host;
+      if (!host || !hosts.includes(host)) return res.writeHead(404).end();
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(name, value);
+      }
+      const body = req.method === "HEAD" || req.method === "GET" ? undefined : new Uint8Array(await buffer(req));
+      const response = await serve("https://" + host + req.url, { method: req.method, headers, body });
+      response.headers.forEach((value, name) => res.setHeader(name, value));
+      const cookies = response.headers.getSetCookie();
+      if (cookies.length) res.setHeader("set-cookie", cookies);
+      return res.writeHead(response.status).end(Buffer.from(await response.arrayBuffer()));
+    };
+    void respond().catch(() => res.destroy());
+  });
+  await new Promise<void>((accept, reject) => server.once("error", reject).listen(0, "127.0.0.1", accept));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing local application endpoint");
+  try {
+    const browser = await chromium.launch({ args: [
+      "--no-proxy-server", "--host-resolver-rules=MAP * 127.0.0.1:" + address.port,
+      "--ignore-certificate-errors-spki-list=" + thumbprint,
+    ] });
+    return { browser, close: () => browser.close().finally(() => server.close()) };
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
+
+export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>, ownDomain = false, revoke?: () => Promise<void>) {
+  const root = new URL(url).origin + "/";
+  const studio = "https://slop.tech/";
+  const { browser, close } = await localBrowser([new URL(url).host, "slop.tech"], (address, init) => {
+    if (revoke && address === studio) return Promise.resolve(new Response(
+      `<iframe sandbox="allow-scripts allow-forms allow-same-origin" referrerpolicy="no-referrer" src="${url}"></iframe>`,
+      { headers: { "content-type": "text/html" } },
+    ));
+    return request(address, init);
+  });
   try {
     const open = async () => {
       const page = await browser.newPage();
-      await page.route("**/*", async route => {
-        const input = route.request();
-        if (!input.url().startsWith(url)) return route.abort();
-        const response = await request(input.url(), { method: input.method(), headers: await input.allHeaders(), body: input.postData() });
-        await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
-      });
-      const response = await page.goto(url);
+      const response = await page.goto(revoke ? studio : url);
       assert.strictEqual(response?.status(), 200, "The application loads on its published host");
+      if (!revoke) assert.strictEqual(page.url(), root);
       if (ownDomain) assert.ok(response?.headers()["content-security-policy"]?.includes("allow-same-origin"));
       return page;
     };
     const author = await open();
+    if (revoke) {
+      const frame = author.frame({ url: root }) ?? assert.fail("The review did not open the app");
+      await frame.getByRole("button", { name: "Read" }).click();
+      await frame.getByText("First post").waitFor();
+      assert.equal(await frame.evaluate<string>("document.cookie"), "");
+      await frame.evaluate<void>("history.pushState(null, '', '/posts/1')");
+      assert.equal(frame.url(), root + "posts/1");
+      const detail = await frame.goto(root + "posts/1");
+      assert.strictEqual(detail?.status(), 200);
+      await frame.getByRole("button", { name: "Read" }).click();
+      await frame.getByText("First post").waitFor();
+      await revoke();
+      assert.equal(await frame.evaluate(async () => (await fetch("/api/posts?limit=1")).status), 404);
+      return;
+    }
     if (ownDomain) {
       const registration = await author.evaluate(async () => {
         const reply = await fetch("./api/join", { method: "POST" });
@@ -207,7 +269,7 @@ export async function publishInBrowser(url: string, request: (address: string, i
     await reader.getByRole("button", { name: "Read" }).click();
     await reader.getByText("First post").waitFor();
   } finally {
-    await browser.close();
+    await close();
   }
 }
 

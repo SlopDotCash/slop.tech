@@ -49,6 +49,7 @@ export interface PreviewRouteTarget {
   readonly thread: number
   readonly threadId?: string
   readonly scriptName: string
+  readonly sessionCookie?: string
   readonly sha?: string
   readonly previewDomain?: string
 }

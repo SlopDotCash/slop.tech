@@ -460,8 +460,11 @@ Spec: [checks](../checks/). Prototype: `#build`.
   It can edit screens, server modules and their tests independently in
   one revision. The agent builds and exercises shared behavior against an
   isolated database and private file storage before a preview is ready.
-  Build identifies a missing
-  service or failed API check. A working browser bundle alone cannot pass
+  The designer can sign in to an app, follow links and refresh a deep
+  link in its private preview. Preview access and the app's own account
+  are separate. A client review uses its own origin and stops working
+  when revoked. Build identifies a missing service or failed API check.
+  A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
   tested service behavior and hosted delivery.
 

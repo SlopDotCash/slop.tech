@@ -404,10 +404,11 @@ Refuse a change to a migration already in Git before writing the branch.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
 connections that the project still needs.
-Keep sign-in usable at the preview path without browser cookies. For
-imports, update the app's own API client and its server-side session
-verification together. A verified custom domain may also use a declared
-secure host cookie. Describe any remaining compatibility limits in Plan.
+Keep sign-in usable in a private preview. Use same-origin requests so
+the browser can present preview access to Dispatch. Use the app's own
+token or declare a secure host cookie for the app session. For imports,
+keep the existing API client and its server-side session verification
+in step. Describe any remaining compatibility limits in Plan.
 Keep unfinished requirements visible. Design edits and paired computer
 checkpoints remain scoped to the interface.
 

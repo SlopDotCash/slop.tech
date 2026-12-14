@@ -1,5 +1,5 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
-import { ReviewComment, threadNumberOf, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
+import { previewAddress, ReviewComment, threadNumberOf, type InstanceKey, type OrgId, type ProjectId } from "@vc/kit"
 import { Schema } from "effect"
 import { normalizePreviewUrl, type HostingCellFrame, type Watch } from "../../frames.vibe"
 
@@ -46,14 +46,8 @@ export const VersionSchema = Schema.Struct({
 export type CommentRow = typeof ReviewComment.Type
 export type VersionRow = Schema.Schema.Type<typeof VersionSchema>
 
-const snapshotAddress = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/review\/[a-f0-9]{64}\/[a-f0-9]{40}\/$/
-
 export function isPrototypeVersion(version: VersionRow): boolean {
-  const match = snapshotAddress.exec(version.url)
-  if (!match || !Number.isSafeInteger(version.n) || version.n < 1) return false
-  const site = globalThis.location.hostname
-  return (site !== "slop.tech" || match[1] === "tenant.slop.tech") &&
-    (site !== "staging.slop.tech" || match[1] === "tenant-stage.slop.tech")
+  return Number.isSafeInteger(version.n) && version.n > 0 && previewAddress(version.url, globalThis.location.hostname)?.kind === "review"
 }
 
 export const commentVariant = { open: "warning", sent: "info", resolved: "success" } as const

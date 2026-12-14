@@ -259,6 +259,15 @@ member, a Reviewer on the share link or staff, is asked to sign in or is
 refused, and an expired preview opens for nobody until its thread deploys
 again. Opening one only counts it.
 
+Open a checked server app at the root of its own HTTPS origin. An
+application can use `/assets`, `/api`, a history router and deep links
+unchanged. Separate member and client origins, revisions and environments.
+The origin name never contains an access token. Exchange the signed
+entry link for a secure, HTTP-only host cookie and redirect to `/`.
+Validate the grant, revision, project, lifecycle and hostname on every
+request. Closing the share or replacing the preview revokes that access
+even in an open browser. Keep the grant out of app code and telemetry.
+
 ```quint
 pure def mayOpenPreview(viewer: I::Role): bool = I::may(viewer, I::Preview)
 
@@ -347,8 +356,9 @@ release at `org-<id>--prj-<id>.slop.tech`.
 The public route identifies the organization, project, checked commit and
 immutable Worker. Dispatch serves only the matching release, strips credentials
 and isolates scripts from the Slop session. The wildcard excludes staging,
-both cache services and both dedicated tenant hosts. Staging can publish
-its configured test release only to its own dedicated tenant host.
+both cache services and both dedicated tenant hosts. Staging keeps the
+configured smoke release on its own dedicated tenant host. Each other
+staging server app gets a distinct staging origin.
 
 For a server release the immutable Worker identity includes private code
 and its resource scope. Pass application requests, including their method,
@@ -357,12 +367,13 @@ grant and lifecycle policy as the page. Strip the mount, preview grant
 and platform credentials. Static sites remain read-only. A browser in
 the sandbox can send JSON to the mounted API without Slop cookies.
 
-Use an application token in the shared preview and on managed subdomains.
+Use an application token on shared paths and keep their sandbox opaque.
 Never forward a platform cookie or accept a browser's opaque origin as
-proof of identity. An app can declare one `__Host-` session cookie for its
-verified customer domain. Only there, allow same-origin requests with
-the app's own session. Require that exact origin for browser writes.
-Scope the browser cookie to the host, project and current domain claim.
+proof of identity. On a dedicated app origin, including a verified
+customer domain, an app can declare one `__Host-` session cookie. Allow
+same-origin requests with only the app's own session. Require that exact
+origin for browser writes. Scope the cookie to the host, project and
+current domain claim or preview grant audience.
 Keep it secure, HTTP-only and inaccessible to sibling sites. Preserve
 logout and expiry. A new claim cannot use the previous claim's sessions.
 An app can declare names for public URL bindings. Derive each URL from
