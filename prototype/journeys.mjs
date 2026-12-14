@@ -112,7 +112,7 @@ const walker = (page, errors) => {
 
 const JOURNEYS = [
   ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, reach, dialog, demo, expect, open, nav, exportActivity }) => {
-    at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude", "HBRK-4471");
+    at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude --url https://slop.tech --open", "HBRK-4471");
     at("copy the command"); await press("Copy command"); await toast("Copied");
     at("the page says what the terminal prints"); await see("Your terminal shows a link and a code");
     at("confirm the code"); await demo("confirm-code"); await route("connect"); await toast("Signed in by device code"); await see("Signed in as mara@tidewater.example");
@@ -310,8 +310,8 @@ const JOURNEYS = [
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
     const planTiers = await page.evaluate(() => VC.state.messages.root.filter((m) => m.from === "me").map((m) => m.tier));
     if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
-    await see("Surplus generation uses your trial credits.");
-    at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("the trial lost access after sending a prompt");
+    at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Free prompts left", "Free build time left", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
     await open("home");
@@ -375,6 +375,15 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.state.projects.length === 3 && !VC.state.accounts.length)) throw new Error("the trial unexpectedly needed a personal account");
     at("keep same-name threads distinct across projects");
     await open("home"); await fill("#home-prompt", "Kiln bookings"); await press("Start"); await route("chat");
+    at("one Free allowance covers all projects and automatic checks");
+    if (!await page.evaluate(() => VC.free.prompts(VC.state) === 4 && VC.free.seconds(VC.state) < 7200 && VC.wallet(VC.state).trialLeft === 500)) throw new Error("Free used credits or counted automatic work as a prompt");
+    for (const edit of ["Reserve by date", "Add a waitlist", "Show open seats", "Offer a cancellation link"]) {
+      await fill("#chat-input", edit); await press("Send"); await see(edit);
+    }
+    await see("All 10 free prompts used.");
+    await fill("#chat-input", "Add another room"); await press("Send"); await toast("All 10 free prompts used.");
+    if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.state.messages.root.some((m) => m.text === "Add another room"))) throw new Error("An eleventh free prompt started work");
+    await nav("usage"); await see("0 of 10", "Free build time left");
     await nav("team"); await press("Activity");
     await page.locator("#team-kind").selectOption("chat_startThread");
     const sameTitle = (await exportActivity()).filter((r) => r.summary.includes("Kiln Bookings"));
@@ -599,7 +608,10 @@ const JOURNEYS = [
       await see(message);
       await project("harbor");
       await thread("root");
-      await see(message);
+      if (paid) {
+        await expect("#chat-input", "a paid builder cannot type without a personal agent");
+        if (await has(".chat-foot [role=status]") || !await page.evaluate(() => VC.canGenerate(VC.state) && VC.nextAccount(VC.state)?.where === "slop")) throw new Error("a paid builder is blocked or sees a routine credit notice");
+      } else await see(message);
       if (await has('[data-go="usage"]')) throw new Error("developer sees billing controls");
       if (!paid) {
         await demo("phone");
@@ -643,7 +655,7 @@ const JOURNEYS = [
     await reach('[data-act="open-dialog"][data-name="orgs"]');
     await press("Mara Okafor", dialog());
     await nav("agents");
-    await see("Surplus generation uses your trial credits.");
+    await see("Free includes 10 prompts and 2 hours of machine builds.");
     await demo("end-trial");
     await see("A Builder subscription is required to generate apps.");
     await press("Open billing");
@@ -682,7 +694,7 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has, exportActivity }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only and show only prior activity within the UTC year");
@@ -706,26 +718,43 @@ const JOURNEYS = [
     await see("Support view · read-only for kite.dev");
     if (await recent.count() !== 3) throw new Error("returning to support lost a visit");
     await press("Close support view");
-    at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "Spend by project is unavailable.", "Organization activity");
+    at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "1 prompt", "compute", "Organization activity");
     if (await recent.count() !== 5) throw new Error("support did not limit the prior activity to five entries");
+    at("check the customer workspace without inheriting their actions");
+    await press("View as customer");
+    await see("Harbor Booking", "waiting on you", "Ready");
+    const workspace = page.locator('[aria-label="Customer workspace"]');
+    if (await workspace.locator("article").count() !== 3 || await workspace.locator("a, button, input").count()) throw new Error("support lost a project or allowed a customer action");
+    await press("Back to usage");
+    await see("Plan charges");
+    await press("Older activity");
+    if (await recent.count() <= 5) throw new Error("support did not expose older retained activity");
     if (await page.locator('[aria-label="Recent activity"]').filter({ hasText: /Deployed|Harbor Booking|Mara Okafor/ }).count()) throw new Error("support included private activity details");
     await press("Close support view");
-    at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
-    at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite-dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
-    at("reinstate it"); await tap('[data-act="restore-org"][data-slug="kite-dev"]'); await toast("Reinstated kite.dev");
+    const manage = async (name, action) => {
+      await press("Manage access for " + name);
+      await fill("#access-name", name.slice(1));
+      await expect('[data-act="change-access"]:disabled', "a different name allowed a change");
+      await fill("#access-name", name);
+      await press(action + " organization");
+      await toast((action === "Suspend" ? "Suspended " : "Reinstated ") + name);
+    };
+    at("confirm the organization before suspending it"); await manage("kite.dev", "Suspend"); await see("Suspended");
+    at("reinstate it"); await manage("kite.dev", "Reinstate");
     at("check the other organization’s record"); await press("Open kite.dev read-only"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization"); await press("Close support view");
-    at("suspend my organization"); await tap('[data-name="suspend-org"][data-arg="tidewater"]'); await passkey(); await toast("Suspended Tidewater Studio");
-    at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
+    at("suspend my organization"); await manage("Tidewater Studio", "Suspend");
+    at("reinstate my organization"); await manage("Tidewater Studio", "Reinstate");
     at("switch people before confirming a staff action");
-    await tap('[data-name="suspend-org"][data-arg="tidewater"]');
-    await expect('.dialog [data-act="passkey"]');
+    await press("Manage access for Tidewater Studio");
+    await fill("#access-name", "Tidewater Studio");
+    await expect('[data-act="change-access"]:enabled');
     const visits = () => page.evaluate(() => VC.state.audit.filter((entry) => entry.channel === "staff").length);
     const before = await visits();
     for (const person of ["Priya Raman", "Ana Souza"]) {
       await demo("view-as");
       await toast("Viewing as " + person);
       await route("projects");
-      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended)) throw new Error("the previous person's staff action survived the switch");
+      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended || VC.state.ui.manageAccess)) throw new Error("the previous person's staff action survived the switch");
       await tap(await has('.avatar-menu [data-act="menu"]') ? '.avatar-menu [data-act="menu"]' : '[data-act="toggle-rail"]');
       if (await has('[data-go="admin"]')) throw new Error(person + " inherited staff access");
       await page.keyboard.press("Escape");
@@ -786,7 +815,45 @@ const JOURNEYS = [
     await press("Open Tidewater Studio read-only");
     if (await recent.count() !== 5) throw new Error("support lost the previous workspace's activity");
     await press("Close support view");
-    at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+    at("issue and revoke a Builder discount"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Builder discounts");
+    await fill("#invite-code", "studio25"); await fill("#invite-percent", "25"); await fill("#invite-months", "3"); await press("Create code");
+    await see("STUDIO25", "25% off · 3 months"); await press("Revoke"); await press("Stop new redemptions"); await see("No active codes");
+    at("review staff logs without exposing invite codes or customer content");
+    await press("Logs");
+    const logs = page.locator('[aria-label="Logs"]');
+    await page.locator("#log-category").selectOption("discount");
+    await see("Issued a discount code", "Revoked a discount code");
+    if ((await logs.innerText()).includes("STUDIO25")) throw new Error("a discount code appeared in logs");
+    await fill("#log-from", "2026-12-06");
+    await see("No matching events");
+    await press("Reset", logs);
+    await page.evaluate(() => {
+      const workspace = VC.state.orgs.find((o) => o.org.slug === "tidewater");
+      for (let i = 0; i < 51; i++) workspace.audit.push({ eventKind: i === 50 ? "build_previewing" : "build_failed", project: "harbor", what: "sensitive output", ...VC.activityStamp(5) });
+    });
+    await page.locator("#log-category").selectOption("build");
+    await press("Tidewater Studio", logs);
+    await press("Harbor Booking", logs);
+    await see("Build failed", "Harbor Booking ×");
+    if ((await logs.innerText()).includes("sensitive output") || await logs.locator("time").count() !== 50) throw new Error("staff logs included private output or missed a page");
+    await press("Older events", logs);
+    await see("Checks passed");
+    if (await logs.locator("time").count() !== 1) throw new Error("events at the same time repeated on the next page");
+    await press("Newest events", logs);
+    await see("Build failed");
+    at("refuse a discounted charge below the minimum and allow a fully covered month");
+    await press("Discounts");
+    for (const percent of ["99", "100"]) {
+      await fill("#invite-code", "STUDIO" + percent); await fill("#invite-percent", percent); await press("Create code");
+    }
+    await open("usage");
+    await fill("#builder-code", "studio99"); await press("Get Builder quote");
+    await toast("The discounted total must be $0 or at least $0.50.");
+    if (await dialog().count()) throw new Error("an unpayable quote reached approval");
+    await fill("#builder-code", "studio100"); await press("Get Builder quote");
+    await see("Review Builder price", "100% off", "$0.00", "37.50 credits"); await press("Cancel", dialog());
+    await open("admin/keys");
+    at("issue a sample deal key"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
     at("on leap day export the filtered Activity back through March 1 at midnight UTC");
     await page.clock.setFixedTime(new Date("2028-02-29T15:00:00Z"));

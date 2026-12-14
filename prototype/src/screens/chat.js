@@ -128,6 +128,7 @@
   };
   const say = (c, id, m) => { (c.messages[id] ||= []).push(stamp(c, id, typeof m === "string" ? { from: "agent", text: m } : m)); };
   const userTurn = (c, id, text, tier, attachments = [], at) => {
+    VC.free.accept(VC.state);
     const t = c.threads.find((x) => x.id === id);
     if (t) t.tier = tier;
     const messages = c.messages[id] ||= [];
@@ -149,11 +150,10 @@
   const inCloud = (a) => a.where === "key" || a.where === "metered" || a.where === "slop";
   const full = (a) => a.limitHit || (a.windows.length ? a.windows.some((w) => w.used >= 1) : a.capCents != null && a.spentCents >= a.capCents);
   const mine = (s) => s.accounts.filter((a) => a.owner === s.me.email);
-  const hasDriver = (s) => VC.project()?.execution === "slop" || mine(s).length > 0;
   const chosen = (s, ids) => {
     const project = VC.project();
     const accounts = mine(s);
-    if (project?.execution === "slop" && !accounts.length) return [VC.account("slop")];
+    if (!accounts.length) return [VC.account("slop")];
     const picks = project?.accounts?.[VC.who()] || {};
     return ids.map((id) => accounts.find((a) => a.id === id)).filter((a) => a && (!picks[a.vendor] || picks[a.vendor] === a.id || inCloud(a) || !s.accounts.some((x) => x.id === picks[a.vendor])));
   };
@@ -440,7 +440,11 @@
     c.messages[t.id] = [stamp(c, t.id, { from: "agent", text: "Waiting for a free place. Starts when a thread ends." })];
     return t;
   };
-  VC.startThread = startThread;
+  VC.startThread = (s, input) => {
+    const thread = startThread(s, input);
+    if (thread) VC.free.accept(s);
+    return thread;
+  };
   VC.orphan = (s, m, why) => s.projects.forEach((p) => {
     const c = chatOf(s, p.id);
     c.threads.filter((t) => t.by === m.email && open(t)).forEach((t) => {
@@ -648,6 +652,7 @@
     if (!overview) return VC.toast("Add a requirement first");
     const { tier } = VC.chatDraft(s, "root").draft;
     if (!build(s, s.prd.map((part) => part.body || part.title).join("\n"), { tier })) return;
+    VC.free.accept(s);
     s.ui.buildMode = "build";
     s.design.screen.panels[0].rows[0][0] = overview.body || overview.title;
     s.design.versions.unshift({ n: 1, minutesAgo: 0, by: s.me.name, note: "First screen", fixes: [] });
@@ -807,7 +812,6 @@
     const lead = paneled ? "" : "primary";
     if (!t) {
       if (p.capPaused) return pauseStrip(s, p, null);
-      if (!hasDriver(s)) return ui.strip({ label: "No agent", lead: ui.dot("wait", "waiting"), text: "Connect your agent to start", meta: "Nothing runs until you do", actions: [ui.btn("Connect your agent", "chat-add-account", { kind: "primary", size: "sm" })] });
       const own = s.inbox.find((i) => !i.done && i.project === p.id && !i.thread);
       if (!own) return "";
       const verb = own.kind === "spend" ? `Raise to ${ui.credits(own.capCents)}` : "Approve";
@@ -1085,7 +1089,7 @@
       const pinned = VC.may("build") || VC.project().capPaused ? strip(s, t, tab) : "";
       const primary = !tab && !/class="btn primary/.test(pinned) && !(!t && goalOpen(chat(s)) && ready(s).length >= 2 && !s.repo.mirror.on && !VC.project().capPaused);
       const { fields, spot } = VC.chatDraft(s);
-      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : (!t && !hasDriver(s)) || (t && (VC.project().capPaused || t.left || theirs(s, t))) ? "" : ui.composer({
+      const composer = !VC.may("build") ? `<p class="chat-read">${ui.readOnly()}</p>` : t && t.state === "done" ? `<p class="chat-read">${merged(t) ? "Merged" : "Closed"}</p>` : t && (VC.project().capPaused || t.left || theirs(s, t)) ? "" : ui.composer({
         ...fields, id: "chat-input", placeholder: t ? "Message this thread" : "Say what to build",
         verb: "Send", icon: "send", submit: "send", mode: t ? undefined : "ui.buildMode", primary,
       });
@@ -1094,7 +1098,7 @@
         <section class="chat-main" aria-label="${t ? esc(t.title) : "Project chat"}">
           <div class="chat-head${t || chat(s).goal ? "" : " bare"}">${t ? threadHead(s, t) : goalHead(s)}</div>
           <div class="chat-msgs" data-stick-bottom="${esc(`${VC.project().id}/${at}`)}">${msgs.map((m, i) => message(s, m, t, i)).join("")}${t ? extras(s, t) : ""}</div>
-          <div class="chat-foot">${pinned}${ui.generation(s)}${spot}${composer}</div>
+          <div class="chat-foot">${pinned}${VC.canGenerate(s) ? "" : ui.generation(s)}${spot}${composer}</div>
         </section>
         ${tab ? panel(s, t, tab) : ""}
       </div>`;
@@ -1173,6 +1177,7 @@
     const m = chat(VC.state).messages.root[Number(el.dataset.at)];
     if (VC.project().capPaused) { VC.toast(`${VC.pauseWord(VC.state, VC.project())}. Nothing new starts`); return; }
     if (!m?.build || !buildOrAsk(VC.state, m.build, m.tier)) return;
+    VC.free.accept(VC.state);
     m.build = null;
     VC.state.ui.buildMode = "build";
   });
@@ -1409,7 +1414,7 @@
     if (!draft.text && !draft.mark && !draft.attachments.length) return runOf(s, t).id;
   };
   VC.on("thread-computer", (el) => {
-    Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null, pairingCode: "" });
+    Object.assign(VC.state.ui, { dialog: "thread-computer", dialogArg: el.dataset.id, removePair: null, pairingCode: "", localAgent: "codex" });
   });
   VC.dialog("thread-computer", {
     title: "Connect computer",
@@ -1431,7 +1436,11 @@
           : `<p>Example Slop CLI command. Pairing shares no files.</p>${ui.cmd(target)}<span class="small quiet">In this prototype, Refresh opens a sample request.</span>`}
         ${revision ? t.offeredRun === revision
           ? `<p class="small quiet">Example edits from Studio laptop</p><slop-studio view="checkpoint" data-thread="${esc(t.id)}" data-revision="${esc(revision)}" data-branch="${esc(t.branch)}"></slop-studio>`
-          : `<p>In your project clone, open the checked thread separately.</p>${ui.cmd("slop handoff --target local")}<p>After editing tracked app views, review the files and confirm in the terminal.</p>${ui.cmd("slop handoff --note 'Describe the changes'")}<span class="small quiet">Refresh to review example edits.</span>` : ""}
+          : `${ui.seg("ui.localAgent", [["codex", "Codex"], ["claude", "Claude Code"], ["none", "Files only"]], { label: "Open locally" })}
+            <p>Run in your project folder to open a separate copy of this thread.${s.ui.localAgent !== "none" ? " Sign in with your provider and describe the change in your agent." : ""}</p>
+            ${ui.cmd(`slop handoff --target local${s.ui.localAgent === "none" ? "" : ` --agent ${s.ui.localAgent}`}`)}
+            <p>Preview edits to tracked app views from the new folder.</p>${ui.cmd('slop handoff --note "Describe the changes"', "Copy preview command")}
+            <span class="small quiet">Review the files, then repeat with <code>--confirm</code> and the code from the preview to send them. Refresh to review example edits.</span>` : ""}
         ${detaching ? "<p>Disconnect Studio laptop from this thread?</p>" : ""}
         <div class="row end">${detaching ? ui.btn("Cancel", "thread-pair-cancel") : ui.btn("Refresh", "thread-pair-refresh")}
           ${paired ? ui.btn(detaching ? "Confirm disconnect" : "Disconnect computer", "thread-pair-remove", { kind: detaching ? "destructive" : "ghost" }) : pending ? ui.btn("Approve pairing", "thread-pair-approve", { kind: "primary" }) : ""}</div>
@@ -1801,9 +1810,9 @@
     const taken = (x) => [...s.projects, ...s.deleted].some((p) => p.id === x);
     const id = taken(base) ? `${base}-${s.projects.length + s.deleted.length + 1}` : base;
     const p = { id, short: name.split(/\s+/).map((w) => w[0]).join("").toLowerCase().slice(0, 2).padEnd(2, "x"), name, client: s.org.name, org: s.org.slug,
+      nameFromPrompt: !typed && !repo,
       running: 0, waiting: 0, spentCents: 0, url: `${id}.slop.tech`, targets: ["web"], autoMerge: false, maxParallel: 8, accounts: {},
       spine: { design: ["off", "no prototype"] } };
-    if (promptForWork && !agent && !mine(s).length) p.execution = "slop";
     s.projects.unshift(p);
     s.records[id] = VC_FRESH(p, promptForWork, s.me.name, false);
     s.records[id].repo.mirror.target = `github.com/${s.github.account}/${id}`;
