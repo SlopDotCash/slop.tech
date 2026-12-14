@@ -1,4 +1,4 @@
-// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
+// spec/hosting/index.md, "Story: Keep what my app's users save"; spec/hosting/index.md, "A record's shelf says who reads it and who adds to it, and only its owner or a maker changes it"; spec/hosting/index.md, "A sign-in link works once, within 15 minutes, at the address that sent it, and a session lasts 30 days or until sign-out"; spec/hosting/index.md, "Sign-in mail comes from slop.tech, names the address, carries nothing the app wrote, and keeps within limits per email, place, network, app and account, counting the app's users apart from newcomers"; spec/hosting/index.md, "A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room"; spec/hosting/index.md, "One user keeps at most a sixteenth of an address on Mine and Shared, and never more than 64 MiB, and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day"; spec/hosting/index.md, "An ask for sign-in mail that carries no puzzle answer goes at most 3 times an hour for one email and 10 times an hour for one place, at each address"
 import {
   changeFits,
   inboxChangeFits,
@@ -20,6 +20,7 @@ import {
   sessionMs,
   sessionWorks,
   siteCopyFits,
+  userChangeFits,
   userFits,
   usersChangeFit,
   usersFit,
@@ -458,7 +459,7 @@ export function add(sql: Sql, shelved: Shelved, visitor: AppVisitor, body: strin
   const size = encoder.encode(body).length
   if (!recordFits(size, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf)) {
-    if (!userFits(size, userKept(sql, visitor.appUser))) return { ok: false, refused: "user_full" }
+    if (!userFits(size, userKept(sql, visitor.appUser), at.plan)) return { ok: false, refused: "user_full" }
     if (!usersFit(size, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
     const minute = startOf(at.now, minuteMs)
     if (!mayUserAdd(counted(sql, "user-adds", visitor.appUser, minute))) return { ok: false, refused: "too_many" }
@@ -498,7 +499,7 @@ export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: stri
   const was = encoder.encode(textOf(found.value, "body")).length
   const owner = textOf(found.value, "owner")
   if (!changeFits(size, was, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
-  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !userFits(size, userKept(sql, owner) - was)) return { ok: false, refused: "user_full" }
+  if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !userChangeFits(size, was, userKept(sql, owner), at.plan)) return { ok: false, refused: "user_full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !usersChangeFit(size, was, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
   if (shelved.shelf === "InboxShelf" && !inboxChangeFits(size, was, inboxKept(sql), bytesKept(sql), at.plan)) return { ok: false, refused: "inbox_full" }
   sql.exec("UPDATE records SET body = ?, changed = ? WHERE shelf = ? AND collection = ? AND id = ?", body, at.now, shelved.shelf, shelved.collection, id)

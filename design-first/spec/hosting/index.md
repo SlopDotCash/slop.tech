@@ -54,14 +54,14 @@ type Sender = Owner | Editor | Viewer | Outsider | Staff | Review | Billing | Pr
 type Audience = Invited | Anyone
 type Part = ThePreview | ThePublished
 type App = {
-  preview: int, passed: str, live: int, published: int, previous: int, released: List[int], online: bool,
+  preview: int, passed: str, live: int, published: int, publishedLive: int, previous: int, released: List[int], online: bool,
   audience: Audience, epoch: int,
   paused: bool, previewDown: str, publishedDown: str, withdrawn: bool, gone: bool,
   plan: Pr::Plan, planHeard: bool, puzzleOnly: List[int]
 }
 
 pure val initial: App = {
-  preview: 0, passed: "", live: 0, published: 0, previous: 0, released: List(), online: false,
+  preview: 0, passed: "", live: 0, published: 0, publishedLive: 0, previous: 0, released: List(), online: false,
   audience: Invited, epoch: 0,
   paused: false, previewDown: "", publishedDown: "", withdrawn: false, gone: false,
   plan: Pr::Free, planHeard: false, puzzleOnly: List()
@@ -199,7 +199,7 @@ down.
 pure def canPublish(a: App, by: Sender): bool =
   mayBuild(by) and a.preview > 0 and a.publishedDown == "" and a.previewDown == "" and (a.preview != a.published or not(a.online))
 pure def publish(a: App, by: Sender): App = {
-  ...a, published: a.preview, online: true,
+  ...a, published: a.preview, publishedLive: 0, online: true,
   released: if (a.released.includes(a.preview)) a.released else a.released.append(a.preview),
   previous: if (a.published > 0 and a.published != a.preview) a.published else a.previous
 }
@@ -241,7 +241,7 @@ can also restore a different release, including the one just left. It is not off
 pure def mayGoBack(a: App): bool = a.previous > 0 and a.publishedDown == ""
 
 pure def canGoBack(a: App, by: Sender): bool = mayBuild(by) and mayGoBack(a)
-pure def goBack(a: App, by: Sender): App = { ...a, published: a.previous, previous: 0, online: true }
+pure def goBack(a: App, by: Sender): App = { ...a, published: a.previous, publishedLive: 0, previous: 0, online: true }
 
 pure def stepGoingBackRestoresThePreviousVersion(before: App, via: str, after: App): bool =
   via == "goBack" implies (after.published == before.previous and after.online and after.previous == 0)
@@ -277,7 +277,7 @@ pure def canRestoreRelease(a: App, version: int, expected: int, by: Sender): boo
   a.released.includes(version) and version <= a.preview and availableVersion(a, version)
 
 pure def restoreRelease(a: App, version: int, expected: int, by: Sender): App =
-  { ...a, published: version, previous: if (version > a.published) a.published else 0 }
+  { ...a, published: version, publishedLive: 0, previous: if (version > a.published) a.published else 0 }
 
 pure val versionValues = Set(0, 1, 2, 3)
 pure val expectedValues = Set(0, 1, 2, 3)
@@ -853,19 +853,28 @@ pure def lawAWorkedAskIsNeverHeldToTheUnworkedLimits(unworkedToEmailThisHour: in
 As hosting puts a version up, at the preview address or as the published
 app, it reads that version's pages and scripts together, for a build
 bundles many pages into one script, and notes the version as asking only
-with a puzzle when it fetches a sign-in puzzle at least as often as it asks
-for sign-in mail, or never asks. A place asks for sign-in mail where it
-names the ask's path, `/_slop/sign-in`; a class, an id or a page's own route
-that only holds the words sign-in asks for nothing. Code that builds its
+with a puzzle when it names the ask for sign-in mail in at most one place
+and, where it names it, fetches a sign-in puzzle, as the guide's one
+`src/slop.ts` does. A place names the ask where it holds the ask's path,
+`/_slop/sign-in`, however it is written: with a slash after it, in a form's
+action without quotes or before a query; a class, an id or a page's own
+route that only holds the words sign-in names nothing. Code that builds its
 `/_slop` paths from parts hides which of its sign-in paths ask, so there
-each one counts as an ask. A version that asks anywhere without a puzzle of
-its own, such as a second sign-in page left as it was, bundled beside one
-that fetches a puzzle, is not noted, nor is one hosting has not put up since
-it began noting versions, so the people using it keep the allowance of the
-rule above. While a newer version that passed is going up at the preview
-address, that address may already serve its code, so the preview is noted
-only once the newest version that passed is live there and noted: a note
-the served code does not have never refuses its pages. Reading a page cannot tell what it does
+every other sign-in path counts as naming the ask too, but for one given as
+a page's route, a link's target or where a page goes next. A version that
+names the ask in two places, such as a second sign-in page left as it was
+bundled beside one that fetches a puzzle, is not noted, however often it
+fetches a puzzle, nor is one hosting has not put up since it began noting
+versions, so the people using it keep the allowance of the rule above.
+
+An address takes its version's note only once it serves that version. A
+newer version that passed, at the preview address, and a version that was
+published, gone back to or restored, as the published app, may be served
+the moment its upload is done, so hosting tells dispatch that the address
+has lost the note it had before it starts putting the version up, and the
+address is noted again only once the upload is done and the version it
+serves is noted: a note the served code does not have never refuses its
+pages. Reading a page cannot tell what it does
 when the puzzle fails, so the guide tells every build never to ask without
 an answer, even then. At
 an address whose version is noted, an ask with no answer is refused as a
@@ -881,7 +890,10 @@ whose version is not noted how to turn the protection on
 ```quint
 pure def puzzleOnlyAt(a: App, part: Part): bool =
   if (part == ThePreview) a.live == a.preview and a.puzzleOnly.includes(a.live)
-  else a.puzzleOnly.includes(a.published)
+  else a.publishedLive == a.published and a.puzzleOnly.includes(a.published)
+
+pure def canGoLiveAsPublished(a: App, version: int, by: Sender): bool = by == Owner and version >= 1 and version == a.published
+pure def goLiveAsPublished(a: App, version: int, by: Sender): App = { ...a, publishedLive: version }
 
 pure def needsAnAnswer(puzzleOnlyHere: bool, worked: bool): bool = puzzleOnlyHere and not(worked)
 pure def mayAskAt(puzzleOnlyHere: bool, worked: bool, unworkedToEmailThisHour: int, unworkedFromPlaceThisHour: int): bool =
@@ -893,8 +905,12 @@ pure def notePuzzleOnly(a: App, version: int, by: Sender): App = { ...a, puzzleO
 
 pure def alwaysOnlyAVersionThatPassedIsNoted(a: App): bool = a.puzzleOnly.every(v => 1 <= v and v <= a.preview)
 
-pure def alwaysThePreviewIsNotedOnlyWhenWhatItMayServeIs(a: App): bool =
-  puzzleOnlyAt(a, ThePreview) implies (a.puzzleOnly.includes(a.live) and a.puzzleOnly.includes(a.preview))
+pure def alwaysThePublishedAppServesOnlyItsPublishedVersion(a: App): bool =
+  a.publishedLive == 0 or a.publishedLive == a.published
+
+pure def stepAVersionGoingUpTakesNoNoteUntilItIsServed(before: App, via: str, after: App): bool =
+  (via == "passMainChecks" implies not(puzzleOnlyAt(after, ThePreview))) and
+  ((via == "publish" or via == "goBack" or via == "restoreRelease") implies not(puzzleOnlyAt(after, ThePublished)))
 
 pure def stepOnlyHostingNotesAVersionAndNeverForgetsOne(before: App, via: str, after: App): bool =
   before.puzzleOnly.every(v => after.puzzleOnly.includes(v)) and
@@ -910,7 +926,7 @@ pure def lawAWorkedAskIsNeverRefusedForTheNote(puzzleOnlyHere: bool, unworkedToE
 pure def sometimesPublishedAsksOnlyWithAPuzzle(a: App): bool = a.published > 0 and puzzleOnlyAt(a, ThePublished)
 
 pure val eval_witness_sometimesPublishedAsksOnlyWithAPuzzle =
-  (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner), ("notePuzzleOnly", 1, Owner), ("publish", Owner))
+  (("passMainChecks", "build-1/main-0", Owner), ("goLive", 1, Owner), ("notePuzzleOnly", 1, Owner), ("publish", Owner), ("goLiveAsPublished", 1, Owner))
 ```
 
 ### A record holds at most 64 KiB, an address keeps what its owner's plan gives and is full once one more such record would not fit, and an inbox takes at most 30 records a minute and 200 a day from one place, 300 a minute in all and a quarter of the address's room
@@ -1029,43 +1045,52 @@ pure def lawFillingUpOrMakingRoomIsRecorded(roomBytes: int, recorded: int, since
   roomRecordDue(roomBytes, recorded, sinceRecordedMs, true, false) and roomRecordDue(roomBytes, recorded, sinceRecordedMs, false, true)
 ```
 
-### One user keeps at most 64 MiB of an address on Mine and Shared and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day
+### One user keeps at most a sixteenth of an address on Mine and Shared, and never more than 64 MiB, and adds at most 60 records a minute there, all users together keep at most half of it, and one place brings at most 10 new users a day
 
 Signing in costs only an email address, so no one user may fill the app's
-room or flood a guestbook: past either limit they are told so, while
-everyone else keeps adding. Nor may many users together: Mine and Shared
-hold at most half the address, and the inbox at most a quarter, of whatever
-room the owner's plan gives, so strangers never take the room the makers'
-Site needs. On Free that half is less than one user's share, so there it is
-the half that holds. Someone who signs in for the
+room, the users' half of it or a guestbook: past either limit they are told
+so, while everyone else keeps adding. Nor may many users together: Mine and
+Shared hold at most half the address, and the inbox at most a quarter, of
+whatever room the owner's plan gives, so strangers never take the room the
+makers' Site needs. A user's share is an eighth of that half, 6.25 MiB on
+Free and 64 MiB on $20 and $25, and no more than 64 MiB on a larger plan,
+so it takes at least eight users at their share to fill the half on any
+plan. Someone who signs in for the
 first time at an address joins it; one place joins at most 10 new users to
 an address a day, and past that is told to try again tomorrow while the
 app's users go on signing in. What a user keeps counts until they remove it,
 delete themselves or a maker removes them. The app's makers are never held
-to it. Like the room, the half takes every change that leaves a record the
-same size or smaller, even while users together keep more than it, as after
-the owner moves to a smaller plan.
+to it. Like the room, a user's share and the half take every change that
+leaves a record the same size or smaller, even while that user or all users
+together keep more than it, as after the owner moves to a smaller plan.
 
 ```quint
-pure val userBytes = 67108864
+pure val userBytesAtMost = 67108864
 pure val userAddsPerMinute = 60
 pure def allUsersBytes(plan: Pr::Plan): int = Pr::addressBytesOf(plan) / 2
+pure def userBytesOf(plan: Pr::Plan): int = if (allUsersBytes(plan) / 8 < userBytesAtMost) allUsersBytes(plan) / 8 else userBytesAtMost
 pure val newUsersPerPlaceDay = 10
 
-pure def userFits(bytes: int, userKept: int): bool = bytes <= recordBytes and userKept + bytes <= userBytes
+pure def userFits(bytes: int, userKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and userKept + bytes <= userBytesOf(plan)
+pure def userChangeFits(bytes: int, was: int, userKept: int, plan: Pr::Plan): bool =
+  neverGrows(bytes, was) or userFits(bytes, userKept - was, plan)
 pure def mayUserAdd(addedThisMinute: int): bool = addedThisMinute < userAddsPerMinute
 pure def usersFit(bytes: int, usersKept: int, plan: Pr::Plan): bool = bytes <= recordBytes and usersKept + bytes <= allUsersBytes(plan)
 pure def usersChangeFit(bytes: int, was: int, usersKept: int, plan: Pr::Plan): bool =
   neverGrows(bytes, was) or usersFit(bytes, usersKept - was, plan)
 pure def mayJoin(joinedFromPlaceToday: int): bool = joinedFromPlaceToday < newUsersPerPlaceDay
 
-pure val userKeptValues = Set(0, 67043328, 67108863, 67108864)
+pure val userKeptValues = Set(0, 6488064, 6553599, 6553600, 67043328, 67108863, 67108864)
 pure val addedThisMinuteValues = Set(0, 59, 60, 61)
 pure val usersKeptValues = Set(0, 52363264, 52428799, 52428800, 536805376, 536870911, 536870912)
 pure val joinedFromPlaceTodayValues = Set(0, 9, 10, 11)
 
 pure def lawOneUserNeverFillsTheAddress(bytes: int, userKept: int, plan: Pr::Plan): bool =
-  userFits(bytes, userKept) implies userKept + bytes < Pr::addressBytesOf(plan)
+  userFits(bytes, userKept, plan) implies userKept + bytes < Pr::addressBytesOf(plan)
+pure def lawOneUserNeverFillsTheUsersHalf(bytes: int, userKept: int, plan: Pr::Plan): bool =
+  userFits(bytes, userKept, plan) implies 8 * (userKept + bytes) <= allUsersBytes(plan)
+pure def lawAUserChangingWithoutGrowingAlwaysFitsTheirShare(bytes: int, was: int, userKept: int, plan: Pr::Plan): bool =
+  (bytes <= was and was <= recordBytes) implies userChangeFits(bytes, was, userKept, plan)
 pure def lawThe61stAddAMinuteIsRefused(addedThisMinute: int): bool =
   addedThisMinute >= userAddsPerMinute implies not(mayUserAdd(addedThisMinute))
 pure def lawUsersAndTheInboxLeaveTheSiteRoom(bytes: int, usersKept: int, inboxKept: int, plan: Pr::Plan): bool =

@@ -267,7 +267,9 @@ export function makeAppTwin(kept: AppKept, { now, next, save, tell }: TwinClock,
     const event: Hosting.Event | undefined = tool === "hosting_restoreRelease" && typeof input.version === "number" && typeof input.expected === "number"
       ? { type: "restoreRelease", version: input.version, expected: input.expected }
       : publishing[tool]
-    return event !== undefined && hosted(at, event, by) ? appOf(at) : undefined
+    if (event === undefined || !hosted(at, event, by)) return undefined
+    hosted(at, { type: "goLiveAsPublished", version: appOf(at).published }, "Owner")
+    return appOf(at)
   }
 
   const appTool = (tool: string, input: Record<string, unknown>, who: Person, at: Where, role: Role) => {

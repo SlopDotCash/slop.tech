@@ -276,7 +276,11 @@ function withPuzzleOnly(raw: unknown): unknown {
   return typeof raw !== "object" || raw === null || "puzzleOnly" in raw ? raw : { ...raw, puzzleOnly: Hosting.initial.puzzleOnly }
 }
 
-const stored = (raw: unknown) => withPuzzleOnly(withPlan(withReleases(raw)))
+function withPublishedLive(raw: unknown): unknown {
+  return typeof raw !== "object" || raw === null || "publishedLive" in raw ? raw : { ...raw, publishedLive: "published" in raw ? raw.published : Hosting.initial.publishedLive }
+}
+
+const stored = (raw: unknown) => withPublishedLive(withPuzzleOnly(withPlan(withReleases(raw))))
 
 const decodeApp = (raw: unknown) => Hosting.decodeState(stored(raw))
 
@@ -486,6 +490,7 @@ const hostingJobs = [
     when: (_accepted: App, event: HostingEvent) => event.type === "passMainChecks",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
+        try routed(cell)
         const up = try uploaded(cell, "preview", (app) => app.preview)
         try routed(cell)
         try tidied(cell)
@@ -497,10 +502,11 @@ const hostingJobs = [
     when: (_accepted: App, event: HostingEvent) => event.type === "publish" || event.type === "goBack" || event.type === "restoreRelease" || event.type === "republish",
     perform: (_key: InstanceKey, _accepted: App, _idem: unknown, cell: CellRef) =>
       retrying(effect {
+        try routed(cell)
         const up = try uploaded(cell, "published", (app) => app.published)
         try routed(cell)
         try tidied(cell)
-        return up.noted
+        return up.version === 0 ? up.noted : [...up.noted, { type: "goLiveAsPublished", version: up.version } satisfies HostingEvent]
       }),
     giveUp: (_key: InstanceKey, accepted: App): ReadonlyArray<HostingEvent> => accepted.online ? [{ type: "stopPublishing" }] : [],
   },

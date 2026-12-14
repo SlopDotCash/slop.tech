@@ -1564,18 +1564,19 @@ pure val outOfDateValues = Set(false, true)
 pure val aValues = Set(
   H::initial,
   { ...H::initial, preview: 1, live: 1 },
-  { ...H::initial, preview: 2, live: 2, published: 1, online: true },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, publishedDown: "it copies a shop" },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, paused: true },
+  { ...H::initial, preview: 2, live: 2, published: 1, publishedLive: 1, online: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: true, publishedDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: true, paused: true },
   { ...H::initial, preview: 1, live: 1, previewDown: "it copies a shop" },
-  { ...H::initial, preview: 2, live: 2, published: 1, online: true, previewDown: "it copies a shop" },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: false, previewDown: "it copies a shop" },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P100, planHeard: true },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P200, planHeard: true },
-  { ...H::initial, preview: 2, live: 2, published: 1, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 2, published: 1, publishedLive: 1, online: true, previewDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: false, previewDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: true, plan: Pr::P100, planHeard: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, publishedLive: 1, online: true, plan: Pr::P200, planHeard: true },
+  { ...H::initial, preview: 2, live: 2, published: 1, publishedLive: 1, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 2, published: 2, publishedLive: 2, online: true, puzzleOnly: List(2) },
   { ...H::initial, preview: 2, live: 2, published: 2, online: true, puzzleOnly: List(2) },
-  { ...H::initial, preview: 2, live: 1, published: 1, online: true, puzzleOnly: List(2) }
+  { ...H::initial, preview: 2, live: 1, published: 1, publishedLive: 1, online: true, puzzleOnly: List(2) }
 )
 ```
 
@@ -1896,15 +1897,17 @@ sign-in protection: Publish, beside the published app while publishing
 would put up a version that asks only with a puzzle, and otherwise Update
 app while the project's button is Update app, adding that Update app comes
 with the paid plans for someone whose plan builds no app. An address whose
-version asks only with a puzzle says nothing of it, and nor does one where
-neither would be offered, so a maker is never told to press a button that
-is not there.
+version asks only with a puzzle says nothing of it, nor does one while such
+a version is still going up there, and nor does one where neither would be
+offered, so a maker is never told to press a button that is not there, or
+one that would not change what is already on its way.
 
 ```quint
 type Protection = Protected | PublishToProtect | UpdateToProtect | NothingToPress
 
 pure def protectionAt(a: H::App, part: H::Part, primary: Primary): Protection =
   if (H::puzzleOnlyAt(a, part)) Protected
+  else if (a.puzzleOnly.includes(if (part == H::ThePreview) a.preview else a.published)) NothingToPress
   else if (part == H::ThePublished and H::canPublish(a, H::Owner) and a.puzzleOnly.includes(a.preview)) PublishToProtect
   else if (primary == UpdateTheApp) UpdateToProtect
   else NothingToPress
@@ -1916,7 +1919,8 @@ pure def lawSaidOnlyWhereAnAskMayCarryNoPuzzle(a: H::App, part: H::Part, primary
 
 pure def lawPublishIsSaidOnlyWhenPublishingTurnsItOn(a: H::App, part: H::Part, primary: Primary): bool =
   protectionAt(a, part, primary) == PublishToProtect implies
-    (part == H::ThePublished and H::canPublish(a, H::Owner) and H::puzzleOnlyAt(H::publish(a, H::Owner), H::ThePublished))
+    (part == H::ThePublished and H::canPublish(a, H::Owner) and
+      H::puzzleOnlyAt(H::goLiveAsPublished(H::publish(a, H::Owner), a.preview, H::Owner), H::ThePublished))
 
 pure def lawUpdateIsSaidOnlyWhileUpdateAppIsOffered(a: H::App, part: H::Part, primary: Primary): bool =
   protectionAt(a, part, primary) == UpdateToProtect implies primary == UpdateTheApp

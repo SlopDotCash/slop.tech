@@ -174,6 +174,7 @@ effect function removeHostname(endpoints: { readonly cloudflare: string }, confi
   try check(removed.status === 200, `removing ${host} outside slop.tech failed (${removed.status})`)
 }
 
+interface Noted { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
 interface Read { readonly app: App; readonly behind: boolean; readonly mayGoBack: boolean; readonly previewAnswers: boolean; readonly publishedAnswers: boolean }
 interface Connected { readonly connected: boolean; readonly whatToDo: string }
 interface Named { readonly named: boolean; readonly refusal: string; readonly suggestion: string }
@@ -233,7 +234,13 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
 
       const beforeThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
       try passMain(cells, ref, 2, [`const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`])
+      const failsOnce = (script: string) => control(endpoints, config, "fail", { route: `scripts/${script}`, status: 500, times: 1 })
+      try failsOnce(scripts.published)
       try value(cells, memberOf(org, "Editor"), "hosting_publish", at)
+      try value(cells, staff(), "hosting_takeDown", { ...at, part: "ThePreview", why: "It copies a shop" })
+      try value(cells, staff(), "hosting_reinstate", { ...at, part: "ThePreview" })
+      const goingUpWithThePuzzle = (try route(config, routeKeys.app(app))) as Noted
+      try cells.advance(5_000)
       try cells.settle()
       const withThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
       const second = try value<Read>(cells, owner, "hosting_readHosting", at)
@@ -242,15 +249,20 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
 
       const reviewer = try call(cells, memberOf(org, "Viewer"), "hosting_goBack", at)
       try check(!reviewer.ok, "a reviewer cannot go back")
+      try failsOnce(scripts.published)
       try value(cells, owner, "hosting_goBack", at)
+      const goingBack = (try route(config, routeKeys.app(app))) as Noted
+      try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the failed upload still serves version 2")
+      try cells.advance(5_000)
+      try cells.settle()
       const back = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([back.app.published, back.app.previous, back.app.preview, back.behind, back.mayGoBack], [1, 0, 2, true, false])
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "Go back serves the first version again")
       try same([try servedPage(endpoints, config, scripts.published), try servedPage(endpoints, config, scripts.preview)], [`<h1>${org} version 1</h1>`, `<h1>${org} version 2</h1>`])
       const served = (try route(config, routeKeys.app(app))) as { readonly published: string; readonly publishedState: string; readonly previewPuzzleOnly: boolean; readonly publishedPuzzleOnly: boolean }
       try same(
-        [served.published, served.publishedState, back.app.puzzleOnly, [beforeThePuzzle, withThePuzzle, served].map((seen) => [seen.previewPuzzleOnly, seen.publishedPuzzleOnly])],
-        [scripts.published, "answers", [2], [[false, false], [true, true], [true, false]]],
+        [served.published, served.publishedState, back.app.puzzleOnly, [beforeThePuzzle, goingUpWithThePuzzle, withThePuzzle, goingBack, served].map((seen) => [seen.previewPuzzleOnly, seen.publishedPuzzleOnly])],
+        [scripts.published, "answers", [2], [[false, false], [true, false], [true, true], [true, false], [true, false]]],
       )
 
       const theirs: CellRef = { kind: "project", org: stranger, project }
@@ -274,11 +286,15 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the retried publish still uploads version 2")
 
       const puzzled = `const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`
+      try failsOnce(scripts.preview)
       try passMain(cells, ref, 3, [`${puzzled}; function resend(email) { fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) }) }`])
-      const withAPageLeftAsItWasInTheSameBundle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      const goingUpWithoutTheNote = (try route(config, routeKeys.app(app))) as Noted
+      try cells.advance(5_000)
+      try cells.settle()
+      const withAPageLeftAsItWasInTheSameBundle = (try route(config, routeKeys.app(app))) as Noted
       try passMain(cells, ref, 4, [puzzled, `const page = { path: "/sign-in", element: h("form", { className: "sign-in-form", id: "sign-in" }) }`])
       const withASignInRouteBesideThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
-      try same([withAPageLeftAsItWasInTheSameBundle.previewPuzzleOnly, withASignInRouteBesideThePuzzle.previewPuzzleOnly], [false, true])
+      try same([goingUpWithoutTheNote.previewPuzzleOnly, withAPageLeftAsItWasInTheSameBundle.previewPuzzleOnly, withASignInRouteBesideThePuzzle.previewPuzzleOnly], [false, false, true])
       try passMain(cells, ref, 5)
       const keptBuilt = try builtKeys(cells, ref)
       const source = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 1 })
@@ -337,6 +353,20 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
         [builtBeforeCodeWasKept, oldProject.source, atob(oldProject.files[0]?.base64 ?? "")],
         [{ whatToDo: codeNotKept }, undefined, `<h1>${org} version 6</h1>`],
       )
+
+      const guided = "const given = await (await fetch(`${base}/_slop/sign-in/puzzle`)).json(); fetch(`${base}/_slop/sign-in`, { method: \"POST\" }); const shelf = (name, collection) => `${base}/_slop/${name}/${collection}`"
+      const retried = "let given; try { given = await (await fetch(`${base}/_slop/sign-in/puzzle`)).json() } catch { given = await (await fetch(`${base}/_slop/sign-in/puzzle`)).json() }; fetch(`${base}/_slop/sign-in`, { method: \"POST\" })"
+      const notedFor: Array<boolean> = []
+      for (const [seq, pages] of [
+        [7, [retried, `fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) })`]],
+        [8, [guided, "<form action=/_slop/sign-in method=post><input name=email></form>"]],
+        [9, [guided, `fetch("/_slop/sign-in/", { method: "POST" })`]],
+        [10, [guided, `const page = { path: "/sign-in" }; navigate("/sign-in"); h(Link, { to: "/sign-in", className: "sign-in" })`]],
+      ] as const) {
+        try passMain(cells, ref, seq, pages)
+        notedFor.push(((try route(config, routeKeys.app(app))) as Noted).previewPuzzleOnly)
+      }
+      try same(notedFor, [false, false, false, true])
       try cells.close()
     }
   },
