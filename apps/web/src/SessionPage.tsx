@@ -147,7 +147,7 @@ export default function SessionPage({ runtime, here, viewer, retry }: {
   if (route?.place === "signin" && (viewer.kind === "value" || (plainSignIn && !workspace))) {
     const member = viewer.kind === "value" ? viewer.value : undefined
     return (
-      <PublicLayout place={route.place} viewer={member}>
+      <PublicLayout place={route.place} viewer={member} joining={!member && plainSignIn && modeOf(route) === "join"}>
         <SignInPage runtime={runtime} route={route} viewer={member} checking={viewer.kind !== "value"} />
         {viewer.kind === "failed" ? (
           <div role="alert" className="mx-auto mt-4 flex max-w-sm items-center justify-between gap-4 text-sm">

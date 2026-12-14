@@ -42,7 +42,7 @@ import { may } from "../../shell/may.ts"
 import { threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { outline } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
-import { callTool, launchTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
 import {
   buildProblem,
@@ -653,8 +653,7 @@ function createChatActions(args: {
       : { ...target, ...(message ? { attachments: [], tier } : {}), ...input }
     const worker = tool === "swarm_retryTask" || tool === "swarm_steerTask" ||
       tool === "swarm_rebase" || tool === "swarm_dropTask" || tool === "swarm_stopGoal"
-    const request = message || worker ? launchTool(where.viewer.id, tool, payload, ids.make("IdemKey")) : callTool(tool, payload)
-    const outcome = await attempt(where.runtime, request)
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, payload))
     setBusy(false)
     const failure = replyFailureMessage(outcome, "Action could not be completed")
     if (outcome.kind !== "ok" || outcome.value.kind !== "done") {

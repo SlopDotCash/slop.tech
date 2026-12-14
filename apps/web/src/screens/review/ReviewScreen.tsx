@@ -15,6 +15,7 @@ const Verdict = Schema.Literals(["approved", "changes"])
 const ReviewOpenSchema = Schema.Struct({
   project: Schema.String,
   grant: Schema.optional(ReviewGrant),
+  reviewerKey: Schema.optional(Schema.String.check(Schema.isPattern(/^visitor:[a-f0-9]{64}$/))),
   versions: Schema.Array(VersionSchema),
   comments: Schema.Array(ReviewComment),
   posted: Schema.optional(Schema.Int),
@@ -43,11 +44,14 @@ const loadReview = (link: string) =>
     ),
   )
 
-function ProtectedReview({ runtime, link }: { readonly runtime: AppRuntime; readonly link: string }) {
-  const [open, setOpen] = useState<ReviewOpen>()
+function ReviewPassword({ runtime, link, expired, onOpen }: {
+  readonly runtime: AppRuntime
+  readonly link: string
+  readonly expired: boolean
+  readonly onOpen: (review: ReviewOpen) => void
+}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
-  if (open) return <ReviewBody runtime={runtime} link={link} review={open} />
   const unlock = async (password: string) => {
     if (busy || !password) return
     setBusy(true)
@@ -56,13 +60,14 @@ function ProtectedReview({ runtime, link }: { readonly runtime: AppRuntime; read
     const value = attemptOpen.kind === "ok" && attemptOpen.value.kind === "done" ? attemptOpen.value.value : undefined
     const review = Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(value))
     setBusy(false)
-    if (review?.grant) setOpen(review)
+    if (review?.grant) onOpen(review)
     else setError(needsPassword(value) ? "Check the password. After several attempts, wait a minute and try again." :
       "Could not open this review. Check that the link is still active.")
   }
   return (
     <Card className="mx-auto w-full max-w-sm gap-4 p-5">
       <h1 className="text-lg font-semibold">Private review</h1>
+      {expired ? <p role="status" className="text-sm">Your session expired. Enter the password to continue.</p> : null}
       <form className="grid gap-3" onSubmit={(e) => {
         e.preventDefault()
         const password = new FormData(e.currentTarget).get("password")
@@ -168,17 +173,34 @@ export function StopReviewEmails({ runtime, hash }: { readonly runtime: AppRunti
   )
 }
 
-function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppRuntime; readonly link: string; readonly review: ReviewOpen }) {
+function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppRuntime; readonly link: string; readonly review: ReviewOpen | undefined }) {
   const [review, setReview] = useState(initial)
-  const versions = [...review.versions].sort((a, b) => b.n - a.n)
+  const [expired, setExpired] = useState(false)
   const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
-  const me = review.me
   const [pin, setPin] = useState<{ x: number; y: number }>()
   const [pinning, setPinning] = useState(false)
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [draft, setDraft] = useState("")
+  const [replies, setReplies] = useState<Readonly<Record<number, string>>>({})
   const [notice, setNotice] = useState<{ readonly tone: "ok" | "destructive"; readonly text: string } | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  if (!review || expired) {
+    return <ReviewPassword runtime={runtime} link={link} expired={expired} onOpen={(next) => {
+      if (!review?.reviewerKey || next.reviewerKey !== review.reviewerKey || !next.me ||
+          review.versions[0]?.n !== next.versions[0]?.n) {
+        setDraft("")
+        setReplies({})
+        setPin(undefined)
+        setSelected(undefined)
+        setVersionPick(undefined)
+      }
+      setNotice(undefined)
+      setExpired(false)
+      setReview(next)
+    }} />
+  }
+  const me = review.me
+  const versions = [...review.versions].sort((a, b) => b.n - a.n)
   const newest = versions[0]
   if (!newest) {
     return (
@@ -197,6 +219,11 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
     setBusy(true)
     const outcome = await attempt(runtime, callTool(tool, { link, ...(review.grant && { grant: review.grant }), ...input }))
     setBusy(false)
+    if (review.grant && outcome.kind === "ok" && outcome.value.kind === "refused" &&
+        outcome.value.why.kind === "Rejected" && outcome.value.why.event === "reviewGrantExpired") {
+      setExpired(true)
+      return undefined
+    }
     const result = outcome.kind === "ok" && outcome.value.kind === "done"
       ? Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(outcome.value.value)) : undefined
     if (!result?.me || (subscribed !== undefined && result.me.subscribed !== subscribed)) {
@@ -298,7 +325,15 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
             selected={selected}
             onSelect={setSelected}
             busy={busy}
-            onReply={me ? async (comment, text) => !!(await send("review_reply", { comment, text }, "Reply posted")) : undefined}
+            replies={me ? {
+              drafts: replies,
+              edit: (n, text) => setReplies((old) => ({ ...old, [n]: text })),
+              post: (n, text) => {
+                void send("review_reply", { comment: n, text: text.trim() }, "Reply posted").then((sent) => {
+                  if (sent) setReplies((old) => old[n] === text ? { ...old, [n]: "" } : old)
+                })
+              },
+            } : undefined}
           />
         </aside>
       </div>
@@ -322,10 +357,8 @@ export function ReviewScreen({ runtime, link }: { readonly runtime: AppRuntime; 
           <h1 className="sr-only">Review</h1>
           <EmptyState title="This link has ended" />
         </>
-      ) : loaded.value.kind === "locked" ? (
-        <ProtectedReview key={link} runtime={runtime} link={link} />
       ) : (
-        <ReviewBody key={link} runtime={runtime} link={link} review={loaded.value.review} />
+        <ReviewBody key={link} runtime={runtime} link={link} review={loaded.value.kind === "open" ? loaded.value.review : undefined} />
       )}
     </div>
   )

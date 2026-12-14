@@ -38,7 +38,7 @@ import { may } from "../../shell/may.ts"
 import { orgOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { deviceTheme, observeTheme, setDeviceTheme } from "../../shell/browser.ts"
 import { to, useSignOut } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { AuthorizedAgents } from "../agents/AgentsScreen.tsx"
 import type { AccessChange, AccountAccess } from "./access.vibe"
 
@@ -196,7 +196,7 @@ function ApprovalsSection({ self, org, prefs }: { readonly self: Self; readonly 
     if (busy) return
     setStatus("saving")
     const tool = "cents" in change ? "approvals_setSpendLimit" : "approvals_requireApproval"
-    const outcome = await attempt(self.runtime, callTool(tool, { org, key: self.viewer.id, ...change }))
+    const outcome = await attempt(self.runtime, launchTool(self.viewer.id, tool, { org, key: self.viewer.id, ...change }))
     if (outcome.kind === "failed" || !savedPolicy(outcome.value)) return setStatus("failed")
     const { after } = outcome.value
     if ("cents" in change ? after.limit !== change.cents : after.needing.includes("Routine") !== change.required) return setStatus("failed")

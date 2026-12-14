@@ -36,7 +36,7 @@ import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { buildSendInput } from "../chat/chatFrames.ts"
 import { DomainRegistration } from "./DomainRegistration.tsx"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
 import { type DomainInfo, type HostingRelease, refreshHosting, releasePending, type ReleaseProject, watchHosting } from "./release.vibe"
@@ -133,8 +133,8 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
     setBusy(true)
     setError(undefined)
     const outcome = await attempt(where.runtime, "add" in command
-      ? callTool("hosting_addDomain", { ...project, hostname: command.add, quotedMonthlyCents: command.quotedMonthlyCents })
-      : callTool("hosting_removeDomain", { ...project, hostname: command.remove }))
+      ? launchTool(where.viewer.id, "hosting_addDomain", { ...project, hostname: command.add, quotedMonthlyCents: command.quotedMonthlyCents })
+      : launchTool(where.viewer.id, "hosting_removeDomain", { ...project, hostname: command.remove }))
     const failure = replyFailureMessage(outcome, "Could not confirm the domain change. Refresh to check its status.")
     setError(failure)
     if (failure === undefined) {
@@ -308,7 +308,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   readonly canBuild: boolean
 }) {
   const scope = `${project.org}/${project.project}`
-  const live = useLive(where.runtime, `hosting/${scope}`, () => watchHosting(project))
+  const live = useLive(where.runtime, `hosting/${where.viewer.id}/${scope}`, () => watchHosting(where.viewer.id, project))
   const hosting = live.kind === "value" ? live.value : undefined
   const awaitingMain = (hosting?.publication === "platform" || hosting?.publication === "platformAndCustom") && !hosting.release
   const candidate = hosting?.release?.candidate
@@ -358,7 +358,7 @@ export function PwaTarget({ where, project, canBuild }: { readonly where: Where;
     }
     const { thread, clientId, key, saved } = intent.value
     const input = buildSendInput("chat_startThread", where.org, project, thread, "build", pwaPrompt, [], clientId, tier)
-    const outcome = await attempt(where.runtime, callTool("chat_startThread", input, clientId))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_startThread", input, clientId))
     const accepted = outcome.kind === "ok" && outcome.value.kind === "done"
     if ((accepted && current()) || confirmedRefusal(outcome)) await attempt(where.runtime, finishLaunch(key, saved))
     setBusy(false)

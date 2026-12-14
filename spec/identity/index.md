@@ -33,6 +33,13 @@ progress, and the others wait for it. Opening GitHub or Google hands off
 sign-in without claiming success or failure before the person comes back.
 If the email link opens another tab, the original tab can resume the session.
 
+An action in a signed-in workspace belongs to the person who opened it.
+If another tab signs in as someone else, reject the original action and
+refresh the session even when both people belong to the same organization.
+This includes opening source history, comparing versions and starting a
+GitHub connection. Never retry the action as the replacement user. Clients
+visiting a review link continue to use their own visitor permission.
+
 Private pages identify the destination while access is checked. Billing,
 Team, Settings, Publish and Staff load their own screens on first visit.
 A failed download offers a reload at the same destination. Moving
@@ -1163,8 +1170,12 @@ in one log, newest first, and filter by organization, project, category or
 UTC time range. Keep events with the same timestamp in stable order across
 pages. Include support visits, access changes, discount actions and build
 outcomes. Record when a build fails or checks pass, even when a preview
-is still being prepared. For a setup failure, name the step that stopped.
-Identify organizations and projects by their directory entries.
+is still being prepared. A completed check refreshes the thread and
+project counts even when it leaves no further work queued. For a setup
+failure, name the step that stopped.
+Identify organizations and projects by their directory entries. In both
+logs and support views, hide a project title derived from the customer's
+opening message. Keep that title in the customer's workspace.
 Use fixed event labels. Omit message contents, commands, credentials, codes,
 member details and provider responses. Honor the same retention and purge
 boundaries as Activity. Check staff access again for every page.

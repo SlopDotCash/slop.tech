@@ -34,7 +34,7 @@ import { attempt } from "../../run.ts"
 import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf, waitingOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool, notifyInvalidation } from "../../transport.vibe"
+import { launchTool, notifyInvalidation } from "../../transport.vibe"
 
 const DeletedProject = Schema.Struct({
   id: Schema.String.check(Schema.makeFilter((id) => ids.parse("ProjectId", id) !== undefined)),
@@ -261,7 +261,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
   const restoreProject = async ({ id, name }: typeof DeletedProject.Type) => {
     if (!canManage || restoring) return
     setRestoring(id)
-    const outcome = await attempt(where.runtime, callTool("projects_restore", { org: where.org, project: id }, ids.make("IdemKey")))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "projects_restore", { org: where.org, project: id }, ids.make("IdemKey")))
     setRestoring(undefined)
     if (outcome.kind !== "ok" || outcome.value.kind !== "done" || !restored(outcome.value.value)) {
       toast({ title: `Could not restore ${name}`, variant: "danger" })

@@ -16,7 +16,7 @@ import { Cells, sure } from "./cells.vibe"
 import { Credentials, MisnamedNeeds, ReviewLinks, StaffAudit, acting, edgeViewer, mayStepUp, misnamedNeeds, needsNothing, offers, organizationState, permits, recordStaffSupportAccess, scoped } from "./edge.auth.vibe"
 import { absoluteUrl, digest, sessionTag, webHeaders } from "./edge.web.ts"
 import { handleGitDirectPushed, handleGitRepoToken, handleGitSmartHttp, gatewayCredentials } from "./git.vibe"
-import { ListsService, ThreadBuild, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, suspensionOf, type ListSubscription } from "./lists.vibe"
+import { ListsService, ThreadBuild, activityLabel, authorizeListRead, handleGetList, parseListSubscription, projectSnapshot, projectThreadState, projectTitle, supportProjectName, suspensionOf, type ListSubscription } from "./lists.vibe"
 import { reviewRequest, stopReviewEmail } from "./review.web.vibe"
 import { downloadArchive, projectOf, acceptGitHubMerge, sourceHistory, sourceTool, githubSetup } from "./source.vibe"
 import { WalletStatus, interactiveWork, wholeOrg, workspaceAccess } from "./policies.vibe"
@@ -290,7 +290,7 @@ const activityUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", 
 const supportUnavailable = { status: 503, reply: refused({ kind: "NotAnInput", issues: "Support is unavailable" }) }
 const supportProjectLimit = 200
 schema SupportOrganization { id: string; name: string; builders: number }
-schema SupportProject { project_id: string; name: string; status?: string; leases?: number; data?: { waiting?: number; running?: number; provisioned?: number } }
+schema SupportProject { project_id: string; name: string; status?: string; leases?: number; data?: { prompt?: string; waiting?: number; running?: number; provisioned?: number } }
 schema SupportActivity { event_id: string; event_kind: string; occurred_at: number }
 const pagePosition = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const SupportPage = Schema.Struct({ offset: pagePosition, through: Schema.optional(pagePosition) })
@@ -362,7 +362,7 @@ effect function openSupportView(cell: CellRef, viewer: Acting, input: unknown, i
       } : {}),
     } : {}),
     projects: (try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportProject))(projects.slice(0, supportProjectLimit)))).map((project) => ({
-      id: project.project_id, name: project.name,
+      id: project.project_id, name: supportProjectName(project.project_id, project.name, project.data?.prompt),
       usage: totals.get(project.project_id),
       ...(page ? {
         leases: project.leases, waiting: project.data?.waiting, running: project.data?.running,
@@ -620,6 +620,11 @@ effect function signedIn(edge: Edge) {
   return try (try Credentials).evidence(edge.request)
 }
 
+function matchesWorkspacePerson(edge: Edge, evidence: Evidence | undefined) {
+  const expected = edge.request.headers["x-slop-person"]
+  return expected === undefined || ((evidence?.kind === "session" || evidence?.kind === "access") && evidence.person === expected)
+}
+
 effect function staffAccess(edge: Edge) {
   if (!edge.request.headers.cookie || edge.request.headers.authorization || edge.request.headers["x-vibecloud-staff-token"]) return unauthorized(edge.url)
   const evidence = try signedIn(edge)
@@ -732,8 +737,7 @@ effect function stopReviewerNotices(edge: Edge) {
 
 effect function runTool(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
-  const expected = edge.request.headers["x-slop-person"]
-  if (expected !== undefined && ((evidence?.kind !== "session" && evidence?.kind !== "access") || evidence.person !== expected)) return unauthorized(edge.url)
+  if (!matchesWorkspacePerson(edge, evidence)) return unauthorized(edge.url)
   const header = edge.request.headers["idempotency-key"] ?? try sure(() => ids.make("IdemKey"))
   const name = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   if (evidence === undefined && !name.startsWith("review_")) return unauthorized(edge.url)
@@ -1025,7 +1029,7 @@ effect function gitSmartRoute(edge: Edge, matched: ReadonlyArray<string>) {
 
 effect function githubRoute(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (!evidence) return unauthorized(edge.url)
+  if (!evidence || !matchesWorkspacePerson(edge, evidence)) return unauthorized(edge.url)
   const callback = edge.request.method === "GET"
   if (!callback && edge.request.headers.origin && edge.request.headers.origin !== originOf(edge.url)) return json({ error: "Invalid origin" }, 403)
   const result = try Effect.result(githubSetup(callback ? undefined : try body(edge), evidence, callback ? edge.url : undefined))
@@ -1035,7 +1039,7 @@ effect function githubRoute(edge: Edge) {
 
 effect function sourceRoute(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (!evidence || !matchesWorkspacePerson(edge, evidence)) return unauthorized(edge.url)
   if (edge.request.method === "GET") return try downloadArchive(edge.url, evidence, toolSubject(evidence))
   return try sourceHistory(try body(edge), evidence, subjectOf(evidence))
 }

@@ -407,9 +407,21 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
   const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
   const people = Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
     (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
+  const onResume = (workspace: boolean) => Stream.drain(Stream.mapEffect(Stream.drop(Stream.changes(accessChecks), 1), (available) => effect {
+    if (!available) return
+    const checked = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => effect {
+      const account = try fetchUser
+      if (account?.id === current?.id) return Option.none()
+      return Option.some(account && workspace ? try withOrganizations(account) : account)
+    }))
+    if (Result.isFailure(checked)) {
+      try SubscriptionRef.set(ref, null)
+      throw checked.failure
+    }
+  }))
   const identity = Stream.unwrap(effect {
     try Effect.uninterruptible(SubscriptionRef.updateSomeEffect(ref, (current) => current === null ? Effect.map(fetchUser, Option.some) : succeed(Option.none())))
-    return Stream.map(people, (current) => current && { id: current.id, workspaceTourPending: current.workspaceTourPending })
+    return Stream.merge(Stream.map(people, (current) => current && { id: current.id, workspaceTourPending: current.workspaceTourPending }), onResume(false))
   })
   const viewerStream = Stream.unwrap(effect {
     const loaded = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => {
@@ -421,7 +433,7 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
       try SubscriptionRef.updateSome(ref, (current) => current && !current.orgs ? Option.some(null) : Option.none())
       throw loaded.failure
     }
-    return Stream.filter(people, (current): current is Viewer | undefined => !current || !!current.orgs)
+    return Stream.merge(Stream.filter(people, (current): current is Viewer | undefined => !current || !!current.orgs), onResume(true))
   })
 
   return { ref, refreshViewer, changed, identity, viewerStream }

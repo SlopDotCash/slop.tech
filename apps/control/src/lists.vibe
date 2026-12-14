@@ -769,7 +769,7 @@ async function staffLogs(db: D1DatabaseLike, query: typeof StaffLogQuery.Type, n
       SELECT occurred_at, 2 * rowid + 1, org_id, project_id, event_kind FROM staff_events
     )
     SELECT e.at, e.position, e.event_kind, o.id AS org, o.name, NULLIF(e.project_id, '') AS project,
-      CASE WHEN instr(trim(json_extract(p.data_json, '$.prompt')), p.name) IS NOT 1 THEN NULLIF(p.name, '') END AS projectName
+      p.name AS projectName, json_extract(p.data_json, '$.prompt') AS prompt
     FROM events AS e
     LEFT JOIN control_organization_bootstrap AS boot ON boot.org_id = e.org_id AND boot.ready = 1
     LEFT JOIN organization AS o ON o.id = boot.org_id
@@ -783,9 +783,10 @@ async function staffLogs(db: D1DatabaseLike, query: typeof StaffLogQuery.Type, n
   `).bind(Math.max(activityStart(now), from ?? 0), Math.min(now, through ?? now),
     ...(org ? [org] : []), ...(project ? [project] : []), ...(category ? [JSON.stringify(kinds)] : []),
     ...(before ? [before.at, before.position] : [])).all()
-  const items = rows.results.slice(0, 50).map(({ at, position, org, name, project, projectName, event_kind }) => ({
+  const items = rows.results.slice(0, 50).map(({ at, position, org, name, project, projectName, prompt, event_kind }) => ({
     at, position, ...activityLabel(Schema.decodeUnknownSync(Schema.String)(event_kind)),
-    ...(org ? { org, name } : {}), ...(project ? { project } : {}), ...(projectName ? { projectName } : {}),
+    ...(org ? { org, name } : {}),
+    ...(typeof project === "string" ? { project, projectName: supportProjectName(project, projectName, prompt) } : {}),
   }))
   const last = items.at(-1)
   return Schema.decodeUnknownSync(StaffLogPage)({
@@ -921,8 +922,17 @@ export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): F
   return timer === undefined ? frame : { ...frame, rows: [frame.rows?.[0], timer] }
 }
 
+const promptTitle = (prompt?: string) => prompt?.trim().split(/\s+/, 4).join(" ")
+
+export function supportProjectName(project: string, name: unknown, prompt: unknown) {
+  if (typeof name !== "string" || !name.trim() || name === project || (typeof prompt === "string" && name === promptTitle(prompt))) {
+    return "Untitled project"
+  }
+  return name
+}
+
 export function projectTitle(project: ProjectId, name?: string, prompt?: string) {
-  return name?.trim() || prompt?.trim().split(/\s+/).slice(0, 4).join(" ") || project
+  return name?.trim() || promptTitle(prompt) || project
 }
 
 export function projectSnapshot(

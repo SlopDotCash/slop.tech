@@ -31,6 +31,12 @@ every request. Changing the expiry keeps the password. Replacing the link
 requires choosing its protection again. The password never enters the
 project, notifications, URLs or browser storage. Limit guesses per link.
 
+If permission expires while posting feedback, hide the preview and ask
+for the password again in place. Keep unsent comments, replies and pins
+in this tab only for the same visitor, link and version. Compare an opaque
+visitor key scoped to this link after unlocking. Never replay feedback
+or a verdict after the visitor unlocks the review.
+
 When a builder opens a saved Design review, its thread and revision select
 one checked preview. Every supplied selector must match. An unqualified
 review opens the active share or, when sharing is off, the newest preview.
