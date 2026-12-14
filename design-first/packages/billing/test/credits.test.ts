@@ -85,7 +85,7 @@ it('locks paid top-ups until resubscription and keeps their expiry after reopeni
   const next = Date.UTC(2028, 2, 31);
   const read = async () => accountView(await driver.observe("wallet"));
   expect(await driver.dispatch("wallet", { type: "topUp", order: "free" }, "Person")).toBe("refused");
-  const plan = { type: "subscribed", eventId: "evt", customer: "cus", sub: "sub", plan: "Pro100", starts: made, ends, made } as const;
+  const plan = { type: "subscribed", eventId: "evt", customer: "cus", sub: "sub", plan: "Pro100", nextPlan: "Pro100", ending: false, starts: made, ends, made } as const;
   await driver.dispatch("wallet", plan, "Stripe");
   await driver.dispatch("wallet", { type: "topUp", order: "top_up" }, "Person");
   expect((await read()).account.orders.at(-1)?.amount).toBe(1500);
@@ -125,7 +125,7 @@ it('releases monthly on a leap-day boundary and reconciles an expired reservatio
   const invoice = { ...subscription, type: "creditInvoice", payment: "invoice", cents: 50000 } as const;
   expect(await driver.dispatch("wallet", invoice, "Stripe")).toBe("accepted");
   expect((await read()).credits).toBe(10);
-  await driver.dispatch("wallet", { ...subscription, type: "subscribed", eventId: "accepted", customer: "buyer" }, "Stripe");
+  await driver.dispatch("wallet", { ...subscription, type: "subscribed", nextPlan: subscription.plan, ending: false, eventId: "accepted", customer: "buyer" }, "Stripe");
   expect(await driver.dispatch("wallet", invoice, "Stripe")).toBe("refused");
   expect((await read()).credits).toBe(40);
   const february = await tick(Date.UTC(2028, 1, 29));
@@ -147,7 +147,7 @@ it('spends the earliest monthly points before a top-up, with an extra month of r
   const ends = Date.UTC(2028, 1, 29, 12);
   const expires = Date.UTC(2028, 2, 31, 12);
   const plan = { sub: "sub", plan: "Pro100", starts, ends, made: starts } as const;
-  await driver.dispatch("wallet", { ...plan, type: "subscribed", eventId: "started", customer: "buyer" }, "Stripe");
+  await driver.dispatch("wallet", { ...plan, type: "subscribed", nextPlan: plan.plan, ending: false, eventId: "started", customer: "buyer" }, "Stripe");
   await driver.dispatch("wallet", { type: "topUp", order: "extra" }, "Person");
   await driver.dispatch("wallet", { type: "orderPaid", eventId: "paid", payment: "pi", order: "extra", made: starts }, "Stripe");
   await driver.dispatch("wallet", { type: "creditInvoice", ...plan, payment: "month1", cents: 2500 }, "Stripe");

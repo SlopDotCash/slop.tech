@@ -159,7 +159,10 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const customer = `cus_${id.slice(-12)}`
       const starts = now()
       const ends = afterMonths(starts, annualPlan(a.asked) ? 12 : 1)
-      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, creditInvoice(subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"), `invoice_${eventId}`, sub, a.asked, priceOf(a.asked), starts, ends, starts, "Stripe"))
+      if (canSubscribed(a, eventId, sub, customer, a.asked, a.asked, false, starts, ends, starts, "Stripe")) {
+        const active = subscribed(a, eventId, sub, customer, a.asked, a.asked, false, starts, ends, starts, "Stripe")
+        setAccount(id, creditInvoice(active, `invoice_${eventId}`, sub, a.asked, priceOf(a.asked), starts, ends, starts, "Stripe"))
+      }
       return `${a.back === "" ? "/plan" : a.back}?checkout=done`
     }
     const held = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.portal === url)

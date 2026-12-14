@@ -125,10 +125,14 @@ function shownSession(session: StripeObject) {
   return { ...session, payment_intent_data: undefined, _resolved_line_items: undefined, _coupon_id: undefined, _promo_id: undefined, _subscription_metadata: undefined }
 }
 
-function schedulesDowngrades(configuration: StripeObject | undefined): boolean {
+function schedulesChange(configuration: StripeObject | undefined, current: StripeObject, chosen: StripeObject): boolean {
   const update = (configuration?.features as { readonly subscription_update?: { readonly schedule_at_period_end?: { readonly conditions?: unknown } } } | undefined)?.subscription_update
   const conditions = update?.schedule_at_period_end?.conditions
-  return Array.isArray(conditions) && conditions.some((condition) => (condition as { readonly type?: unknown }).type === "decreasing_item_amount")
+  return Array.isArray(conditions) && conditions.some((condition: unknown) => {
+    if (!condition || typeof condition !== "object" || !("type" in condition)) return false
+    if (condition.type === "decreasing_item_amount") return Number(chosen.unit_amount) < Number(current.unit_amount)
+    return condition.type === "shortening_interval" && intervalSeconds(chosen) < intervalSeconds(current)
+  })
 }
 
 function declineFor(card: string): string | undefined {
@@ -148,7 +152,10 @@ function refusedOnAttach(card: string): string | undefined {
   return declineFor(card)
 }
 
-function intervalSeconds(interval: Interval, count: number): number {
+function intervalSeconds(price: StripeObject | undefined): number {
+  const recurring = price?.recurring as Json | undefined
+  const interval = recurring?.interval
+  const count = integer(recurring?.interval_count) ?? 1
   const base = interval === "day" ? 86_400 : interval === "week" ? 7 * 86_400 : interval === "year" ? 365 * 86_400 : 30 * 86_400
   return base * count
 }
@@ -641,8 +648,7 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
   effect function createSubscriptionFrom(customerId: string, resolvedItems: ReadonlyArray<{ readonly price: StripeObject; readonly quantity: number }>, discount: StripeObject | null, defaultPmId: string | null, meta: Readonly<Record<string, string>>, collectionMethod: string, base: string, overrideMethod?: StripeObject) {
     const created = try w.now()
     const firstPrice = resolvedItems[0].price
-    const rec = (firstPrice.recurring as { readonly interval: Interval; readonly interval_count: number } | null) ?? { interval: "month" as Interval, interval_count: 1 }
-    const periodEnd = created + intervalSeconds(rec.interval, rec.interval_count)
+    const periodEnd = created + intervalSeconds(firstPrice)
     const subItems = resolvedItems.map((entry) => ({ id: w.idOf("si"), object: "subscription_item", created, current_period_end: periodEnd, current_period_start: created, price: entry.price, quantity: entry.quantity }))
     const subscription: StripeObject = w.keep({
       id: w.idOf("sub"), object: "subscription", billing_cycle_count: 1, cancel_at_period_end: false, canceled_at: null, collection_method: collectionMethod, created, currency: firstPrice.currency,
@@ -775,10 +781,9 @@ function stripeSubscriptions(w: StripeWorld, catalog: StripeCatalog) {
       if (waiting !== undefined && firstItem !== undefined) firstItem.price = waiting
       try schedules.releaseSchedule(sub)
       const firstPrice = itemsOf(sub)[0]?.price as StripeObject | undefined
-      const rec = (firstPrice?.recurring as { readonly interval: Interval; readonly interval_count: number } | null | undefined) ?? { interval: "month" as Interval, interval_count: 1 }
       const nextStart = Math.max(ts, periodEndOf(sub))
       const nextCycle = (sub.billing_cycle_count as number) + 1
-      setPeriod(sub, nextStart, nextStart + intervalSeconds(rec.interval, rec.interval_count))
+      setPeriod(sub, nextStart, nextStart + intervalSeconds(firstPrice))
       sub.billing_cycle_count = nextCycle
       const billed = try createAndAttemptInvoice(sub, "subscription_cycle", nextCycle, base)
       if (billed.paid) {
@@ -1184,7 +1189,7 @@ effect function handleStripeControl(w: StripeWorld, payments: StripePayments, su
         ? try w.invalid("Unrecognized portal action.", "action")
         : chosen.id === current?.id && subs.scheduledPrice(sub) !== undefined
           ? try subs.keepPlan(sub)
-          : Number(chosen.unit_amount) < Number(current?.unit_amount) && schedulesDowngrades(configuration)
+          : current !== undefined && schedulesChange(configuration, current, chosen)
             ? try subs.scheduleDowngrade(sub, chosen)
             : try subs.updateSubscription(sub, { items: [{ id: item.id, price: chosen.id }] })
     if (changed.status !== 200) return changed

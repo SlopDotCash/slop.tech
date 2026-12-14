@@ -102,7 +102,9 @@ export function decodeAccount(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const value = raw as Record<string, unknown>
   const reminder = value.reminder
-  const state = { portalPlan: initial.portalPlan, told: initial.told, heardAt: initial.heardAt, freeFrom: value.periodStarts, back: initial.back, owed: initial.owed, ...value }
+  const state = { portalPlan: initial.portalPlan, told: initial.told, heardAt: initial.heardAt, freeFrom: value.periodStarts,
+    failedAt: value.pastDue === true ? value.heardAt ?? initial.failedAt : initial.failedAt,
+    reportedPlan: value.plan, planAt: value.heardAt ?? initial.planAt, back: initial.back, owed: initial.owed, ...value }
   const upgraded = typeof reminder === "object" && reminder !== null ? { ...state, reminder: { failed: false, page: "", ...reminder } } : state
   if (value.version === 3) return decodeState(upgraded)
   if (value.version === 2) return decodeState({ receipts: [], ...upgraded, lots: [], now: 0, version: 3 })
@@ -716,7 +718,8 @@ const endedBy = (m: OrderMsg): Event => ({ type: "orderEnded", eventId: m.eventI
 const subscribedBy = (m: StripeMsg): Event | undefined =>
   m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.starts === undefined || m.ends === undefined
     ? undefined
-    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }
+    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan,
+      nextPlan: m.next ?? m.plan, ending: m.ending ?? false, starts: m.starts, ends: m.ends, made: m.made }
 
 const PointInvoice = Schema.Struct({
   payment: Schema.NonEmptyString, sub: Schema.NonEmptyString, plan: PriceSchemas.PaidPlan,
