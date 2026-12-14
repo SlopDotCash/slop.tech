@@ -141,10 +141,16 @@ function anniversary(anchor: number, months: number) {
 function upgradeWindow(contract: NonNullable<WorkspacePlan["contract"]>, at: number) {
   const base = contract.credits.find((grant) => grant.invoice === contract.baseInvoice)?.term
   const end = contract.periodEnd * second
-  if (!base) return { start: 0, end }
+  if (!base) return { start: 0, stripeStart: 0, end }
   let month = 0
   while (month + 1 < base.months && anniversary(base.anchor, month + 1) <= at) month++
-  return { start: anniversary(base.anchor, month) / second, end: Math.min(end, anniversary(base.anchor, month + 1)) }
+  const stripeStart = Math.round((base.anchor + (end - base.anchor) * month / base.months) / second)
+  return { start: anniversary(base.anchor, month), stripeStart, end: Math.min(end, anniversary(base.anchor, month + 1)) }
+}
+
+function allocationStart(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
+  return invoice.offer && invoice.reason === "subscription_update" && plan.contract && plan.action.phase === "pending"
+    ? upgradeWindow(plan.contract, plan.action.at).start : invoice.periodStart * second
 }
 
 function releaseDate({ term }: Grant) {
@@ -217,7 +223,7 @@ function workspaceCredits(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type,
   if (!offer) return []
   const upgrade = invoice.reason === "subscription_update"
   const previous = contract?.expired ? contract.credits : contract ? settleUsage(contract.credits, included) : plan.frozen ?? []
-  const start = invoice.periodStart * second
+  const start = allocationStart(plan, invoice)
   const end = invoice.periodEnd * second
   const base = previous.find((grant) => grant.invoice === contract?.baseInvoice)
   const anchor = upgrade && base?.term ? base.term.anchor : start
@@ -343,7 +349,7 @@ export effect function packEvents(payment: typeof PointPack.Type | typeof Wallet
 const AdjustmentDetail = Schema.Struct({
   orgId: Schema.NonEmptyString, adjustments: Schema.Array(PlanAdjustment), termEnd: Schema.Int, credits: Schema.Array(CreditGrant),
 })
-const StoredInvoice = Schema.fromJsonString(Schema.Struct({ receipt: PaidInvoice, granted: Schema.optional(Schema.Int) }))
+const StoredInvoice = Schema.fromJsonString(Schema.Struct({ receipt: PaidInvoice, granted: Schema.optional(Schema.Int), startsAt: Schema.optional(Schema.Int) }))
 const StoredAdjustment = Schema.fromJsonString(PlanAdjustment)
 
 function adjustmentId(adjustment: Adjustment) {
@@ -385,7 +391,7 @@ effect function invoiceRows(contract: WorkspacePlan["contract"]) {
     else changes.set(item.invoice, [item])
   }
   for (const row of invoices) {
-    const { receipt, granted } = try orDie(Schema.decodeUnknownEffect(StoredInvoice)(row.body))
+    const { receipt, granted, startsAt } = try orDie(Schema.decodeUnknownEffect(StoredInvoice)(row.body))
     if (receipt.offer?.plan === "Business" && receipt.subscription === contract?.subscription && receipt.periodEnd === contract.periodEnd) {
       firstBusinessInvoice = receipt.invoice
     }
@@ -396,7 +402,7 @@ effect function invoiceRows(contract: WorkspacePlan["contract"]) {
     const original = granted ?? (receipt.elapsed ? 0 : legacyGrant(receipt.amount))
     summaries.push({
       kind: "planInvoice", id: receipt.invoice, totalCents: receipt.amount, refundedCents,
-      periodStart: receipt.periodStart * second, periodEnd: receipt.periodEnd * second,
+      periodStart: startsAt ?? receipt.periodStart * second, periodEnd: receipt.periodEnd * second,
       creditHundredths: state === "reversed" ? 0 : original - reversedGrant(original, receipt.amount, refundedCents),
       status: state === "reversed" ? refundedCents === receipt.amount ? "refunded" : "reversed" :
         state === "dispute" ? "disputed" : state === "review" ? "partial" :
@@ -607,7 +613,7 @@ function invoiceMatches(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
         contract.price !== invoice.previousPrice || contract.attempt !== invoice.attempt || contract.customer !== invoice.customer ||
         action.phase !== "pending" || !action.offer || !equalOffer(action.offer, invoice.offer) ||
         invoice.invoice !== action.invoice || invoice.previousBuilders !== 1 || invoice.builders !== 1 ||
-        invoice.periodEnd !== contract.periodEnd || invoice.periodStart !== upgradeWindow(contract, action.at).start ||
+        invoice.periodEnd !== contract.periodEnd || invoice.periodStart !== upgradeWindow(contract, action.at).stripeStart ||
         invoice.amount !== action.quote.amount) return undefined
     return plan.roster.seats
   }
@@ -744,7 +750,8 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       if (Option.isNone(paid)) throw stale
       const receipt = paid.value
       const seats = invoiceMatches(plan, receipt)
-      if (!seats || receipt.orgId !== cell.org || receipt.periodEnd * second !== event.termEnd || receipt.periodStart * second > now) throw stale
+      const startsAt = allocationStart(plan, receipt)
+      if (!seats || receipt.orgId !== cell.org || receipt.periodEnd * second !== event.termEnd || startsAt <= 0 || startsAt > now) throw stale
       const { checkout, subscription, item, price, customer, attempt, periodEnd } = receipt
       if (receipt.offer) {
         const archive = event.type === "archivePlan"
@@ -756,7 +763,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
             event.issued !== totals.issued || event.amount !== receipt.amount)) throw stale
         const baseInvoice = receipt.reason === "subscription_update" ? contract?.baseInvoice : receipt.invoice
         const granted = credits.find((grant) => grant.invoice === receipt.invoice)?.granted ?? 0
-        db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted }))
+        db.run("insert into row (area, kind, id, body) values ('billing','paidInvoice',?,?)", receipt.invoice, JSON.stringify({ receipt, action, granted, startsAt }))
         const next: WorkspacePlan = { roster, action: ready, contract: {
           checkout, subscription, item, price, customer, attempt, periodEnd, seats, credits, expired: archive, offer: receipt.offer, baseInvoice,
         } }
@@ -872,7 +879,7 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
         orgId, subscription: contract.subscription, item: contract.item, price: contract.price,
         previousBuilders: contract.offer ? 1 : contract.seats.length, builders, periodEnd: contract.periodEnd, offer, previousOffer: contract.offer,
         requestedAt: Math.floor(action.at / second),
-        prorationDate: contract.offer ? upgradeWindow(contract, action.at).start : Math.floor(action.at / second),
+        prorationDate: contract.offer ? upgradeWindow(contract, action.at).stripeStart : Math.floor(action.at / second),
       }
       if (action.phase === "updating") {
         if (now >= contract.periodEnd * second) return { kind: "review" as const }

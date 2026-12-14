@@ -883,9 +883,11 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   twelve months. Ending the subscription freezes unexpired points. Paying
   again restores only the unexpired remainder, never the original grant.
   An immediate upgrade costs the full difference for the current monthly
-  allowance. For annual billing, Stripe prorates the annual price difference
-  from the start of that allowance. The payer must approve the exact charge
-  before payment. Release only the difference in points. A quote cannot
+  allowance. Annual billing includes the current and all later monthly
+  allowances in the term, each worth one twelfth of the annual price.
+  Stripe rounds its credit and debit to cents separately. The payer must
+  approve the exact charge before payment. Release only the difference
+  in points. A quote cannot
   cross the next allowance boundary. Apply downgrades and cadence changes
   at renewal. Stopping renewal and undoing a scheduled change preserve the
   paid term. Legacy per-builder contracts keep their original $25 per builder

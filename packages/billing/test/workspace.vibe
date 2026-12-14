@@ -506,9 +506,9 @@ it.live('Workspace changes: late upgrades buy the full monthly difference once, 
       assert.strictEqual(annualPaid.plan.releasesAt, april)
     })
     const may = Date.UTC(2028, 4, 31, 12)
-    try h.env.freezeClock(may - 60_000)
+    try h.env.freezeClock(april)
     const increase = try h.quote({ ...annual, points: 200 })
-    try Effect.try(() => assert.deepStrictEqual([increase.amount, increase.credit, increase.expiresAt], [22945, 3000, may]))
+    try Effect.try(() => assert.deepStrictEqual([increase.amount, increase.credit, increase.expiresAt], [22916, 3000, april + 300_000]))
     try h.acceptQuote(increase)
     try h.env.advance(31_000)
     const changes = try h.stripe.listInvoices(first.customer)
@@ -519,7 +519,10 @@ it.live('Workspace changes: late upgrades buy the full monthly difference once, 
     try h.env.crash(h.cell)
     try h.env.freezeClock(may)
     const next = try h.read()
-    try Effect.try(() => assert.deepStrictEqual([receipt.periodStart * 1000, revised.wallet.included, next.wallet.included], [april, 9000, 15000]))
+    try Effect.try(() => assert.deepStrictEqual([
+      receipt.periodStart * 1000 > april, revised.invoices.find((row) => row.id === receipt.invoice)?.periodStart,
+      revised.wallet.included, next.wallet.included,
+    ], [true, april, 9000, 15000]))
   }
 })
 

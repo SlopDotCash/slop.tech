@@ -10473,8 +10473,8 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const w = s.billing.workspace;
     const change = !w ? "start" : !w.active ? "resume" : offer.cadence !== w.offer.cadence || offerPrice({ ...offer, cadence: "month" }) < offerPrice({ ...w.offer, cadence: "month" }) ? "schedule" : "upgrade";
     const effectiveAt = change === "schedule" ? w.termEnd : now(s);
-    const fraction = change === "upgrade" ? Math.max(0, (w.termEnd - month(w.anchor, w.issues - 1)) / (w.termEnd - w.anchor)) : 1;
-    const amount = change === "schedule" ? 0 : change === "upgrade" ? Math.ceil((offerPrice(offer) - offerPrice(w.offer)) * fraction) : offerPrice(offer);
+    const fraction = change === "upgrade" && offer.cadence === "year" ? (13 - w.issues) / 12 : 1;
+    const amount = change === "schedule" ? 0 : change === "upgrade" ? Math.round(offerPrice(offer) * fraction) - Math.round(offerPrice(w.offer) * fraction) : offerPrice(offer);
     const credit = change === "schedule" ? 0 : change === "upgrade" ? Math.max(0, offer.points - w.offer.points) * pointUnits : offer.points * pointUnits;
     return { offer, change, amount, credit, effectiveAt, renewal: offerPrice(offer), revision: w?.revision ?? 0, org: s.org.slug };
   };

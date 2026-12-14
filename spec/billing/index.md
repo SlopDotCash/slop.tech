@@ -348,8 +348,12 @@ on the UTC billing anniversary, falling on the last day of shorter months.
 A same-cadence upgrade adds only the difference in monthly points.
 Stripe calculates the charge from the start of the current allowance.
 Monthly upgrades cost the full price difference. Annual upgrades cover
-that allowance and the rest of the paid year. Even near renewal, a full
-allowance cannot be bought for a few minutes of service. The payer must
+that allowance and the rest of the paid year in equal monthly shares.
+For each price, Stripe rounds the amount for the remaining shares to
+cents before subtracting the original price from the new one. The
+proration timestamp divides the year into twelve equal intervals for
+pricing only. Invoice history and point releases use the actual calendar
+anniversary, including in short months. The payer must
 approve Stripe's exact charge before the next allowance starts or obtain
 a new quote. Downgrades and cadence changes take effect at renewal.
 
