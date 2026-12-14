@@ -408,6 +408,13 @@ type mismatch or an ordinary failure of that stage qualifies. A reported
 problem with the build machine, network, time limit, report, artifact or
 locked project files only returns a diagnosis.
 
+When Types fails on a source file, the two runners can report the
+compiler's diagnostic number, line and column with a digest of a tracked
+file name at the checked commit. Never pass through compiler text,
+absolute paths, snippets or the surrounding log. Ignore an ambiguous
+location. A hint belongs only to that failed type check. It gives the
+agent no new permission to read or change files.
+
 ```quint
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)

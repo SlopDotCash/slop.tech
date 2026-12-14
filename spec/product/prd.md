@@ -466,6 +466,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
 - Build shows which revision ran, what changed, what passed, and what needs
   attention. A failed thread check starts up to three automatic repairs
   per instruction. A repeated failure asks the person for direction.
+  The agent looks up the failing module at the checked revision.
+  Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
 - Chat reads the project's actual source, including imported workspaces.
   It can edit screens, server modules and their tests independently in

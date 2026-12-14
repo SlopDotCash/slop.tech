@@ -401,6 +401,11 @@ Exercise the main action through the compiled interface, reload and
 confirm the result. When the product has live updates, keep a second
 reader connected and check what that reader sees after the change.
 Use the preview's own origin for browser calls and server checks.
+On the first read for a repair, look for the failing module in the
+submitted revision, even if the saved files left it out. For backend
+failures, start with the server and the journey that tests it. Keep the
+ordinary file and size limits. An explicit inspection still chooses its
+own files. A hint never follows a new submission or a changed branch.
 For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.

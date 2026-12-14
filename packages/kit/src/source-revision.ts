@@ -194,6 +194,14 @@ export const RevisionServerIssue = Schema.Literals([
   "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
+const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
+export const CompilerFinding = Schema.Struct({
+  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  code: Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)),
+  line: coordinate,
+  column: coordinate,
+})
+export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literal("backend")])
 export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -222,6 +230,7 @@ export const RevisionChecksSchema = Schema.Struct({
       seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
       failedSeconds: stageSeconds,
       issue: Schema.optionalKey(revisionIssue),
+      compiler: Schema.optionalKey(CompilerFinding),
       probe: Schema.optionalKey(ServerProbe),
       missing: Schema.optionalKey(AppRequirements),
     }),

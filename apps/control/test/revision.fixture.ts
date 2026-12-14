@@ -8,7 +8,7 @@ import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
-import { ApiChecks } from "@vc/kit";
+import { ApiChecks, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { assert, expect, vi } from "vitest";
@@ -649,7 +649,7 @@ export function stubBoatRevision(
     loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
-    typeError?: string;
+    typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
@@ -916,7 +916,8 @@ export function stubBoatRevision(
         await during?.(commands.length);
         const ok = observations.typeError === undefined;
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
-          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, summary: observations.typeError } : { phase, ok: true, seconds: 1 });
+          .slice(0, ok ? 7 : 4)
+          .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
         if (observations.failure === "invalidReport") {
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }
