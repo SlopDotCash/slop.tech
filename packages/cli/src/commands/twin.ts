@@ -191,15 +191,22 @@ async function verify(ctx: CliContext, name: string | undefined): Promise<Comman
   return verdict.agrees ? { ok: true, data: verdict, lines } : { ok: false, message: lines.join("\n"), exitCode: 1, data: verdict };
 }
 
+interface WebsiteClient {
+  websiteCommand(options: { sites: readonly string[]; run: string | undefined; browse: boolean }): Promise<CommandResult>;
+}
+
+function isWebsiteClient(value: unknown): value is WebsiteClient {
+  return typeof value === "object" && value !== null && "websiteCommand" in value && typeof value.websiteCommand === "function";
+}
+
 // spec/checks/index.md, "Story: Check every change"
 async function websites(sites: readonly string[], run: string | undefined, browse: boolean): Promise<CommandResult> {
   const root = process.env.VIBESTACK_EMULATORS_DIR;
   if (!root || !path.isAbsolute(root)) {
     return { ok: false, message: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout.", exitCode: 2 };
   }
-  const client: {
-    websiteCommand(options: { sites: readonly string[]; run: string | undefined; browse: boolean }): Promise<CommandResult>;
-  } = await import(pathToFileURL(path.join(root, "qa/consumer.mjs")).href);
+  const client: unknown = await import(pathToFileURL(path.join(root, "qa/consumer.mjs")).href);
+  if (!isWebsiteClient(client)) return { ok: false, message: "Update the vibestack-emulators checkout to use website checks.", exitCode: 2 };
   return client.websiteCommand({ sites, run, browse });
 }
 

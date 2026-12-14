@@ -172,7 +172,7 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     try {
       const result = await execCli(["twin", "websites", "cloudflare", "--run", "example", "--browse", "--json"]);
       expect(result.code).toBe(2);
-      expect(result.json).toMatchObject({ ok: false, error: expect.stringContaining("VIBESTACK_EMULATORS_DIR") });
+      expect(result.json).toMatchObject({ ok: false, error: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout." });
     } finally {
       vi.unstubAllEnvs();
     }
