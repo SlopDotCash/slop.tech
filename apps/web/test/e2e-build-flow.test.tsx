@@ -1118,6 +1118,17 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     assert.isUndefined(answer.resumeBuild)
     assert.strictEqual(composer.value, "")
   })
+  act(() => srv.publish(chatSub, saved, [{
+    kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "failed", currentStep: "Build failed", error: "Generation interrupted.", steps: [] },
+  }]))
+  await page.shows("Generation interrupted.")
+  await clickButton("Retry build")
+  await waitForUi(() => {
+    const answer = srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input ?? assert.fail("Missing build retry")
+    assert.deepInclude(answer, { thread: threadId, answer: "Retry", message: "Retry" })
+    assert.isUndefined(answer.retryChecks)
+  })
   const legacy = "Restore failed. The build machine could not complete the checks. Retry the build before changing the app."
   const failedRevision = (threadSha: string) => act(() => srv.publish(chatSub, saved, [{
     kind: "chat_meta", title: "Todo Pro", turns: [{ id: "error", role: "system", kind: "error", text: legacy }],
@@ -1126,7 +1137,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   failedRevision("a".repeat(40))
   await page.shows("Setup stopped before checks ran.")
   assert.notInclude(document.body.textContent ?? "", legacy)
-  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Retry checks"))
+  await page.shows("Send a new instruction to continue.")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => /^Retry( build| checks)?$/.test(button.textContent.trim())))
   failedRevision(sha)
   await clickButton("Retry checks")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input, {

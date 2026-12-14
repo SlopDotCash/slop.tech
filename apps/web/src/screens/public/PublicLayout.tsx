@@ -24,7 +24,7 @@ export function Bare({ children }: { readonly children: ReactNode }) {
 export function PageLoading({ children = "Workspace" }: { readonly children?: string }) {
   return (
     <div role="status" aria-label={`Loading ${children}`} className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6">
-      <span className="text-lg font-semibold tracking-tight">{children}</span>
+      <h1 className="text-lg font-semibold tracking-tight">{children}</h1>
       <Skeleton className="h-4 w-2/3" />
       <Skeleton className="h-4 w-1/2" />
     </div>

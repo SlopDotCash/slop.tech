@@ -37,8 +37,11 @@ An action in a signed-in workspace belongs to the person who opened it.
 If another tab signs in as someone else, reject the original action and
 refresh the session even when both people belong to the same organization.
 This includes opening source history, comparing versions and starting a
-GitHub connection. Never retry the action as the replacement user. Clients
-visiting a review link continue to use their own visitor permission.
+GitHub connection. Never retry the action as the replacement user.
+Recheck the account when a window regains focus, even if it stayed visible.
+When someone approves or denies a terminal sign-in, the server must check
+that the decision comes from the person who reviewed the device code.
+Clients visiting a review link continue to use their own visitor permission.
 
 Private pages identify the destination while access is checked. Billing,
 Team, Settings, Publish and Staff load their own screens on first visit.
@@ -1075,6 +1078,7 @@ pure val eval_witness_sometimesLastOwnerDeletedTheirAccount =
 
 ### Only staff suspend or reinstate an organization
 
+Only an active organization can be suspended or reinstated.
 Staff change access in the organization directory, separately from the
 read-only support view. Show the action only for a known suspension
 status. Confirm the organization by typing its current name and choosing
@@ -1085,11 +1089,11 @@ choice, missing identity or uncertain result calls for a fresh directory
 read. Never turn a repeat request into the opposite action.
 
 ```quint
-pure def canSuspend(o: Org, by: Role): bool = by == Staff and not(o.suspended)
+pure def canSuspend(o: Org, by: Role): bool = by == Staff and o.phase == Active and not(o.suspended)
 pure def suspend(o: Org, by: Role): Org =
   { ...o, suspended: true, sessions: 0, containers: 0, boxes: 0, recorded: o.recorded + 1 }
 
-pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.suspended
+pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.phase == Active and o.suspended
 pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, recorded: o.recorded + 1 }
 ```
 

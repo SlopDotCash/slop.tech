@@ -287,13 +287,15 @@ export function buildProblem(active: Thread) {
   return error?.includes(legacySetupFailure) ? "Setup stopped before checks ran." : error
 }
 
-export function retryRevision(active: Thread) {
+export function retryFor(active: Thread) {
   const build = active.buildState
   if (active.workerGoal !== undefined || active.savedBuild || active.requiresFreshInstruction || active.paused || active.starterLeft ||
-      active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
-      active.draftAttachments?.length || !build.sha || (build.threadSha ?? build.sha) !== build.sha ||
-      build.branch !== `thread/${active.id}` || build.runKey !== checksRunKey(`refs/heads/${build.branch}`, build.sha)) return undefined
-  return build.sha
+      (active.state !== "waiting" && active.state !== "review")) return undefined
+  if (active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
+      (!build.sha && !build.runKey)) return { kind: "build" } as const
+  if (active.draftAttachments?.length || !build.sha || (build.threadSha ?? build.sha) !== build.sha ||
+      build.branch !== `thread/${active.id}` || build.runKey !== checksRunKey(`refs/heads/${build.branch}`, build.sha)) return { kind: "instruction" } as const
+  return { kind: "checks", sha: build.sha } as const
 }
 
 export const sendActionFor = (active: Thread, goalActive: boolean): { readonly tool: SendTool; readonly label: string } => {

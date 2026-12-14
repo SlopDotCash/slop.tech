@@ -29,8 +29,8 @@ export effect function recordPrompt(cell: CellRef, key: InstanceKey, event: Extr
   const store = try CellStore
   const request = parsed.value
   const id = JSON.stringify([request.project, request.turn])
-  if (!freePlan(prior)) {
-    if (!event.repeated) store.run("insert or ignore into row (area,kind,id,body) values ('billing','paidPrompt',?,'null')", id)
+  if (!event.repeated && !freePlan(prior)) {
+    store.run("insert or ignore into row (area,kind,id,body) values ('billing','paidPrompt',?,'null')", id)
     return
   }
   if (!event.repeated) store.run("insert into row (area,kind,id,body) values ('billing','freePrompt',?,'null')", id)

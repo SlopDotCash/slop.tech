@@ -1129,6 +1129,13 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.notInclude(JSON.stringify(await historyPage("anonymous-project", { offset: 0 })), inferred)
       assert.lengthOf((await readLogs(slice)).items, 50)
       assert.strictEqual((await lists.query({ kind: "projects", orgId: otherStudio, limit: 1, offset: 0, now }))[0]?.name, inferred)
+      await lists.project({
+        kind: "projects", op: "delete", orgId: otherStudio, projectId: apps[0].id, seq: 3, updatedAt: now + 2,
+        removal: { phase: "Deleted", name: inferred, daysLeft: 30 },
+      })
+      assert.strictEqual((await lists.query({ kind: "deleted", orgId: otherStudio, limit: 1, offset: 0, now: now + 2 }))[0]?.name, inferred)
+      const deletedPage = await readLogs({ ...slice, before: page.before })
+      assert.deepStrictEqual(deletedPage.items.map((event) => event.position), after.items.map((event) => event.position))
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(operator).run()
       assert.strictEqual((await logs({ before: page.before })).status, 403)
       assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: false })

@@ -436,24 +436,31 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   let organizationReads = 0
   let sessionReads = 0
   let accountChanged = false
-  let deviceDecisions = 0
+  let invitationAccepted = false
+  const deviceDecisions: Array<string | null> = []
   let unavailable = true
   const server = makeFakeServer({
     signedIn: false,
     dropFirstWatch: true,
     stepUpTools: new Set(["billing_refund"]),
-    authResponse(path) {
+    authResponse(path, init) {
       if (path === "/auth/get-session") sessionReads++
       if (path === "/auth/sign-in/social" && unavailable) return jsonResponse({ redirect: true, url: "http://provider.example/unavailable" })
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
       if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
+      if (path === "/auth/organization/accept-invitation") invitationAccepted = true
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
-        deviceDecisions++
+        const person = new Headers(init?.headers).get("x-slop-person")
+        deviceDecisions.push(person)
+        if (path === "/auth/device/deny") {
+          accountChanged = true
+          return person === mara.id ? jsonResponse({ code: "ACCOUNT_CHANGED" }, 403) : jsonResponse({ success: true })
+        }
         return jsonResponse({ success: false })
       }
       if (path !== "/auth/organization/list") return undefined
       organizationReads++
-      return organizationReads === 1 ? jsonResponse([]) : undefined
+      return invitationAccepted ? undefined : jsonResponse([])
     },
   })
   const redirects: Array<string> = []
@@ -514,10 +521,18 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   if (request.kind !== "review") assert.fail("The signed-in account could not review its device code")
   accountChanged = true
   assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
-  assert.strictEqual(deviceDecisions, 0)
+  assert.isEmpty(deviceDecisions)
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
   accountChanged = false
+  await rt.runPromise(signIn({ kind: "passkey" }, "in"))
   assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "approve")))._tag, "Failure")
-  assert.strictEqual(deviceDecisions, 1)
+  assert.deepStrictEqual(deviceDecisions, [mara.id])
+  assert.strictEqual((await rt.runPromiseExit(respondToDevice(request, "deny")))._tag, "Failure")
+  assert.deepStrictEqual(deviceDecisions, [mara.id, mara.id])
+  assert.strictEqual((await currentViewer(rt))?.id, "devon")
+  accountChanged = false
+  await rt.runPromise(signIn({ kind: "passkey" }, "in"))
+  assert.deepStrictEqual((await currentViewer(rt))?.orgs, [])
 
   const review = await rt.runPromise(reviewInvite("inv-123"))
   const inviteResult = await rt.runPromise(acceptInvite(review))

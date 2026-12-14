@@ -131,7 +131,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const receipts = try env.at(payee)
     try receipts.command({ kind: "outside", type: "billing.makeOrganization", body: { hadTrial: false }, id: "usage-org" })
     const usageProject = ids.make("ProjectId")
-    const settle = (id: string, body: unknown) => receipts.command({
+    const settle = (id: string, body: unknown, ledger = receipts) => ledger.command({
       kind: "outside", type: "billing.internal_usage", body, id, receipt: id,
     })
     const solReading = { kind: "surplus", receipt: "request-one", org: usageOrg, project: usageProject, model: "gpt-6.2-sol", buyerCostMicro: 1999, inputTokens: 99, outputTokens: 123 }
@@ -165,9 +165,12 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       assert.deepEqual([paidUsage.spent, paidUsage.trialCredit, paidUsage.machineProviderMilli, paidUsage.freeSecondsUsed], [159, trialGrant - 159, 95600, 7200])
       assert.deepEqual(entries.filter((item) => item.meter === "boat").map((item) => item.includedSeconds), [3600, 3600])
     })
-    const reserve = (delivery: string, turn: string, key = delivery) => receipts.command({
-      kind: "outside", type: "billing.reserve_prompt", body: { org: usageOrg, project: usageProject, turn, key }, id: delivery, receipt: delivery,
-    })
+    const reserve = (key: string, turn: string, workspace = usageOrg) => effect {
+      const ledger = try env.at({ kind: "org", org: workspace })
+      return try ledger.command({
+        kind: "outside", type: "billing.reserve_prompt", body: { org: workspace, project: usageProject, turn, key }, id: key, receipt: key,
+      })
+    }
     for (let n = 1; n <= 10; n++) assert.strictEqual((try reserve("model/" + n, "turn/" + n)).kind, "ack")
     assert.strictEqual((try reserve("model/10", "turn/10")).kind, "ack")
     assert.strictEqual((try reserve("repair", "turn/10")).kind, "ack")
@@ -179,6 +182,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     const usage = try (receipts.watch("billing", supportUsageKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
     assert.deepEqual(usage[0]?.rows, [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
     assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000])
+    assert.strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
     const checkoutDelivery = env.receiveWebhook(
       "stripe",
       makeHeaders({ "stripe-signature": sig, "content-type": "application/json" }),
@@ -734,6 +738,14 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
       try deliverInvoice(first, "evt_duplicate_plan")
       const credited = try wallet(orgCell, owner)
       try Effect.try(() => assert.deepStrictEqual([credited.balance, credited.paidFor, credited.included], [replayed.balance, 3, 11250]))
+      assert.strictEqual((try reserve("late-repair", "trial-turn", org)).kind, "ack")
+      const lateRepair = { ...repair, org, receipt: "after-upgrade", operation: "late-repair" }
+      const ledger = try env.at(orgCell)
+      assert.strictEqual((try settle("late-bill", lateRepair, ledger)).kind, "ack")
+      assert.strictEqual((try settle("late-replay", lateRepair, ledger)).kind, "ack")
+      const afterRepair = try wallet(orgCell, owner)
+      assert.deepEqual([afterRepair.freePromptsUsed, afterRepair.spent, afterRepair.included, afterRepair.machineProviderMilli],
+        [1, credited.spent, credited.included, credited.machineProviderMilli + 10000])
       const firstSummary = try readInvoices()
       try Effect.try(() => assert.deepStrictEqual(firstSummary, [{
         kind: "planInvoice", id: first.invoice, totalCents: 7500, refundedCents: 0, creditHundredths: 11250, status: "paid",

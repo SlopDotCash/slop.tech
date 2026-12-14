@@ -244,7 +244,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
 
     return {
       fetcher: ((input, init) => Promise.resolve(handleFetch(input, init))) as typeof globalThis.fetch,
-      switchPerson: (person: string) => { sessionPerson = person },
+      switchPerson: (person: string) => {
+        scenes[`org:${orgId}/identity/${person}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
+        sessionPerson = person
+      },
       social,
       toolCalls,
       accepted,
@@ -758,6 +761,10 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       visibility.mockReturnValue("visible")
       act(() => { document.dispatchEvent(new Event("visibilitychange")) })
       await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "returning"))
+      await second.shows("Send")
+      second.server.switchPerson("other")
+      act(() => { window.dispatchEvent(new Event("focus")) })
+      await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "other"))
       assert.lengthOf(second.server.toolCalls.filter(({ tool }) => tool === "chat_startThread"), 1)
     } finally {
       visibility.mockRestore()

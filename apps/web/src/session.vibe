@@ -407,7 +407,7 @@ effect function viewerState({ fetchUser, fetchViewer, withOrganizations }: AuthR
   const changed = new SignInRefused({ reason: "Your account changed. Reload and try again." })
   const people = Stream.tap(Stream.filter(SubscriptionRef.changes(ref), (current) => current !== null),
     (current) => Effect.sync(() => scopeHomeDraft(current?.id)))
-  const onResume = (workspace: boolean) => Stream.drain(Stream.mapEffect(Stream.drop(Stream.changes(accessChecks), 1), (available) => effect {
+  const onResume = (workspace: boolean) => Stream.drain(Stream.mapEffect(Stream.drop(accessChecks, 1), (available) => effect {
     if (!available) return
     const checked = try Effect.result(SubscriptionRef.updateSomeEffect(ref, (current) => effect {
       const account = try fetchUser
@@ -564,7 +564,7 @@ function organizationSession({ organizationRequest }: AuthRequests, { ref, refre
   }
 }
 
-function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: AuthRequests, { ref }: ViewerState) {
+function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: AuthRequests, { ref, refreshViewer, changed }: ViewerState) {
   return {
     effect askOf(code: string) {
       const current = try SubscriptionRef.get(ref)
@@ -617,9 +617,17 @@ function agentSession({ jsonReq, origin, clientNameOf, fetchUser, redirect }: Au
     effect respondToDevice(request: DeviceRequest, decision: DeviceDecision) {
       const user = try fetchUser
       if (user?.id !== request.person) {
-        throw new SignInRefused({ reason: "Your account changed. Reload and review the request again." })
+        try refreshViewer
+        throw changed
       }
-      const res = try jsonReq(`/auth/device/${decision}`, { method: "POST", body: JSON.stringify({ userCode: request.code }) })
+      const res = try jsonReq(`/auth/device/${decision}`, {
+        method: "POST", cache: "no-store", redirect: "error", headers: actorHeaders(request.person),
+        body: JSON.stringify({ userCode: request.code }),
+      })
+      if (res.status === 401 || (isRecord(res.body) && res.body.code === "ACCOUNT_CHANGED")) {
+        try refreshViewer
+        throw changed
+      }
       if (res.status !== 200 || !isRecord(res.body) || res.body.success !== true) {
         throw new SignInRefused({ reason: "Could not confirm your decision. Check the code and try again." })
       }

@@ -769,7 +769,7 @@ async function staffLogs(db: D1DatabaseLike, query: typeof StaffLogQuery.Type, n
       SELECT occurred_at, 2 * rowid + 1, org_id, project_id, event_kind FROM staff_events
     )
     SELECT e.at, e.position, e.event_kind, o.id AS org, o.name, NULLIF(e.project_id, '') AS project,
-      p.name AS projectName, json_extract(p.data_json, '$.prompt') AS prompt
+      CASE WHEN p.status <> 'Deleted' THEN p.name END AS projectName, json_extract(p.data_json, '$.prompt') AS prompt
     FROM events AS e
     LEFT JOIN control_organization_bootstrap AS boot ON boot.org_id = e.org_id AND boot.ready = 1
     LEFT JOIN organization AS o ON o.id = boot.org_id
