@@ -1,8 +1,8 @@
 // spec/billing/index.md, "A refund pays back only the paid balance, never trial credit or included usage"; spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/billing/index.md, "A charge is never more than the provider's price plus its markup, and is taken from trial credit first, then included usage, then the balance"
 import { CellStore, ids, type SqlDriver, type InstanceKey, type Job, type JobPlan } from "@vc/kit"
-import { emitBillingChargeKeys, emitBillingPauseBuilds, type Event, type Wallet } from "../gen/billing.effect.vibe"
-import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment } from "./providers.vibe"
+import { emitBillingChargeKeys, emitBillingPauseBuilds, paidBalance, type Event, type Wallet } from "../gen/billing.effect.vibe"
+import { StripeBilling, StripePaymentIntentId, StripeRefundId, WalletAdjustment, WalletCheckoutPayment } from "./providers.vibe"
 import { recordPrompt, recordUsage } from "./usage.vibe"
 import { creditGrant, price, reversedGrant } from "../gen/billing__prices.effect.vibe"
 import { decodeWallet, recordDevicePause, recordMachineCharge } from "./wallet.vibe"
@@ -33,7 +33,7 @@ const Plan = Schema.Struct({
 })
 const legResolutionSchema = Schema.Struct({ ...Leg.fields, status: refundStatusSchema, refundId: Schema.optional(Schema.String) })
 const Resolution = Schema.Array(legResolutionSchema)
-const PaidCheckout = Schema.Struct({ kind: Schema.Literal("paidCheckout"), ...Leg.fields })
+const PaidCheckout = Schema.Struct({ kind: Schema.Literal("paidCheckout"), ...WalletCheckoutPayment.fields })
 export const RefundAmount = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
 const RequestedRefund = Schema.Struct({ kind: Schema.Literal("requestedRefund"), amount: RefundAmount })
 const StripeRefundUpdate = Schema.Struct({
@@ -61,6 +61,9 @@ effect function ledger() {
     store.run("alter table billing_checkout_payment add column granted integer not null default 0")
     store.run("alter table billing_checkout_payment add column credits integer not null default 0")
     store.run("update billing_checkout_payment set paid = available, granted = available, credits = available")
+  }
+  if (!columns.some(column => column.name === "domain_only")) {
+    store.run("alter table billing_checkout_payment add column domain_only integer not null default 0 check (domain_only in (0,1))")
   }
   store.run("create table if not exists billing_wallet_refund (id text primary key, wallet text not null, amount integer not null check (amount > 0), unresolved integer not null check (unresolved >= 0), status text not null)")
   store.run("create table if not exists billing_wallet_refund_leg (request_id text not null, payment_intent text not null, amount integer not null check (amount > 0), status text not null, refund_id text, observed_at integer, primary key (request_id, payment_intent))")
@@ -105,18 +108,19 @@ effect function cashFor(credits: number, paid: number, granted: number, notices:
 }
 
 type Payment = { paymentIntent: string; available: number; paid: number; granted: number; credits: number }
-type DomainSource = Payment & { reversed: number }
+type DomainSource = Payment & { reversed: number; domainOnly: number }
 
 export effect function domainPayments(db: SqlDriver, key: InstanceKey) {
   const columns = db.rows<{ name: string }>("pragma table_info(billing_checkout_payment)")
   if (!columns.length) return { payments: [], backedCredits: 0 }
   const amounts = columns.some(({ name }) => name === "credits")
     ? "paid, granted, credits" : "available as paid, available as granted, available as credits"
-  const rows = db.rows<Payment & { changes: string | null }>(
-    `select payment_intent as paymentIntent, available, ${amounts}, r.body as changes
+  const purpose = columns.some(column => column.name === "domain_only") ? "p.domain_only" : "0"
+  const rows = db.rows<Payment & { changes: string | null; domainOnly: number }>(
+    `select payment_intent as paymentIntent, available, ${amounts}, ${purpose} as domainOnly, r.body as changes
        from billing_checkout_payment as p left join row as r
        on r.area = 'billing' and r.kind = 'checkoutAdjustments' and r.id = p.payment_intent
-      where wallet = ? and credits > 0 order by p.rowid`, key)
+      where wallet = ? and credits > 0 order by domainOnly desc, p.rowid`, key)
   const payments: DomainSource[] = []
   for (const { changes, ...payment } of rows) {
     const history = changes ? try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(Changes))(changes)) : undefined
@@ -128,8 +132,9 @@ export effect function domainPayments(db: SqlDriver, key: InstanceKey) {
 export function domainFunding({ payments, backedCredits }: { payments: ReadonlyArray<DomainSource>; backedCredits: number }, registrationCents: number) {
   let missing = registrationCents
   let holdCredits = 0
+  let domainCashHeld = 0
   const legs: Array<typeof DomainPayment.Type> = []
-  for (const { paymentIntent, available, credits, granted, paid, reversed } of payments) {
+  for (const { paymentIntent, available, credits, granted, paid, reversed, domainOnly } of payments) {
     if (!missing) break
     const amount = Math.min(missing, available)
     if (amount <= 0) continue
@@ -137,9 +142,10 @@ export function domainFunding({ payments, backedCredits }: { payments: ReadonlyA
     const debit = credits - left
     legs.push({ paymentIntent, amount, credits: debit })
     holdCredits += debit
+    if (domainOnly) domainCashHeld += debit
     missing -= amount
   }
-  return { holdCredits: holdCredits + creditGrant(missing), backedCredits, legs, missing }
+  return { holdCredits: holdCredits + creditGrant(missing), domainCashHeld, backedCredits, legs, missing }
 }
 
 effect function reservation(db: SqlDriver, key: InstanceKey) {
@@ -174,29 +180,31 @@ effect function reconcileCheckout(db: SqlDriver, notice: Adjustment) {
   const latest = !previous || previous.status === "paused" ||
     (previous.status === "refunded" && notice.status === "refunded" && notice.affectedAmount > previous.affectedAmount)
   const notices = latest ? [...prior.notices.filter((item) => item.reference !== notice.reference), notice] : prior.notices
-  const [source] = db.rows<{ paid: number; granted: number; credits: number }>(
-    "select paid, granted, credits from billing_checkout_payment where payment_intent = ? and wallet = ''", paymentIntent,
+  const [source] = db.rows<{ paid: number; granted: number; credits: number; domain_only: number }>(
+    "select paid, granted, credits, domain_only from billing_checkout_payment where payment_intent = ? and wallet = ''", paymentIntent,
   )
-  if (!source || source.granted === 0) return { history: { notices, held: 0 }, availableChange: 0, payment: undefined }
+  const domainOnly = source?.domain_only === 1
+  if (!source || source.granted === 0) return { history: { notices, held: 0 }, availableChange: 0, domainOnly, payment: undefined }
   const grant = source.paid === source.granted ? amount : source.granted
   const forfeited = reduced(grant, amount, notices, false)
   const left = Math.max(0, source.credits + prior.held - (forfeited - reduced(grant, amount, prior.notices, false)))
   const held = Math.min(left, reduced(grant, amount, notices, true) - forfeited)
   const credits = left - held
   const available = try cashFor(credits, source.paid, source.granted, notices)
-  return { history: { notices, held }, availableChange: credits - source.credits, payment: { credits, available } }
+  return { history: { notices, held }, availableChange: credits - source.credits, domainOnly, payment: { credits, available } }
 }
 
-export effect function checkoutEvents(payment: typeof Leg.Type) {
+export effect function checkoutEvents(payment: typeof WalletCheckoutPayment.Type) {
   const db = try ledger()
   const changes = try recordedChanges(db, payment.paymentIntent)
   const { reversedCredit } = posting(payment.amount, changes.notices)
-  return [{ event: { type: "creditCheckout" as const, amount: payment.amount, reversedCredit }, detail: { kind: "paidCheckout" as const, ...payment } }]
+  return [{ event: { type: "creditCheckout" as const, amount: payment.amount, reversedCredit, domainOnly: payment.domainOnly ?? false },
+    detail: { kind: "paidCheckout" as const, ...payment } }]
 }
 
 export effect function checkoutAdjustmentEvents(detail: Adjustment) {
-  const { availableChange } = try reconcileCheckout(try ledger(), detail)
-  return [{ event: { type: "adjustCheckout" as const, amount: detail.amount, availableChange }, detail }]
+  const { availableChange, domainOnly } = try reconcileCheckout(try ledger(), detail)
+  return [{ event: { type: "adjustCheckout" as const, amount: detail.amount, availableChange, domainOnly }, detail }]
 }
 
 export function checkoutAllowed(db: SqlDriver): boolean {
@@ -249,11 +257,22 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (!notice || context.cell.kind !== "org" || context.cell.org !== notice.orgId || key !== "" ||
           event.amount !== notice.amount || notice.affectedAmount > notice.amount) throw { kind: "Rejected" as const, event: event.type }
       const db = try ledger()
-      if (accepted.domainHold && (try reservation(db, key))?.legs.some((leg) => leg.paymentIntent === notice.paymentIntent)) {
-        throw { kind: "Rejected" as const, event: event.type }
+      if (accepted.domainHold) {
+        const held = try reservation(db, key)
+        if (!held || held.holdCredits !== accepted.domainHold || held.legs.some(leg => leg.paymentIntent === notice.paymentIntent)) {
+          throw { kind: "Rejected" as const, event: event.type }
+        }
+        const [verified] = db.rows(`select 1 from json_each(?) as leg
+          join billing_checkout_payment as payment on payment.payment_intent = json_extract(leg.value, '$.paymentIntent')
+          where payment.wallet = ? group by payment.wallet
+          having count(distinct payment.payment_intent) = ? and sum(json_extract(leg.value, '$.amount')) = ?
+            and sum(json_extract(leg.value, '$.credits')) = ?
+            and sum(payment.domain_only * json_extract(leg.value, '$.credits')) = ?`,
+          JSON.stringify(held.legs), key, held.legs.length, held.registrationCents, accepted.domainHold, accepted.domainCashHeld)
+        if (!verified) throw { kind: "Rejected" as const, event: event.type }
       }
-      const { history, availableChange, payment } = try reconcileCheckout(db, notice)
-      if (event.availableChange !== availableChange) throw { kind: "Rejected" as const, event: event.type }
+      const { history, availableChange, payment, domainOnly } = try reconcileCheckout(db, notice)
+      if (event.availableChange !== availableChange || event.domainOnly !== domainOnly) throw { kind: "Rejected" as const, event: event.type }
       saveChanges(db, notice.paymentIntent, history)
       if (payment) db.run("update billing_checkout_payment set credits = ?, available = ? where payment_intent = ?",
         payment.credits, payment.available, notice.paymentIntent)
@@ -265,7 +284,7 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       if (!Option.isSome(payment) || key !== "" || (event.type === "creditCheckout" && payment.value.amount !== event.amount)) {
         throw { kind: "NotAnInput" as const, issues: "Missing original Checkout payment" }
       }
-      const { paymentIntent, amount } = payment.value
+      const { paymentIntent, amount, domainOnly = false } = payment.value
       const db = try ledger()
       if (event.type === "creditCheckout" && !checkoutAllowed(db)) throw { kind: "Rejected" as const, event: event.type }
       const [recorded] = db.rows("select payment_intent from billing_checkout_payment where payment_intent = ?", paymentIntent)
@@ -275,9 +294,9 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
       const { granted, held, reversedCredit, credits } = posting(amount, notices)
       const available = try cashFor(credits, amount, granted, notices)
       const crediting = event.type === "creditCheckout"
-      if (crediting && event.reversedCredit !== reversedCredit) throw { kind: "Rejected" as const, event: event.type }
-      db.run("insert into billing_checkout_payment (wallet, payment_intent, available, paid, granted, credits) values (?, ?, ?, ?, ?, ?)",
-        key, paymentIntent, crediting ? available : 0, amount, crediting ? granted : 0, crediting ? credits : 0)
+      if (crediting && (event.reversedCredit !== reversedCredit || event.domainOnly !== domainOnly)) throw { kind: "Rejected" as const, event: event.type }
+      db.run("insert into billing_checkout_payment (wallet, payment_intent, available, paid, granted, credits, domain_only) values (?, ?, ?, ?, ?, ?, ?)",
+        key, paymentIntent, crediting ? available : 0, amount, crediting ? granted : 0, crediting ? credits : 0, domainOnly ? 1 : 0)
       if (notices.length) saveChanges(db, paymentIntent, { notices, held })
       if (crediting) return skip
       const unresolved = amount - reversedCash(amount, notices, false) - available
@@ -318,7 +337,8 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
         throw { kind: "NotAnInput" as const, issues: "Missing or conflicting wallet approval" }
       }
       const funding = domainFunding(try domainPayments(db, key), order.registrationCents)
-      if (funding.backedCredits !== prior.balance || funding.missing || funding.holdCredits !== event.amount ||
+      if (funding.backedCredits !== paidBalance(prior) || funding.missing || funding.holdCredits !== event.amount ||
+          funding.domainCashHeld !== accepted.domainCashHeld ||
           !funding.legs.every(Schema.is(DomainPayment))) {
         throw { kind: "NotAnInput" as const, issues: "The paid credits or original Checkout payments changed. Check the price again." }
       }
@@ -348,12 +368,13 @@ export const walletRefund: Job<Event, Wallet, StripeBilling> = {
     const preview: JobPlan = event.type === "charge" && (event.meter === "Building" || event.meter === "Production") && accepted.spent > prior.spent
       ? { kind: "many", inputs: [], reports: [{ wire: emitBillingChargeKeys.instance, details: [event.cost] }] }
       : skip
-    const spent = event.type === "settleDomain" ? prior.domainHold : prior.balance - accepted.balance
+    const spent = event.type === "settleDomain" ? prior.domainHold : paidBalance(prior) - paidBalance(accepted)
     if (spent <= 0) return preview
 
     const db = try ledger()
     const available = db.rows<Payment>(
-      "select payment_intent as paymentIntent, available, paid, granted, credits from billing_checkout_payment where wallet = ? and credits > 0 order by rowid", key,
+      "select payment_intent as paymentIntent, available, paid, granted, credits from billing_checkout_payment where wallet = ? and credits > 0 and (domain_only = 0 or ? = 1) order by rowid",
+      key, isRefund(event) ? 1 : 0,
     )
     const tracked = available.reduce((sum, payment) => sum + payment.credits, 0)
     const refundable = available.reduce((sum, payment) => sum + payment.available, 0)

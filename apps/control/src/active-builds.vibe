@@ -124,8 +124,15 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
   }
 
   const close: BoatMeter["close"] = (sandbox) => effect {
-    const row = try query(() => db.prepare(`UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ? RETURNING ${meterFields}`)
+    const expire = query(() => db.prepare(`UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ? RETURNING ${meterFields}`)
       .bind(sandbox).first())
+    const row = expire catch effect () => {
+      provide provider {
+        const boat = try BoatProvider
+        try Effect.ignore(boat.stopSandbox(sandbox))
+      }
+      return try expire
+    }
     if (row) try collect(Schema.decodeUnknownEffect(Meter)(row) catch effect () => { throw retryLater })
   }
 

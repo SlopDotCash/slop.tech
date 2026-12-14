@@ -36,6 +36,7 @@
     ["limit", () => "Simulate a limit", () => true],
     ["sleep", (s) => (macbook(s).online ? "MacBook Pro goes quiet" : "Wake MacBook Pro"), (s) => !!macbook(s)],
     ["run-out", () => "Simulate running out", (s) => !s.billing.stop && !s.billing.trial],
+    ["legacy-receipt", () => "Settle an earlier wallet payment", (s) => !s.billing.workspace && s.billing.stop?.stopped && !s.billing.ledger.some((r) => r.legacyReceipt)],
     ["skip-stop", () => "Skip to the stop", (s) => !!s.billing.stop && !s.billing.stop.stopped],
     ["email-link", () => "Open the emailed link", () => !!document.querySelector("#app [data-email-act]")],
     ["confirm-code", () => "Confirm the code", (s, at) => (waitingOn() && waitingOn().dataset.connectWait !== "add") || (at === "connect" && s.ui.connectStage === 1)],
@@ -96,10 +97,8 @@
   });
   VC.on("demo-limit", () => VC.act("agents-simulate"));
   VC.on("demo-sleep", () => VC.act("agents-sleep", { id: macbook(VC.state).id, quiet: "1" }));
-  VC.on("demo-run-out", () => {
-    VC.state.billing.autoTopUp.on = false;
-    VC.act("usage-run-out");
-  });
+  VC.on("demo-run-out", () => VC.act("usage-run-out"));
+  VC.on("demo-legacy-receipt", () => VC.act("usage-legacy-receipt"));
   VC.on("demo-skip-stop", () => VC.act("usage-skip-stop"));
   VC.on("demo-confirm-code", () => {
     const wait = waitingOn();

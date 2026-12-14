@@ -14,7 +14,7 @@ import {
   saveHomeDraft,
   submittedDraft,
 } from "../../attachments.ts"
-import { firstOpenWorkspace, rotatesMemberships, workspaceChoices } from "../../frames.vibe"
+import { firstOpenWorkspace, rotatesMemberships, workspaceChoices, workspaceMemberships } from "../../frames.vibe"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
 import { Link } from "../../Link.tsx"
@@ -24,6 +24,7 @@ import { billingHref, href, startHref, type StartReturn } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { createOrganization, type OrgLink, type Viewer } from "../../session.vibe"
 import { Settle } from "../../Settle.tsx"
+import { may } from "../../shell/may.ts"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
 import { type Vendor, vendors } from "./catalog.ts"
@@ -103,7 +104,9 @@ function FirstOrganization({ runtime, viewer, kept, agent, offer, onCreated }: F
         <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Step 1 of 2</p>
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Name your organization</h1>
         <p className="text-sm text-muted-foreground">
-          Create a workspace for your projects and team. You can rename it anytime.
+          {offer && viewer.orgs.length
+            ? `Only Owners and Billing members can manage plans. Create your own workspace to review ${offer.plan}.`
+            : "Create a workspace for your projects and team. You can rename it anytime."}
         </p>
       </div>
       <Said text={kept.prompt} attachments={kept.attachments ?? []} />
@@ -268,14 +271,34 @@ export function Start(props: StartProps) {
   const { runtime, viewer, destination: { offer } } = props
   if (!offer) return <ProjectStart {...props} />
   if (!viewer.orgs.length) return <FirstOrganization runtime={runtime} viewer={viewer} kept={{}} offer={offer} />
-  if (viewer.orgs.length === 1) {
-    const home = billingHref(viewer.orgs[0].id, offer)
+  return <PlanStart runtime={runtime} viewer={viewer} offer={offer} />
+}
+
+function PlanStart({ runtime, viewer, offer }: Pick<StartProps, "runtime" | "viewer"> & { readonly offer: WorkspaceOffer }) {
+  const ids = viewer.orgs.map((org) => org.id)
+  const [revision, setRevision] = useState(0)
+  const membership = useLive(runtime, `plan/${viewer.id}/${ids.join("/")}/${revision}`, () => workspaceMemberships(viewer.id, ids))
+  const frames = membership.kind === "value" ? membership.value.frames : []
+  const waiting = frames.some((state) => state.kind === "waiting")
+  if (membership.kind === "waiting" || (membership.kind === "value" && waiting && !membership.value.expired)) return <PageLoading>Your organizations</PageLoading>
+  const incomplete = membership.kind === "failed" || waiting || frames.some((state) => state.kind === "failed" && state.trouble === "broken")
+  const eligible = viewer.orgs.filter((_, index) => {
+    const member = frames[index]
+    return member?.kind === "value" && member.value.phase === "Active" && !member.value.suspended && may(member.value.role, "topUp")
+  })
+  if (!incomplete && !eligible.length) return <FirstOrganization runtime={runtime} viewer={viewer} kept={{}} offer={offer} />
+  if (!incomplete && eligible.length === 1) {
+    const home = billingHref(eligible[0].id, offer)
     return <><PageLoading /><Settle runtime={runtime} id={home} facts={() => Stream.make({ home })} /></>
   }
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-4 pt-8">
       <h1 className="text-2xl font-semibold tracking-tight">Choose a workspace for {offer.plan}</h1>
-      {viewer.orgs.map(({ id, name }) => <Button asChild variant="outline" key={id}><Link to={billingHref(id, offer)}>{name}</Link></Button>)}
+      {eligible.map(({ id, name }) => <Button asChild variant="outline" key={id}><Link to={billingHref(id, offer)}>{name}</Link></Button>)}
+      {incomplete ? <>
+        <Alert variant="warn">Could not verify all your billing permissions.</Alert>
+        <Button onClick={() => setRevision(revision + 1)}>Try again</Button>
+      </> : null}
     </div>
   )
 }

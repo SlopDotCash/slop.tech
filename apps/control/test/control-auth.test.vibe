@@ -468,7 +468,9 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     let interrupt = false
+    let offline = false
     const mem = memoryD1(({ sql }) => {
+      if (offline) return true
       if (!interrupt || !(sql.startsWith("DELETE FROM control_boat_meter") || sql.startsWith("UPDATE control_surplus_usage SET retryAt=NULL"))) return false
       interrupt = false
       return true
@@ -521,6 +523,19 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
         try boat.resumeSandbox(box.id)
         try cells.advance(601_000)
         assert.strictEqual((try boat.getUsage(box.id)).seconds, 1800)
+        try boat.resumeSandbox(box.id)
+        offline = true
+        assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
+        let state = (try boat.getSandbox(box.id))?.state
+        for (let attempt = 0; state === "archiving" && attempt < 100; attempt += 1) {
+          try sleep("10 millis")
+          state = (try boat.getSandbox(box.id))?.state
+        }
+        assert.strictEqual(state, "archived")
+        try cells.advance(60_000)
+        const stopped = try boat.getUsage(box.id)
+        assert.deepStrictEqual([stopped.running, stopped.seconds], [false, 1800])
+        offline = false
         interrupt = true
         assert.isTrue(Result.isFailure(try Effect.result(meter.close(box.id))))
         assert.strictEqual(try leases(true), 0)
@@ -1175,7 +1190,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await changeAccess(stopStudio, operatorHeaders, pauseId)).status, 409)
       assert.lengthOf((await readLogs({ category: "access", org: secondOrg })).items, 2)
       const confirmTopUp = async (cookie: string) => {
-        const response = await tool("billing_topUp", { cookie }, { amount: 1_000 })
+        const response = await tool("billing_topUp", { cookie }, { amount: 1_000, purpose: "domain" })
         const { why } = Schema.decodeUnknownSync(Schema.Struct({ why: Schema.Struct({ kind: Schema.String }) }))(response.body)
         return why.kind
       }

@@ -21,7 +21,7 @@ import { Rail } from "./Rail.tsx"
 import { TabBar, TopBar } from "./TopBar.tsx"
 import { useStudioProgress } from "./useBuildNotice.ts"
 import { type AppRuntime, meterOf, orgOf, projectsOf, useFrame, valueOf, waitingOf } from "./watches.ts"
-import { to, type Where } from "./where.ts"
+import { to, workspaceName, type Where } from "./where.ts"
 
 interface ShellProps {
   readonly runtime: AppRuntime
@@ -94,7 +94,7 @@ export function Shell({ runtime, viewer, route, org, href, retry, children }: Sh
     return (
       <ToastProvider>
         <main className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
-          <h1 className="break-words text-2xl font-semibold">{orgFrame.name}</h1>
+          <h1 className="break-words text-2xl font-semibold">{workspaceName(where)}</h1>
           <Alert variant="warn">Read only while suspended. Contact support to restore full access.</Alert>
           <nav aria-label="Available while suspended" className="flex flex-wrap gap-4">
             {billing ? <Link to={to.orgPlace(org, "billing")}>Usage and billing</Link> : null}

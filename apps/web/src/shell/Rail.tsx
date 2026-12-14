@@ -11,7 +11,7 @@ import { Menu, MenuLink } from "./Menu.tsx"
 import { may } from "./may.ts"
 import { RailMeter } from "./meter/Meter.tsx"
 import { orgOf, useFrame, valueOf } from "./watches.ts"
-import { to, type Where } from "./where.ts"
+import { to, workspaceName, type Where } from "./where.ts"
 
 interface RailProps {
   readonly where: Where
@@ -44,7 +44,7 @@ function OrgChoice({ org, where, open }: { readonly org: OrgLink; readonly where
 
 function OrgSwitcher({ where }: { readonly where: Where }) {
   const [open, setOpen] = useState(false)
-  const name = where.viewer.orgs.find((o) => o.id === where.org)?.name || where.orgFrame?.name || ""
+  const name = workspaceName(where)
   return (
     <Menu label={`${name}, switch organization`} side="left" onOpenChange={setOpen} buttonClassName="w-full px-2 py-1.5 font-semibold tracking-tight" button={<><span className="min-w-0 flex-1 truncate text-left">{name}</span><Icon name="down" className="size-3.5" /></>}>
       {where.viewer.orgs.map((org) => <OrgChoice key={org.id} where={where} org={org} open={open} />)}

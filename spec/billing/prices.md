@@ -28,8 +28,10 @@ pure def lawEveryPointFundsThirtyWalletUnits(points: int): bool =
 
 Under an existing per-builder contract, each paid builder costs $25 a
 month and grants 37.5 shared credits. Legacy subscriptions, their
-prorations and prepaid wallet top-ups grant 1.5 credits per dollar and
-a $10 top-up grants 15 credits. Billing members and reviewers are free.
+prorations and earlier prepaid wallet top-ups grant 1.5 credits per dollar.
+Domain deposits use the same rate for cap and refund accounting. A $10
+deposit records 15 restricted credits and buys no workspace points.
+Billing members and reviewers are free.
 Three builders cost $75 a month and share 112.5 credits. Existing balances
 retain their units and value. Trial grants are unchanged.
 
