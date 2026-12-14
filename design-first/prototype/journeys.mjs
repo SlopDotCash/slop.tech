@@ -133,7 +133,7 @@ const JOURNEYS = [
     w.at("sign up with the prompt kept");
     await w.route("signin");
     await w.see("Sign in to make it", "A booking page for my hair salon, Linden Lane");
-    await w.press("Continue with Google");
+    await w.press("Continue with GitHub");
     await w.see("Choose an account");
     await w.tap('[data-act="signin-as"][data-email="ada@example.com"]');
     w.at("the project opens on Design");

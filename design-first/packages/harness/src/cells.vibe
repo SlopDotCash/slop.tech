@@ -62,13 +62,8 @@ export const defaultPolicy: Policies = {
 
 schema Now { now: number }
 
-effect function asked(url: string, namespace: string, body?: unknown) {
-  const response = try Effect.tryPromise(() =>
-    sendHttp(body === undefined ? "GET" : "POST", url, {
-      namespace,
-      ...(body === undefined ? {} : { body }),
-    }),
-  )
+effect function postClock(url: string, namespace: string, body: { readonly advance: number } | { readonly at: number }) {
+  const response = try Effect.tryPromise(() => sendHttp("POST", url, { namespace, body }))
   return try Schema.decodeUnknownEffect(Now)(response.json)
 }
 
@@ -111,13 +106,14 @@ effect function pumpCounted(pumping: Map<string, number>, served: Live) {
   try ensuring(served.runtime.pump, sync(() => pumping.set(name, (pumping.get(name) ?? 1) - 1)))
 }
 
-effect function harnessClock(endpoint: string, namespace: string) {
+effect function harnessClock(namespace: string) {
+  const twins = try Twins
   const clockRef = { lastMs: Date.now() }
 
-  const now = asked(`${endpoint}/now`, namespace)
-    |> Effect.map(%, (answer) => {
-      clockRef.lastMs = answer.now
-      return answer.now as Instant
+  const now = twins.now(namespace)
+    |> Effect.map(%, (at) => {
+      clockRef.lastMs = at
+      return at as Instant
     })
     |> Effect.orDie(%)
   const clock = { now }
@@ -140,7 +136,7 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
   const waiting = new Map<string, Waiting>()
   const arrivals = new Map<string, Deferred.Deferred<void>>()
   const deliveries: Array<WebhookDeliveryRecord> = []
-  const { clockRef, clock, now } = try harnessClock(endpoints.clock, namespace)
+  const { clockRef, clock, now } = try harnessClock(namespace)
 
   const delivering = (signal: Signal) => effect {
     if (!manual) {
@@ -267,14 +263,14 @@ export effect function inCells(areas: ReadonlyArray<AreaModule<string>>, options
 
   effect function advance(ms: number) {
     const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
-    const moved = try orDie(asked(controlUrl, namespace, { advance: ms }))
+    const moved = try orDie(postClock(controlUrl, namespace, { advance: ms }))
     try syncAlarms(moved.now)
     return moved.now as Instant
   }
 
   effect function setClock(at: number) {
     const controlUrl = endpoints.clock.replace(/\/clock$/, "/__control/clock")
-    const moved = try orDie(asked(controlUrl, namespace, { at }))
+    const moved = try orDie(postClock(controlUrl, namespace, { at }))
     try syncAlarms(moved.now)
     return moved.now as Instant
   }

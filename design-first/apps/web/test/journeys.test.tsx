@@ -13,6 +13,7 @@ import { type ControlTwin, makeControlTwin } from "../src/dev/control.ts"
 import { installTurnstileTwin, turnstileTestKeys } from "../src/dev/turnstileTwin.ts"
 import { navigate } from "../src/location.ts"
 import { appRuntime } from "../src/runtime.vibe"
+import type { Provider } from "../src/session.vibe"
 import { bridge } from "../src/screens/project/bridge.ts"
 
 declare global {
@@ -256,11 +257,11 @@ async function enter(twin: ControlTwin, email: string) {
   twin.openLink(email)
 }
 
-const signInByLink = async (twin: ControlTwin, email: string) => {
+const signInByLink = async (twin: ControlTwin, email: string, failure?: "expired") => {
   await type('input[aria-label="Email"]', email)
   await click("button", "Email me a link")
   await shows("Check your email")
-  return twin.openLink(email)
+  return twin.openLink(email, failure)
 }
 
 async function followEmail(twin: ControlTwin, destination: string, email: string) {
@@ -272,6 +273,18 @@ async function followEmail(twin: ControlTwin, destination: string, email: string
 }
 
 const address = () => `${window.location.pathname}${window.location.search}`
+
+async function retryExpiredLink(twin: ControlTwin, email: string, close: () => Promise<void>) {
+  const at = window.location.href
+  const retry = await signInByLink(twin, email, "expired") ?? assert.fail("no return for expired link")
+  assert.notInclude(decodeURIComponent(retry), email)
+  await close()
+  const returned = open(twin, retry)
+  await shows("That link did not work. Request a new email link.")
+  assert.strictEqual(window.location.href, at)
+  assert.isNull(await (await twin.fetch("/auth/get-session")).json())
+  return returned
+}
 
 it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is left"; spec/billing/index.md, "Story: Choose a plan"; spec/billing/prices.md, "Story: Know what a plan gives")', async () => {
   const storage = window.localStorage
@@ -285,9 +298,10 @@ it('Choose a plan (spec/web/index.md, "Story: Choose a plan and know what is lef
   await click("a", "Choose $25")
   await vi.waitFor(() => assert.strictEqual(address(), "/signin?plan=Builder"), wait)
   await shows("Then you go on to pay for $25 a month on Stripe's page.")
+  const retried = await retryExpiredLink(twin, "mara@example.com", signedOut)
   const chosen = await signInByLink(twin, "mara@example.com")
   assert.strictEqual(chosen, "/pricing?plan=Builder")
-  await signedOut()
+  await retried()
 
   twin.failNextRead()
   const checkout = open(twin, chosen ?? "", (url) => left.push(url))
@@ -383,8 +397,10 @@ it('Make a team (spec/web/index.md, "Story: Work with my teams"; spec/identity/i
   assert.deepStrictEqual([window.location.search, window.location.hash], [`?invite=${org}`, "#for=ada%40example.com"])
   await shows("You are invited to a team")
   await shows("Sign in with ada@example.com, then join the team.")
+  const retried = await retryExpiredLink(twin, "ada@example.com", invited)
+  await shows("Sign in with ada@example.com, then join the team.")
   assert.strictEqual(await signInByLink(twin, "ada@example.com"), `/signin?invite=${org}`)
-  await invited()
+  await retried()
   const ada = open(twin, `/signin?invite=${org}`)
   await click("button", "Join Studio")
   await lands("/people")
@@ -478,11 +494,26 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   assert.isNull(document.querySelector('button[aria-label^="Remove the passkey"]'))
   twin.passkey("ada@example.com", "pk_ada")
   presented = "pk_ada"
+  twin.failNextSignOut(503)
+  await click("button", "Add a passkey")
+  await shows("That passkey signed in to another account. Sign out and try again with your own.")
+  await find("button", "Ada, your account")
+  assert.isNull(document.querySelector('a[download][href^="blob:"]'))
+  await click("button", "Ada, your account")
+  await click('[role="menuitem"]', "Sign out")
+  await lands("/")
+  await hides("That passkey signed in to another account.")
+  await settings()
+  await enter(twin, "mara@example.com")
+  const recheck = open(twin, "/settings")
   await click("button", "Add a passkey")
   await shows("That passkey belongs to another account, so nothing changed and this device is signed out.")
   await find("button", "Email me a link")
   presented = "pk_1"
-  await settings()
+  await click("button", "Sign in with passkey")
+  await find("button", "Mara, your account")
+  await hides("That passkey belongs to another account")
+  await recheck()
   await enter(twin, "mara@example.com")
   const mine = open(twin, "/settings")
   await click("button", "Add a passkey")
@@ -530,6 +561,9 @@ it('Choose what I see (spec/web/index.md, "Story: Choose what I see"; spec/web/i
   await shows("Your account is deleted")
   assert.deepStrictEqual(twin.projects(), [])
   await back()
+  const reload = open(twin, "/settings")
+  await find("button", "Email me a link")
+  await reload()
   document.documentElement.classList.remove("dark")
 }, 30_000)
 
@@ -1139,33 +1173,69 @@ it('Work with a team (spec/web/index.md, "Story: Share a project and open what i
   await shows("This invitation is for bo@example.com")
   await shows("You are signed in as ada@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
   await find("button", "Sign out")
+  twin.failNextSignOut(503)
+  await click("button", "Sign out")
+  await shows("Could not confirm sign-out. Try again.")
+  await shows("You are signed in as ada@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
   await click("button", "Sign out")
   twin.passkey("ada@example.com", presented)
+  await hides("Could not confirm sign-out. Try again.")
   await click("button", "Sign in with passkey")
   await shows("You are signed in as ada@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
   await click("button", "Sign out")
   await find("button", "Google")
   await ada()
 
-  const returns: Array<string> = []
-  const provider = open(twin, "/#signin?for=bo%40example.com", (url) => returns.push(url))
-  await click("button", "Google")
-  await shows("You are signed in as google@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
-  await provider()
-  const callback = returns[0] ?? assert.fail("Google did not receive a callback")
-  assert.notInclude(decodeURIComponent(callback), "bo@example.com")
-  const returned = open(twin, callback)
-  await shows("You are signed in as google@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.")
-  act(() => navigate(callback))
-  await lands("/projects/shared")
-  await shows("Nothing is shared with you yet")
-  act(() => navigate("/signin#for=bo%40example.com"))
-  await click("button", "Sign out")
+  const returnFromProvider = async (name: Provider) => {
+    const returns: Array<string> = []
+    const redirect = (url: string) => returns.push(url)
+    const first = open(twin, "/#signin?for=bo%40example.com", redirect)
+    await click("button", name)
+    await vi.waitFor(() => assert.lengthOf(returns, 1), wait)
+    await find("button:disabled", name)
+    await click("button", "Use another way")
+    assert.isNull(await (await twin.fetch("/auth/get-session")).json())
+    await click("button", name)
+    await vi.waitFor(() => assert.lengthOf(returns, 2), wait)
+    await first()
+    const denied = returns.pop() ?? assert.fail(`${name} did not open`)
+    returns.length = 0
+    const retry = twin.finishProvider(denied, "cancel") ?? assert.fail("no return for cancelled sign-in")
+    assert.isUndefined(twin.finishProvider(denied))
+    assert.notInclude(decodeURIComponent(retry), "bo@example.com")
+    const signIn = open(twin, retry, redirect)
+    await shows("Sign-in did not finish.")
+    assert.notInclude(text(), "provider_detail")
+    assert.strictEqual(window.location.pathname + window.location.search + window.location.hash, "/signin#for=bo%40example.com")
+    await click("button", name)
+    const mismatch = `You are signed in as ${name.toLowerCase()}@example.com. Sign out, then sign in with bo@example.com to open what was shared with you.`
+    await vi.waitFor(() => assert.lengthOf(returns, 1), wait)
+    await find("button:disabled", name)
+    assert.isNull(await (await twin.fetch("/auth/get-session")).json())
+    await signIn()
+    const url = returns[0] ?? assert.fail(`${name} did not open`)
+    const callback = twin.finishProvider(url) ?? assert.fail(`${name} did not receive a callback`)
+    assert.isUndefined(twin.finishProvider(url))
+    assert.notInclude(decodeURIComponent(callback), "bo@example.com")
+    const returned = open(twin, callback)
+    await shows(mismatch)
+    act(() => navigate(callback))
+    await lands("/projects/shared")
+    await shows("Nothing is shared with you yet")
+    act(() => navigate("/signin#for=bo%40example.com"))
+    await click("button", "Sign out")
+    await find("button", name)
+    return returned
+  }
+  const github = await returnFromProvider("GitHub")
+  await github()
+  const returned = await returnFromProvider("Google")
   await type('input[aria-label="Email"]', "ada@example.com")
   await click("button", "Email me a link")
   await shows("Use bo@example.com to open what was shared with you.")
+  const retried = await retryExpiredLink(twin, "bo@example.com", returned)
   assert.strictEqual(await signInByLink(twin, "bo@example.com"), "/projects/shared")
-  await returned()
+  await retried()
 
   const bo = open(twin, "/signin#for=bo%40example.com")
   await lands("/projects/shared")
@@ -1439,8 +1509,9 @@ it(`Create the app, follow its build, publish it and go back (spec/web/index.md,
   const ticket = "/api/v1/preview-ticket?host=my-shop--preview.slop.tech&nonce=n1"
   await twin.fetch("/auth/sign-out", { method: "POST", body: "{}" })
   const invited = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
+  const retried = await retryExpiredLink(twin, "vi@example.com", invited)
   assert.strictEqual(await signInByLink(twin, "vi@example.com"), ticket)
-  await invited()
+  await retried()
   const returning = open(twin, `/signin?next=${encodeURIComponent(ticket)}`, (url) => left.push(url))
   await vi.waitFor(() => assert.strictEqual(left.at(-1), ticket), wait)
   await returning()
@@ -1883,7 +1954,7 @@ it(`Answer a support question as staff (spec/web/index.md, "Story: Look after sl
   assert.notInclude(text(), "Create the app first")
   act(() => navigate("/projects"))
   await shows("Your account is paused: it sends spam")
-  for (const page of ["/", "/privacy"]) {
+  for (const page of ["/", "/privacy", "/report?page=plant-shop.slop.tech"]) {
     act(() => navigate(page))
     await shows("Your account is paused: it sends spam")
   }

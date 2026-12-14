@@ -1,30 +1,36 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "A prompt typed on Home is kept until it makes a project or the person lets it go"; spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Share a project and open what is shared"
-import { Alert, Button, Input } from "@repo/ui"
+import { Alert, Button, Input, useToast } from "@repo/ui"
 import { useState } from "react"
 import type { PaidPlan } from "../../../gen/billing__prices.ts"
 import { useMachine } from "../../../gen/web.react.ts"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
-import { rememberProjectInvite } from "../../location.ts"
+import { rememberInvite, useHere } from "../../location.ts"
 import { to } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import type { AppRuntime } from "../../runtime.vibe"
-import { type Door, humanCheck, type Provider, signIn } from "../../session.vibe"
+import { type Door, humanCheck, providers, signIn, type SignInReturn } from "../../session.vibe"
 import { priceText } from "../account/words.ts"
 import { Said } from "./Said.tsx"
 import { type Proof, TurnstileCheck } from "./TurnstileCheck.tsx"
 
-const providers: ReadonlyArray<Provider> = ["Google", "Apple"]
 const looksLikeEmail = (text: string) => /^\S+@\S+\.\S+$/.test(text)
 
 type Step =
   | { readonly kind: "choose"; readonly note?: string }
   | { readonly kind: "busy" }
+  | { readonly kind: "redirecting" }
   | { readonly kind: "sent"; readonly email: string }
 
-export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly back: string | undefined; readonly onEntered: () => void }) {
+export function SignIn({ runtime, invite, invitedAs, plan, returnTo, onEntered }: { readonly runtime: AppRuntime; readonly invite: string | undefined; readonly invitedAs: string | undefined; readonly plan: PaidPlan | undefined; readonly returnTo: SignInReturn; readonly onEntered: () => void }) {
   const kept = useMachine(runtime).state?.kept ?? ""
-  const [step, setStep] = useState<Step>({ kind: "choose" })
+  const { signInFailure } = useHere()
+  const { clear } = useToast()
+  const [step, setStep] = useState<Step>(() => ({
+    kind: "choose",
+    note: signInFailure === "email" ? "That link did not work. Request a new email link."
+      : signInFailure === "provider" ? "Sign-in did not finish. Try again or request an email link for your original account." : undefined,
+  }))
   const [email, setEmail] = useState(invitedAs ?? "")
   const [typo, setTypo] = useState(false)
   const check = useLive(runtime, "human-check", () => humanCheck)
@@ -32,22 +38,26 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
   const [tries, setTries] = useState(0)
   const gate = check.kind === "value" ? check.value.check : undefined
   const enter = async (door: Door) => {
-    const shared = back === to.sharedWithMe ? invitedAs : undefined
+    if (step.kind !== "choose") return
+    const shared = returnTo.callbackURL === to.sharedWithMe ? invitedAs : undefined
     if (shared !== undefined && door.kind === "email" && shared.toLowerCase() !== door.email.toLowerCase()) {
       return setStep({ kind: "choose", note: `Use ${shared} to open what was shared with you.` })
     }
-    const callback = shared !== undefined && door.kind === "provider" ? rememberProjectInvite(shared) : back
-    if (shared !== undefined && callback === undefined) {
+    const invitation = door.kind !== "passkey" && invitedAs !== undefined ? rememberInvite(invitedAs, invite) : undefined
+    if (shared !== undefined && door.kind === "provider" && invitation === undefined) {
       return setStep({ kind: "choose", note: "This browser could not keep the invitation. Use a passkey or email link." })
     }
+    clear()
     setStep({ kind: "busy" })
-    const outcome = await attempt(runtime, signIn(door, callback))
+    const callbackURL = door.kind === "provider" && invitation !== undefined ? invitation : returnTo.callbackURL
+    const outcome = await attempt(runtime, signIn(door, { callbackURL, retry: invitation ?? returnTo.retry }))
     if (door.kind === "email") setTries((done) => done + 1)
     if (outcome.kind === "failed") return setStep({ kind: "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
+    if (outcome.value.kind === "redirecting") return setStep({ kind: "redirecting" })
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     if (shared === undefined) onEntered()
   }
-  const busy = step.kind === "busy"
+  const busy = step.kind !== "choose"
   const proven = gate === "none" ? "" : gate === "turnstile" && proof.kind === "passed" ? proof.token : undefined
   return (
     <div className="mx-auto flex max-w-sm flex-col gap-8 pt-2 sm:pt-12">
@@ -64,6 +74,12 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
       ) : (
         <div className="flex flex-col gap-4">
           {step.kind === "choose" && step.note ? <Alert variant="destructive">{step.note}</Alert> : null}
+          {step.kind === "redirecting" ? (
+            <div role="status" className="flex flex-col gap-2">
+              <strong>Waiting for sign-in</strong>
+              <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Use another way</Button>
+            </div>
+          ) : null}
           <Button size="lg" className="w-full" disabled={busy} onClick={() => void enter({ kind: "passkey" })}>
             <Icon name="key" />Sign in with passkey
           </Button>
@@ -98,8 +114,8 @@ export function SignIn({ runtime, invite, invitedAs, plan, back, onEntered }: { 
             </div>
             {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Type your email first</span> : null}
             {check.kind === "value" && check.value.check === "turnstile" ? <TurnstileCheck key={tries} siteKey={check.value.siteKey} script={check.value.script} onProof={setProof} /> : null}
-            {gate === "turnstile" && proof.kind === "failed" ? <span role="alert" className="text-sm text-destructive">The check that you are a person did not work, so no link can be sent. Reload the page, or sign in with a passkey, Google or Apple.</span> : null}
-            {gate === "unready" ? <span role="status" className="text-sm text-muted-foreground">Email links are off for now. Sign in with a passkey, Google or Apple.</span> : null}
+            {gate === "turnstile" && proof.kind === "failed" ? <span role="alert" className="text-sm text-destructive">The check that you are a person did not work, so no link can be sent. Reload the page, or sign in with a passkey, Google or GitHub.</span> : null}
+            {gate === "unready" ? <span role="status" className="text-sm text-muted-foreground">Email links are off for now. Sign in with a passkey, Google or GitHub.</span> : null}
             {check.kind === "failed" ? (
               <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                 Could not get the email link ready.

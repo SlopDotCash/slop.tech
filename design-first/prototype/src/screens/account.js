@@ -336,7 +336,7 @@
         </ul>
         <section class="stack" aria-label="Signing in"><h2>Signing in</h2>
           <ul class="card flush list">
-            ${setting(s.me.email, "You sign in with Google, Apple or a link sent to this address.", "")}
+            ${setting(s.me.email, "You sign in with GitHub, Google, a passkey or a link sent to this address.", "")}
             ${setting("Passkey", key ? "Added on this device." : "Sign in with your fingerprint or face instead of a link.", key ? ui.btn("Remove", "passkey-remove", { size: "sm", label: "Remove the passkey" }) : ui.btn("Add a passkey", "passkey-add", { size: "sm" }))}
             ${here.map((d) => setting(d.name, `${d.app} · ${d.here ? "signed in now" : `last used ${d.seen}`}`, d.here ? "" : ui.btn("Sign out", "device-out", { size: "sm", label: `Sign out on ${d.name}`, data: { id: d.id } }))).join("")}
             ${others.length > 1 ? `<li>${ui.btn("Sign out everywhere else", "devices-out", { size: "sm" })}</li>` : ""}

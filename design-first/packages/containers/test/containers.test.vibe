@@ -4,6 +4,7 @@ import { billing, decodeAccount } from "@vc/billing"
 import { Clock, ProviderInputs, ids, ownerOfSpace } from "@vc/kit"
 import type { CellRef, ContainerId, InstanceKey, OrgId, ProjectId } from "@vc/kit"
 import { defaultPolicy, fullTwinLayer, inCells, sendHttp, toWebHeaders } from "@vc/harness"
+import { Twins } from "@vc/twins"
 import {
   BoatProvider,
   box,
@@ -289,6 +290,8 @@ it.live(`Wire bindings: enforces Boat HMAC webhooks, stop wires, warm spare pool
         [ownAfterOther.map((s) => s.labels?.container).sort(), activeImages, ownSpare, otherAfterStop, otherSpares],
         [[firstTask, secondTask].sort(), fromImage, ownWarm, [], []],
       ))
+      const twins = try Twins
+      try twins.freezeTime(namespace)
       try fromSwarm("swarmReleasePool", { container: firstTask })
       const settled = try accountNow
       try fromSwarm("swarmReleasePool", { container: firstTask })

@@ -44,8 +44,11 @@ pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
 
 ### A built app keeps 100 MiB at each of its addresses on Free, 1 GiB on $20 and $25, 5 GiB on $100 and 10 GiB on $200
 
-The plan is its owner's, and the preview and the published app each have
-that much room of their own. A larger plan never keeps less. Free builds no
+Each address has its own limit on record contents under the owner's plan.
+The limit is a ceiling. The [database limit](https://developers.cloudflare.com/durable-objects/platform/limits/)
+also counts indexes, accounts and temporary copies of Site data. A write
+can therefore run out of space before it reaches the plan limit.
+A larger plan never reduces the limit on record contents. Free builds no
 app, so a Free app is one whose owner's paid plan ended: it keeps running
 in the smaller room.
 

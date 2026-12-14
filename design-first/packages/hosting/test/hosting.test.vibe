@@ -221,7 +221,7 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       const nothingYet = try call(cells, owner, "hosting_publish", at)
       try check(!nothingYet.ok, "nothing is published before a version passes its checks")
 
-      try passMain(cells, ref, 1, [`fetch("/_slop/sign-in", { method: "POST" })`])
+      try passMain(cells, ref, 1, [`fetch("/_slop/sign-in", { method: "POST" }); const page = { path: "/sign-in/puzzle" }`, `const root = "/_slop"`])
       const first = try value<Read>(cells, owner, "hosting_readHosting", at)
       try same([first.app.preview, first.app.published, first.previewAnswers, first.behind], [1, 0, true, true])
       try check((try scriptTags(endpoints, config, scripts.preview)).includes("version:1"), "the checked version is the preview")
@@ -264,7 +264,9 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
         [false, true, true, false, served],
       )
 
-      try control(endpoints, config, "fail", { route: `scripts/${scripts.published}`, status: 500, times: 1 })
+      const twins = try Twins
+      try twins.freezeTime(cells.namespace)
+      try control(endpoints, config, "fail", { route: `scripts/${scripts.published}`, method: "PUT", status: 500, times: 1 })
       try value(cells, owner, "hosting_publish", at)
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:1"), "the failed upload left version 1 in place")
       try value(cells, owner, "hosting_stopPublishing", at)
@@ -274,12 +276,14 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
       try check((try scriptTags(endpoints, config, scripts.published)).includes("version:2"), "the retried publish still uploads version 2")
 
       const puzzled = `const given = await fetch("/_slop/sign-in/puzzle"); fetch("/_slop/sign-in", { method: "POST" })`
-      try passMain(cells, ref, 3, [`${puzzled}; function resend(email) { fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) }) }`])
+      try passMain(cells, ref, 3, [`${puzzled}; function resend(email) { fetch("/_slop/sign-in", { method: "POST", body: JSON.stringify({ email }) }) }`, `fetch("/_slop/sign-in/puzzle")`])
       const withAPageLeftAsItWasInTheSameBundle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
       try passMain(cells, ref, 4, [puzzled, `const page = { path: "/sign-in", element: h("form", { className: "sign-in-form", id: "sign-in" }) }`])
       const withASignInRouteBesideThePuzzle = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
       try same([withAPageLeftAsItWasInTheSameBundle.previewPuzzleOnly, withASignInRouteBesideThePuzzle.previewPuzzleOnly], [false, true])
-      try passMain(cells, ref, 5)
+      try passMain(cells, ref, 5, [`const send = path => fetch("/_slop" + path, { method: "POST" })`, `send("/sign-in"); const page = { path: "/sign-in/puzzle" }`])
+      const legacyCaller = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      try same(legacyCaller.previewPuzzleOnly, false)
       const keptBuilt = try builtKeys(cells, ref)
       const source = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 1 })
       try same(source.files, [])
@@ -321,9 +325,11 @@ it.live(`Publish and go back (${storyPublish}; ${storyName}; ${rulePuzzleOnly})`
 
       const r2Fails = (times: number) => Effect.tryPromise(() => sendHttp("POST", `${new URL(endpoints.r2).origin}/__twin/fail`, { namespace: cells.namespace, body: { route: "versions/6.source.json", status: 503, times } }))
       try r2Fails(1)
-      try passMain(cells, ref, 6)
+      try passMain(cells, ref, 6, [`fetch("_slop/sign-in", { method: "POST" })`])
       try cells.advance(60_000)
       try cells.settle()
+      const relativeCaller = (try route(config, routeKeys.app(app))) as { readonly previewPuzzleOnly: boolean }
+      try same(relativeCaller.previewPuzzleOnly, false)
       try r2Fails(1)
       const whileR2Fails = try call(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })
       const codeKept = try value<AppBundle>(cells, memberOf(org, "Editor"), "hosting_downloadSource", { ...at, version: 6 })

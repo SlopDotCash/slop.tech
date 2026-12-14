@@ -298,7 +298,7 @@ effect function acceptWire(r: Run, wire: string, msg: unknown, key: InstanceKey,
     try refused(rule.wire.onRefused, id, { wire, key, why: "not a message of this wire" })
     return "refused"
   }
-  const { event, detail } = rule.event(decoded.value)
+  const { event, detail } = rule.event(decoded.value, cause)
   const by = try rule.sender(delivered("platform", cause))
   const outcome = (step(r, host, key, event as { readonly type: string }, by, who ?? `service:${rule.wire.as}`, cause, detail, true) |> Effect.map(%, () => undefined)) catch (error) => error
   if (outcome === undefined) return "applied"

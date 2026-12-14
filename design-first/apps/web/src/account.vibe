@@ -19,7 +19,7 @@ import {
 } from "../gen/identity.effect.vibe"
 import { canForgetAdvanced, canKnowAdvanced, checkoutFor, Machine, type Membership, pausedSaid } from "../gen/web.effect.vibe"
 import { listed, mine, read } from "./lists.vibe"
-import { signOut, viewer } from "./session.vibe"
+import { Session, viewer } from "./session.vibe"
 import { browserRedirect } from "./shell/browser.ts"
 import { asked, reasonOf, Refused } from "./transport.vibe"
 
@@ -202,7 +202,8 @@ export effect function deleteAccount(person: PersonId) {
   const transport = try Transport
   const reply = try Effect.mapError(transport.tool(toolDeleteAccount.instance.fullName, { org: spaceOf(person), key: person }, ids.make("IdemKey")), (why) => new Refused({ reason: reasonOf(why) }))
   if (reply.kind === "refused") throw new Refused({ reason: reply.why.kind === "Rejected" ? stillAnOwner : reasonOf(reply.why) })
-  try signOut()
+  const session = try Session
+  try session.accountDeleted()
 }
 
 export interface Device {

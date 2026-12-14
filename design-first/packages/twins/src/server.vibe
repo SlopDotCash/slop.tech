@@ -377,11 +377,14 @@ type TwinEndpoints = Endpoints & { readonly githubusercontent: string }
 
 export service Twins {
   readonly endpoints: TwinEndpoints
+  now(namespace: string): number!!
+  freezeTime(namespace: string): void!!
   webhookTo(twin: string, url: string, namespace?: string): void!!
 }
 
 interface NamespaceWorld {
   readonly namespace: string
+  readonly fixedAt: Ref.Ref<number | undefined>
   readonly offset: Ref.Ref<number>
   readonly webhooks: Ref.Ref<ReadonlyMap<string, string>>
   readonly running: Ref.Ref<ReadonlyMap<string, Running>>
@@ -398,8 +401,12 @@ interface State {
   readonly faults: FaultStore
 }
 
+effect function baseTime(world: NamespaceWorld) {
+  return (try Ref.get(world.fixedAt)) ?? (try Clock.currentTimeMillis)
+}
+
 effect function nowIn(world: NamespaceWorld) {
-  return (try Clock.currentTimeMillis) + (try Ref.get(world.offset))
+  return (try baseTime(world)) + (try Ref.get(world.offset))
 }
 
 function controlsFor(state: State, world: NamespaceWorld): Controls {
@@ -418,6 +425,7 @@ effect function makeWorld(state: State, namespace: string, eager: boolean) {
   const scope = try Scope.fork(state.rootScope)
   const world: NamespaceWorld = {
     namespace,
+    fixedAt: try Ref.make<number | undefined>(undefined),
     offset: try Ref.make(0),
     webhooks: try Ref.make<ReadonlyMap<string, string>>(new Map()),
     running: try Ref.make<ReadonlyMap<string, Running>>(new Map()),
@@ -508,8 +516,8 @@ effect function legacyControl(state: State, request: HttpServerRequest.HttpServe
     const world = try worldOf(state, namespace)
     if (request.method === "POST") {
       const move = try HttpServerRequest.schemaBodyJson(ClockMove)
-      const wall = try Clock.currentTimeMillis
-      try Ref.update(world.offset, (offset) => "advance" in move ? offset + move.advance : move.at - wall)
+      const base = try baseTime(world)
+      try Ref.update(world.offset, (offset) => "advance" in move ? offset + move.advance : move.at - base)
     }
     return try json({ now: try nowIn(world) })
   }
@@ -597,9 +605,9 @@ effect function sharedControl(
     if (request.method === "POST") {
       const advance = readParamNumber(params, "advance")
       const at = readParamNumber(params, "at")
-      const wall = try Clock.currentTimeMillis
+      const base = try baseTime(world)
       if (advance !== undefined) try Ref.update(world.offset, (offset) => offset + advance)
-      else if (at !== undefined) try Ref.set(world.offset, at - wall)
+      else if (at !== undefined) try Ref.set(world.offset, at - base)
       else return try json({ ok: false, error: "invalid_clock", detail: "provide advance or at (milliseconds)" }, 400)
     }
     return try json({ ok: true, namespace: target, now: try nowIn(world), offset: try Ref.get(world.offset) })
@@ -731,6 +739,14 @@ export function serveTwins(twins: ReadonlyArray<Twin>, port = 0) {
       const base = "port" in address ? `http://127.0.0.1:${address.port}` : ""
       return {
         endpoints: endpointsAt(base),
+        now: (namespace: string) => effect {
+          return try nowIn(try worldOf(state, sanitizeNamespace(namespace) ?? DEFAULT_NAMESPACE))
+        },
+        freezeTime: (namespace: string) => effect {
+          const world = try worldOf(state, sanitizeNamespace(namespace) ?? DEFAULT_NAMESPACE)
+          const wall = try Clock.currentTimeMillis
+          try Ref.update(world.fixedAt, (current) => current ?? wall)
+        },
         webhookTo: (twin: string, url: string, namespace?: string) => effect {
           if (namespace === undefined) {
             try Ref.update(state.defaultWebhooks, (webhooks) => new Map([...webhooks, [twin, url]]))
