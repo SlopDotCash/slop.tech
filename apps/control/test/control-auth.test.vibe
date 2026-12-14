@@ -2985,6 +2985,68 @@ it.live(`Start a project from a prompt & Know what everything costs: D1 Lists re
   }
 })
 
+it.live(`Staff margins apply late pack receipts, refunds and dispute outcomes to the original UTC payment month (spec/billing/index.md, "Story: Watch each organization's margin")`, () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const mem = memoryD1()
+    const lists = d1ListsStore(mem.db)
+    const cells = try inCells([{ ...billing, hosts: organizationListHosts(billing.hosts, lists) }], { dir: scratchDir(), webhooks: false })
+    const cell: CellRef = { kind: "org", org }
+    const boundary = Date.UTC(2028, 1, 1)
+    try cells.freezeClock(boundary - 1)
+    effect function post(type: string, body: unknown, receipt: string = ids.make("IdemKey")) {
+      const result = try (try cells.at(cell)).command({ kind: "outside", type, id: ids.make("IdemKey"), receipt, body })
+      try Effect.try(() => assert.strictEqual(result.kind, "ack", type + " " + JSON.stringify(result)))
+      try cells.settle()
+    }
+    effect function report(all = false) {
+      const rows = try promise(() => lists.query({ kind: "margins", orgId: all ? undefined : org, limit: 10, offset: 0, now: boundary }))
+      return rows.map((row) => [row.period, row.revenue_cents, row.cost_cents, row.margin_cents])
+    }
+    try post("billing.makeOrganization", { hadTrial: false })
+    try post("billing.rosterConfirmed", { revision: 1, billers: 0, seats: [{ person: "builder", tenure: "builder/1", name: "Builder" }] })
+    try post("billing.internal_usage", { org, project, kind: "surplus", receipt: "usage", model: "gpt-6.2-sol", buyerCostMicro: 400_000, inputTokens: 1, outputTokens: 1 })
+    const first = { orgId: org, paymentIntent: "pi_first", amount: 1500, plan: "Pro", points: 50 }
+    const late = { ...first, paymentIntent: "pi_late" }
+    try post("stripe.pack_paid", { ...first, paidAt: boundary - 1 })
+    const opened = try report()
+    try cells.freezeClock(boundary)
+    try post("stripe.pack_paid", { ...late, paidAt: boundary - 1 }, "stripe:wallet-top-up:cs_late")
+    try cells.crash(cell)
+    try post("stripe.pack_paid", { ...late, paidAt: boundary - 1 }, "stripe:wallet-top-up:cs_late")
+    const posted = try report()
+    const dispute = { ...first, kind: "checkout", reference: "dp_first", affectedAmount: 1500 }
+    try post("stripe.pack_adjustment", { ...dispute, status: "paused" })
+    const held = try report()
+    try post("stripe.pack_adjustment", { ...dispute, status: "won" })
+    const restored = try report()
+    const refund = { ...late, kind: "checkout", reference: "ch_late", affectedAmount: 750, status: "refunded" }
+    try post("stripe.pack_adjustment", refund, "stripe:wallet-adjust:pi_late:ch_late:refunded:750")
+    try post("stripe.pack_adjustment", refund, "stripe:wallet-adjust:pi_late:ch_late:refunded:750")
+    try post("stripe.pack_adjustment", { ...refund, paymentIntent: first.paymentIntent, reference: "ch_first", affectedAmount: 1500 })
+    try post("stripe.pack_paid", { ...first, paymentIntent: "pi_next", paidAt: boundary })
+    try promise(() => lists.project({ kind: "margins", op: "correctPacks", orgId: org, period: "2028-01", cents: 1500, seq: 1, updatedAt: boundary }))
+    const corrected = try report()
+    const ranked = try report(true)
+    const pending = { kind: "margins" as const, orgId: org, period: "2027-12", updatedAt: boundary }
+    try promise(() => lists.project({ ...pending, op: "correctPacks", cents: 1500, seq: 3 }))
+    const early = try report()
+    try promise(() => lists.project({ ...pending, op: "upsert", revenueCents: 2500, costCents: 200, marginCents: 2300, seq: 2 }))
+    const complete = try report()
+    try cells.close()
+    try Effect.try(() => {
+      mem.close()
+      assert.deepStrictEqual(opened, [["2028-01", 1500, 40, 1460]])
+      assert.deepStrictEqual(posted, [["2028-02", 0, 0, 0], ["2028-01", 3000, 40, 2960]])
+      assert.deepStrictEqual(held, [["2028-02", 0, 0, 0], ...opened])
+      assert.deepStrictEqual(restored, posted)
+      assert.deepStrictEqual(corrected, [["2028-02", 1500, 0, 1500], ["2028-01", 750, 40, 710]])
+      assert.deepStrictEqual(ranked, corrected.toReversed())
+      assert.deepStrictEqual(early, [...corrected, ["2027-12", 1500, 0, 1500]])
+      assert.deepStrictEqual(complete, [...corrected, ["2027-12", 4000, 200, 3800]])
+    })
+  }
+})
+
 it.live(`Work runs only while the organization may pay for it & Preview every change: scheduled cron triggers and queue consumer dispatch all six platform sweeps and list projections idempotently (spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change")`, () => effect {
   const mem = memoryD1()
   const lists = d1ListsStore(mem.db)

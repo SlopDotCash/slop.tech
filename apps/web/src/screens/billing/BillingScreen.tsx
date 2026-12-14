@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { useState } from "react"
@@ -65,7 +65,7 @@ const amountCents = (value: string) => {
   return parts === null ? NaN : Number(parts[1]) * 100 + Number((parts[2] ?? "").padEnd(2, "0"))
 }
 
-const stripePaymentUrl = (href: string | undefined, origin: typeof checkoutHost | "https://invoice.stripe.com" | "https://billing.stripe.com") => {
+const stripePaymentUrl = (href: string | undefined, origin: typeof checkoutHost | "https://invoice.stripe.com") => {
   if (!href || !URL.canParse(href)) return undefined
   const url = new URL(href)
   return url.protocol === "https:" && url.origin === origin && !url.username && !url.password ? url.href : undefined
@@ -596,14 +596,13 @@ function WalletPayment({ where, refundCents, offer }: {
   )
 }
 
-const portalOf = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }))
+const portalOf = Schema.decodeUnknownOption(Schema.Struct({ url: PaymentPortalUrl }))
 
 function ManagePaymentMethod({ where }: { readonly where: Where }) {
   const { busy, payment, submit } = usePaymentApproval(where, { tool: "billing_managePlan" }, (value) => {
     const portal = portalOf(value)
-    const url = portal._tag === "Some" ? stripePaymentUrl(portal.value.url, "https://billing.stripe.com") : undefined
-    if (!url || !new URL(url).pathname.startsWith("/p/session/")) return false
-    browserRedirect(url)
+    if (portal._tag === "None") return false
+    browserRedirect(portal.value.url)
     return true
   })
   return <Button size="sm" variant="outline" className="self-start" disabled={busy} loading={busy} onClick={(event) => void submit(event.currentTarget)}>
@@ -821,12 +820,12 @@ function WorkspacePlanCard({ where, plan, canPay, sequence, declined }: {
       {terms ? <div aria-label="Workspace quote" className="flex flex-col gap-2 border-t border-border pt-3">
         <strong>{offerLabel(terms.offer ?? selected)}</strong>
         <dl className="grid grid-cols-[1fr_auto] gap-2 text-sm tabular-nums">
-          <dt>{terms.change === "schedule" ? "Charge now" : terms.change === "upgrade" ? "Prorated charge now" : "Due now"}</dt><dd>{usd(terms.amount)}</dd>
+          <dt>{terms.change === "schedule" ? "Charge now" : terms.change === "upgrade" ? "Upgrade charge now" : "Due now"}</dt><dd>{usd(terms.amount)}</dd>
           <dt>Points added now</dt><dd>{points(terms.credit)}</dd>
           <dt>Recurring price</dt><dd>{usd(offerPrice(terms.offer ?? selected))}/{(terms.offer ?? selected).cadence === "year" ? "year" : "month"}</dd>
           {terms.periodEnd ? <><dt>{terms.change === "schedule" ? "Change takes effect" : "Current term ends"}</dt><dd>{serviceDate.format(terms.periodEnd)}</dd></> : null}
         </dl>
-        {terms.change === "upgrade" ? <p className="text-sm">The plan changes after payment is confirmed. Your existing unexpired points keep their expiry dates.</p> : null}
+        {terms.change === "upgrade" ? <p className="text-sm">The charge covers this full monthly allocation and any remaining months. Your plan changes after payment, and existing points keep their expiry dates.</p> : null}
         {canPay && phase === "quoted" ? <ApprovePlan key={JSON.stringify(terms)} where={where} revision={plan.revision} quote={terms}
           onSubmitting={setSubmitting} refresh={() => void getQuote()}
           onApproved={(matches, nextSequence) => setRequest(matches ? { quoteId: terms.quoteId, approved: true, sequence: nextSequence } : "uncertain")} /> : null}

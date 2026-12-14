@@ -161,10 +161,10 @@ effect function applyDomainPayment(db: SqlDriver, key: InstanceKey, leg: typeof 
   if (release) trackCash(db, key, "cashBonusSpent", available - source.available - leg.amount)
 }
 
-export function trackCash(db: SqlDriver, key: InstanceKey, kind: "cashBonusSpent" | "domainBonusSpent" | "pointPackCents", amount: number) {
+export function trackCash(db: SqlDriver, id: string, kind: "cashBonusSpent" | "domainBonusSpent" | "pointPackCents" | "pointPackCorrection", amount: number) {
   if (amount === 0) return
   db.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
-    on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, kind, key, String(amount))
+    on conflict (area, kind, id) do update set body = cast(body as integer) + excluded.body`, kind, id, String(amount))
 }
 
 effect function reconcileCheckout(db: SqlDriver, notice: Adjustment) {

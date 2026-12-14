@@ -882,8 +882,11 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   can add packs of 50 points for $15 on Pro or $30 on Business, valid for
   twelve months. Ending the subscription freezes unexpired points. Paying
   again restores only the unexpired remainder, never the original grant.
-  A same-cadence upgrade requires approval of Stripe’s exact prorated charge.
-  Release only the difference in points. Apply downgrades and cadence changes
+  An immediate upgrade costs the full difference for the current monthly
+  allowance. For annual billing, Stripe prorates the annual price difference
+  from the start of that allowance. The payer must approve the exact charge
+  before payment. Release only the difference in points. A quote cannot
+  cross the next allowance boundary. Apply downgrades and cadence changes
   at renewal. Stopping renewal and undoing a scheduled change preserve the
   paid term. Legacy per-builder contracts keep their original $25 per builder
   and prorated additions until canceled.

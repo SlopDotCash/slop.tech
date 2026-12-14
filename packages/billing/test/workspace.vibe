@@ -469,14 +469,14 @@ it.live('Workspace cancellation suspends unexpired points; a different paid plan
   }
 })
 
-it.live('Workspace changes: prorated upgrades charge once, downgrades and cadence changes take effect only at renewal (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
+it.live('Workspace changes: late upgrades buy the full monthly difference once, downgrades and cadence changes take effect only at renewal (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
   provide startTwins(["clock", "stripe"]) {
     const h = try workspace()
     const first = try h.checkout(pro, 2500)
-    try h.env.freezeClock((anchor + february) / 2)
+    try h.env.freezeClock(february - 60_000)
     const larger: WorkspaceOffer = { ...pro, points: 200 }
     const upgrade = try h.quote(larger)
-    try Effect.try(() => assert.deepStrictEqual([upgrade.change, upgrade.amount, upgrade.credit], ["upgrade", 1250, 3000]))
+    try Effect.try(() => assert.deepStrictEqual([upgrade.change, upgrade.amount, upgrade.credit, upgrade.expiresAt], ["upgrade", 2500, 3000, february]))
     try h.acceptQuote(upgrade)
     try h.env.advance(31_000)
     const invoices = try h.stripe.listInvoices(first.customer)
@@ -498,13 +498,28 @@ it.live('Workspace changes: prorated upgrades charge once, downgrades and cadenc
     const yearly = try h.renew(first.subscription, march)
     const annualPaid = try h.read()
     try Effect.try(() => {
-      assert.deepStrictEqual([upgraded.wallet.included, upgraded.plan.offer, invoices.map((row) => row.amount_paid).sort((a, b) => (a ?? 0) - (b ?? 0))], [6000, larger, [1250, 2500]])
+      assert.deepStrictEqual([upgraded.wallet.included, upgraded.plan.offer, invoices.map((row) => row.amount_paid).sort((a, b) => (a ?? 0) - (b ?? 0))], [6000, larger, [2500, 2500]])
       assert.deepStrictEqual([scheduled.plan.offer, scheduled.plan.nextOffer, scheduled.wallet.included], [larger, pro, 6000])
       assert.deepStrictEqual([renewal.amount, renewal.offer, renewed.plan.offer, renewed.plan.nextOffer], [2500, pro, pro, undefined])
       assert.deepStrictEqual([scheduledAnnual.plan.offer, scheduledAnnual.plan.nextOffer], [pro, annual])
       assert.deepStrictEqual([yearly.amount, yearly.offer, annualPaid.plan.offer, annualPaid.plan.nextOffer], [25000, annual, annual, undefined])
       assert.strictEqual(annualPaid.plan.releasesAt, april)
     })
+    const may = Date.UTC(2028, 4, 31, 12)
+    try h.env.freezeClock(may - 60_000)
+    const increase = try h.quote({ ...annual, points: 200 })
+    try Effect.try(() => assert.deepStrictEqual([increase.amount, increase.credit, increase.expiresAt], [22945, 3000, may]))
+    try h.acceptQuote(increase)
+    try h.env.advance(31_000)
+    const changes = try h.stripe.listInvoices(first.customer)
+    const adjustment = changes.find((row) => row.amount_paid === increase.amount)
+    if (!adjustment) return try die(new Error("Missing annual upgrade invoice"))
+    const receipt = try h.paidInvoice(adjustment.id)
+    const revised = try h.read()
+    try h.env.crash(h.cell)
+    try h.env.freezeClock(may)
+    const next = try h.read()
+    try Effect.try(() => assert.deepStrictEqual([receipt.periodStart * 1000, revised.wallet.included, next.wallet.included], [april, 9000, 15000]))
   }
 })
 

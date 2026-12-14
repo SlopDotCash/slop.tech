@@ -138,6 +138,15 @@ function anniversary(anchor: number, months: number) {
   return Date.UTC(year, month, day, date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(), date.getUTCMilliseconds())
 }
 
+function upgradeWindow(contract: NonNullable<WorkspacePlan["contract"]>, at: number) {
+  const base = contract.credits.find((grant) => grant.invoice === contract.baseInvoice)?.term
+  const end = contract.periodEnd * second
+  if (!base) return { start: 0, end }
+  let month = 0
+  while (month + 1 < base.months && anniversary(base.anchor, month + 1) <= at) month++
+  return { start: anniversary(base.anchor, month) / second, end: Math.min(end, anniversary(base.anchor, month + 1)) }
+}
+
 function releaseDate({ term }: Grant) {
   return term && term.released < term.months ? anniversary(term.anchor, term.released) : Infinity
 }
@@ -249,7 +258,7 @@ const PackDetails = Schema.Struct({
   plan: WorkspaceOffer.fields.plan, points: Schema.Int.check(Schema.isGreaterThan(0)),
 }).check(Schema.makeFilter((p) => p.points % 50 === 0 && p.points / 50 * (p.plan === "Pro" ? 1500 : 3000) === p.amount))
 
-export const PointPack = Schema.Struct({ ...PackDetails.fields, paidAt: Schema.Int.check(Schema.isGreaterThan(0)) })
+export const PointPack = Schema.Struct({ ...PackDetails.fields, paidAt: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(8_640_000_000_000_000)) })
 
 const PackRecord = Schema.Struct({
   ...PackDetails.fields, paidAt: Schema.optional(PointPack.fields.paidAt), notices: Schema.Array(GrantAdjustment),
@@ -260,11 +269,24 @@ const PackPosting = Schema.Struct({
 const StoredPack = Schema.fromJsonString(PackRecord)
 const samePack = Schema.toEquivalence(PackDetails)
 
-function packCash(record: typeof PackRecord.Type, now: number) {
+function packCorrectionPeriod(record: typeof PackRecord.Type, now: number) {
+  if (!record.paidAt) return undefined
+  const period = new Date(record.paidAt).toISOString().slice(0, 7)
+  return period === new Date(now).toISOString().slice(0, 7) ? undefined : period
+}
+
+export effect function readPackCorrection(detail: unknown, now: number) {
+  if (!Schema.is(PackPosting)(detail)) return undefined
+  const period = packCorrectionPeriod(detail.record, now)
+  if (!period) return undefined
+  const [total] = (try CellStore).rows<{ cents: number }>(
+    "select cast(body as integer) as cents from row where area='billing' and kind='pointPackCorrection' and id=?", period,
+  )
+  return total ? { period, cents: total.cents } : undefined
+}
+
+function packCash(record: typeof PackRecord.Type) {
   if (!record.paidAt) return 0
-  const paid = new Date(record.paidAt)
-  const today = new Date(now)
-  if (paid.getUTCFullYear() !== today.getUTCFullYear() || paid.getUTCMonth() !== today.getUTCMonth()) return 0
   const disputed = record.notices.reduce((held, notice) =>
     notice.kind === "dispute" && notice.status !== "won" ? held + notice.affectedAmount : held, 0)
   return Math.max(0, record.amount - refundedAmount(record.notices) - disputed)
@@ -585,7 +607,7 @@ function invoiceMatches(plan: WorkspacePlan, invoice: typeof PaidInvoice.Type) {
         contract.price !== invoice.previousPrice || contract.attempt !== invoice.attempt || contract.customer !== invoice.customer ||
         action.phase !== "pending" || !action.offer || !equalOffer(action.offer, invoice.offer) ||
         invoice.invoice !== action.invoice || invoice.previousBuilders !== 1 || invoice.builders !== 1 ||
-        invoice.periodEnd !== contract.periodEnd || invoice.periodStart !== Math.floor(action.at / second) ||
+        invoice.periodEnd !== contract.periodEnd || invoice.periodStart !== upgradeWindow(contract, action.at).start ||
         invoice.amount !== action.quote.amount) return undefined
     return plan.roster.seats
   }
@@ -641,7 +663,8 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
         } else if (event.type !== "adjustPlan" || event.availableChange !== 0 || event.heldChange !== 0) throw stale
         const db = try CellStore
         const previous = try readPack(db, paymentIntent)
-        trackCash(db, key, "pointPackCents", packCash(record, now) - (previous ? packCash(previous, now) : 0))
+        const period = packCorrectionPeriod(record, now)
+        trackCash(db, period ?? key, period ? "pointPackCorrection" : "pointPackCents", packCash(record) - (previous ? packCash(previous) : 0))
         db.run("insert into row (area,kind,id,body) values ('billing','pointPack',?,?) on conflict(area,kind,id) do update set body=excluded.body",
           paymentIntent, JSON.stringify(record))
         try writePlan(contract ? { ...plan, contract: { ...contract, credits } } : { ...plan, frozen: credits })
@@ -848,7 +871,8 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
       const change = {
         orgId, subscription: contract.subscription, item: contract.item, price: contract.price,
         previousBuilders: contract.offer ? 1 : contract.seats.length, builders, periodEnd: contract.periodEnd, offer, previousOffer: contract.offer,
-        prorationDate: Math.floor(action.at / second),
+        requestedAt: Math.floor(action.at / second),
+        prorationDate: contract.offer ? upgradeWindow(contract, action.at).start : Math.floor(action.at / second),
       }
       if (action.phase === "updating") {
         if (now >= contract.periodEnd * second) return { kind: "review" as const }
@@ -903,9 +927,10 @@ export const builderPlan: Job<Event, Wallet, StripeBilling> = {
     const response = received.value
     if (response.kind === "quote" && action.phase === "quoting") {
       const periodEnd = (contract?.periodEnd ?? 0) * second
-      const expiresAt = Math.min(action.at + quoteLife, periodEnd || Infinity)
       const { offer } = action
       const change = offer && planChange(offer, contract)
+      const boundary = contract && change === "upgrade" ? upgradeWindow(contract, action.at).end : periodEnd || Infinity
+      const expiresAt = Math.min(action.at + quoteLife, boundary)
       const quote = {
         quoteId: action.quoteId, amount: response.amount,
         credit: offer ? response.amount === 0 ? 0 : monthlyIncrease(offer, contract?.offer) : planCredit(response.amount),

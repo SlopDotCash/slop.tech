@@ -73,7 +73,7 @@
     const w = s.billing.workspace;
     const change = !w ? "start" : !w.active ? "resume" : offer.cadence !== w.offer.cadence || offerPrice({ ...offer, cadence: "month" }) < offerPrice({ ...w.offer, cadence: "month" }) ? "schedule" : "upgrade";
     const effectiveAt = change === "schedule" ? w.termEnd : now(s);
-    const fraction = change === "upgrade" ? Math.max(0, (w.termEnd - now(s)) / (w.termEnd - w.anchor)) : 1;
+    const fraction = change === "upgrade" ? Math.max(0, (w.termEnd - month(w.anchor, w.issues - 1)) / (w.termEnd - w.anchor)) : 1;
     const amount = change === "schedule" ? 0 : change === "upgrade" ? Math.ceil((offerPrice(offer) - offerPrice(w.offer)) * fraction) : offerPrice(offer);
     const credit = change === "schedule" ? 0 : change === "upgrade" ? Math.max(0, offer.points - w.offer.points) * pointUnits : offer.points * pointUnits;
     return { offer, change, amount, credit, effectiveAt, renewal: offerPrice(offer), revision: w?.revision ?? 0, org: s.org.slug };
@@ -87,7 +87,7 @@
     <div class="row between"><span>${q.change === "schedule" ? "Starts" : "Effective"}</span><span>${date(q.effectiveAt)}</span></div>
     <div class="row between"><span>Renewal</span><strong>${ui.usd(q.renewal)}/${q.offer.cadence === "year" ? "year" : "month"}</strong></div>
     <p class="small">All builders included. ${q.offer.cadence === "year" ? "Pay once a year and receive points in 12 monthly installments. They expire one month after the annual term ends." : "Each monthly issue expires two billing cycles after issue."}</p>
-    ${q.change === "upgrade" ? '<p class="small">The charge is prorated over the remaining term. The renewal date stays the same.</p>' : ""}
+    ${q.change === "upgrade" ? '<p class="small">The charge covers this full monthly allocation and any remaining months. The renewal date stays the same.</p>' : ""}
   </div>`;
   VC.workspaceCard = (s) => {
     const w = s.billing.workspace;

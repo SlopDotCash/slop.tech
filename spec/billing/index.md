@@ -345,9 +345,13 @@ Each point funds thirty hundredths of an internal service credit. Each
 workspace pays for its selected tier once, regardless of member count.
 An annual term costs ten monthly payments. It releases points each month
 on the UTC billing anniversary, falling on the last day of shorter months.
-A same-cadence upgrade requires approval of Stripe's prorated amount and
-adds only the difference in points. Downgrades and cadence changes take
-effect at renewal.
+A same-cadence upgrade adds only the difference in monthly points.
+Stripe calculates the charge from the start of the current allowance.
+Monthly upgrades cost the full price difference. Annual upgrades cover
+that allowance and the rest of the paid year. Even near renewal, a full
+allowance cannot be bought for a few minutes of service. The payer must
+approve Stripe's exact charge before the next allowance starts or obtain
+a new quote. Downgrades and cadence changes take effect at renewal.
 
 Monthly points expire after two billing cycles. Annual points expire one
 calendar month after the paid year. Extra bundles provide 50 points for

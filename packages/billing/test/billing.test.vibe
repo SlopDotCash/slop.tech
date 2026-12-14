@@ -1392,7 +1392,8 @@ it.live('Price workspace plans, prorate a paid upgrade and switch cadence at ren
       const term = { orgId, subscription, item, previousBuilders: 1, builders: 1, periodEnd }
       const half = (first.periodStart + periodEnd) / 2
       try move(half * 1000)
-      const change = { ...term, price: first.price, previousOffer: pro, offer: growth, prorationDate: half }
+      const change = { ...term, price: first.price, previousOffer: pro, offer: growth, prorationDate: first.periodStart, requestedAt: half }
+      const underpriced = try Effect.result(stripe.previewPlanChange({ ...change, prorationDate: half }))
       const amount = try stripe.previewPlanChange(change)
       const accepted = { ...change, amount, attempt: ids.make("IdemKey") }
       const incorrect = try Effect.result(stripe.applyPlanChange({ ...accepted, amount: amount - 1 }))
@@ -1405,7 +1406,8 @@ it.live('Price workspace plans, prorate a paid upgrade and switch cadence at ren
         assert.notStrictEqual(updatedCard.payment_method, initialCard.payment_method)
         assert.strictEqual(updatedCard.payment_method, newer.invoice_settings.default_payment_method)
         assert.strictEqual(incorrect._tag, "Failure")
-        assert.deepStrictEqual([increase.previousPrice, increase.offer, increase.amount, increase.periodEnd], [first.price, growth, 3750, periodEnd])
+        assert.strictEqual(underpriced._tag, "Failure")
+        assert.deepStrictEqual([increase.previousPrice, increase.offer, increase.amount, increase.periodEnd], [first.price, growth, 7500, periodEnd])
         assert.deepStrictEqual(recovered, upgraded)
       })
       const live = { ...term, previousOffer: growth, price: increase.price }

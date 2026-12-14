@@ -3,6 +3,12 @@ import { ids, shown } from "@vc/kit"
 import { Schema } from "effect"
 import { WorkspaceOffer } from "./offers.ts"
 
+export const PaymentPortalUrl = Schema.String.check(Schema.makeFilter((href) => {
+  const url = URL.parse(href)
+  if (!url || url.origin !== "https://billing.stripe.com" || url.username || url.password) return false
+  return url.pathname === "/p/session" ? !!url.searchParams.get("secret")?.trim() : /^\/p\/session\/[^/]+/.test(url.pathname)
+}))
+
 const positive = Schema.Int.check(Schema.isGreaterThan(0))
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const identifier = Schema.String.check(Schema.makeFilter((id) => ids.parse("IdemKey", id) !== undefined))

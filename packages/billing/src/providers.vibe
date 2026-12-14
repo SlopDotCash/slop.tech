@@ -4,7 +4,7 @@ import { minimumTopUp, planFee, planPrice } from "../gen/billing.effect.vibe"
 import { planUnits } from "../gen/billing__prices.effect.vibe"
 import { WorkspaceOffer, offerPrice } from "./offers.ts"
 import { encodeForm } from "./crypto.ts"
-import type { PlanAdjustment, PlanObservation, PlanProbe, PlanRelease } from "./plan.ts"
+import { PaymentPortalUrl, type PlanAdjustment, type PlanObservation, type PlanProbe, type PlanRelease } from "./plan.ts"
 
 export const walletCheckoutPurpose = "slop-wallet-top-up"
 export const planCheckoutPurpose = "slop-builder-plan"
@@ -70,6 +70,7 @@ export interface PlanSeats {
 }
 
 export interface PlanChange extends PlanSeats {
+  readonly requestedAt?: number
   readonly prorationDate: number
 }
 
@@ -930,7 +931,7 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     if (item.current_period_start < input.periodEnd) return try readPlanChange(input, try currentSeats(input, sub))
     if (item.current_period_end <= item.current_period_start || item.id !== input.item || (input.offer ? !matchesPrice(item.price, input.offer) : item.price.id !== input.price) ||
         sub.metadata.orgId !== input.orgId) throw invalidPlan
-    const lower = input.prorationDate
+    const lower = input.requestedAt ?? input.prorationDate
     const upper = Math.min(lower + 6 * 60, input.periodEnd)
     const raw = try planRequest(`/v1/invoices?subscription=${sub.id}&created[gte]=${lower}&created[lte]=${upper}&limit=100`)
     const invoices = Schema.decodeUnknownEffect(InvoiceWindow)(raw) catch effect () => { throw invalidPlan }
@@ -959,6 +960,7 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
     if (sub.cancel_at_period_end || sub.pending_update || item.id !== input.item || item.price.id !== input.price ||
         item.quantity !== input.previousBuilders || !upgrade(input) ||
         !Number.isSafeInteger(input.prorationDate) || input.prorationDate < item.current_period_start || input.prorationDate >= input.periodEnd) throw stale("Cannot prorate that subscription at the requested time")
+    if (input.offer?.cadence === "month" && input.prorationDate !== item.current_period_start) throw stale("Monthly upgrades require a full allowance")
     const price = input.offer ? try catalogPrice(contract, planRequest, input.offer) : input.price
     const raw = try planRequest("/v1/invoices/create_preview", {
       ...(input.offer ? { "subscription_details[items][0][price]": price } : {}),
@@ -975,8 +977,9 @@ function stripePlanSources(planRequest: PlanRequest, base: string, twin: boolean
           line.period.end !== input.periodEnd || line.quantity !== (line.amount < 0 ? input.previousBuilders : input.builders)) throw stale("Proration line differs from the proposed change")
     }
     const [first, second] = quote.lines.data
+    const difference = planTotal(input.offer, input.builders) - planTotal(input.previousOffer, input.previousBuilders)
     if (first.amount * second.amount >= 0 || first.amount + second.amount !== quote.total ||
-        quote.total > planTotal(input.offer, input.builders) - planTotal(input.previousOffer, input.previousBuilders) || quote.total < 50) throw stale("Proration amount outside the permitted range")
+        (input.offer?.cadence === "month" && quote.total !== difference) || quote.total > difference || quote.total < 50) throw stale("Proration amount outside the permitted range")
     return { amount: quote.total, price }
   }
 
@@ -1129,9 +1132,7 @@ effect function paymentPortal(planRequest: PlanRequest, contract: PlanContract, 
     id: Schema.NonEmptyString, url: Schema.NonEmptyString, configuration: Schema.Literal(configuration),
     customer: Schema.Literal(customer), return_url: Schema.Literal(returnUrl), livemode: Schema.Literal(contract.live),
   }))(reply) catch effect () => { throw invalidPlan }
-  const url = URL.parse(session.url)
-  if (!url || url.username || url.password || (twin ? url.href !== base + "/__twin/portal/" + session.id :
-      url.origin !== "https://billing.stripe.com" || !url.pathname.startsWith("/p/session/"))) throw invalidPlan
+  if (twin ? session.url !== base + "/__twin/portal/" + session.id : !Schema.is(PaymentPortalUrl)(session.url)) throw invalidPlan
   return { url: session.url }
 }
 

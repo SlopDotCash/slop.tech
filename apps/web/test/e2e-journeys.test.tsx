@@ -179,6 +179,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let pendingConsent: string | undefined
   let invalidCallback = false
   const checkoutUrl = "https://checkout.stripe.com/g/pay/cs_test_wallet"
+  let portalSessions = 0
   let checkoutAsk = ids.make("AskId")
   let planQuote = ids.make("IdemKey")
   const replaceQuote = () => (planQuote = ids.make("IdemKey"))
@@ -1003,7 +1004,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             const value = tool === "billing_reserveDomain" ? { orderId: domainOrder }
               : tool === "billing_approvePlan" ? { quoteId: planQuote }
               : tool === "billing_stopRenewal" ? { periodEnd: body.periodEnd, renewing: body.renewing }
-              : tool === "billing_managePlan" ? { url: "https://billing.stripe.com/p/session/test_workspace" }
+              : tool === "billing_managePlan" ? { url: ++portalSessions === 1 ? "https://billing.stripe.com/p/session/test_workspace" : "https://billing.stripe.com/p/session?secret=test_workspace" }
               : tool === "billing_refund" ? { kind: "refundRequested", amount: body.amount } : { checkoutUrl }
             return writeJson(req, res, 200, { kind: "done", seq: ++seq, value })
           }
@@ -1654,6 +1655,10 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Open payment settings with passkey")
     await waitForUi(() => assert.deepStrictEqual(calls("billing_managePlan"), [management, { ...management, ask: page.srv.checkoutAsk() }]))
     await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls.at(-1), ["https://billing.stripe.com/p/session/test_workspace"]))
+    await clickButton("Update payment method")
+    await page.shows("Open payment settings with passkey")
+    await clickButton("Open payment settings with passkey")
+    await waitForUi(() => assert.deepStrictEqual(redirect.mock.calls.at(-1), ["https://billing.stripe.com/p/session?secret=test_workspace"]))
     await clickButton("Buy points")
     await page.shows("Pro top-ups cost $15.00 per 50 points")
     await page.shows("expire 12 months after purchase")
@@ -1682,7 +1687,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
     const upgrade = quote(business, "upgrade", 12500, 1500, end)
     publish({ ...active, phase: "quoted", quote: upgrade })
-    await page.shows("Prorated charge now$125.00")
+    await page.shows("Upgrade charge now$125.00")
     await approve(upgrade)
     const upgraded = { ...active, offer: business, current: 4500 }
     act(() => page.srv.publish(channel, base, [upgraded, reports]))
