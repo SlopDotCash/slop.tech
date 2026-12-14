@@ -1806,9 +1806,13 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await clickButton("Turn off renewal")
     await page.shows("This stops the $25.00 monthly Pro workspace renewal")
     await clickButton("Keep renewal on")
-    await clickButton("Keep current plan")
-    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
-    const kept = quote(business, "resume", 0, 0, end)
+    const reviewRenewal = async (action: "Keep current plan" | "Restore renewal") => {
+      const prior = calls("billing_quotePlan").length
+      await clickButton(action)
+      await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").slice(prior).map((call) => call.input), [{ org, revision: 20, offer: business }]))
+      return quote(business, "resume", 0, 0, end)
+    }
+    const kept = await reviewRenewal("Keep current plan")
     publish({ ...upgraded, nextOffer: monthly, phase: "quoted", quote: kept })
     await page.shows("Restore renewal without a charge now")
     await approve(kept)
@@ -1822,9 +1826,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     act(() => page.srv.publish(channel, base, [{ ...upgraded, phase: "ending", renewing: 0, paidThrough: undefined, endingAt: end }, reports]))
     await clickButton("View report")
     await waitForUi(() => assert.exists(document.querySelector("a[download]")))
-    await clickButton("Restore renewal")
-    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: business }))
-    const restored = quote(business, "resume", 0, 0, end)
+    const restored = await reviewRenewal("Restore renewal")
     publish({ ...upgraded, phase: "quoted", quote: restored })
     await page.shows("Restore renewal without a charge now")
     await approve(restored)
