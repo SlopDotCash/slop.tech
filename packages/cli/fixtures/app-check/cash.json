@@ -1,6 +1,6 @@
 {
-  "source": "3dffbcadc65fcfed5ead62d52e5f9605eb985985",
-  "tree": "16c091a781c841e6f5cb5b46cc0a39c0e1ce6561",
+  "source": "0c632ab993b80e981a53656c655cd730ef169e0c",
+  "tree": "686a62a8dbb79e0aea1ff9b5e44c243e06085455",
   "plan": {
     "requirements": "## Discover projects\n### Browse as a contributor or maintainer\nShow projects and people. Switching to the maintainer view survives a reload.\n## Account\n### Start a wallet login\nIssue a distinct expiring challenge for each login attempt. Settings require a signed-in user. Guests can open the login page.\n### Sign in once\nThe identity service consumes each sign-in assertion only once. Signing in must leave another browser signed out.\n### Protect account settings\nReject requests intended for a different account. Let a member turn off wallet sign-in and show the saved choice after a reload.\n### Sign out\nThe session must end and private settings must become inaccessible.\n## Launch\nConnect identity, notifications and review services before publishing. Use a disposable assertion and the compiled identity Worker for the isolated check. Live GitHub sign-in, wallet authorization, rewards and settlement stay outside this disposable run.",
     "apiChecks": [

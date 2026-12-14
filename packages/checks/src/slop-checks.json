@@ -166,6 +166,8 @@
   "                const reviewed = [",
   "                  \"ef2f2e359a30c00ef040be75f7814d3d78dbc27936c0d4a55d8fc7fbede771cd\",",
   "                  \"da0685f6d9cc65499ad1c2040b29a92a3a0baeb2aa5bc1f3baf9c64e81889f73\",",
+  "                  \"45597fc17b0684567f9812b82cc7716c3026ed41d70c0027bb33285e823785c0\",",
+  "                  \"c24a526490500331c58543eeb6606f01fe0de14955e07890ed28d94d5fbb268d\",",
   "                ]",
   "                if (!reviewed.includes(digest)) {",
   "                  throw unsupported(\"Unsupported vendored Vibestack release variant\")",

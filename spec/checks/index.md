@@ -142,6 +142,8 @@ patch digest from the frozen lockfile to match its reviewed bytes.
 For the vendored 0.3.8 toolchain that resolves transitive Quint type
 aliases, verify the paths and bytes of the complete runner against its
 reviewed digest before copying it into the isolated tools directory.
+Keep a separate digest for each reviewed variant, including revisions
+with the remote lock fix and the packaging and shard selection fixes.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
 When the project includes contract tests, run them against disposable
