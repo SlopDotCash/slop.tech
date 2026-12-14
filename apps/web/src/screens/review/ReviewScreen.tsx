@@ -1,6 +1,6 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { Alert, Badge, Button, Card, EmptyState, Input, Label, Select, SelectOption, Textarea } from "@repo/ui"
-import { ReviewComment } from "@vc/kit"
+import { ReviewComment, ReviewGrant } from "@vc/kit"
 import { Effect, Option, Schema, Stream } from "effect"
 import { useState } from "react"
 import { isPrototypeVersion, VersionSchema } from "../design/frames.ts"
@@ -14,6 +14,7 @@ const Verdict = Schema.Literals(["approved", "changes"])
 
 const ReviewOpenSchema = Schema.Struct({
   project: Schema.String,
+  grant: Schema.optional(ReviewGrant),
   versions: Schema.Array(VersionSchema),
   comments: Schema.Array(ReviewComment),
   posted: Schema.optional(Schema.Int),
@@ -23,22 +24,58 @@ const ReviewOpenSchema = Schema.Struct({
 
 type ReviewOpen = Schema.Schema.Type<typeof ReviewOpenSchema>
 type VerdictKind = Schema.Schema.Type<typeof Verdict>
-type Loaded = { readonly kind: "open"; readonly review: ReviewOpen } | { readonly kind: "ended" } | { readonly kind: "unavailable" }
+type Loaded = { readonly kind: "open"; readonly review: ReviewOpen } | { readonly kind: "ended" } | { readonly kind: "unavailable" } | { readonly kind: "locked" }
 
 const ended: Loaded = { kind: "ended" }
 const unavailable: Loaded = { kind: "unavailable" }
+const needsPassword = Schema.is(Schema.Struct({ passwordRequired: Schema.Literal(true) }))
 
 const loadReview = (link: string) =>
   Stream.fromEffect(
     callTool("review_openLink", { link }).pipe(
       Effect.flatMap((reply) =>
         reply.kind === "done"
-          ? Effect.map(Schema.decodeUnknownEffect(ReviewOpenSchema)(reply.value), (review): Loaded => ({ kind: "open", review }))
+          ? needsPassword(reply.value) ? Effect.succeed<Loaded>({ kind: "locked" })
+            : Effect.map(Schema.decodeUnknownEffect(ReviewOpenSchema)(reply.value), (review): Loaded => ({ kind: "open", review }))
           : Effect.succeed(reply.kind === "refused" && reply.why.kind === "Rejected" && reply.why.event !== "reviewUnavailable" ? ended : unavailable),
       ),
       Effect.catch(() => Effect.succeed(unavailable)),
     ),
   )
+
+function ProtectedReview({ runtime, link }: { readonly runtime: AppRuntime; readonly link: string }) {
+  const [open, setOpen] = useState<ReviewOpen>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  if (open) return <ReviewBody runtime={runtime} link={link} review={open} />
+  const unlock = async (password: string) => {
+    if (busy || !password) return
+    setBusy(true)
+    setError(undefined)
+    const attemptOpen = await attempt(runtime, callTool("review_openLink", { link, password }))
+    const value = attemptOpen.kind === "ok" && attemptOpen.value.kind === "done" ? attemptOpen.value.value : undefined
+    const review = Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(value))
+    setBusy(false)
+    if (review?.grant) setOpen(review)
+    else setError(needsPassword(value) ? "Check the password. After several attempts, wait a minute and try again." :
+      "Could not open this review. Check that the link is still active.")
+  }
+  return (
+    <Card className="mx-auto w-full max-w-sm gap-4 p-5">
+      <h1 className="text-lg font-semibold">Private review</h1>
+      <form className="grid gap-3" onSubmit={(e) => {
+        e.preventDefault()
+        const password = new FormData(e.currentTarget).get("password")
+        if (typeof password === "string") void unlock(password)
+      }}>
+        <Label htmlFor="review-password">Password</Label>
+        <Input id="review-password" name="password" type="password" autoComplete="off" required disabled={busy} maxLength={128} />
+        {error ? <Alert variant="destructive">{error}</Alert> : null}
+        <Button type="submit" disabled={busy}>Open review</Button>
+      </form>
+    </Card>
+  )
+}
 
 interface IdentifyProps {
   readonly busy: boolean
@@ -65,12 +102,12 @@ function Identify({ busy, onIdentify }: IdentifyProps) {
       >
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="review-name">Your name</Label>
-          <Input id="review-name" autoComplete="name" value={name} invalid={missing} aria-describedby={missing ? "review-name-note" : undefined} onChange={(e) => setName(e.target.value)} />
+          <Input id="review-name" autoComplete="name" maxLength={100} value={name} invalid={missing} aria-describedby={missing ? "review-name-note" : undefined} onChange={(e) => setName(e.target.value)} />
           {missing ? <span id="review-name-note" role="alert" className="text-xs text-destructive">Add your name first</span> : null}
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="review-email">Email me new versions (optional)</Label>
-          <Input id="review-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Input id="review-email" type="email" maxLength={254} autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
         </div>
         <Button type="submit" disabled={busy}>Continue</Button>
       </form>
@@ -101,7 +138,7 @@ function EmailPreference({ subscribed, busy, onSave, onStop }: {
       if (!busy && typeof email === "string" && email.trim()) onSave(email.trim())
     }}>
       <Label htmlFor="review-email">Email me new versions</Label>
-      <Input id="review-email" name="email" type="email" required autoComplete="email" disabled={busy} />
+      <Input id="review-email" name="email" type="email" required maxLength={254} autoComplete="email" disabled={busy} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(false)}>Cancel</Button>
         <Button type="submit" size="sm" disabled={busy}>Save email</Button>
@@ -136,7 +173,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
   const versions = [...review.versions].sort((a, b) => b.n - a.n)
   const [versionPick, setVersionPick] = useState<number | undefined>(undefined)
   const me = review.me
-  const [pin, setPin] = useState({ x: 50, y: 50 })
+  const [pin, setPin] = useState<{ x: number; y: number }>()
   const [pinning, setPinning] = useState(false)
   const [selected, setSelected] = useState<number | undefined>(undefined)
   const [draft, setDraft] = useState("")
@@ -158,7 +195,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
 
   const send = async (tool: string, input: Record<string, unknown>, ok: string, subscribed?: boolean) => {
     setBusy(true)
-    const outcome = await attempt(runtime, callTool(tool, { link, ...input }))
+    const outcome = await attempt(runtime, callTool(tool, { link, ...(review.grant && { grant: review.grant }), ...input }))
     setBusy(false)
     const result = outcome.kind === "ok" && outcome.value.kind === "done"
       ? Option.getOrUndefined(Schema.decodeUnknownOption(ReviewOpenSchema)(outcome.value.value)) : undefined
@@ -212,6 +249,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <PrototypeViewer version={version} comments={comments} selected={selected} onSelect={setSelected}
+          draftPin={version.n === newest.n ? pin : undefined}
           onPin={pinning ? (point) => { setPin(point); setPinning(false) } : undefined} />
         <aside aria-label="Comments" className="flex min-w-0 flex-col gap-4">
           {!me ? (
@@ -229,19 +267,19 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
                 void send("review_comment", { text, version: version.n, ...pin }, "Comment posted").then((result) => {
                   if (!result) return
                   setDraft((current) => current === draft ? "" : current)
-                  setPin({ x: 50, y: 50 })
+                  setPin(undefined)
                   setPinning(false)
                   setSelected(result.posted ?? result.comments.at(-1)?.n)
                 })
               }}
             >
               <Label htmlFor="review-comment">Comment {nextN}</Label>
-              <Textarea id="review-comment" placeholder="What should change here?" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <Textarea id="review-comment" maxLength={4000} placeholder="What should change here?" value={draft} onChange={(e) => setDraft(e.target.value)} />
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button type="button" size="sm" variant="outline" aria-pressed={pinning} disabled={busy} onClick={() => setPinning(!pinning)}>
-                  {pinning ? "Choose a spot on the preview" : "Pin on preview"}
+                <Button type="button" size="sm" variant="outline" aria-pressed={pinning} disabled={busy} onClick={() => pin ? setPin(undefined) : setPinning(!pinning)}>
+                  {pin ? "Remove pin" : pinning ? "Choose a spot on the preview" : "Pin on preview"}
                 </Button>
-                <Button type="submit" size="sm" disabled={busy || pinning}>Post</Button>
+                <Button type="submit" size="sm" disabled={busy || pinning || !draft.trim()}>Post</Button>
               </div>
             </form>
           ) : null}
@@ -255,6 +293,7 @@ function ReviewBody({ runtime, link, review: initial }: { readonly runtime: AppR
             />
           ) : null}
           <CommentThreads
+            version={version.n}
             comments={comments}
             selected={selected}
             onSelect={setSelected}
@@ -283,6 +322,8 @@ export function ReviewScreen({ runtime, link }: { readonly runtime: AppRuntime; 
           <h1 className="sr-only">Review</h1>
           <EmptyState title="This link has ended" />
         </>
+      ) : loaded.value.kind === "locked" ? (
+        <ProtectedReview key={link} runtime={runtime} link={link} />
       ) : (
         <ReviewBody key={link} runtime={runtime} link={link} review={loaded.value.review} />
       )}

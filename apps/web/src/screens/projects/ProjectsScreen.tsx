@@ -56,12 +56,43 @@ const deletedOf = (org: OrgId): Watch<DeletedProjects> => ({
   list: { kind: "deleted", org },
 })
 
-const statusOf = (project: ProjectRow, stopped: boolean): { readonly variant: "danger" | "warning" | "info" | "success" | "neutral"; readonly label: string } => {
+type CardProject = Pick<ProjectRow, "id" | "name" | "settingUp"> & Partial<Pick<ProjectRow, "waiting" | "running">>
+
+const statusOf = (project: CardProject, stopped?: boolean): { readonly variant: "danger" | "warning" | "info" | "success" | "neutral"; readonly label: string } => {
   if (stopped) return { variant: "danger", label: "Production stopped" }
   if (project.settingUp !== undefined) return { variant: "info", label: `Setting up · ${project.settingUp} of 4` }
+  if (project.waiting === undefined || project.running === undefined || stopped === undefined) return { variant: "neutral", label: "Status unavailable" }
   if (project.waiting > 0) return { variant: "warning", label: `${project.waiting} waiting on you` }
   if (project.running > 0) return { variant: "info", label: `${project.running} running` }
   return { variant: "success", label: "Ready" }
+}
+
+export function ProjectGrid({ projects, stopped, org }: {
+  readonly projects: readonly CardProject[]
+  readonly stopped?: boolean
+  readonly org?: OrgId
+}) {
+  const sorted = [...projects].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || (b.running ?? 0) - (a.running ?? 0))
+  return (
+    <section aria-label="Project list" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      {sorted.map((project) => {
+        const status = statusOf(project, stopped)
+        return (
+          <Card key={project.id} className={org ? "gap-3 p-5 transition-colors hover:border-input" : "gap-3 p-5"}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <CardTitle className="min-w-0 truncate">
+                {org ? <Link to={to.chat(org, project.id)} className="text-foreground no-underline hover:underline">{project.name}</Link> : project.name}
+              </CardTitle>
+              <Badge variant={status.variant} dot>{status.label}</Badge>
+            </div>
+            {org ? <div className="mt-auto flex items-center justify-end pt-2 text-xs">
+              <Link to={to.settings(org, project.id)} className="text-muted-foreground hover:text-foreground">Settings</Link>
+            </div> : null}
+          </Card>
+        )
+      })}
+    </section>
+  )
 }
 
 interface NewProjectDialogProps {
@@ -239,8 +270,6 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
     toast({ title: `Restored ${name}`, variant: "success" })
   }
 
-  const sorted = [...projects].sort((a, b) => Number(b.waiting > 0) - Number(a.waiting > 0) || b.running - a.running)
-
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8">
       {blocked ? (
@@ -340,7 +369,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
         </section>
       ) : null}
 
-      {sorted.length === 0 ? (
+      {projects.length === 0 ? (
         <EmptyState title={canBuild ? "No projects yet" : "No projects yet. Owners, Admins and Developers start them."}>
           {canBuild ? (
             <Button disabled={blocked} onClick={() => setModal({ open: true, source: "prompt" })}>
@@ -353,29 +382,7 @@ export function ProjectsScreen({ where }: { readonly where: Where }) {
           ) : null}
         </EmptyState>
       ) : (
-        <section aria-label="Project list" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {sorted.map((project) => {
-            const status = statusOf(project, stopped)
-            return (
-              <Card key={project.id} className="gap-3 p-5 transition-colors hover:border-input">
-                <div className="flex items-start justify-between gap-2">
-                  <CardTitle className="min-w-0 truncate">
-                    <Link to={to.chat(where.org, project.id)} className="text-foreground no-underline hover:underline">
-                      {project.name}
-                    </Link>
-                  </CardTitle>
-                  <Badge variant={status.variant} dot>{status.label}</Badge>
-                </div>
-                <div className="mt-auto flex items-center justify-between gap-2 pt-2 text-xs text-muted-foreground">
-                  <span className="font-mono">{project.id}</span>
-                  <Link to={to.settings(where.org, project.id)} className="text-muted-foreground hover:text-foreground">
-                    Settings
-                  </Link>
-                </div>
-              </Card>
-            )
-          })}
-        </section>
+        <ProjectGrid projects={projects} stopped={stopped} org={where.org} />
       )}
 
       {canManage && trash.kind === "failed" ? <Alert variant="warn">Deleted projects are unavailable. Reload to try again.</Alert> : null}

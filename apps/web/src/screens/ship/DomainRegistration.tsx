@@ -57,11 +57,12 @@ function receiptStatus(order: Order, hold: number) {
   return status[order.status]
 }
 
-function Quote({ where, offer, blocked, onCancel }: {
+function Quote({ where, offer, blocked, onCancel, onRecheck }: {
   readonly where: Where
   readonly offer: Purchase
   readonly blocked?: ReactNode
   readonly onCancel: () => void
+  readonly onRecheck: () => void
 }) {
   const [idem] = useState(() => ids.make("IdemKey"))
   const [accepted, setAccepted] = useState(false)
@@ -138,11 +139,12 @@ function Quote({ where, offer, blocked, onCancel }: {
     {error ? <Alert variant="destructive">{error}</Alert> : null}
     <div className="flex flex-wrap items-center gap-2">
       {!waiting && !unavailable && step.kind !== "refused" ? (
-        <Button disabled={busy || !accepted} onClick={(event) => void submit(event.currentTarget)}>
+        <Button loading={busy} disabled={!accepted} onClick={(event) => void submit(event.currentTarget)}>
           {step.kind === "enroll" ? "Add a passkey" : step.kind !== "passkey" ? "Continue to approval"
             : offer.sandbox ? "Approve with passkey" : `Approve ${usd(offer.registrationCents)} purchase with passkey`}
         </Button>
       ) : null}
+      {!waiting && (expired.kind !== "waiting" || step.kind === "refused") ? <Button disabled={busy} onClick={onRecheck}>Check price again</Button> : null}
       {waiting ? <Button variant="outline" onClick={() => window.location.reload()}>Refresh order status</Button>
         : <Button variant="outline" disabled={busy} onClick={onCancel}>Change search</Button>}
     </div>
@@ -187,6 +189,7 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
   const disabled = busy || alreadyRegistered || awaitingPrice || Option.isNone(query)
   const search = async () => {
     if (disabled || mode === "disabled" || Option.isNone(query)) return
+    setRequested(undefined)
     setBusy(true)
     setError(undefined)
     const result = await attempt(where.runtime, callTool("billing_quoteDomain", query.value))
@@ -211,13 +214,14 @@ export function DomainRegistration({ where, project }: { readonly where: Where; 
       : mode === "disabled" ? <p>New registrations are unavailable.</p>
       : pilotUsed ? <p role="status">This organization has used its one live registration.</p>
       : !canQuoteDomain(wallet, role) ? <p>Activate the wallet to check prices.</p>
-      : offer && searchOrder ? <Quote key={JSON.stringify([offer, !!blocked])} where={where} offer={offer} blocked={blocked} onCancel={() => setRequested(undefined)} />
+      : offer && searchOrder ? <Quote key={JSON.stringify([offer, !!blocked])} where={where} offer={offer} blocked={blocked} onCancel={() => setRequested(undefined)} onRecheck={() => void search()} />
       : <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); void search() }}>
           <Label htmlFor="domain-search">Find a domain</Label>
           <p className="text-sm text-muted-foreground">Enter the complete name, including its extension. Cloudflare checks availability and whether Slop can register it.</p>
           <div className="flex flex-wrap gap-2">
             <Input id="domain-search" className="min-w-44 flex-1 font-mono" placeholder={mode === "sandbox" ? "example.com" : "example.app"} disabled={busy} value={draft} onChange={(event) => { setDraft(event.target.value); setRequested(undefined); setError(undefined) }} />
-            <Button type="submit" variant="outline" disabled={disabled}>Check price</Button>
+            <Button type="submit" variant="outline" disabled={disabled} loading={busy}>Check price</Button>
+            {awaitingPrice ? <Button type="button" variant="ghost" onClick={() => setRequested(undefined)}>Change search</Button> : null}
           </div>
           {draft && Option.isNone(query) ? <p>Use a domain name without a protocol, path or spaces.</p> : null}
           {alreadyRegistered ? <p role="status">This organization already registered that name in the sandbox.</p> : null}

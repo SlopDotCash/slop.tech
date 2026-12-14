@@ -108,8 +108,8 @@ lemma payPlan_ensures(s: System)
   ensures (inv(s) ==> canPayPlan(s) ==> alwaysEachPartKeepsItsRules(payPlan(s)))
 {
   if inv(s) && canPayPlan(s) {
-    OwedFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, billing_CreditState.Spendable, 0, billing_Role.Staff), s.org, s);
-    StopFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, billing_CreditState.Spendable, 0, billing_Role.Staff), s.org, s);
+    OwedFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), 0, s.wallet.paidThroughMs + 1, billing_CreditState.Spendable, 0, billing_Role.Staff), s.org, s);
+    StopFollowsTheParts(billing_payPlan(s.wallet, s.wallet.builders, billing_planFee(s.wallet.builders), 0, s.wallet.paidThroughMs + 1, billing_CreditState.Spendable, 0, billing_Role.Staff), s.org, s);
   }
 }
 
@@ -196,7 +196,7 @@ lemma chargeReading_ensures(s: System, j: int)
       assert seconds > 0;
       assert 0 <= s.carry < billing__prices_secondsPerCent;
       if billing_canChargeMachine(s.wallet, s.carry, seconds) {
-        var carry := billing__prices_machineCarry(s.carry, seconds);
+        var carry := billing__prices_machineCarry(s.carry, billing_billableSeconds(s.wallet, seconds));
         assert 0 <= carry < billing__prices_secondsPerCent;
         var updated := t.(charged := t.charged + seconds, carry := carry);
         var paid := billing_chargeMachine(t.wallet, s.carry, seconds);
@@ -251,7 +251,7 @@ lemma MachineKeepsTheWalletsRules(w: billing_Wallet, carry: int, seconds: int)
   ensures billing_alwaysPausedAtTheCap(billing_chargeMachine(w, carry, seconds))
   ensures billing_alwaysIncludedUsageWithinWhatWasPaidFor(billing_chargeMachine(w, carry, seconds))
 {
-  var due := billing__prices_atMost(billing__prices_machineDue(carry, seconds), billing_machineBudget(w));
+  var due := billing__prices_atMost(billing__prices_machineDue(carry, billing_billableSeconds(w, seconds)), billing_machineBudget(w));
   var paid := billing__prices_atMost(due, billing_funds(w));
   assert 0 <= paid <= billing_funds(w);
   var trial := billing__prices_atMost(paid, w.trialCredit);

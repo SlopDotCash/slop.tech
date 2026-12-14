@@ -13,19 +13,22 @@ interface CommentSelection {
 
 interface ViewerProps extends CommentSelection {
   readonly version: Pick<VersionRow, "n" | "url">
+  readonly draftPin?: { readonly x: number; readonly y: number }
   readonly onPin?: (point: { x: number; y: number }) => void
 }
 
 const pinPosition = (percent: number) => `clamp(4 * var(--spacing), ${percent}%, 100% - 4 * var(--spacing))`
 
-export function PrototypeViewer({ version, comments, selected, onSelect, onPin }: ViewerProps) {
+export function PrototypeViewer({ version, comments, selected, onSelect, onPin, draftPin }: ViewerProps) {
   return (
     <div className="relative isolate aspect-video w-full shrink-0 self-start overflow-hidden rounded-lg border border-border bg-muted">
       <PreviewFrame title={`Prototype version ${version.n}`} url={version.url} className="absolute inset-0 size-full border-0 bg-background" />
       {onPin ? (
         <PreviewPicker label="Place a comment pin on the preview" onPick={({ x, y }) => onPin({ x, y })} />
       ) : null}
-      {comments.map((c) => (
+      {draftPin ? <span aria-hidden="true" className="pointer-events-none absolute z-20 size-5 -translate-1/2 rounded-full border-2 border-background bg-primary ring-2 ring-ring"
+        style={{ left: pinPosition(draftPin.x), top: pinPosition(draftPin.y) }} /> : null}
+      {comments.filter((c) => c.v === version.n && c.pinned !== false).map((c) => (
         <button
           key={c.n}
           type="button"
@@ -44,13 +47,14 @@ export function PrototypeViewer({ version, comments, selected, onSelect, onPin }
 }
 
 interface ThreadProps extends CommentSelection {
+  readonly version?: number
   readonly busy: boolean
   readonly onReply?: (n: number, text: string) => Promise<boolean>
   readonly onSend?: (n: number) => void
   readonly onResolve?: (n: number) => void
 }
 
-export function CommentThreads({ comments, selected, onSelect, busy, onReply, onSend, onResolve }: ThreadProps) {
+export function CommentThreads({ version, comments, selected, onSelect, busy, onReply, onSend, onResolve }: ThreadProps) {
   const [drafts, setDrafts] = useState<Readonly<Record<number, string>>>({})
   const comment = comments.find((c) => c.n === selected)
   const reply = comment ? drafts[comment.n] ?? "" : ""
@@ -66,7 +70,7 @@ export function CommentThreads({ comments, selected, onSelect, busy, onReply, on
             onClick={() => onSelect(c.n)}
             className="flex min-h-11 shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted aria-pressed:bg-accent aria-pressed:text-accent-foreground"
           >
-            <span className="min-w-0 flex-1 truncate">{c.n}. {c.text}</span>
+            <span className="min-w-0 flex-1 truncate">{c.n}. {c.v !== version ? `v${c.v} · ` : ""}{c.text}</span>
             <Badge variant={commentVariant[c.state]}>{c.state}</Badge>
           </button>
         ))}
@@ -98,16 +102,16 @@ export function CommentThreads({ comments, selected, onSelect, busy, onReply, on
                 })
               }}
             >
-              <Input className="min-w-0 flex-1" aria-label={`Reply to comment ${comment.n}`} placeholder="Reply" value={reply} onChange={(e) => {
+              <Input className="min-w-0 flex-1" aria-label={`Reply to comment ${comment.n}`} placeholder="Reply" maxLength={4000} value={reply} onChange={(e) => {
                 const text = e.target.value
                 setDrafts((old) => ({ ...old, [comment.n]: text }))
               }} />
               <Button type="submit" size="sm" variant="outline" disabled={busy || !reply.trim()}>Reply</Button>
             </form>
           ) : null}
-          {comment.state === "open" && onSend && onResolve ? (
+          {comment.state === "open" && onResolve ? (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" disabled={busy} onClick={() => onSend(comment.n)}>Send to agent</Button>
+              {comment.v === version && onSend ? <Button size="sm" disabled={busy} onClick={() => onSend(comment.n)}>Send to agent</Button> : null}
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => onResolve(comment.n)}>No change needed</Button>
             </div>
           ) : null}

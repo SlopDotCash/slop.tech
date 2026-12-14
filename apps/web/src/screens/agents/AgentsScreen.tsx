@@ -11,7 +11,7 @@ import {
   DialogTitle,
   DialogTrigger,
   EmptyState,
-  Spinner,
+  Skeleton,
 } from "@repo/ui"
 import { useReducer, useState } from "react"
 import { GenerationStatus } from "./GenerationStatus.tsx"
@@ -33,7 +33,7 @@ function ConnectAgent() {
       <DialogTrigger asChild><Button>Connect agent</Button></DialogTrigger>
       <DialogContent>
         <DialogTitle>Connect your personal agent</DialogTitle>
-        <p className="text-sm text-muted-foreground">Choose your agent for setup instructions. Your vendor login stays on your computer. Approve access to Slop in your browser.</p>
+        <p className="text-sm text-muted-foreground">Use your subscription in your agent. Your login stays on your computer. Approve Slop access in your browser.</p>
         <VendorPicker vendor={vendor} onPick={setVendor} />
         <CardFooter>
           <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
@@ -70,7 +70,7 @@ function GrantList({ where }: { readonly where: Self }) {
       <Button size="sm" variant="outline" onClick={refresh}>Try again</Button>
     </Alert>
   )
-  if (live.kind === "waiting") return <Spinner aria-label="Loading authorized agents" />
+  if (live.kind === "waiting") return <div role="status" aria-label="Loading authorized agents"><Skeleton className="h-24" /></div>
   if (live.value === null) return <Alert>Reconnect to check your authorized agents.</Alert>
 
   const selected = change && "id" in change ? live.value.find((agent) => agent.id === change.id) : undefined
@@ -117,7 +117,7 @@ function GrantList({ where }: { readonly where: Self }) {
 export function AuthorizedAgents({ self }: { readonly self: Self }) {
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-sm text-muted-foreground">Apps choose their own names. Check each client ID and its permissions. Apps with workspace access can use your permissions across workspaces.</p>
+      <p className="text-sm text-muted-foreground">Check the client ID before granting access. Agents can use your permissions across workspaces. Check subscription usage in your agent.</p>
       <GrantList key={self.viewer.id} where={self} />
     </div>
   )

@@ -1,6 +1,6 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BuildOwnerSchema, CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema } from "@vc/kit"
-import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, SourceRevision } from "@vc/kit"
+import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
 schema ProvisionedRevision {
@@ -37,9 +37,14 @@ schema LeasedRevision {
 const StoredRevision = Schema.fromJsonString(LeasedRevision)
 const sameRevision = Schema.toEquivalence(SourceRevisionSchema)
 
+interface RevisionFailure {
+  readonly retryable: boolean
+  readonly setupFailure?: RevisionSetupFailure
+}
+
 export interface LeasedRevisionWork {
-  readonly provision: (source: typeof QueuedSource.Type, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!{ readonly retryable: boolean }
-  readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner) => RevisionChecks!{ readonly retryable: boolean }
+  readonly provision: (source: typeof QueuedSource.Type, operation: IdemKey, lastAttempt: boolean, owner?: BuildOwner) => ProvisionedRevision!RevisionFailure
+  readonly build: (source: typeof QueuedSource.Type, sandboxId: string, owner?: BuildOwner) => RevisionChecks!RevisionFailure
   readonly remove: (sandboxId: string) => void!{ readonly retryable: boolean }
 }
 
@@ -96,15 +101,15 @@ export effect function legacyContainerJob(key: InstanceKey, detail: unknown): Jo
   return { kind: "run", input: (try readContainerDetail(key))?.sandboxId ?? key }
 }
 
-function unreportedChecks(source: SourceRevision): RevisionChecks {
-  return { source, outcome: { kind: "failed", seconds: [], failedSeconds: 0 } }
+function unreportedChecks(source: SourceRevision, setupFailure: RevisionSetupFailure): RevisionChecks {
+  return { source, outcome: { kind: "failed", seconds: [], failedSeconds: 0, setupFailure } }
 }
 
 effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWithRunKey.Type, result: unknown, sandboxId?: string) {
   const { runKey, owner: _owner, queuedAt: _queuedAt, ...source } = request
   const reported = Schema.decodeUnknownOption(RevisionChecksSchema)(result)
   const checks = Option.isSome(reported) && sameRevision(source, reported.value.source)
-    ? reported.value : unreportedChecks(source)
+    ? reported.value : unreportedChecks(source, "report")
   const store = try CellStore
   store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'revisionChecks', ?, ?)",
     key, JSON.stringify(checks))
@@ -137,9 +142,9 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         try (try Permits).take("boatStart")
         const sandbox = work.provision(source, idem, lastAttempt, owner) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
-          return undefined
+          return unreportedChecks(source, failure.setupFailure ?? "provision")
         }
-        if (sandbox === undefined) return { events: [{ type: "destroy" as const }], result: unreportedChecks(source) }
+        if ("outcome" in sandbox) return { events: [{ type: "destroy" as const }], result: sandbox }
         return { events: [{ type: "restore" as const }, { type: "startRun" as const }], result: sandbox }
       },
       complete: (key, input, result) => effect {
@@ -171,7 +176,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         try (try Permits).take("cloudflare")
         const checks = work.build(revision.source, revision.sandbox.sandboxId, revision.owner) catch effect (failure) => {
           if (failure.retryable && !lastAttempt) throw failure
-          return unreportedChecks(revision.source)
+          return unreportedChecks(revision.source, failure.setupFailure ?? "verification")
         }
         const events = [{ type: "endRun" as const }, { type: "destroy" as const }]
         return { events, result: checks }

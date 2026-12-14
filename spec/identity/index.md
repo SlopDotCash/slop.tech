@@ -27,6 +27,19 @@ request or expired email link returns to the same invitation, consent
 request, approval or project. Show how to retry and remove the provider's
 error fields before interpreting the destination.
 
+Sign in offers Sign up for a first visit. A person can type their email
+while the session is being checked. Only the selected sign-in method shows
+progress, and the others wait for it. Opening GitHub or Google hands off
+sign-in without claiming success or failure before the person comes back.
+If the email link opens another tab, the original tab can resume the session.
+
+Private pages identify the destination while access is checked. Billing,
+Team, Settings, Publish and Staff load their own screens on first visit.
+A failed download offers a reload at the same destination. Moving
+between projects in one organization keeps its navigation and membership
+live. Show an empty project list only after it loads, and offer a retry if
+it cannot load.
+
 An agent on a computer signs in by a device code instead
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
 
@@ -1055,6 +1068,15 @@ pure val eval_witness_sometimesLastOwnerDeletedTheirAccount =
 
 ### Only staff suspend or reinstate an organization
 
+Staff change access in the organization directory, separately from the
+read-only support view. Show the action only for a known suspension
+status. Confirm the organization by typing its current name and choosing
+the explicit action. The server checks the same-origin staff session,
+the current organization ID and name, and the active organization’s
+current suspension status before sending the matching command. A stale
+choice, missing identity or uncertain result calls for a fresh directory
+read. Never turn a repeat request into the opposite action.
+
 ```quint
 pure def canSuspend(o: Org, by: Role): bool = by == Staff and not(o.suspended)
 pure def suspend(o: Org, by: Role): Org =
@@ -1136,9 +1158,20 @@ pure val eval_witness_sometimesSuspended = ("suspend", Staff)
 > its question, so that I can help without changing anything, and its owners see
 > that I looked.
 
+Staff can page through the retained Activity of all current organizations
+in one log, newest first, and filter by organization, project, category or
+UTC time range. Keep events with the same timestamp in stable order across
+pages. Include support visits, access changes, discount actions and build
+outcomes. Record when a build fails or checks pass, even when a preview
+is still being prepared. For a setup failure, name the step that stopped.
+Identify organizations and projects by their directory entries.
+Use fixed event labels. Omit message contents, commands, credentials, codes,
+member details and provider responses. Honor the same retention and purge
+boundaries as Activity. Check staff access again for every page.
+
 ### Staff open an organization only in a read-only support view, and every opening is recorded
 
-The summary shows the organization's plan, builders, machines awake, the
+The summary shows the organization's plan, builders, machine leases, the
 month's bill and its projects with their spend. The plan is the workspace
 entitlement in [Billing](../billing/). Builder requires an eligible paid
 term whose end is still in the future. Trial requires an eligible trial
@@ -1149,11 +1182,22 @@ The month's total is the sum of plan charges and usage paid from the
 prepaid wallet. Show both amounts when known. Trial credit, included
 usage and deposits are not payments toward that total.
 
-List up to 200 current projects in order of most recent update and tell
-staff when more projects exist. Working threads do not count as awake
-machines. Organization spend cannot establish spend by project.
-Show the last five Activity entries before this visit as times and
-general descriptions. Do not include personal identities, deployment
+List 200 current projects per page in order of most recent update.
+Staff can page through the full project list. The customer view reuses
+the workspace project cards and their setup, waiting, running and production
+status. It shows the workspace's remaining free allowance when applicable.
+It never obtains a customer's session or enables project actions. In the
+usage view, show active unexpired machine leases per project as a separate
+count from running threads and historical seconds. Include both metered
+machines and attached revision checks. A pending reservation, a revoked
+check or a closed machine waiting for settlement does not count. Show recorded prompts,
+model calls, tokens, machine seconds and credits from the project's own
+receipts. A repair or a retry does not count as another prompt. Working
+threads do not count as awake machines. Organization spend cannot
+establish spend by project. Show the last five Activity entries before
+this visit with access to older retained events, using times and
+general descriptions. Each page is a new audited read. Do not
+include personal identities, deployment
 details or free text from the record. No thread, PRD, secret, Billing
 or Team page opens from the summary. Opening
 it changes nothing in the organization but adding one entry to

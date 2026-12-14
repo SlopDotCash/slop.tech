@@ -139,8 +139,17 @@ function mcpConfigTarget(dir: string, agent: AgentName): { readonly filePath: st
   return { filePath: path.join(dir, ".muse", "mcp.json"), format: "json" };
 }
 
-function readExisting(filePath: string): string | undefined {
-  return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : undefined;
+function readExisting(dir: string, filePath: string): string | undefined {
+  let current = dir;
+  for (const segment of path.relative(dir, filePath).split(path.sep)) {
+    current = path.join(current, segment);
+    const entry = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!entry) return undefined;
+    if (current === filePath ? !entry.isFile() || entry.nlink !== 1 : !entry.isDirectory()) {
+      throw new Error("Configure Slop using regular files and directories in the project. Check for linked settings.");
+    }
+  }
+  return fs.readFileSync(filePath, "utf8");
 }
 
 export function connectAgents(options: {
@@ -157,12 +166,12 @@ export function connectAgents(options: {
   const dryRun = options.dryRun === true;
   const writes: (PlannedWrite & { readonly content: string })[] = [];
   const skillPath = path.join(dir, ".agents", "skills", "slop", "SKILL.md");
-  const prevSkill = readExisting(skillPath);
+  const prevSkill = readExisting(dir, skillPath);
   const managedUrl = managedSkillUrl(prevSkill);
 
   for (const agent of uniqueAgents) {
     const target = mcpConfigTarget(dir, agent);
-    const prev = readExisting(target.filePath);
+    const prev = readExisting(dir, target.filePath);
     const next = target.format === "toml"
       ? upsertMarkedBlock(prev, CODEX_START, CODEX_END, renderCodexBlock(mcpUrl))
       : mergeMcpJson(prev, mcpUrl, managedUrl);
@@ -174,7 +183,7 @@ export function connectAgents(options: {
   writes.push({ path: skillPath, kind: "skill", changed: prevSkill !== nextSkill, content: nextSkill });
 
   const agentsMdPath = path.join(dir, "AGENTS.md");
-  const prevAgents = readExisting(agentsMdPath);
+  const prevAgents = readExisting(dir, agentsMdPath);
   const nextAgents = upsertMarkedBlock(prevAgents, AGENTS_START, AGENTS_END, instructions);
   writes.push({ path: agentsMdPath, kind: "agents", changed: prevAgents !== nextAgents, content: nextAgents });
 

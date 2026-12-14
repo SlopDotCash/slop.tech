@@ -12,6 +12,12 @@ at a time; sub-agents and commands are counted, not named. Why:
 > thread for each piece of it and reports back, so that I talk to one place
 > and can still open and steer any thread.
 
+Opening a project with an empty default conversation brings back the
+most recently updated open conversation. Respect a selected thread,
+pending prompt, draft files, active goal and imported project. New thread
+always opens a separate draft. Carry the selection through Plan, Design,
+Build and Publish.
+
 The composer sends one message. The coordinator can propose a plan, design
 the interface or build the requested change. Planning waits for approval.
 Design and Build share the checked preview pipeline. A build goal is split into threads
@@ -822,6 +828,17 @@ the coordinator repairs generated changes and resubmits them through the
 same checks. Failures on edits from a paired computer and other failures
 leave the diagnosis in the thread and wait
 for direction without spending a repair attempt or calling the model.
+Show one explanation with the next action in Chat and Build. Put file
+counts and revision identifiers in the inspector or history. A working
+composer says Send. Show access problems there only when action is needed.
+
+For a setup failure, Retry checks answers the waiting thread with the
+failed revision. It runs on infrastructure alone. The builder must still
+have access, the thread must still own that failed submission and the
+branch must have the same head. Make a single child commit with exactly
+the parent's tree so the previous check result remains immutable. Keep
+the reviewed files and plan. A stale request, saved change, pending file,
+paired edit or new instruction cannot be bundled into that retry.
 After local edits fail, a blank answer or “Retry” cannot turn the transfer
 into a model request. The builder supplies a new instruction first.
 After three unsuccessful repairs in a row the coordinator asks for

@@ -2,7 +2,7 @@
 import { Alert, Badge, Button, Card, CardTitle, CopyButton, FileUpload, Input, Label, useToast } from "@repo/ui"
 import { deviceCents, devicePeriod, minuteSeconds } from "@vc/billing"
 import { ids, nativeChannels as channels, type AskId, type IdemKey } from "@vc/kit"
-import { useState } from "react"
+import { useReducer, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { useLive } from "../../live.ts"
 import { credits } from "../../money.ts"
@@ -83,25 +83,25 @@ type Prompt = { ask: AskId; idem: IdemKey; enroll: boolean; track?: Track; file:
 
 function Distribution({ info, where, id, project }: { info: Target; where: Where; id: NativeId; project: ReleaseProject }) {
   const [busy, setBusy] = useState(false)
-  const [pending, setPending] = useState<Prompt>()
+  const [active, setActive] = useState<Prompt>()
   const { toast } = useToast()
   const store = info.storeFile
   const preview = info.previewFile
-  const current = pending?.track ? store : preview
-  const active = pending && pending.file.sha256 === current?.sha256 && pending.file.build === current.build ? pending : undefined
 
-  const request = async (file: PackageFile, track?: Track, prior?: Prompt) => {
+  const request = async (file: PackageFile, track?: Track, prior?: Prompt, button?: HTMLButtonElement) => {
+    if (busy) return
     setBusy(true)
     const idem = prior?.idem ?? ids.make("IdemKey")
     if (prior?.enroll) {
       const enrolled = await attempt(where.runtime, registerPasskey(where.viewer.id))
-      if (enrolled.kind === "ok") setPending({ ...prior, enroll: false })
+      if (enrolled.kind === "ok") setActive({ ...prior, enroll: false })
       else toast({ title: "Could not register a passkey", variant: "danger" })
       setBusy(false)
       return
     }
     if (prior) {
       const verified = await attempt(where.runtime, verifyStepUp({ ask: prior.ask, person: where.viewer.id }))
+      if (!button?.isConnected) return
       if (verified.kind !== "ok") {
         toast({ title: "Passkey verification failed", variant: "danger" })
         setBusy(false)
@@ -111,13 +111,13 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
     const body = { ...project, key: id, ...file, ...(track ? { track } : { listed: true }) }
     const response = await attempt(where.runtime, callTool(track ? "builds_submitForReview" : "builds_publishDownload", body,
       idem, prior ? { kind: "approved", ask: prior.ask } : { kind: "inline" }))
-    setPending(undefined)
+    setActive(undefined)
     if (response.kind === "ok" && response.value.kind === "done") {
       toast({ title: track ? "Store submission requested" : "Publishing download", variant: "success" })
     } else if (response.kind === "ok" && response.value.kind === "refused" && response.value.why.kind === "NeedsBrowser") {
       const ask = releaseAsk(response.value.why.url)
       const held = await attempt(where.runtime, hasPasskey(where.viewer.id))
-      if (ask && held.kind === "ok") setPending({ file, track, ask, idem, enroll: !held.value })
+      if (ask && held.kind === "ok") setActive({ file, track, ask, idem, enroll: !held.value })
       else toast({ title: "Could not start passkey approval", variant: "danger" })
     } else toast({ title: "Release unavailable. Refresh to review the latest build.", variant: "danger" })
     setBusy(false)
@@ -135,8 +135,8 @@ function Distribution({ info, where, id, project }: { info: Target; where: Where
           <p className="text-sm">Audience · {active.track ? audiences[active.track] : "Anyone with the public download link"}</p>
           <p className="break-all font-mono text-xs">SHA-256 {active.file.sha256}</p>
           <div className="flex gap-2">
-            <Button disabled={busy} onClick={() => void request(active.file, active.track, active)}>{active.enroll ? "Add a passkey" : "Approve with passkey"}</Button>
-            <Button variant="outline" disabled={busy} onClick={() => setPending(undefined)}>Cancel</Button>
+            <Button loading={busy} onClick={(event) => void request(active.file, active.track, active, event.currentTarget)}>{active.enroll ? "Add a passkey" : "Approve with passkey"}</Button>
+            <Button variant="outline" disabled={busy} onClick={() => setActive(undefined)}>Cancel</Button>
           </div>
         </div>
       ) : (
@@ -250,7 +250,7 @@ function NativeTarget({ info, name, id, act, where, project, matchesPackage }: {
       ) : null}
       <StoreHistory info={info} />
       {metadata.lastRejectionReason ? <Alert variant="destructive">{metadata.lastRejectionReason}</Alert> : null}
-      {matchesPackage ? <Distribution info={info} id={id} where={where} project={project} />
+      {matchesPackage ? <Distribution key={JSON.stringify([info.previewFile, info.storeFile, info.canPublish, info.eligibleTracks])} info={info} id={id} where={where} project={project} />
         : <Alert variant="info">The last package is from a different commit. Build this revision to preview or submit it.</Alert>}
       {installer ? <a href={installer.href} className="text-sm underline">Download build {state.download}</a> : null}
       {feed ? <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
@@ -270,21 +270,24 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   readonly target: TargetId
   readonly act: ShipAct
 }) {
-  const live = useLive(where.runtime, `device/${project.org}/${project.project}/${key}`, () => watchDevice(project, key))
+  const [revisionCheck, retry] = useReducer((previous: number) => previous + 1, 0)
+  const live = useLive(where.runtime, `device/${where.viewer.id}/${project.org}/${project.project}/${key}/${revisionCheck}`, () => watchDevice(project, key))
   const { selected, revision, invalid } = studioSelection(where)
   const { device, target, action } = deviceTargets[key]
   const browser = device === "browser"
   const watch = !browser && selected && !invalid ? chatOf(project.org, project.project, selected) : undefined
   const frame = useFrame(where.runtime, watch, "missing")
   if (live.kind === "waiting") return <p role="status">Checking device availability…</p>
-  if (live.kind !== "value" || !live.value) return <Alert variant="destructive">Could not verify this device session. Refresh to try again.</Alert>
+  if (live.kind !== "value" || !live.value || (!browser && !live.value.native)) return <Alert variant="destructive">
+    Could not verify this device session. <Button size="sm" variant="outline" onClick={retry}>Check again</Button>
+  </Alert>
   const { state, metadata, deviceAvailable, native } = live.value
   const thread = valueOf(frame)?.threads.find((row) => row.id === selected)
   const merged = thread?.merged ? thread.buildState?.sha : undefined
   const intended = revision ?? merged
   const resolving = watch && frame.kind === "waiting"
   const stale = invalid || (selected && (!merged || merged !== intended)) || (intended !== undefined && native?.revision !== intended)
-  const matchesPackage = !intended || !native?.previewFile || (native.previewFile.revision === intended && (!native.storeFile || native.storeFile.revision === intended))
+  const matchesPackage = !native?.previewFile || native.previewFile.revision === (intended ?? native.revision)
   const canPreview = browser || (!resolving && !stale && matchesPackage)
   const rate = `${credits(deviceCents(browser, devicePeriod(browser)))} per ${browser ? "hour" : "minute"}`
   const session = metadata.activeDeviceSessionId
@@ -295,8 +298,7 @@ export function DeviceSessions({ where, project, target: key, act, name }: {
   const ready = state.device === "NoDevice" || state.device === "Ended" || state.device === "Unavailable"
   return (
     <>
-    {key !== "web" && key !== "pwa" ? !native ? <Alert variant="destructive">Could not verify this build. Refresh to try again.</Alert>
-      : resolving ? <p role="status">Checking the selected thread…</p>
+    {native && key !== "web" && key !== "pwa" ? resolving ? <p role="status">Checking the selected thread…</p>
       : stale ? <Alert variant="warn">This selection doesn’t match the checked main revision. <Link to={href("/:org/:project/ship/:target?", { ...project, target: key })}>Review current {name} build</Link></Alert>
       : <NativeTarget key={`${project.org}/${project.project}/${key}/${intended ?? ""}`} where={where} project={project} info={native} name={name} id={key} act={act} matchesPackage={matchesPackage} /> : null}
     <section aria-label="Try it" className="flex flex-col gap-3">

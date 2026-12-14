@@ -106,6 +106,13 @@ export function watchDevice(project: ReleaseProject, key: TargetId) {
       if (metadata.org !== project.org || metadata.project !== project.project || metadata.key !== key) return undefined
       if (result.value.platform !== target || (state.device !== "NoDevice" && state.platform !== target)) return undefined
       const native = device === "browser" ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Target)(raw))
+      if (native) {
+        const { previewFile, storeFile } = native
+        if (native.metadata.platform && native.metadata.platform !== target) return undefined
+        if (previewFile && (previewFile.platform !== target || previewFile.appId !== (native.metadata.packageName ?? native.metadata.bundleId))) return undefined
+        if (storeFile && (!previewFile || storeFile.platform !== target || storeFile.appId !== previewFile.appId ||
+          storeFile.build !== previewFile.build || storeFile.revision !== previewFile.revision || storeFile.version !== previewFile.version)) return undefined
+      }
       return { ...result.value, native }
     })
   })

@@ -1,6 +1,6 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "A person without a passkey adds one when a step asks for it, and the step goes on"; spec/identity/index.md, "An organization is named by its maker, and only an Owner renames it"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/approvals/index.md, "Story: Step up for anything risky"
-// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { type AskId, ids, type OrgId, type PersonId } from "@vc/kit"
+// spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/identity/index.md, "Only staff suspend or reinstate an organization"
+import { type AskId, type IdemKey, ids, type OrgId, type PersonId, type StaffLogQuery } from "@vc/kit"
 import { clearHomeDraft, loadHomeDraft, scopeHomeDraft } from "./attachments.ts"
 import { verifySignInDraft } from "./drafts.vibe"
 import { trackVisit } from "./location.ts"
@@ -9,7 +9,7 @@ import { type AccessChange, accessChecks, type AccountAccess, type AgentConnecti
 import { browserOrigin, type DeviceReturn } from "./screens/public/code.ts"
 import { type ConsentRequest, type ConsentReturn, type ConsentReview, consentRedirect, readConsent } from "./screens/public/consentReturn.ts"
 import { type CodeAsk, type DeviceDecision, type DeviceRequest, reviewDevice } from "./screens/public/device.vibe"
-import { staffDirectory, StaffUnavailable, type Visit } from "./screens/staff/directory.vibe"
+import { staffDirectory, StaffUnavailable, type InviteRequest, type Suspension, type Visit } from "./screens/staff/directory.vibe"
 import { decodeAcceptance, decodeInvitations, decodeMembers, decodeReview, type InviteReview, roleOf, type TeamChange, type TeamMember, teamRequest, type TeamRow } from "./screens/team/team.vibe"
 import { browserRedirect, defaultFetch, fromBase64Url, requestPasskeyAssertion, requestPasskeyRegistration, toBase64Url } from "./shell/browser.ts"
 import type { Role } from "./shell/may.ts"
@@ -37,7 +37,10 @@ export type Door =
   | { readonly kind: "provider"; readonly provider: Provider }
   | { readonly kind: "email"; readonly email: string }
 
-export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string } | { readonly kind: "redirecting"; readonly provider: Provider }
+export type Entry =
+  | { readonly kind: "signedIn"; readonly viewer: Viewer }
+  | { readonly kind: "linkSent"; readonly email: string }
+  | { readonly kind: "redirecting"; readonly provider: Provider }
 
 export error SignInRefused { reason: string; draft?: boolean }
 
@@ -117,7 +120,7 @@ export effect function registerPasskey(person?: PersonId) {
 const workspace = { person: Schema.String, org: Schema.String }
 const Coverage = Schema.Union([
   Schema.Struct({ ...workspace, kind: Schema.Literal("included"), through: Schema.Int.check(Schema.isGreaterThan(0)) }),
-  Schema.Struct({ ...workspace, kind: Schema.Literals(["trial", "approvalRequired", "subscriptionRequired", "paused"]) }),
+  Schema.Struct({ ...workspace, kind: Schema.Literals(["trial", "promptLimit", "approvalRequired", "subscriptionRequired", "paused"]) }),
 ])
 type GenerationAccess = typeof Coverage.Type
 const isCoverage = Schema.is(Coverage)
@@ -212,6 +215,12 @@ export effect function refreshViewer() {
 const staff = Session.use((session) => session.staff ? Effect.succeed(session.staff) : Effect.fail(new StaffUnavailable({ reason: "denied" })))
 export const staffAccess = (person: PersonId) => Stream.unwrap(Effect.map(staff, (directory) => directory.access(person)))
 export const staffOrganizations = (person: PersonId, offset: number) => Effect.flatMap(staff, (directory) => directory.organizations(person, offset))
+export const staffInvites = (person: PersonId, action: InviteRequest, idem: IdemKey) =>
+  Effect.flatMap(staff, (directory) => directory.invites(person, action, idem))
+export const staffLogs = (person: PersonId, query: typeof StaffLogQuery.Type) =>
+  Stream.fromEffect(Effect.flatMap(staff, (directory) => directory.logs(person, query)))
+export const staffSuspension = (person: PersonId, action: Suspension, idem: IdemKey) =>
+  Effect.flatMap(staff, (directory) => directory.suspension(person, action, idem))
 export const openSupportView = (person: PersonId, visit: Visit) => Effect.flatMap(staff, (directory) => directory.support(person, visit))
 
 export effect function changeTeam(org: OrgId, change: TeamChange) {

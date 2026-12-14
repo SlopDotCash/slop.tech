@@ -1,5 +1,5 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"; spec/billing/index.md, "Story: Know what everything costs"
-import { defaultHourlyMillicents, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
+import { defaultHourlyMillicents, freeBuildSeconds, freePromptLimit, hourSeconds, largeHourlyMillicents, machineHourlyCents, milliPerCent, nativeMinuteCents, planPrice, smallHourlyMillicents, trialGrant, trialLength } from "@vc/billing"
 import { purchasedCredits } from "../../money.ts"
 
 export const vendors = {
@@ -26,7 +26,8 @@ export const targets = [
 export const trial = { cents: trialGrant, days: trialLength } as const
 
 export const builder = { cents: planPrice, includedCents: purchasedCredits(planPrice) } as const
-export const builderApproval = "Signed-in builders use trial credits for generation. On a paid plan, adding a builder mid-month prorates both the price and the shared credits. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment."
+export const freeAllowance = `Free includes ${freePromptLimit} prompts and ${freeBuildSeconds / hourSeconds} hours of machine builds.`
+export const builderApproval = `${freeAllowance} Adding a builder to a paid plan mid-month prorates both the price and the shared credits. The new builder can generate apps once an Owner or Billing member approves the charge and Stripe confirms payment.`
 
 export type Group = "Think" | "Build" | "Run" | "Service or Postgres"
 

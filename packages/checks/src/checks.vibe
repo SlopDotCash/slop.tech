@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
-import { BuildOwnerSchema, CellStore, RevisionChecksSchema, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -74,6 +74,7 @@ export interface ChecksSummary {
 
 export interface ChecksStageDetail {
   readonly name: Stage
+  readonly setupFailure?: RevisionSetupFailure
   readonly label: string
   readonly status: "wait" | "run" | "ok" | "fail" | "off"
   readonly cached?: boolean
@@ -194,11 +195,13 @@ schema RepoPushedBody {
   via: "edge" | "direct"
 }
 
-schema StoredStageMeta {
-  cached?: boolean
-  secs?: number
-  log?: string
-}
+const StoredStageMeta = Schema.Struct({
+  setupFailure: Schema.optional(RevisionSetupFailure),
+  cached: Schema.optional(Schema.Boolean),
+  secs: Schema.optional(Schema.Number),
+  log: Schema.optional(Schema.String),
+})
+type StoredStageMeta = typeof StoredStageMeta.Type
 
 schema StoredChecksDetail {
   runKey: string
@@ -349,16 +352,32 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
 }
 
+const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
+  access: "The build lost access to this workspace. Check your builder access and whether builds are paused.",
+  capacity: "The build service declined a new machine. Ask your administrator to check available capacity and build credits.",
+  provision: "The build machine could not start. Retry verification when the build service is available.",
+  startupTimeout: "The build machine took too long to start. Retry verification.",
+  bootstrap: "The build machine could not prepare its tools. Retry verification on a fresh machine.",
+  checkout: "The build machine could not read this revision. Check repository access and retry verification.",
+  network: "A network request was blocked during setup. Check the build service’s network policy.",
+  verification: "The connection to the verifier was interrupted. Retry verification.",
+  upload: "The build could not save the preview. Retry verification when the build service is available.",
+  report: "The verifier did not confirm this revision. Retry verification.",
+}
+
 function failureGuidance(stage: Stage, report?: RevisionChecks, external = false) {
   const outcome = report?.outcome
   const issue = outcome?.kind === "failed" && "issue" in outcome ? outcome.issue : undefined
   const started = outcome?.kind === "failed" && outcome.failedSeconds > 0
+  if (!started && !external) {
+    const setupFailure = outcome?.kind === "failed" && "setupFailure" in outcome ? outcome.setupFailure ?? "report" : "report"
+    return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
+  }
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes"
   return {
     diagnostic: issue ? issueGuidance[issue] : started
       ? stageGuidance[stage]
-      : external ? "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
-      : "The build machine could not complete the checks. Retry the build before changing the app.",
+      : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again.",
     repairable: mayRepairSource(stage, started, sourceFailure),
   }
 }
@@ -405,11 +424,13 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
     }
     if (outcome.kind === "failed" && outcome.seconds.length < orderedStages.length) {
       const failedStage = orderedStages[outcome.seconds.length]!
+      const guidance = failureGuidance(failedStage, report.value, accepted.external)
       stages[failedStage] = {
         ...(stages[failedStage] ?? {}),
         cached: false,
         secs: outcome.failedSeconds,
-        log: failureGuidance(failedStage, report.value, accepted.external).diagnostic,
+        log: guidance.diagnostic,
+        setupFailure: guidance.setupFailure,
       }
     }
   }
@@ -462,6 +483,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
       name: stage,
       label: stageDisplayNames[stage],
       status,
+      ...(meta?.setupFailure && { setupFailure: meta.setupFailure }),
       ...(meta?.cached !== undefined ? { cached: meta.cached } : {}),
       ...(meta?.secs !== undefined ? { secs: meta.secs } : {}),
       ...(meta?.log !== undefined ? { log: meta.log } : {}),
@@ -891,7 +913,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly repairable?: boolean }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly repairable?: boolean; readonly setupFailure?: RevisionSetupFailure }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
       if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined

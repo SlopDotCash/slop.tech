@@ -1,6 +1,6 @@
 // spec/handoff/index.md, "Sign-in from a terminal shows a device code, and only the person confirms it"; spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
 import {
-  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, Input, Label, Spinner,
+  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, Input, Label, Skeleton,
 } from "@repo/ui"
 import { CheckpointSchema, checkpointId, ids, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -62,14 +62,22 @@ function CheckpointReview({ pairing, thread, base, saving, apply }: {
   readonly apply: (id: string) => void
 }) {
   const { checkpoint } = pairing
+  const [agent, setAgent] = useState<"codex" | "claude" | "none">("codex")
   if (!base) return <p className="text-sm">Wait for a checked build, then send or clear any draft before reviewing local edits.</p>
   if (checkpoint === undefined) return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg bg-muted p-3 text-sm">
-      In the project’s Git clone, check out this thread separately.
-      <Command text="slop handoff --target local" />
-      Edit tracked app files there, then preview the changes.
-      <Command text="slop handoff --note 'Describe the changes'" />
-      <p>Repeat with <code>--confirm</code> and the digest from the preview. Refresh here to review.</p>
+      <div className="flex flex-wrap gap-2">
+        {(["codex", "claude", "none"] as const).map((choice) => (
+          <Button key={choice} size="sm" variant={choice === agent ? "primary" : "outline"} aria-pressed={choice === agent} onClick={() => setAgent(choice)}>
+            {choice === "codex" ? "Codex" : choice === "claude" ? "Claude Code" : "Files only"}
+          </Button>
+        ))}
+      </div>
+      <p>Run in your project folder to open a separate copy of this thread.{agent !== "none" ? " Sign in with your provider and describe the change in your agent." : ""}</p>
+      <Command text={`slop handoff --target local${agent === "none" ? "" : ` --agent ${agent}`}`} />
+      Preview edits to tracked app views from the new folder.
+      <Command text={'slop handoff --note "Describe the changes"'} />
+      <p>Review the files, then repeat with <code>--confirm</code> and the code from the preview to send them. Refresh here to review.</p>
     </div>
   )
   if (!Schema.is(CheckpointSchema)(checkpoint) || checkpointId(pairing.computerId, checkpoint) !== checkpoint.id) {
@@ -86,7 +94,7 @@ function PairingControls({ where, target, canPair, automaticRelease, checkpointB
   const { org, project, thread } = target
   const live = useLive(where.runtime, `computer/${where.viewer.id}/${org}/${project}/${thread}/${revision}`,
     () => Stream.fromEffect(launchTool(where.viewer.id, "handoff_readHandoff", target, ids.make("IdemKey"))))
-  if (live.kind === "waiting") return <Spinner aria-label="Checking this thread’s computer" />
+  if (live.kind === "waiting") return <div role="status" aria-label="Checking this thread’s computer"><Skeleton className="h-32" /></div>
   const reply = live.kind === "value" ? live.value : undefined
   const value = reply?.kind === "done" ? reply.value : undefined
   const saving = change?.kind === "saving"

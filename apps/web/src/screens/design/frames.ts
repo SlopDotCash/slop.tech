@@ -15,6 +15,7 @@ const DesignFrameSchema = Schema.Struct({
     version: Schema.optional(Schema.Int),
     expiresAt: Schema.optional(Schema.Int),
     expired: Schema.optional(Schema.Boolean),
+    passwordProtected: Schema.optional(Schema.Boolean),
     opens: Schema.Number,
   }),
   comments: Schema.Array(ReviewComment),

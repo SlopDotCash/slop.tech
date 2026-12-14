@@ -1,5 +1,5 @@
-// spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/handoff/index.md, "Story: Connect the agent I already use"
-import { Alert, Button, Input, Spinner } from "@repo/ui"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/billing/index.md, "Story: Try before paying"; spec/handoff/index.md, "Story: Connect the agent I already use"
+import { Alert, Button, Input, Skeleton } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { useState } from "react"
@@ -9,13 +9,12 @@ import { trackVisit, useHere } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
-import { credits } from "../../money.ts"
 import { startHref } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { acceptInvite, type Door, type Provider, refreshViewer, reviewInvite, signIn, type SignInReturn, signOut, type Viewer } from "../../session.vibe"
 import type { AppRuntime } from "../../shell/watches.ts"
 import { roleOf } from "../team/team.vibe"
-import { builderApproval, trial } from "./catalog.ts"
+import { builderApproval, freeAllowance, trial } from "./catalog.ts"
 import { Said } from "./Said.tsx"
 
 export type Mode = "in" | "join"
@@ -26,7 +25,7 @@ const looksLikeEmail = (text: string) => /^\S+@\S+\.\S+$/.test(text)
 type Step =
   | { readonly kind: "choose"; readonly note?: string }
   | { readonly kind: "draft"; readonly note: string }
-  | { readonly kind: "busy" }
+  | { readonly kind: "busy"; readonly door: Door }
   | { readonly kind: "redirecting"; readonly provider: Provider }
   | { readonly kind: "sent"; readonly email: string; readonly note?: string; readonly checking?: boolean }
 
@@ -34,12 +33,13 @@ interface DoorsProps {
   readonly runtime: AppRuntime
   readonly mode: Mode
   readonly passkey: boolean
+  readonly checking?: boolean
   readonly resumeDraft?: boolean
   readonly returnTo?: SignInReturn
   readonly onEntered: (viewer: Viewer) => void
 }
 
-export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered }: DoorsProps) {
+export function Doors({ runtime, mode, passkey, checking, resumeDraft, returnTo, onEntered }: DoorsProps) {
   const { signInFailure } = useHere()
   const [step, setStep] = useState<Step>(() => ({
     kind: "choose",
@@ -50,9 +50,9 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
   const [typo, setTypo] = useState(false)
   const { reading, error } = useHomeFiles()
   const enter = async (door: Door) => {
-    if (step.kind === "busy" || (door.kind !== "passkey" && reading)) return
+    if (checking || step.kind === "busy" || (door.kind !== "passkey" && reading)) return
     const stillHere = trackVisit()
-    setStep({ kind: "busy" })
+    setStep({ kind: "busy", door })
     if (door.kind !== "passkey") {
       const draft = await attempt(runtime, verifySignInDraft())
       if (!stillHere()) return setStep({ kind: "choose" })
@@ -66,12 +66,14 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
     setStep({ kind: "choose" })
     onEntered(outcome.value.viewer)
   }
-  if (step.kind === "redirecting") return (
-    <div className="flex flex-col gap-2">
-      <p role="status">Continue in {step.provider} to finish signing in.</p>
-      <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Back</Button>
-    </div>
-  )
+  if (step.kind === "redirecting") {
+    return (
+      <div className="flex flex-col gap-3">
+        <p role="status">Continue in {step.provider} to finish signing in.</p>
+        <Button variant="outline" onClick={() => setStep({ kind: "choose" })}>Back</Button>
+      </div>
+    )
+  }
   if (step.kind === "sent") {
     const destination = returnTo === "/signin?mode=in" ? returnTo
       : typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? startHref(returnTo) : "/start"
@@ -89,26 +91,25 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
         <strong>Check your email</strong>
         <span className="truncate text-sm text-muted-foreground">{step.email}</span>
         <p className="text-sm text-muted-foreground">Only the latest link works. Use it once within 15 minutes.</p>
+        <p className="text-sm">{resumeDraft ? "Your draft is saved in this tab. Open the email link in this browser, then return here if it opens a new tab." : "Open the link in this browser to finish signing in."}</p>
+        {step.note ? <Alert variant="warn">{step.note}</Alert> : null}
         {resumeDraft ? (
-          <>
-            <p className="text-sm">Your draft is saved in this tab. Open the email link in this browser, then return here if it opens a new tab.</p>
-            {step.note ? <Alert variant="warn">{step.note}</Alert> : null}
-            <Button asChild>
-              <a href={destination} aria-disabled={step.checking} onClick={(event) => {
-                event.preventDefault()
-                if (!step.checking) void resume()
-              }}>Continue with my draft</a>
-            </Button>
-          </>
-        ) : null}
+          <Button asChild loading={step.checking}>
+            <a href={destination} onClick={(event) => {
+              event.preventDefault()
+              void resume()
+            }}>Continue with my draft</a>
+          </Button>
+        ) : <Button loading={step.checking} onClick={() => void resume()}>Continue</Button>}
         <Button variant="ghost" className="self-start" disabled={step.checking} onClick={() => setStep({ kind: "choose" })}>Back</Button>
       </div>
     )
   }
-  const busy = step.kind === "busy"
+  const pending = step.kind === "busy" ? step.door : undefined
+  const busy = checking || pending !== undefined
   const draftError = step.kind === "draft" ? step.note : busy ? undefined : error
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" aria-busy={checking || undefined}>
       {reading ? <p role="status">Saving your files…</p> : null}
       {draftError ? (
         <Alert variant="destructive">
@@ -117,13 +118,13 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
       ) : null}
       {step.kind === "choose" && step.note ? <Alert variant="destructive">{step.note}</Alert> : null}
       {passkey ? (
-        <Button size="lg" className="w-full" disabled={busy} onClick={() => void enter({ kind: "passkey" })}>
-          <Icon name="key" className="size-4" />Sign in with passkey
+        <Button size="lg" className="h-11 w-full" disabled={busy} loading={pending?.kind === "passkey"} onClick={() => void enter({ kind: "passkey" })}>
+          {pending?.kind === "passkey" ? null : <Icon name="key" className="size-4" />}Sign in with passkey
         </Button>
       ) : null}
       <div className="grid grid-cols-2 gap-2">
         {providers.map((provider) => (
-          <Button key={provider} variant="outline" disabled={busy || reading} onClick={() => void enter({ kind: "provider", provider })}>{provider}</Button>
+          <Button key={provider} className="h-11" variant="outline" disabled={busy || reading} loading={pending?.kind === "provider" && pending.provider === provider} onClick={() => void enter({ kind: "provider", provider })}>{provider}</Button>
         ))}
       </div>
       <form
@@ -136,21 +137,22 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
           if (looksLikeEmail(typed)) void enter({ kind: "email", email: typed })
         }}
       >
-        <div className="flex gap-2">
+        <div className="flex flex-col gap-2">
           <Input
             type="email"
             aria-label="Email"
             autoComplete="email"
             placeholder="you@example.com"
             value={email}
+            disabled={pending !== undefined}
             aria-invalid={typo || undefined}
             aria-describedby={typo ? "email-note" : undefined}
             onChange={(event) => setEmail(event.target.value)}
-            className="min-w-0 flex-1"
+            className="h-11 w-full"
           />
-          <Button type="submit" variant="secondary" disabled={busy || reading}>Email me a link</Button>
+          <Button type="submit" className="h-11" variant={passkey ? "secondary" : "primary"} disabled={busy || reading} loading={pending?.kind === "email"}>Email me a link</Button>
         </div>
-        {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Type your email first</span> : null}
+        {typo ? <span id="email-note" role="alert" className="text-sm text-destructive">Enter a valid email address.</span> : null}
       </form>
     </div>
   )
@@ -158,10 +160,9 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
 
 export function TrialFacts() {
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
-      <span>{credits(trial.cents, 0)} for generation and infrastructure</span>
-      <span>Up to {trial.days} days while credit lasts</span>
-      <span>No card required</span>
+    <div className="grid gap-1 text-sm">
+      <p className="font-medium">{freeAllowance}</p>
+      <p className="text-muted-foreground">Your first workspace gets {trial.cents / 100} trial credits for extra usage. Free ends after {trial.days} days or when those credits run out. No card required.</p>
     </div>
   )
 }
@@ -175,16 +176,17 @@ interface InviteBannerProps {
 
 export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBannerProps) {
   const review = useLive(runtime, `invitation/${viewer.id}/${inviteId}`, () => Stream.fromEffect(reviewInvite(inviteId)))
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<"accept" | "signOut">()
+  const busy = pending !== undefined
   const [error, setError] = useState<string | undefined>(undefined)
   const recovered = error && review.kind === "value" ? viewer.orgs.find((org) => org.id === review.value.organizationId) : undefined
 
   const accept = async (button: HTMLButtonElement) => {
     if (busy || review.kind !== "value") return
-    setBusy(true)
+    setPending("accept")
     setError(undefined)
     const outcome = await attempt(runtime, acceptInvite(review.value))
-    setBusy(false)
+    setPending(undefined)
     if (outcome.kind === "failed") {
       setError(outcome.error?.reason ?? "Could not accept invitation.")
       return
@@ -193,10 +195,10 @@ export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBa
   }
 
   const switchAccount = async () => {
-    setBusy(true)
+    setPending("signOut")
     const outcome = await attempt(runtime, signOut())
     if (outcome.kind === "failed") setError(outcome.error?.reason ?? "Could not sign out.")
-    setBusy(false)
+    setPending(undefined)
   }
 
   return (
@@ -207,17 +209,17 @@ export function InviteBanner({ runtime, inviteId, viewer, onAccepted }: InviteBa
           <p>Your account already has access to <strong><bdi>{recovered.name}</bdi></strong>.</p>
           <Button disabled={busy} onClick={() => onAccepted(recovered.id)}>Open {recovered.name}</Button>
         </>
-      ) : review.kind === "waiting" ? <Spinner aria-label="Checking invitation" /> : review.kind === "failed" ? (
+      ) : review.kind === "waiting" ? <div role="status" aria-label="Checking invitation"><Skeleton className="h-16" /></div> : review.kind === "failed" ? (
         <Alert variant="destructive">{review.error?.reason ?? "Could not check this invitation."}</Alert>
       ) : (
         <>
           <p className="break-words">{review.value.inviterEmail} invited you to join <strong><bdi>{review.value.organizationName}</bdi></strong> as {roleOf[review.value.role]}.</p>
           {review.value.role !== "billing" ? <p className="text-sm text-muted-foreground">{builderApproval}</p> : null}
-          <Button disabled={busy} onClick={(event) => void accept(event.currentTarget)}>Accept invite</Button>
+          <Button disabled={busy} loading={pending === "accept"} onClick={(event) => void accept(event.currentTarget)}>Accept invite</Button>
         </>
       )}
       {error && !recovered ? <Alert variant="destructive">{error}</Alert> : null}
-      <Button variant="outline" disabled={busy} onClick={() => void switchAccount()}>Sign out</Button>
+      <Button variant="outline" disabled={busy} loading={pending === "signOut"} onClick={() => void switchAccount()}>Sign out</Button>
     </div>
   )
 }
@@ -226,7 +228,7 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
   readonly invite?: string | null
 }
 
-export function SignIn({ runtime, mode, invite, returnTo, onEntered }: SignInProps) {
+export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
 
   const { prompt, attachments } = useHomeDraft()
@@ -242,11 +244,15 @@ export function SignIn({ runtime, mode, invite, returnTo, onEntered }: SignInPro
         key={invite || mode}
         runtime={runtime}
         mode={mode}
+        checking={checking}
         passkey={!join || Boolean(invite)}
         resumeDraft={(join || returnTo === "/signin?mode=in") && !invite && (Boolean(prompt.trim()) || attachments.length > 0)}
         returnTo={invite ? `/signin?invite=${encodeURIComponent(invite)}` : returnTo}
         onEntered={onEntered}
       />
+      {!invite && !join && returnTo === "/signin?mode=in" ? (
+        <p className="text-center text-sm text-muted-foreground">New here? <Link className="font-medium text-foreground underline" to="/signin?mode=join">Sign up</Link></p>
+      ) : null}
     </div>
   )
 }

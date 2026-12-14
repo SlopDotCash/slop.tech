@@ -1,5 +1,5 @@
 // spec/handoff/index.md, "Story: Connect the agent I already use"
-import { Button, EmptyState, Spinner } from "@repo/ui"
+import { Button, EmptyState, Skeleton } from "@repo/ui"
 import type { ReactNode } from "react"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -7,27 +7,41 @@ import type { Place } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 import { to } from "../../shell/where.ts"
 
-export function PageLoading({ children = "Loading workspace…" }: { readonly children?: string }) {
+export function Bare({ children }: { readonly children: ReactNode }) {
   return (
-    <div role="status" className="flex items-center justify-center gap-2 p-8">
-      <Spinner aria-hidden />
-      <h1 className="text-sm font-medium">{children}</h1>
+    <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
+      <header className="flex items-center px-4 py-3">
+        <Link to="/" aria-label="slop.tech" className="flex items-center gap-2 px-2 py-0.5 font-semibold tracking-tight text-foreground no-underline">
+          <Icon name="brand" className="size-5.5" />
+          <span>slop.tech</span>
+        </Link>
+      </header>
+      <main className="flex-1 px-4 pt-6 pb-16">{children}</main>
+    </div>
+  )
+}
+
+export function PageLoading({ children = "Workspace" }: { readonly children?: string }) {
+  return (
+    <div role="status" aria-label={`Loading ${children}`} className="mx-auto flex w-full max-w-3xl flex-col gap-4 pt-6">
+      <span className="text-lg font-semibold tracking-tight">{children}</span>
+      <Skeleton className="h-4 w-2/3" />
+      <Skeleton className="h-4 w-1/2" />
     </div>
   )
 }
 
 interface PublicLayoutProps {
   readonly place: Place
-  readonly signinMode: string | null
   readonly viewer: Viewer | Pick<Viewer, "id"> | undefined
   readonly children: ReactNode
 }
 
-export function PublicLayout({ place, signinMode, viewer, children }: PublicLayoutProps) {
+export function PublicLayout({ place, viewer, children }: PublicLayoutProps) {
   const member = viewer && "orgs" in viewer ? viewer : undefined
   const home = member ? to.home(member) : "/signin?mode=in"
   const onboarding = member?.orgs.length === 0
-  const hideNavAction = viewer !== undefined && (place === "start" || place === "signin")
+  const hideNavAction = place === "signin" || (viewer !== undefined && place === "start")
   return (
     <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
       <header className="mx-auto flex w-full max-w-307 items-center gap-4 px-4 py-5 sm:px-6">
@@ -38,7 +52,7 @@ export function PublicLayout({ place, signinMode, viewer, children }: PublicLayo
         {hideNavAction ? null : (
           <nav aria-label="Site" className="ml-auto flex items-center gap-3 text-sm whitespace-nowrap sm:gap-5 sm:text-base">
             <Button asChild className="h-11 bg-foreground px-5 font-bold text-background hover:bg-primary hover:text-primary-foreground">
-              <Link to={home} aria-current={!viewer && place === "signin" && signinMode !== "join" ? "page" : undefined}>
+              <Link to={home} kept={viewer ? { person: viewer.id } : undefined}>
                 {!viewer ? "Sign in" : onboarding ? "Continue setup" : "Open workspace"}
               </Link>
             </Button>

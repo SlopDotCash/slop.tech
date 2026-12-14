@@ -110,7 +110,7 @@ import { adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt,
 import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
-import { UsageReading, usageEvents, usageRows } from "./usage.vibe"
+import { Prompt, promptEvents, supportUsageKey, UsageReading, usageEvents, usageRows } from "./usage.vibe"
 import { DeviceReading, MachineReading, decodeWallet, deviceCharge, machineCharge } from "./wallet.vibe"
 
 const hourMs = 60 * 60 * 1000
@@ -185,12 +185,14 @@ function billingClock(state: Wallet, last: Instant, now: Instant, ticks: TimerTi
   return { events, next: Math.min(Date.UTC(year, month + 1, 1), renewal ?? Infinity) as Instant }
 }
 
+const walletState = wholeState<Wallet, Wallet>(decodeWallet, initial)
 const walletHost = (registrar?: Registrar) => host(billingMachine, {
   cell: "org",
   self: succeed(staffSender()),
   reads: billingReads,
   clock: billingClock,
-  lens: { ...wholeState<Wallet, Wallet>(decodeWallet, initial), rows: (key: InstanceKey) => effect {
+  lens: { ...walletState, rows: (key: InstanceKey) => effect {
+    if (key === supportUsageKey) return try usageRows(key)
     const refunds = try walletRefundRows(key)
     const orders = try registrationRows(key)
     const available = registrar && key === "" && refunds[0]?.organizationActive && !refunds[0]?.organizationSuspended
@@ -663,9 +665,15 @@ const StripeWalletRefundReceipt = Schema.Struct({ ...StripeRefundNotice.fields, 
 
 const billingListens = [
   {
+    type: "billing.reserve_prompt",
+    decode: Prompt,
+    event: promptEvents,
+    sender: () => succeed(staffSender()),
+  },
+  {
     type: "billing.internal_usage",
     decode: UsageReading,
-    event: usageEvents,
+    event: (detail: typeof UsageReading.Type, key: InstanceKey) => effect { return try usageEvents(detail, try walletState.load(key)) },
     sender: () => succeed(staffSender()),
   },
   rosterConfirmed,

@@ -316,7 +316,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, generation, containerId, baseUrl, projects, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, publish, invalidateList, close }
+  return { orgId, personId, generation, containerId, baseUrl, projects, threads, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -477,6 +477,8 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
     }])
   })
 
+  await page.shows("Built the todo app with add, complete, and filter actions.")
+  assert.notInclude(document.body.textContent ?? "", "2 files changed")
   await waitForUi(() => assert.include(srv.watchRequests, checksSub(sha)))
   assert.isNull(document.querySelector('[aria-label="Search changed files"]'))
   assert.isNull(document.querySelector('main a[href*="/design?"]'))
@@ -876,11 +878,13 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   }
   await projectsPage.close()
 
-  const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
+  srv.threads.push({ thread_id: threadId, project_id: projectId, title: "Todo Pro", stage: "Review", mode: "Build" })
+  const page = mountRealApp(`/${srv.orgId}/${projectId}`, srv.baseUrl)
   await page.shows("Todo Pro")
   const progress = await clickButton("Checking Generate")
   assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
   assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
+  assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`)
   assert.isUndefined([...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Merge"))
 
   assert.isNull(document.querySelector('#chat-auto-merge, [aria-label="Composer mode"]'))
@@ -916,6 +920,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     }, [{ kind: "chat_meta", title: "Todo Pro", turns: [{ id: "e1", role: "assistant", kind: "error", text: "Tests failed in TodoList.test.tsx", createdAt: 3 }], draftAttachments: [], buildState: { phase: "failed", currentStep: "Tests failed", error: "Tests failed in TodoList.test.tsx", steps: [] } }])
   })
   await page.shows("Tests failed in TodoList.test.tsx")
+  assert.strictEqual(document.body.textContent?.split("Tests failed in TodoList.test.tsx").length, 2)
   await clickButton("Retry build")
   await waitForUi(() => assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").length, 2))
   act(() => srv.publish(chatSub, {
@@ -923,7 +928,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   }, [{ kind: "chat_meta", title: "Todo Pro", requiresFreshInstruction: true, turns: [], draftAttachments: [],
     buildState: { phase: "failed", error: "The checked version moved in Git.", steps: [] } }]))
   await page.shows("The checked version moved in Git.")
-  assert.isFalse([...document.querySelectorAll("button")].some((button) => /^Retry( build)?$/.test(button.textContent.trim())))
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => /^Retry( build| checks)?$/.test(button.textContent.trim())))
   const requirements = "## Assignments\n### Share a task\nOnly an assignee can edit a shared task."
   const saved = { ...waitingPlan, mode: "Build" }
   const summary = "Added an assignment filter to the task list."
@@ -990,7 +995,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => srv.publish(chatSub, running, writing))
   visit("Chat")
   const unavailable = () => assert.isFalse([...document.querySelectorAll("button")].some((button) =>
-    /^(Resume saved build|Retry( build)?|Approve plan & build)$/.test(button.textContent.trim())))
+    /^(Resume saved build|Retry( build| checks)?|Approve plan & build)$/.test(button.textContent.trim())))
   act(() => srv.publish(chatSub, saved, [{ ...meta, savedBuild: {} }]))
   await page.shows(summary)
   await page.shows("Only the original builder")
@@ -1085,6 +1090,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await clickButton("Check again")
   await waitForUi(() => assert.notInclude(document.body.textContent ?? "", "A Builder subscription is required"))
   assert.notInclude(document.body.textContent ?? "", "Surplus generation uses your trial credits")
+  await waitForUi(() => assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Check again")))
   await clickButton("Send")
   await waitForUi(() => {
     assert.deepInclude(srv.toolCalls.find((c) => c.tool === "chat_steer")?.input ?? {}, { thread: threadId, tier: "High" })
@@ -1104,7 +1110,7 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await page.shows(notes.name)
   const attachment = srv.toolCalls.find((c) => c.tool === "chat_attachFile")?.input ?? assert.fail("Missing draft attachment")
   assert.deepInclude(attachment, { org: srv.orgId, project: projectId, thread: threadId, name: notes.name })
-  await clickButton("Send answer")
+  await clickButton("Send")
   await waitForUi(() => {
     const answer = srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input ?? assert.fail("Missing replacement")
     assert.deepInclude(answer, { org: srv.orgId, project: projectId, thread: threadId, answer: replacement, replaceBuild: later.id })
@@ -1112,6 +1118,20 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     assert.isUndefined(answer.resumeBuild)
     assert.strictEqual(composer.value, "")
   })
+  const legacy = "Restore failed. The build machine could not complete the checks. Retry the build before changing the app."
+  const failedRevision = (threadSha: string) => act(() => srv.publish(chatSub, saved, [{
+    kind: "chat_meta", title: "Todo Pro", turns: [{ id: "error", role: "system", kind: "error", text: legacy }],
+    draftAttachments: [], buildState: { phase: "failed", currentStep: "Checks failed", error: legacy, branch: `thread/${threadId}`, sha, threadSha, runKey, steps: [] },
+  }]))
+  failedRevision("a".repeat(40))
+  await page.shows("Setup stopped before checks ran.")
+  assert.notInclude(document.body.textContent ?? "", legacy)
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Retry checks"))
+  failedRevision(sha)
+  await clickButton("Retry checks")
+  await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input, {
+    org: srv.orgId, project: projectId, thread: threadId, retryChecks: sha,
+  }))
   const worker = { org: srv.orgId, project: projectId, thread: ids.make("ThreadId"), goal: "" }
   const taskSub = `thread:${worker.org}/${worker.project}/${worker.thread}/chat/${worker.thread}`
   const task = (stage: string, fields: Record<string, unknown> = {}, files: readonly unknown[] = []) =>

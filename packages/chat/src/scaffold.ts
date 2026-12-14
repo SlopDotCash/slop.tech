@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
-import { ListingSchema, viewPath, type SurplusTier } from "@vc/kit"
+import { ListingSchema, viewPath, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import starter from "./starter.json" with { type: "json" }
 import type { Mode } from "../gen/chat.ts"
@@ -62,6 +62,7 @@ export interface ThreadBuildState {
   readonly listing?: typeof ListingSchema.Type
   readonly repairs?: number
   readonly repairable?: boolean
+  readonly setupFailure?: RevisionSetupFailure
   readonly requirements?: string
   readonly runKey?: string
   readonly developError?: string

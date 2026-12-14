@@ -492,7 +492,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try runtime.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread, via: "edge" } })
           return source
         }
-        const fail = (seq: number, issue: RevisionIssue | undefined, passed: number) => effect {
+        const fail = (seq: number, issue: RevisionIssue | undefined, passed: number, setupFailure?: string) => effect {
           const source = try push(seq)
           const key = checksRunKey(source.ref, source.sha)
           try runtime.command({
@@ -502,7 +502,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
               body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
                 source, outcome: {
                   kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 ? 0 : 2,
-                  ...(issue ? { issue } : {}), stderr: "private-token",
+                  ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
                 },
               } },
               cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: seq + 1 },
@@ -522,12 +522,18 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
-        const stale = try fail(failures.length, "missingDependency", 5)
+        const startup = try fail(failures.length, undefined, 0, "checkout")
+        try cells.settle()
+        const setup = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          repairable: Schema.Boolean, setupFailure: Schema.String, diagnostic: Schema.NonEmptyString,
+        })))(notices.find((entry) => entry.message.includes(startup))?.message)
+        try same([setup.repairable, setup.setupFailure, setup.diagnostic.includes("repository access")], [false, "checkout", true])
+        const stale = try fail(failures.length + 1, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 1)
+        try push(failures.length + 2)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

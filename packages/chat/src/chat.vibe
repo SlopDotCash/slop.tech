@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -464,6 +464,7 @@ schema SteerInput {
 }
 
 schema AnswerInput {
+  retryChecks?: Revision
   resumeBuild?: string
   replaceBuild?: string
   expectedPlan?: string
@@ -514,6 +515,7 @@ const Submission = Schema.Struct({
 })
 
 interface ThreadLink {
+  readonly reviewSource?: typeof ReviewSource.Type
   readonly prdVersion?: number
   readonly section?: string
   readonly storyId?: number
@@ -524,6 +526,7 @@ interface ThreadDetail extends ThreadLink {
   readonly worker?: typeof WorkerCursor.Type
   readonly assignment?: { readonly title: string; readonly cursor: typeof WorkerCursor.Type; readonly branch: string }
   readonly checkpoint?: Checkpoint
+  readonly retryChecks?: string
   readonly resumeBuild?: string
   readonly replaceBuild?: string
   readonly tier?: SurplusTier
@@ -563,6 +566,8 @@ function baseDetail(acting: Acting, input: { readonly org: string; readonly proj
 type PreparedChanges = Extract<ParsedCodePlan, { readonly kind: "changes" }>
 
 interface CoordinateJobInput {
+  readonly reviewSource?: typeof ReviewSource.Type
+  readonly promptSeq?: number
   readonly commitMessage?: string
   readonly publication?: IdemKey
   readonly tier?: SurplusTier
@@ -576,6 +581,7 @@ interface CoordinateJobInput {
   readonly project: string
   readonly thread: string
   readonly rebaseSha?: string
+  readonly retryChecks?: string
   readonly planBase?: string | null
   readonly threadSha?: string
   readonly recovery?: SourceRecovery
@@ -596,6 +602,7 @@ interface CoordinateJobInput {
 const SavedBuilder = Schema.Struct({ turnId: Schema.NonEmptyString, owner: BuildOwnerSchema })
 const SavedBuild = Schema.Struct({
   ...SavedBuilder.fields,
+  reviewSource: Schema.optional(ReviewSource),
   commitMessage: Schema.NonEmptyString,
   publication: Schema.NonEmptyString,
   org: Schema.NonEmptyString,
@@ -732,7 +739,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!Chat.hasAStarter(thread)) return "inactive" as const
       return ready
     }
-    const admission = check(jobInput.rebaseSha === undefined && !jobInput.recovery && !jobInput.prepared?.checkpoint ? "generation" : "infrastructure")
+    const admission = check(jobInput.rebaseSha === undefined && !jobInput.retryChecks && !jobInput.recovery && !jobInput.prepared?.checkpoint ? "generation" : "infrastructure")
     const canPublish = admission |> Effect.map(%, (status) => status === "ready")
     const publication = jobInput.publication ?? operationId
     const hold = (message: string) => effect {
@@ -779,6 +786,16 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         sha: result.sha,
       }
       return { events: [{ type: "handIn" as const }], result: recovered }
+    }
+    if (jobInput.retryChecks) {
+      const result = providers.recheckBranch({ ...jobInput, operationId, canPublish, sha: jobInput.retryChecks }) catch () => undefined
+      if (!result?.pushed) return stopped(result?.message ?? "Could not reach the repository. Try checking again.", { retirePreview: result?.changed })
+      const checked: CoordinateJobResult = {
+        kind: "coded", summary: "Running checks again on the same files.",
+        files: jobInput.previousFiles, requirements: jobInput.requirements, listing: jobInput.listing,
+        diffFiles: [], diff: "", diffSummary: "", sandboxId: result.sandboxId, sha: result.sha,
+      }
+      return { events: [{ type: "handIn" as const }], result: checked }
     }
     if (jobInput.rebaseSha !== undefined) {
       const failed = { pushed: false as const, message: "Could not verify the branch to rebase. Check the thread revision and retry." }
@@ -861,7 +878,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const prompt = buildConversationPrompt({ ...jobInput, requirements, previousFiles })
-      const generation = { org: cell.org, project: cell.project, operation: operationId, tier: jobInput.tier, usage }
+      const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
+      const generation = { org: cell.org, project: cell.project, operation: operationId, turn, tier: jobInput.tier, usage }
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, jobInput.mode, Boolean(jobInput.repairs)))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
@@ -922,6 +940,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       project: jobInput.project,
       thread: jobInput.thread,
       branch: jobInput.branch,
+      reviewSource: jobInput.reviewSource,
       ...(jobInput.sandboxId === undefined ? {} : { sandboxId: jobInput.sandboxId }),
       files: generated.files,
       previousEntry: previousFiles["index.html"],
@@ -933,6 +952,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       commitMessage,
     }) catch () => ({ pushed: false as const, message: "Could not reach the build machine. Check the connection and retry." })
     if (!exec.pushed) {
+      if (jobInput.reviewSource && exec.changed) return stopped("This review changed before the edit could be saved. Share the current version and send new feedback.")
       if (jobInput.prepared?.checkpoint && exec.changed) return stopped("The thread changed after your local checkout. Keep your local files and review the new revision.", { retirePreview: true })
       if (exec.invalid) return stopped(exec.message)
       if (exec.changed && jobInput.publication) return stopped("The branch changed since this build was saved. Review the latest version and send a new instruction.", { retirePreview: true })
@@ -1059,7 +1079,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
       try writeRowJson("link", key, { section: origin.section, storyId: origin.storyId, prdVersion: origin.prdVersion } satisfies ThreadLink)
       if (origin.prdPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.prdPrompt, [], undefined)
     } else if (origin?.reviewKey !== undefined) {
-      try writeRowJson("link", key, { reviewKey: origin.reviewKey } satisfies ThreadLink)
+      try writeRowJson("link", key, { reviewKey: origin.reviewKey, reviewSource: origin.reviewSource } satisfies ThreadLink)
       if (origin.reviewPrompt) try recordUserAndAck(key, "startThread", accepted.mode, origin.reviewPrompt, [], undefined)
     }
   }
@@ -1071,6 +1091,13 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   }
   const previousFiles = try readFiles(key)
   const buildState = try readBuildState(key)
+  if (origin?.retryChecks) {
+    try writeBuildState(key, {
+      ...buildState, phase: "provisioning", currentStep: "Preparing to retry checks",
+      error: undefined, setupFailure: undefined, runKey: undefined, previewUrl: undefined, updatedAt: now,
+      steps: updateBuildStep(buildState, "checks", { status: "pending", detail: undefined, finishedAt: undefined }),
+    })
+  }
   if (event.type === "rebase") {
     try writeBuildState(key, {
       ...buildState,
@@ -1101,6 +1128,8 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     })
   }
   const { latest, ...pending } = pendingContext(turns)
+  const instruction = turns.findLast((turn, index) => turn.role === "user" &&
+    (turns[index - 1]?.kind !== "error" || freshRequest(turn.text, turn.attachments)))
   if (pending.attachments.length > MAX_ATTACHMENTS_PER_MESSAGE || pending.attachments.reduce((sum, item) => sum + item.bytes, 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     throw { kind: "NotAnInput" as const, issues: "The pending build already has files. Wait for it to finish or remove files from this message before sending." }
   }
@@ -1108,6 +1137,8 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   const project = cell.kind === "thread" ? (cell.project as string) : ""
   const input: CoordinateJobInput = {
     queuedAt: checking ? requester?.queuedAt ?? 0 : origin?.queuedAt ?? now,
+    reviewSource: buildState.threadSha || buildState.sha ? undefined : (try readRowJson<ThreadLink>("link", key))?.reviewSource,
+    promptSeq: instruction?.seq ?? latest?.seq,
     person: requester?.person,
     owner: requester?.owner,
     org,
@@ -1115,12 +1146,13 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     thread: key as string,
     ...(event.type === "startThread" ? { recovery: origin?.recovery } : {}),
     ...(event.type === "rebase" ? { rebaseSha: buildState.sha ?? "" } : {}),
+    retryChecks: origin?.retryChecks,
     planBase: buildState.planBase,
     threadSha: buildState.threadSha ?? buildState.sha,
     tier: requester?.tier ?? latest?.tier ?? "Normal",
     mode: repairing ? "Build" : accepted.mode,
     steers: accepted.steers,
-    repairs,
+    repairs: origin?.retryChecks ? buildState.repairs : repairs,
     reportOnly: checking && !repairing,
     latestText: repairing
       ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
@@ -1186,7 +1218,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           commitMessage: job.commitMessage ?? `Build thread ${job.thread}`,
           turnId: turnId(turns.length), publication: result.publication, owner: job.owner, org: job.org, project: job.project, thread: job.thread,
           queuedAt: job.queuedAt, tier: job.tier, branch: job.branch, threadSha: job.threadSha, repairs: job.repairs,
-          prepared: job.prepared, previousFiles: job.previousFiles, listing: job.listing, requirements: job.requirements,
+          prepared: job.prepared, previousFiles: job.previousFiles, listing: job.listing, requirements: job.requirements, reviewSource: job.reviewSource,
         } satisfies typeof SavedBuild.Type)
         try writeBuildState(key, {
           ...current, phase: "waiting", currentStep: "Build saved", updatedAt: now,
@@ -1253,7 +1285,8 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           phase: "failed",
           currentStep: "Build failed",
           previewUrl: undefined,
-          sha: undefined,
+          sha: job.retryChecks && !refresh ? job.retryChecks : undefined,
+          runKey: job.retryChecks && !refresh ? checksRunKey(`refs/heads/${job.branch}`, job.retryChecks) : undefined,
           steps: failedSteps,
           error: result.message,
           updatedAt: now,
@@ -1282,8 +1315,10 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         planBase: undefined,
         requirements: result.requirements,
         listing: result.listing,
-        diffFiles: result.diffFiles,
-        diff: result.diff,
+        diffFiles: job.retryChecks ? current.diffFiles : result.diffFiles,
+        diff: job.retryChecks ? current.diff : result.diff,
+        setupFailure: undefined,
+        repairable: undefined,
         phase: "checking",
         runKey,
         developing: undefined,
@@ -1452,12 +1487,12 @@ effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | Answer
   const last = approving ? (try readTurns(key)).at(-1) : undefined
   const ready = build.phase === "waiting" && !build.error && last?.role === "assistant" &&
     last.mode === "Plan" && last.kind === "question" && last.text === build.requirements
-  const allowed = approving ? Chat.mayApprovePlan(current, actor, reviewed, ready, incoming) : reviewed
+  const allowed = approving ? Chat.mayApprovePlan(current, actor, reviewed, ready, incoming) : reviewed && !incoming && current.draftAttachments === 0
   if (!allowed) {
     const issues = !reviewed
       ? "The plan changed. Review the latest version before continuing."
       : incoming || current.draftAttachments > 0
-        ? "Send or remove the attached files before approving this plan."
+        ? "Send or remove the attached files before continuing with this plan."
         : "This plan is no longer waiting for approval. Review the latest conversation."
     throw { kind: "NotAnInput" as const, issues }
   }
@@ -1746,6 +1781,23 @@ const chatTools = bindTools(
         const detail = baseDetail(acting, input)
         const current = try readThreadState(key, acting)
         try requireReviewedPlan(key, input, current, actor)
+        if (input.retryChecks !== undefined) {
+          const build = try readBuildState(key)
+          const submission = try readRowJson<unknown>("submission", key)
+          if (actor !== "Person" || current.stage !== "Waiting" || current.need !== "Question" || current.draftAttachments ||
+              input.resumeBuild !== undefined || input.replaceBuild !== undefined || input.answer !== undefined ||
+              input.message !== undefined || input.tier !== undefined || input.attachments?.length ||
+              input.expectedPlan !== undefined || input.approvePlan !== undefined || (try managedByGoal(key)) ||
+              build.phase !== "failed" || build.repairable || build.sha !== input.retryChecks ||
+              (build.threadSha ?? build.sha) !== input.retryChecks || build.branch !== `thread/${key}` ||
+              build.runKey !== checksRunKey(`refs/heads/${build.branch}`, input.retryChecks) ||
+              (Schema.is(Submission)(submission) && (submission.runKey !== build.runKey || submission.checkpointId)) ||
+              requiresFreshInstruction(try readTurns(key))) {
+            throw { kind: "NotAnInput" as const, issues: "Retry checks on the latest failed build without adding a message or files." }
+          }
+          const { after } = try send(key, { type: "answer" }, actor, { ...detail, retryChecks: input.retryChecks })
+          return try snapshotFor(key, after as Thread, acting)
+        }
         if (input.resumeBuild !== undefined) {
           if (input.replaceBuild !== undefined || input.answer !== undefined || input.message !== undefined || input.tier !== undefined ||
               input.expectedPlan !== undefined || input.approvePlan !== undefined || input.attachments?.length ||
@@ -1905,7 +1957,11 @@ schema PurgeMsg { wire: "projectsPurgeChat" }
 schema EmptyMsg { thread?: string }
 schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
-schema ChecksMsg { passed: boolean; runKey: string; threadId: string; failedStage?: string; diagnostic?: string; repairable?: boolean }
+const ChecksMsg = Schema.Struct({
+  passed: Schema.Boolean, runKey: Schema.String, threadId: Schema.String,
+  failedStage: Schema.optional(Schema.String), diagnostic: Schema.optional(Schema.String),
+  repairable: Schema.optional(Schema.Boolean), setupFailure: Schema.optional(RevisionSetupFailure),
+})
 const TurnMsg = Schema.Struct({ ...EmptyMsg.fields, ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
 const SwarmDispatchMsg = Schema.Struct({
   ...TurnMsg.fields,
@@ -1964,7 +2020,7 @@ const PrdSendMsg = Schema.Struct({
   ...TurnMsg.fields, section: Schema.optional(Schema.String), storyId: Schema.optional(Schema.Number),
   version: Schema.optional(Schema.Number), prompt: Schema.optional(Schema.String),
 })
-const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String), prompt: Schema.optional(Schema.String) })
+const ReviewSendMsg = Schema.Struct({ ...TurnMsg.fields, reviewKey: Schema.optional(Schema.String), prompt: Schema.optional(Schema.String), reviewSource: Schema.optional(ReviewSource) })
 
 function workerMerge(wire: typeof Chat.emitChatMergeSwarm.instance | typeof Chat.emitChatReleasedMergeSwarm.instance, released: boolean) {
   return emit<Thread, ThreadDetail | undefined, { readonly thread: string; readonly goal: string; readonly source: SourceRevision; readonly reviewedSha: string }>(
@@ -2117,13 +2173,13 @@ const chatAccepts = [
       const current = try readThreadState(key)
       if (current.checksPassed || !Chat.canRecordChecks(current, "Checks")) return []
       const now = Date.now()
-      const problem = msg.passed ? undefined : [
+      const problem = msg.passed ? undefined : msg.setupFailure ? msg.diagnostic || "Setup stopped before checks ran." : [
         msg.failedStage ? `${msg.failedStage} failed.` : "Checks failed for this revision.",
         msg.diagnostic,
       ].filter(Boolean).join(" ")
       const submission = try readRowJson<unknown>("submission", key)
       const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
-      const repairable = msg.repairable && submitted !== undefined && !submitted.checkpointId
+      const repairable = !msg.setupFailure && msg.repairable && submitted !== undefined && !submitted.checkpointId
       if (problem) {
         try appendTurn(key, {
           role: "system",
@@ -2138,6 +2194,7 @@ const chatAccepts = [
       try writeBuildState(key, {
         ...build,
         repairable,
+        setupFailure: msg.setupFailure,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
         steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),
@@ -2178,7 +2235,7 @@ const chatAccepts = [
   accept(
     Chat.acceptReviewSendChat.instance,
     ReviewSendMsg,
-    (msg, cause) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, reviewPrompt: msg.prompt, person: msg.person, owner: msg.owner, queuedAt: cause.at ?? 0 } satisfies ThreadDetail }),
+    (msg, cause) => ({ event: { type: "startThread" as const }, detail: { reviewKey: msg.reviewKey, reviewSource: msg.reviewSource, reviewPrompt: msg.prompt, person: msg.person, owner: msg.owner, queuedAt: cause.at ?? 0 } satisfies ThreadDetail }),
     () => Effect.succeed("Person" as Actor),
   ),
   accept(

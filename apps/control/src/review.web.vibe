@@ -1,8 +1,8 @@
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client"
 import { lookupReviewPublication, storeReviewPublication, type PreviewHost } from "@vc/dispatch"
-import { ids, ReviewComment, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
+import { ids, ReviewComment, ReviewGrant, ReviewSource, type CellRef, type Evidence, type IdemKey, type InstanceKey } from "@vc/kit"
 import { parseProject } from "@vc/projects"
-import { cookieValue } from "./auth.platform.ts"
+import { cookieValue, hmacSign, timingSafeEqual, toBase64Url } from "./auth.platform.ts"
 import { Cells } from "./cells.vibe"
 import { reviewBuilderTargets, reviewEmailTarget, reviewVisitor } from "./credentials.auth.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -12,9 +12,12 @@ import { ProjectMeta } from "./lists.vibe"
 
 const visitorCookie = "__Host-slop-review"
 const token = /^[a-f0-9]{64}$/
+const Password = Schema.String.check(Schema.isMaxLength(128))
 const Verdict = Schema.Literals(["approved", "changes"])
 const GuestRequest = Schema.Struct({
   link: Schema.String.check(Schema.isPattern(token)),
+  password: Schema.optional(Password),
+  grant: Schema.optional(ReviewGrant),
   name: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
   email: Schema.optional(Schema.String.check(Schema.isMaxLength(254), Schema.isPattern(/^[^\s@]+@[^\s@]+\.[^\s@]+$/))),
   text: Schema.optional(Schema.String.check(Schema.isMaxLength(4000))),
@@ -27,7 +30,7 @@ const GuestResult = Schema.Struct({
 })
 const GuestBoard = Schema.Struct({
   version: Schema.Int,
-  share: Schema.Struct({ link: Schema.String, sha: Schema.String, version: Schema.Int, expired: Schema.Boolean }),
+  share: Schema.Struct({ link: Schema.String, sha: Schema.String, version: Schema.Int, expired: Schema.Boolean, passwordProtected: Schema.optional(Schema.Boolean) }),
   comments: Schema.Array(Schema.Struct({
     ...ReviewComment.fields,
     resolvedIn: Schema.optional(Schema.Int),
@@ -36,13 +39,15 @@ const GuestBoard = Schema.Struct({
 const ShareRequest = Schema.Struct({
   org: Schema.String, project: Schema.String, link: Schema.optional(Schema.String.check(Schema.isPattern(token))),
   threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String),
+  password: Schema.optional(Password),
 })
-const SharedPreview = Schema.Struct({ threadId: Schema.String, sha: Schema.String })
+const SharedPreview = Schema.Struct({ ...ReviewSource.fields, passwordProtected: Schema.optional(Schema.Boolean) })
 const ShareBoard = Schema.Struct({
   version: Schema.Int,
   share: Schema.Struct({
     link: Schema.String, on: Schema.Boolean, expired: Schema.Boolean, expiresAt: Schema.optional(Schema.Int),
     threadId: Schema.optional(Schema.String), sha: Schema.optional(Schema.String), version: Schema.optional(Schema.Int),
+    passwordProtected: Schema.optional(Schema.Boolean),
   }),
 })
 const ShareReceipt = Schema.Struct({
@@ -60,7 +65,9 @@ function shareInput(tool: string, raw: unknown) {
   const request = Option.getOrUndefined(Schema.decodeUnknownOption(ShareRequest)(raw, { onExcessProperty: "error" }))
   const org = ids.parse("OrgId", request?.org)
   const project = ids.parse("ProjectId", request?.project)
-  if (!request || !org || !project) return { kind: "builder", valid: false, body: undefined } as const
+  if (!request || !org || !project || (request.password !== undefined && (tool !== "review_share" || request.password.trim().length < 12))) {
+    return { kind: "builder", valid: false, body: undefined } as const
+  }
   const valid = tool === "review_share" ? !!request.threadId && !!request.sha : !!request.link
   return { kind: "builder", valid, body: { ...request, org, project } } as const
 }
@@ -72,12 +79,13 @@ export function reviewWebInput(tool: string, raw: unknown) {
   const body = Option.getOrUndefined(Schema.decodeUnknownOption(GuestRequest)(raw, { onExcessProperty: "error" }))
   const rejected = { kind: "visitor", valid: false } as const
   if (!body) return rejected
-  if (tool === "review_stopEmail" && Object.keys(body).some((key) => key !== "link")) return rejected
+  if (tool !== "review_openLink" && body.password !== undefined) return rejected
+  if (tool === "review_stopEmail" && Object.keys(body).some((key) => key !== "link" && key !== "grant")) return rejected
   const { email, verdict, version, x, y, comment } = body
   const name = body.name?.trim()
   const text = body.text?.trim()
   if ((tool === "review_joinReview" && !name) || (tool === "review_addEmail" && !email) ||
-      (tool === "review_comment" && (!text || !version || x === undefined || y === undefined)) ||
+      (tool === "review_comment" && (!text || !version || (x === undefined) !== (y === undefined))) ||
       (tool === "review_reply" && (!text || !comment)) ||
       (tool === "review_approve" && verdict !== "approved") || (tool === "review_wantChanges" && verdict !== "changes") ||
       (tool === "review_changeVerdict" && !verdict)) return rejected
@@ -94,11 +102,55 @@ const respond = (status: number, value?: unknown, cookie?: string) => HttpServer
 
 type Project = Extract<CellRef, { kind: "project" }>
 
+module platform {
+  export async function passwordVerifier(link: string, password: string) {
+    const encoder = new TextEncoder()
+    const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"])
+    const bits = await crypto.subtle.deriveBits({
+      name: "PBKDF2", hash: "SHA-256", salt: encoder.encode(link), iterations: 100_000,
+    }, key, 256)
+    return new Uint8Array(bits)
+  }
+}
+import { passwordVerifier } from platform
+
+async function setPassword(db: D1DatabaseLike, linkHash: string, link: string, password: string) {
+  const verifier = toBase64Url(await passwordVerifier(link, password))
+  await db.prepare(`CREATE TABLE IF NOT EXISTS review_password (
+    link_hash TEXT PRIMARY KEY, verifier TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0
+  )`).run()
+  await db.prepare("INSERT INTO review_password (link_hash, verifier) VALUES (?, ?) ON CONFLICT DO NOTHING").bind(linkHash, verifier).run()
+  const row = await db.prepare("SELECT verifier FROM review_password WHERE link_hash = ?").bind(linkHash).first<{ verifier: string }>()
+  return !!row && timingSafeEqual(row.verifier, verifier)
+}
+
+async function grantReview(db: D1DatabaseLike, guest: typeof GuestRequest.Type, identity: string, now: number) {
+  const { link, grant, password } = guest
+  if (!grant && !password) return undefined
+  const hash = await digest("review", link)
+  const row = grant
+    ? await db.prepare("SELECT verifier FROM review_password WHERE link_hash = ?").bind(hash).first<{ verifier: string }>()
+    : await db.prepare(`UPDATE review_password SET
+        attempts = CASE WHEN retry_at <= ? THEN 1 ELSE attempts + 1 END,
+        retry_at = CASE WHEN retry_at <= ? THEN ? ELSE retry_at END
+        WHERE link_hash = ? AND (retry_at <= ? OR attempts < 10) RETURNING verifier`)
+      .bind(now, now, now + 60_000, hash, now).first<{ verifier: string }>()
+  if (!row) return undefined
+  const hour = Math.floor(now / 3_600_000)
+  const sign = (window: number) => hmacSign(row.verifier, `review/${identity}/${hash}/${window}`)
+  const current = await sign(hour)
+  if (grant) return timingSafeEqual(grant, current) || timingSafeEqual(grant, await sign(hour - 1)) ? grant : undefined
+  if (!password || !timingSafeEqual(row.verifier, toBase64Url(await passwordVerifier(link, password)))) return undefined
+  await db.prepare("UPDATE review_password SET attempts = MAX(attempts - 1, 0) WHERE link_hash = ?").bind(hash).run()
+  return current
+}
+
 async function publicationMatches(
   db: D1DatabaseLike, host: PreviewHost, cell: Project, linkHash: string, preview: typeof SharedPreview.Type, expiresAt?: number,
 ) {
   const publication = await lookupReviewPublication(db, host, { linkHash }, Date.now())
-  if (!publication || publication.expiresAt !== expiresAt) return false
+  if (!publication || publication.expiresAt !== expiresAt || publication.passwordProtected !== !!preview.passwordProtected) return false
+  if (publication.passwordProtected && !(await db.prepare("SELECT 1 FROM review_password WHERE link_hash = ?").bind(linkHash).first())) return false
   const { route } = publication
   return route.orgId === cell.org && route.projectId === cell.project && route.threadId === preview.threadId && route.revisionSha === preview.sha
 }
@@ -136,10 +188,12 @@ effect function forBuilder(
     if (!share.on || share.expired || share.link !== link || share.version !== version || !threadId || !sha) {
       return respond(200, { linkOpens: false })
     }
-    const linkOpens = try promise(async () => publicationMatches(db, host, cell, await digest("review", link), { threadId, sha }, share.expiresAt))
+    const linkOpens = try promise(async () => publicationMatches(db, host, cell, await digest("review", link), {
+      threadId, sha, passwordProtected: share.passwordProtected,
+    }, share.expiresAt))
     return respond(200, linkOpens ? { linkOpens, link, threadId, sha, version } : { linkOpens })
   }
-  let checked: { readonly registration: string; readonly sha: string; readonly threadId: string } | undefined
+  let checked: (typeof SharedPreview.Type & { readonly registration: string }) | undefined
   if (tool === "review_share") {
     if (!(try currentProject(cells, cell))) return respond(403)
     if (!input.valid) return respond(409)
@@ -149,7 +203,7 @@ effect function forBuilder(
     if (!preview?.threadId || !preview.sha) return respond(409)
     const receipt = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/preview\/([a-f0-9]{32})[a-f0-9]{32}\/([a-f0-9]{40})\/$/.exec(preview.previewUrl)
     if (receipt?.[1] !== host || !receipt[2] || receipt[3] !== preview.sha) return respond(409)
-    checked = { registration: receipt[2], sha: preview.sha, threadId: preview.threadId }
+    checked = { registration: receipt[2], sha: preview.sha, threadId: preview.threadId, passwordProtected: request.password !== undefined }
   } else if (!input.valid) return respond(400)
   if (tool === "review_stopSharing") {
     const frame = try cells.read(cell, "review", "review" as InstanceKey, owner)
@@ -168,10 +222,17 @@ effect function forBuilder(
   const snapshot = Option.getOrUndefined(Schema.decodeUnknownOption(ShareReceipt)(reply.value))
   if (!snapshot) return respond(503)
   const { binding, expiresAt, linkOpens } = snapshot
-  if (!binding || tool === "review_stopSharing") return respond(200, { linkOpens })
+  if (!binding) return respond(200, { linkOpens })
   const linkHash = try promise(() => digest("review", binding.link))
-  const share = { org, project, seq: reply.seq, linkHash, registration: binding.registration, sha: binding.sha, active: linkOpens, expiresAt }
+  if (tool === "review_stopSharing") {
+    if (binding.passwordProtected) try Effect.ignore(Effect.tryPromise(() => db.prepare("DELETE FROM review_password WHERE link_hash = ?").bind(linkHash).run()))
+    return respond(200, { linkOpens })
+  }
+  if (tool === "review_share" && !!binding.passwordProtected !== (request.password !== undefined)) return respond(409)
+  const share = { org, project, seq: reply.seq, linkHash, registration: binding.registration, sha: binding.sha, active: linkOpens, expiresAt,
+    passwordProtected: binding.passwordProtected }
   const stored = try Effect.option(Effect.tryPromise(async () => {
+    if (request.password && !await setPassword(db, linkHash, binding.link, request.password)) return false
     await storeReviewPublication(db, share)
     return !linkOpens || await publicationMatches(db, host, cell, linkHash, binding, expiresAt)
   }))
@@ -191,6 +252,10 @@ effect function forVisitor(
   if (Result.isFailure(found)) return respond(503)
   if (!found.success) return respond(404)
   const { org, project, publication, viewer, identity, who, cookie } = found.success
+  const grant = publication.passwordProtected ? try promise(() => grantReview(routes, body, identity, now)) : undefined
+  if (publication.passwordProtected && !grant) {
+    return tool === "review_openLink" ? respond(200, { passwordRequired: true }) : respond(403)
+  }
   const cell = { kind: "project" as const, org, project }
   const cells = try Cells
   const current = try currentProject(cells, cell)
@@ -211,7 +276,7 @@ effect function forVisitor(
   const { route, url } = publication
   const frame = try cells.read(cell, "review", "review" as InstanceKey, edgeViewer)
   const board = Option.getOrUndefined(Schema.decodeUnknownOption(GuestBoard)(frame?.rows?.[0]))
-  if (!board || board.share.expired || board.share.link !== link || board.share.sha !== route.revisionSha ||
+  if (!board || board.share.expired || board.share.link !== link || board.share.sha !== route.revisionSha || !!board.share.passwordProtected !== publication.passwordProtected ||
       board.share.version !== board.version || feedback.version !== board.version) return respond(409)
   const from = feedback.since
   const since = from === undefined ? undefined : {
@@ -223,7 +288,7 @@ effect function forVisitor(
   if (feedback.me && !subscribers) return respond(503)
   return respond(200, {
     project: current.name, versions: [{ n: feedback.version, minutesAgo, url }],
-    comments: board.comments.map(({ n, v, x, y, by, text, state, replies }) => ({ n, v, x, y, by, text, state, replies })),
+    grant, comments: board.comments.map(({ n, v, x, y, pinned, by, text, state, replies }) => ({ n, v, x, y, pinned, by, text, state, replies })),
     me: feedback.me && { ...feedback.me, subscribed: subscribers?.includes(who) }, since, posted: feedback.posted,
   }, cookie)
 }

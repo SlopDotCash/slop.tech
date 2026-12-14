@@ -1,11 +1,11 @@
 export * from "./kit.ts";
 export { CurrentArea } from "./services.ts";
-export { ReviewComment } from "./review.ts";
+export { ReviewComment, ReviewGrant, ReviewSource } from "./review.ts";
 export { changedViews, computerCredential, liveComputer, readCheckpoint, takeCheckpoint, type ComputerCredential } from "./checkpoint.vibe";
 export { checkpointId, fingerprint, randomKey } from "./store.ts";
 export { NativeReceiptStatus, NativeTrack } from "@repo/native";
 export { generateSurplus, recoverSurplus, surplusCredits, surplusModels, surplusQuote, SurplusTier, type Generation } from "./surplus.vibe";
-export { CheckpointInput, CheckpointSchema, type Checkpoint, viewPath, checksRunKey, ListingSchema, pushId, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";
+export { boatAcceptsCommands, downloadPinnedTool, CheckpointInput, CheckpointSchema, type Checkpoint, viewPath, checksRunKey, ListingSchema, pushId, ReleasePin, RevisionArtifactSchema, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, type RevisionChecks, type RevisionIssue, type SourceRevision } from "./source-revision.ts";
 export { ExportReceipt, SourceSelection, SourceRecovery, SourceRequest, SourceResult, SourceHistory, SourceComparison } from "./source-history.ts";
 export { CloudflareEmailReply, cloudflareEmailAddress, cloudflareEmailOutcome, cloudflareEmailUrl } from "./email.vibe";
 export { Permits, eraseThread, sealProject } from "./cell.vibe";

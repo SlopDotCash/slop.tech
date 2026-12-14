@@ -12,6 +12,7 @@ export interface Generation {
   readonly org: string
   readonly project: string
   readonly operation: IdemKey
+  readonly turn?: string
   readonly usage: UsageSink | undefined
   readonly tier?: SurplusTier
 }
@@ -109,7 +110,7 @@ function settleSurplus(entry: SurplusEntry, sink: UsageSink, base: string, apiKe
       buyerCostMicro = prices[0]
       if (sink.surplus) try sink.surplus.record({ ...entry, buyerCostMicro })
     }
-    const postReceipt = sink({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens })
+    const postReceipt = sink({ org, project, kind: "surplus", receipt, model, buyerCostMicro, inputTokens, outputTokens, ...(sink.surplus ? { operation: key } : {}) })
     Effect.retry(postReceipt, { times: 2, schedule: Schedule.exponential("250 millis"), while: (failure) => failure.retryable }) catch effect () => {
       throw { ...terminal, message: "Slop could not confirm this charge with your wallet. Check recent usage in Billing before sending a new request." }
     }
@@ -163,7 +164,7 @@ export function generateSurplus(
     const post = HttpClientRequest.bodyText(HttpClientRequest.post(`${base}/anthropic/v1/messages`), body, "application/json")
     const key = fingerprint([org, project, operation, model])
     const attempt = { org, project, key, model }
-    if (settle.surplus) try settle.surplus.begin(attempt)
+    if (settle.surplus) try settle.surplus.begin(attempt, generation.turn)
     const headers = {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
