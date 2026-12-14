@@ -5,7 +5,7 @@ import { inCells, scratchDir, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { personActing } from "./acting.auth.vibe"
 import { makeHeaders } from "../src/crypto.ts"
-import { billing, BuilderPlanSchema, BusinessReport, BusinessReports, InvoiceSummary, Schemas, StripeBilling, stripeBillingLayer, signStripePayload, type WorkspaceOffer } from "../src/index.ts"
+import { billing, BuilderPlanSchema, BusinessReport, BusinessReports, InvoiceSummary, Schemas, StripeBilling, stripeBillingLayer, signStripePayload, UsageReceiptSchema, type WorkspaceOffer } from "../src/index.ts"
 
 const pro: WorkspaceOffer = { plan: "Pro", cadence: "month", points: 100 }
 const business: WorkspaceOffer = { plan: "Business", cadence: "month", points: 100 }
@@ -232,6 +232,7 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
     try h.env.crash(h.cell)
     const frame = try ((try h.env.at(h.cell)).watch("billing", "" as InstanceKey, h.owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
     const access = try Schema.decodeUnknownEffect(BusinessReports)(frame[0]?.rows?.find(Schema.is(BusinessReports)))
+    const recent = frame[0]?.rows?.filter(Schema.is(UsageReceiptSchema)) ?? []
     const jan = try read("Admin", "2028-01")
     const feb = try read("Billing", "2028-02")
     const owner = try read("Owner", "2028-01")
@@ -246,6 +247,7 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
     const standard = try h.command("billing_readInvoices", { org })
     try Effect.try(() => {
       assert.deepStrictEqual(access, { kind: "businessReports", through: february, revision: 1, points: 100, cadence: "month" })
+      assert.deepStrictEqual([recent.length, recent[0]?.meter, recent[1]?.meter, recent.at(-1)?.meter], [100, "boat", "runner", "surplus"])
       assert.deepStrictEqual(owner, jan)
       assert.deepStrictEqual(jan.usage, [
         { project, meter: "runner", receipts: 1, charged: 6 },
@@ -260,6 +262,53 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
     })
   }
 }, 60_000)
+
+it.live('Workspace Business reports follow the paid tier upgrade even when it adds no points (spec/billing/index.md, "Story: Know what everything costs")', () => effect {
+  provide startTwins(["clock", "stripe"]) {
+    const h = try workspace()
+    const first = try h.checkout(pro, 2500)
+    try h.env.freezeClock((anchor + february) / 2)
+    effect function access() {
+      const report = try h.command("billing_readInvoices", { org: h.org, reportMonth: "2028-02" })
+      return report.kind
+    }
+    effect function upgrade(offer: WorkspaceOffer) {
+      const previous = try h.stripe.listInvoices(first.customer)
+      try h.acceptQuote(try h.quote(offer))
+      try h.env.advance(31_000)
+      const invoices = try h.stripe.listInvoices(first.customer)
+      const addition = invoices.find((row) => !previous.some((paid) => paid.id === row.id))
+      if (!addition) return try die(new Error("Missing Business upgrade invoice"))
+      return try h.paidInvoice(addition.id)
+    }
+    const before = try access()
+    const tier = try upgrade(business)
+    const active = try access()
+    const initial = try h.read()
+    const larger = try upgrade({ ...business, points: 200 })
+    const dispute = try h.dispute({ payment_intent: tier.paymentIntent }, "charge.dispute.created")
+    try h.env.crash(h.cell)
+    const held = try access()
+    try h.dispute({ dispute: dispute.id, status: "won" }, "charge.dispute.closed")
+    const restored = try access()
+    try h.refund(larger.paymentIntent, larger.amount)
+    const smaller = try access()
+    const base = try h.dispute({ payment_intent: first.paymentIntent }, "charge.dispute.created")
+    const baseHeld = try access()
+    try h.dispute({ dispute: base.id, status: "won" }, "charge.dispute.closed")
+    const baseRestored = try access()
+    try h.refund(tier.paymentIntent, tier.amount)
+    const reversed = try access()
+    const remaining = try h.read()
+    try h.renew(first.subscription, february)
+    const renewed = try access()
+    try Effect.try(() => {
+      assert.deepStrictEqual([before, active, held, restored, smaller], ["refused", "done", "refused", "done", "done"])
+      assert.deepStrictEqual([baseHeld, baseRestored, reversed, renewed], ["refused", "done", "refused", "done"])
+      assert.deepStrictEqual([initial.wallet.included, remaining.wallet.included, remaining.plan.seats.map((seat) => seat.covered)], [3000, 3000, [true, true, true]])
+    })
+  }
+})
 
 it.live('Workspace monthly points: oldest points are spent first, renewals roll over once and expire exactly two calendar months after issue (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
   provide startTwins(["clock", "stripe"]) {

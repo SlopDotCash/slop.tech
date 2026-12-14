@@ -966,6 +966,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
           return writeJson(req, res, 200, { kind: "done", seq: 0, value: { orderId: domainOrder } })
         }
         if (tool === "billing_readInvoices" && body.org === organizationId && typeof body.reportMonth === "string") {
+          if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 401, {})
           await exportDelays.shift()
           const month = body.reportMonth
           const date = new Date(month + "-01T00:00:00Z")
@@ -1686,7 +1687,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     const upgraded = { ...active, offer: business, current: 4500 }
     act(() => page.srv.publish(channel, base, [upgraded, reports]))
     await page.shows("Business workspace subscription")
-    const month = document.querySelector<HTMLInputElement>("#report-month") ?? assert.fail("Missing report month")
+    const month = await waitForUi(() => document.querySelector<HTMLInputElement>("#report-month") ?? assert.fail("Missing report month"))
     setInput(month, "2025-01")
     await clickButton("View report")
     const download = (name: string) => waitForUi(() => {
@@ -1778,7 +1779,33 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     act(() => admin.srv.publish(`org:${org}/identity/mara`, { role: "Admin", name: "Tidewater Studio", phase: "Active", suspended: true, daysDeleted: 0 }))
     await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
     assert.isNull(document.querySelector("#report-month"))
+    act(() => admin.srv.publish(`org:${org}/identity/mara`, { role: "Admin", name: "Tidewater Studio", phase: "Active", suspended: false, daysDeleted: 0 }))
+    await waitForUi(() => assert.exists(document.querySelector("#report-month")))
+    const date = new Date(now)
+    const next = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1))
+    vi.setSystemTime(next)
+    act(() => { window.dispatchEvent(new Event("pageshow")) })
+    const nextMonth = next.toISOString().slice(0, 7)
+    await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#report-month")?.max, nextMonth))
+    await clickButton("View report")
+    await waitForUi(() => assert.exists(document.querySelector(`a[download="usage-${nextMonth}.csv"]`)))
+    const delayed = Promise.withResolvers<void>()
+    admin.srv.exportDelays.push(delayed.promise)
+    try {
+      act(() => { window.dispatchEvent(new Event("pagehide")) })
+      await waitForUi(() => assert.isNull(document.querySelector("a[download]")))
+      act(() => { window.dispatchEvent(new Event("pageshow")) })
+      await waitForUi(() => assert.isEmpty(admin.srv.exportDelays))
+      admin.srv.setSignedIn(false)
+      act(() => { window.dispatchEvent(new Event("focus")) })
+      await admin.shows("Sign in with passkey")
+    } finally {
+      delayed.resolve()
+    }
+    assert.isNull(document.querySelector("#report-month"))
+    assert.isNull(document.querySelector("a[download]"))
   } finally {
+    vi.useRealTimers()
     await admin.close()
   }
 }, journeyTimeout)

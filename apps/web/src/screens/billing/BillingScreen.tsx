@@ -29,9 +29,9 @@ import {
 } from "@repo/ui"
 import { BusinessReport, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WorkspaceOffer, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
-import { Schema } from "effect"
+import { Schema, Stream } from "effect"
 import { useState } from "react"
-import { type MeterFrame, quoteExpiredAt, type Watch } from "../../frames.vibe"
+import { type MeterFrame, quoteExpiredAt, reportingMonth, spendingReport, type Watch } from "../../frames.vibe"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { points, purchasedCredits, usd } from "../../money.ts"
@@ -379,21 +379,20 @@ function ReportDetails({ report }: { readonly report: BusinessReport }) {
 }
 
 function TeamSpending({ where, through }: { readonly where: Where; readonly through: number }) {
-  const expiry = useLive(where.runtime, `reports/${through}`, () => quoteExpiredAt(through))
-  const [currentMonth] = useState(() => new Date().toISOString().slice(0, 7))
-  const [selection, setSelection] = useState<{ readonly month: string; readonly value?: "loading" | "failed" | BusinessReport }>({ month: currentMonth })
-  const { month, value } = selection
-  if (expiry.kind !== "waiting") return null
+  const current = useLive(where.runtime, `reports/month/${through}`, () => reportingMonth(through))
+  return current.kind === "value" && current.value
+    ? <ReportForm key={current.value} where={where} currentMonth={current.value} /> : null
+}
+
+function ReportForm({ where, currentMonth }: { readonly where: Where; readonly currentMonth: string }) {
+  const [selection, setSelection] = useState<{ readonly month: string; readonly request?: IdemKey }>({ month: currentMonth })
+  const { month, request } = selection
+  const result = useLive(where.runtime, `reports/request/${request}`, () =>
+    request ? spendingReport(where.viewer.id, where.org, month, request) : Stream.never)
+  const value = result.kind === "value" ? result.value : result.kind === "failed" ? "failed" : null
+  const report = value === "failed" ? null : value
+  const loading = !!request && value === null
   const valid = Schema.is(BusinessReport.fields.month)(month) && month <= currentMonth
-  const load = async () => {
-    if (!valid || value === "loading" || Date.now() >= through) return
-    const pending = { month, value: "loading" } as const
-    setSelection(pending)
-    const result = await attempt(where.runtime, callTool("billing_readInvoices", { org: where.org, reportMonth: month }))
-    const report = result.kind === "ok" && result.value.kind === "done" ? result.value.value : undefined
-    const next = Schema.is(BusinessReport)(report) && report.month === month ? report : "failed"
-    setSelection((current) => current === pending ? { month, value: next } : current)
-  }
   return (
     <Card className="gap-3 px-0">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4">
@@ -402,14 +401,14 @@ function TeamSpending({ where, through }: { readonly where: Where; readonly thro
           <Label htmlFor="report-month">Month (UTC)</Label>
           <Input id="report-month" type="month" className="w-auto" max={currentMonth} value={month}
             onChange={(event) => setSelection({ month: event.target.value })} invalid={!valid} />
-          <Button size="sm" disabled={!valid || value === "loading"} loading={value === "loading"} onClick={() => void load()}>
-            {typeof value === "object" ? "Refresh report" : "View report"}
+          <Button size="sm" disabled={!valid || loading} loading={loading} onClick={() => setSelection({ month, request: ids.make("IdemKey") })}>
+            {report ? "Refresh report" : "View report"}
           </Button>
         </div>
       </div>
       <p className="px-4 text-sm text-muted-foreground">Model and runtime usage by project, plus subscription invoices for service starting in the selected month. Excludes domains and other fixed fees.</p>
       {value === "failed" ? <Alert variant="destructive">Could not load the report. Check your billing access and try again.</Alert> : null}
-      {typeof value === "object" ? <ReportDetails report={value} /> : null}
+      {report ? <ReportDetails report={report} /> : null}
     </Card>
   )
 }
@@ -1105,7 +1104,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
         </Card>
       ) : null}
       {active && where.orgFrame?.phase === "Active" && !where.orgFrame.suspended && meter.businessReports ? (
-        <TeamSpending key={JSON.stringify([where.org, where.viewer.id, role, meter.month, meter.businessReports])}
+        <TeamSpending key={JSON.stringify([where.org, where.viewer.id, role, meter.businessReports])}
           where={where} through={meter.businessReports.through} />
       ) : null}
       <UsageCard meter={meter} />

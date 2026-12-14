@@ -109,7 +109,7 @@ import { paidPlanNotice, stripePlanMode, StripeBilling, StripePaymentIntentId, s
 import { DomainUsage, RefundAmount, StripeRefundNotice, cashBasisWallet, checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRows } from "./refunds.vibe"
 import { WorkspaceOffer } from "./offers.ts"
 import { ApprovePlanInput, BusinessReports, InvoiceInput, InvoiceSummary, PaidInvoice, PlanAdjustment, PlanRelease, QuotePlanInput, Roster, StopRenewalInput, UnpaidRenewal } from "./plan.ts"
-import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, invoiceRows, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
+import { PointPack, packEvents, adjustmentEvents, builderPlan, invoiceEvents, planReceipt, planRows, releaseClock } from "./builder-plans.vibe"
 import { QuoteDomainInput, ReserveDomainInput } from "./domain-order.ts"
 import { registrationJob, registrationRows, type Registrar } from "./registration.vibe"
 import { ownerSender, roleOfActing, staffSender } from "./sender.auth.ts"
@@ -207,7 +207,7 @@ const walletHost = (registrar?: Registrar) => host(billingMachine, {
     const active = key === "" && refunds[0]?.organizationActive === true && !refunds[0]?.organizationSuspended
     const available = registrar && active
       ? [{ kind: "domainRegistrar" as const, sandbox: registrar.sandbox }] : []
-    return [...refunds, ...available, ...orders, ...(try planRows(key, active)), ...(try invoiceRows(key)), ...(try usageRows(key))]
+    return [...refunds, ...available, ...orders, ...(try planRows(key, active)), ...(try usageRows(key))]
   } },
   jobs: [registrationJob(registrar), walletRefund, builderPlan],
 })

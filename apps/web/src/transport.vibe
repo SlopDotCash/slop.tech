@@ -362,6 +362,7 @@ type LaunchTool = "projects_create" | "chat_startThread" | "chat_answer" | "chat
   | "chat_setMode" | "chat_attachFile" | "chat_clearAttachments" | "chat_applyCheckpoint"
   | "swarm_retryTask" | "swarm_steerTask" | "swarm_rebase" | "swarm_dropTask" | "swarm_stopGoal"
   | "handoff_readHandoff" | "handoff_confirmCode" | "handoff_forgetComputer"
+  | "billing_readInvoices"
 
 export effect function launchTool(person: PersonId, name: LaunchTool, input: unknown, idem: IdemKey) {
   provide ExpectedPerson = person {

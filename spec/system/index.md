@@ -40,8 +40,8 @@ it reads the ask. It may work once it is made, while neither its builds nor
 the box's project are paused, and while it is open and not suspended. While
 the organization may work, it answers only once it
 has taken the reading the ask names, and grants a lease of one quantum, ten
-minutes, from the minute the box asked. A box keeps one ask in flight at a
-time; the network may still repeat it.
+minutes, from the minute the box asked. After asking, the box waits for a
+grant or refusal before asking again. The network may repeat any message.
 
 Returning an answer to a request already authorized and settled needs no
 new lease. The organization must still be active and its wallet open.
@@ -442,11 +442,11 @@ pure def alwaysABoxOwesAtMostAQuantum(s: System): bool = and {
 
 ### What the platform absorbs during one stop is at most one quantum of work a box
 
-Billing refuses a building charge while paused, even for work done before
-the pause, so a reading that arrives after a stop is absorbed however late
-it is. Each box's absorbed work is still at most one quantum: everything it
-did before the ask its last lease answered was taken before the stop, and
-that lease lets it work one quantum at most.
+Billing absorbs a reading first taken while builds are paused, even for
+work done before the pause. A reading first taken after work resumes
+follows the usual charge rule. Each box's absorbed work is at most one
+quantum. The platform took the earlier readings before granting the
+last lease, and that lease allows at most one quantum of work.
 
 ```quint
 pure def alwaysAbsorbedWithinAQuantumPerStop(s: System): bool = and {

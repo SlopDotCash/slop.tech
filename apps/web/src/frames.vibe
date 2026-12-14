@@ -2,11 +2,12 @@
 // spec/billing/index.md, "A domain order reserves the entire price from paid balance and settles or releases once"
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
-import { BuilderPlanSchema, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
+import { type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
-import { watchCells } from "./transport.vibe"
+import { launchTool, watchCells } from "./transport.vibe"
 
 export schema OrgFrame {
   readonly name: string
@@ -51,6 +52,29 @@ export function quoteExpiredAt(expiresAt: number) {
     const remaining = expiresAt - (try Clock.currentTimeMillis)
     if (remaining > 0) try Effect.sleep(Duration.millis(remaining))
     return true
+  })
+}
+
+export function reportingMonth(through: number) {
+  return Stream.switchMap(accessChecks, () => Stream.unfold(0, (wake) => effect {
+    const remaining = wake - (try Clock.currentTimeMillis)
+    if (remaining > 0) try Effect.sleep(Duration.millis(remaining))
+    const now = try Clock.currentTimeMillis
+    const date = new Date(now)
+    const next = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1)
+    return [now < through ? date.toISOString().slice(0, 7) : null, Math.min(through, next)] as const
+  })) |> Stream.takeUntil(%, (month) => month === null)
+}
+
+export function spendingReport(person: PersonId, org: OrgId, month: string, request: IdemKey) {
+  return Stream.switchMap(accessChecks, (available) => {
+    const checking = Stream.make(null)
+    if (!available) return checking
+    return Stream.concat(checking, Stream.fromEffect(effect {
+      const reply = try launchTool(person, "billing_readInvoices", { org, reportMonth: month }, request)
+      const report = reply.kind === "done" ? reply.value : undefined
+      return Schema.is(BusinessReport)(report) && report.month === month ? report : "failed" as const
+    }))
   })
 }
 
@@ -281,7 +305,7 @@ const str = (value: unknown, fallback = ""): string => (typeof value === "string
 
 const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback)
 
-const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long" }).format(new Date())
+const currentMonthName = () => new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(new Date())
 
 const ORDERED_CHECK_STAGES: ReadonlyArray<readonly [string, string]> = [
   ["Restore", "Set up"],

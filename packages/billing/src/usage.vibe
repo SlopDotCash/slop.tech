@@ -91,7 +91,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
 export effect function usageRows(key: InstanceKey) {
   if (key !== "") return []
   const rows = (try CellStore).rows<{ readonly body: string }>(
-    "select body from row where area='billing' and kind='usageReceipt' order by rowid desc limit 100",
+    "select body from row where area='billing' and kind='usageReceipt' order by json_extract(body, '$.at') desc, rowid desc limit 100",
   )
   return try orDie(Effect.forEach(rows, ({ body }) => storedReceipt(body)))
 }

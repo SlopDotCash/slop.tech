@@ -30,7 +30,14 @@ Reports cover model and runtime usage. They do not assign costs to people
 or include domain orders and other fixed fees. The invoice section uses
 the service start date and reflects all verified adjustments. The member
 can download both sections as spreadsheets with the same data. Switching
-workspaces or losing access clears the report.
+workspaces or losing access clears the report. On returning to the page,
+the session must still match before a report can be used or downloaded.
+The original invoice and the payment that first granted Business access
+in the active term must both be valid. A dispute suspends access until
+resolved. A reversal of a Pro to Business upgrade removes reporting,
+including when the points allowance was unchanged. A reversal of a later
+increase to a Business points allowance preserves the original paid
+Business access.
 
 ### A wallet holds prepaid money, trial credit, the month's spend and its cap
 

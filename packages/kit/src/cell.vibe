@@ -5,7 +5,7 @@ import type {
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
-import { atomically, cellSchema, decodeWith, fromJson, hmac, randomKey, stepUpUrl, toJson } from "./store.ts"
+import { atomically, cellSchema, decodeWith, fromJson, hmac, orgCellSchema, randomKey, stepUpUrl, toJson } from "./store.ts"
 import { cellName, ids, parseCellName, sameCell } from "./ids.ts"
 import { ActivityChannel, activityChannel, mayWatch, principalKey, verifiedFrom } from "./principal.ts"
 import { definedByArea, listenerArea } from "./compose.ts"
@@ -971,9 +971,9 @@ effect function frameOf(cell: Cell, area: string, requested: InstanceKey, person
   return frame
 }
 
-effect function migrate(name: string) {
-  const present = new Set((try rows<{ readonly name: string }>("select name from sqlite_master where type = 'table'")).map((t) => t.name))
-  for (const statement of cellSchema) {
+effect function migrate({ name, ref }: Cell) {
+  const present = new Set((try rows<{ readonly name: string }>("select name from sqlite_master where type in ('table','index') and sql is not null")).map((t) => t.name))
+  for (const statement of ref.kind === "org" ? orgCellSchema : cellSchema) {
     if (!present.has(statement.split(" ")[2] ?? "")) try run(statement)
   }
   const [saved, extra] = try rows<{ readonly name: string }>("select name from cell limit 2")
@@ -1285,7 +1285,7 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   const recovering = ref.kind === "project" ? def.hosts.find((host) => host.recoverPurge !== undefined) : undefined
   const openedAt = recovering ? try clock.now : 0
   const opened = atomically(store, inStore(effect {
-    try migrate(cell.name)
+    try migrate(cell)
     cell.erased = (ref.kind === "thread" || ref.kind === "project") && (try kept<boolean>("erased", ref.kind)) === true
     if (!cell.erased && cell.ref.kind === "project" && recovering?.recoverPurge) {
       const key = cell.ref.project as unknown as InstanceKey
