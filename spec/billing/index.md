@@ -66,7 +66,9 @@ up. What an empty wallet cannot pay is not owed later. A stage already
 running when its project pauses may finish
 ([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
 the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Only calls on the user's key or subscription have no usage charge. Metered inference costs 2.5 times actual provider cost.
+container but charged nothing, here or later. Free prompts and calls on
+the user's key or subscription have no usage charge. Metered inference
+costs 2.5 times actual provider cost.
 While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
@@ -1379,7 +1381,7 @@ pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
 
 When [Identity](../identity/index.md) sends dormancy notice and later closes a
 dormant organization after the notice period, Billing refunds any remaining
-paid balance to the card on file and turns automatic top-up off, leaving trial
+paid balance against the original payments and turns automatic top-up off, leaving trial
 credit and included usage untouched, never before notice was sent.
 
 ```quint
