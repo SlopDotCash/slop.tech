@@ -37,7 +37,8 @@ person of with the page its link opens, and the project whose build's end was la
 names who holds it and the month it was made in. The person sends to their
 own account; provider operations reserve and settle credits on the account
 of the person who pressed the button; Hosting asks for a domain's
-payments, refunds and reminders on its buyer's account; Stripe's events
+payments, refunds and reminders on its buyer's account, and an app asks
+for its owner's plan on the owner's account; Stripe's events
 arrive as Stripe's; and the passing of time is the platform's.
 
 ```quint
@@ -655,6 +656,28 @@ pure val eval_witness_sometimesResumedOnANewPlan = (
 )
 ```
 
+### Each of the person's own apps is told the plan whenever it moves, and an app that asks is told it
+
+How much a built app keeps follows its owner's plan
+([Plans](./prices.md#a-built-app-keeps-100-mib-at-each-of-its-addresses-on-free-1-gib-on-20-and-25-5-gib-on-100-and-10-gib-on-200)).
+A subscription taken, a larger plan, a renewal, a new month and a lapse to
+Free each tell every app the person owns the plan they now have. An app
+that has not heard it, being new or just restored, asks, and the plan as it
+stands is told again to every app the person owns, the same way as a move
+and in the order they happened, so an answer never lands after a later
+move and leaves an app on a plan its owner has left. Asking changes
+neither the plan nor any credit.
+
+```quint
+pure def canAskPlan(a: Account, app: str, by: Party): bool = by == Hosting and app != ""
+pure def askPlan(a: Account, app: str, by: Party): Account = a
+
+pure def stepAskingForThePlanChangesNothing(before: Account, via: str, after: Account): bool =
+  via == "askPlan" implies
+    (after.plan == before.plan and after.next == before.next and after.granted == before.granted and
+     after.used == before.used and after.held == before.held and after.trialRemaining == before.trialRemaining)
+```
+
 
 ## Story: Settle provider usage in credits
 
@@ -1044,9 +1067,9 @@ pure def lawLowestMarginFirstOrdersByMargin(m: Margin, m1: Margin, m2: Margin): 
 
 Each preview and published address records how much its saved data and
 users take, measured by its own SQLite store, as
-[Hosting](../hosting/index.md#an-address-records-how-much-it-keeps-when-that-moved-by-1-mib-or-a-minute-after-it-last-recorded-once-its-answer-has-gone-and-as-nothing-when-the-purge-empties-it)
-says: when that moved by 1 MiB or a minute after it last recorded, and as
-nothing when the purge empties it. An address
+[Hosting](../hosting/index.md#an-address-records-how-much-it-keeps-when-that-moved-by-1-mib-a-minute-after-it-last-recorded-or-when-it-fills-or-stops-being-full-once-its-answer-has-gone-and-as-nothing-when-the-purge-empties-it)
+says: when that moved by 1 MiB, a minute after it last recorded or when it
+fills or stops being full, and as nothing when the purge empties it. An address
 is measured first the next time something is saved there, and Cost says
 so while none has been: it never says an app keeps nothing when it has
 only not been measured. Cost lists those addresses, largest first, with
@@ -1092,6 +1115,15 @@ pure val emitBillingPauseHosting: W::Wire = {
 pure val emitBillingResumeHosting: W::Wire = {
   name: "billingResumeHosting", side: W::Emit, from: "billing",
   after: Set("resumeApp"), to: "hosting", does: "resumePublished", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val emitBillingPlanHosting: W::Wire = {
+  name: "billingPlanHosting", side: W::Emit, from: "billing",
+  after: Set("subscribed", "changed", "renewed", "newPeriod", "lapsed", "askPlan"), to: "hosting", does: "hearPlan", as: "Billing", onRefused: W::Drop, machine: reflected
+}
+pure val acceptHostingAskBilling: W::Wire = {
+  name: "hostingAskBilling", side: W::Accept, from: "hosting",
+  after: Set("passMainChecks", "goLive", "setAudience", "publish", "goBack", "restoreRelease", "stopPublishing", "republish", "pausePublished", "resumePublished", "withdraw", "bringBack", "takeDown", "reinstate", "hearDomain"),
+  to: "billing", does: "askPlan", as: "Hosting", onRefused: W::Drop, machine: reflected
 }
 
 pure val acceptChatReserveBilling: W::Wire = {

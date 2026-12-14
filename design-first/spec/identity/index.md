@@ -15,7 +15,11 @@ no seats, no charge per member and no limit on members. Why:
 
 On screen this is the sign-in page, with Sign in with a passkey, Google,
 Apple and Email me a link, and Settings › Signed in, which lists each device
-with Sign out, and Sign out other devices once there are two.
+with Sign out, and Sign out other devices once there are two. Where
+slop.tech checks that whoever asks for a link is a person, Cloudflare's
+check sits under the email field and Email me a link waits for it; when the
+check fails the page says so in plain words and points to a passkey, Google
+or Apple, and no link is sent.
 
 ### The first sign-in by Google, Apple or an emailed link makes the account, and every later one signs in to it
 

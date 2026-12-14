@@ -1570,7 +1570,12 @@ pure val aValues = Set(
   { ...H::initial, preview: 1, live: 1, published: 1, online: true, paused: true },
   { ...H::initial, preview: 1, live: 1, previewDown: "it copies a shop" },
   { ...H::initial, preview: 2, live: 2, published: 1, online: true, previewDown: "it copies a shop" },
-  { ...H::initial, preview: 1, live: 1, published: 1, online: false, previewDown: "it copies a shop" }
+  { ...H::initial, preview: 1, live: 1, published: 1, online: false, previewDown: "it copies a shop" },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P100, planHeard: true },
+  { ...H::initial, preview: 1, live: 1, published: 1, online: true, plan: Pr::P200, planHeard: true },
+  { ...H::initial, preview: 2, live: 2, published: 1, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 2, published: 2, online: true, puzzleOnly: List(2) },
+  { ...H::initial, preview: 2, live: 1, published: 1, online: true, puzzleOnly: List(2) }
 )
 ```
 
@@ -1842,6 +1847,82 @@ pure def lawAPreviewForThePeopleInvitedIsOfferedOnlyToThem(a: H::App): bool =
   a.audience == H::Invited implies not(previewOffered(a, false))
 
 pure def lawNoGoingBackFromATakedown(a: H::App): bool = H::isDown(a, H::ThePublished) implies not(H::canGoBack(a, H::Owner))
+```
+
+### An address that is full says so on App, with the room its owner's plan gives and what to do: remove what it no longer needs or, below the largest plan, move to a larger one
+
+An address is full once what it keeps leaves no room for one more record
+of the largest size
+([Hosting](../hosting/index.md#a-record-holds-at-most-64-kib-an-address-keeps-what-its-owners-plan-gives-and-is-full-once-one-more-such-record-would-not-fit-and-an-inbox-takes-at-most-30-records-a-minute-and-200-a-day-from-one-place-300-a-minute-in-all-and-a-quarter-of-the-addresss-room)).
+Beside a full address, someone who may build reads that it is full and
+what its users save next may be refused, how much the owner's plan keeps
+at each address, and what to do: remove what it no longer needs in See
+what your app keeps, or, on any plan but the largest, move to a larger
+plan, which the owner is offered with See plans and anyone else is told to
+ask the owner for. A larger plan lifts it as soon as the app hears the
+plan, without anything removed. Until the app has heard its owner's plan,
+as when it is new, just restored or older than plans, App says nothing of
+its room, for it would name a plan the owner may not have. What an address
+keeps is read from the record of its room when App opens and again whenever
+the app changes, so App can be behind what was saved since.
+
+```quint
+pure def fullAt(kept: int, a: H::App): bool = a.planHeard and H::roomFull(kept, a.plan)
+
+pure def largerPlanOffered(a: H::App): bool = Pr::priceOf(a.plan) < Pr::priceOf(Pr::P200)
+
+pure val keptValues = Set(0, 104792064, 104792065, 1073676288, 1073676289, 5368643584, 5368643585, 10737352704, 10737352705)
+
+pure def lawFullOnlyPastWhatThePlanKeeps(kept: int, a: H::App): bool =
+  fullAt(kept, a) implies kept + H::recordBytes > Pr::addressBytesOf(a.plan)
+
+pure def lawTheLargestPlanOffersNoLarger(a: H::App): bool =
+  a.plan == Pr::P200 implies not(largerPlanOffered(a))
+
+pure def lawEveryOtherPlanOffersALargerOne(a: H::App): bool =
+  a.plan != Pr::P200 implies largerPlanOffered(a)
+
+pure def lawAnUnheardPlanIsNeverSaidFull(kept: int, a: H::App): bool =
+  not(a.planHeard) implies not(fullAt(kept, a))
+```
+
+### An address whose version may ask for sign-in mail without a puzzle tells its makers on App how to turn on the newest sign-in protection
+
+Beside an address that answers and whose version Hosting has not noted as
+asking for sign-in mail only with a puzzle
+([Hosting](../hosting/index.md#an-address-whose-version-asks-for-sign-in-mail-only-with-a-worked-puzzle-takes-no-ask-without-one-and-hosting-notes-such-a-version-from-its-pages-as-it-puts-it-up)),
+someone who may build reads one line saying how to turn on the newest
+sign-in protection: Publish, beside the published app while publishing
+would put up a version that asks only with a puzzle, and otherwise Update
+app while the project's button is Update app, adding that Update app comes
+with the paid plans for someone whose plan builds no app. An address whose
+version asks only with a puzzle says nothing of it, and nor does one where
+neither would be offered, so a maker is never told to press a button that
+is not there.
+
+```quint
+type Protection = Protected | PublishToProtect | UpdateToProtect | NothingToPress
+
+pure def protectionAt(a: H::App, part: H::Part, primary: Primary): Protection =
+  if (H::puzzleOnlyAt(a, part)) Protected
+  else if (part == H::ThePublished and H::canPublish(a, H::Owner) and a.puzzleOnly.includes(a.preview)) PublishToProtect
+  else if (primary == UpdateTheApp) UpdateToProtect
+  else NothingToPress
+
+pure def updateIsPaidFor(account: B::Account): bool = seePlansFor(account, UpdateTheApp)
+
+pure def lawSaidOnlyWhereAnAskMayCarryNoPuzzle(a: H::App, part: H::Part, primary: Primary): bool =
+  (protectionAt(a, part, primary) == Protected) iff H::puzzleOnlyAt(a, part)
+
+pure def lawPublishIsSaidOnlyWhenPublishingTurnsItOn(a: H::App, part: H::Part, primary: Primary): bool =
+  protectionAt(a, part, primary) == PublishToProtect implies
+    (part == H::ThePublished and H::canPublish(a, H::Owner) and H::puzzleOnlyAt(H::publish(a, H::Owner), H::ThePublished))
+
+pure def lawUpdateIsSaidOnlyWhileUpdateAppIsOffered(a: H::App, part: H::Part, primary: Primary): bool =
+  protectionAt(a, part, primary) == UpdateToProtect implies primary == UpdateTheApp
+
+pure def lawUpdateIsPaidOnlyOnAPlanThatBuildsNoApp(account: B::Account): bool =
+  updateIsPaidFor(account) iff not(Pr::buildsApps(account.plan))
 ```
 
 ## Story: Give the app a domain

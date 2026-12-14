@@ -88,6 +88,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "CF_EMAIL_TOKEN",
   "EMAIL_FROM",
   "TURNSTILE_SECRET",
+  "TURNSTILE_SITE_KEY",
   ...repoStoreSecrets,
   "PUSH_BODY_LIMIT",
   "RUNNERS_API_TOKEN",

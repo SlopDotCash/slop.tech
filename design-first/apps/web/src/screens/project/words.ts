@@ -4,7 +4,8 @@ import type { Account } from "../../../gen/billing.effect.vibe"
 import { pointUnits } from "../../../gen/billing__prices.ts"
 import type { Turn, Why } from "../../../gen/chat.ts"
 import type { Size } from "../../../gen/models__sizes.ts"
-import { creditsLeft, type DomainSaid, type Offer, unreached } from "../../../gen/web.effect.vibe"
+import { creditsLeft, type DomainSaid, type Offer, type Protection, unreached } from "../../../gen/web.effect.vibe"
+import { updateAppIsPaid } from "../../../gen/hosting.ts"
 import { type HistoryEntry, leadsOf, type ScreenView, type Shown, type ShownElement, type Version } from "../../design.vibe"
 
 export const domainWords: Readonly<Record<DomainSaid, readonly [string, "neutral" | "info" | "success" | "warning" | "danger"]>> = {
@@ -150,3 +151,13 @@ export function endedSaid(turn: Pick<Turn, "phase" | "why">): string | undefined
 export const senderSaid = (who: string, viewer: string, people: ReadonlyArray<Person>): string => (who === viewer ? "You" : nameIn(people, who) ?? "Another editor")
 
 export const namerOf = (viewer: string, people: ReadonlyArray<Person>): Namer => (who) => senderSaid(who, viewer, people)
+
+export const roomSaid = (bytes: number): string => (bytes >= 1_073_741_824 ? `${(bytes / 1_073_741_824).toLocaleString("en-US")} GB` : `${(bytes / 1_048_576).toLocaleString("en-US")} MB`)
+
+const protectionWords: Readonly<Record<Exclude<Protection, "Protected" | "NothingToPress">, string>> = {
+  PublishToProtect: "Publish to turn on the newest sign-in protection.",
+  UpdateToProtect: "Update app to turn on the newest sign-in protection.",
+}
+
+export const protectionSaid = (protection: Exclude<Protection, "Protected" | "NothingToPress">, updatePaid: boolean): string =>
+  protection === "UpdateToProtect" && updatePaid ? `${protectionWords[protection]} ${updateAppIsPaid}` : protectionWords[protection]

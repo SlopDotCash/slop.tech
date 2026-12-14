@@ -104,6 +104,9 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
     secret: making.secret,
     takeOnce,
     keepRoom: keepRoomFromEnv(env, ctx),
+    plan: resolved.plan,
+    planHeard: resolved.planHeard,
+    puzzleOnly: resolved.puzzleOnly,
   }
   const result = isAppData(requestPath(request)) ? try appData(request, answering) : try tenantServed(request, env, resolved, { host: parsed.host, app })
 

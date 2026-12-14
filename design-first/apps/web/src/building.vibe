@@ -4,7 +4,7 @@ import { Schemas as BuildSchemas, toolCreate, toolDismiss, toolReadBuild, toolSt
 import { Schemas as HostingSchemas, toolDownloadSource, toolRestoreRelease, toolGoBack, toolPublish, toolReadHosting, toolRepublish, toolStopPublishing } from "../gen/hosting.effect.vibe"
 import { Schemas as DomainSchemas, toolReadDomain } from "../gen/hosting__domains.effect.vibe"
 import { cardSaid, primaryOf } from "../gen/web.effect.vibe"
-import { read } from "./lists.vibe"
+import { listed, read } from "./lists.vibe"
 import { asked, Refused, subscribeInvalidation } from "./transport.vibe"
 
 const BuildShape = Schema.Struct({ builds: BuildSchemas.Builds, outOfDate: Schema.Boolean })
@@ -34,6 +34,22 @@ schema ClaimShape {
   readonly refusal: RefusalShape
   readonly suggestion: string
 }
+
+schema KeptPart { part: string; kept: number }
+schema KeptParts { items: Array<KeptPart> }
+
+export interface Kept {
+  readonly preview: number
+  readonly published: number
+}
+
+const keptIn = (payload: unknown): Kept => {
+  const items = Option.getOrUndefined(Schema.decodeUnknownOption(KeptParts)(payload))?.items ?? []
+  return { preview: items.find((item) => item.part === "preview")?.kept ?? 0, published: items.find((item) => item.part === "published")?.kept ?? 0 }
+}
+
+export const keptOf = (org: OrgId, project: ProjectId) =>
+  listed(`/api/v1/lists/kept?org=${encodeURIComponent(org)}&project=${encodeURIComponent(project)}`, { areas: ["hosting"] }) |> Stream.map(%, keptIn)
 
 export type BuildView = typeof BuildShape.Type
 export type HostingView = typeof HostingShape.Type

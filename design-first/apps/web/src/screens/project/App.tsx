@@ -3,12 +3,12 @@ import { Alert, Badge, Button, CodeBlock, Dialog, DialogClose, DialogContent, Di
 import type { Effect } from "effect"
 import { type ReactNode, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { costOf, type Work } from "../../../gen/billing__prices.ts"
+import { addressBytesOf, costOf, type Work } from "../../../gen/billing__prices.ts"
 import { type Activity, type Build, type Builds, canStop, codeOffered, type Rule, running, type Stage, type StepState, type Why } from "../../../gen/builds.ts"
 import type { Story } from "../../../gen/design.effect.vibe"
 import { anyVersionExportable, behind, canPublish, canRepublish, canRestoreRelease } from "../../../gen/hosting.ts"
-import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, type Gate, heldFor, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf } from "../../../gen/web.effect.vibe"
-import { type AppView, createApp, primaryNow, dismissBuild, goBack, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
+import { answersAt, bringsBackATakedown, buildDetailOn, creditsLeft, changesSince, type Doing, domainSaid, dotOn, estimate, fullAt, type Gate, heldFor, largerPlanOffered, type Line, linesOf, minutesLeft, nameToUse, previewOffered, type Primary, protectionAt, publishedOffered, rulesSaid, seePlansFor, type StageSeen, stageSeen, storyRules, toldOf, updateIsPaidFor } from "../../../gen/web.effect.vibe"
+import { type AppView, createApp, primaryNow, dismissBuild, goBack, type Kept, keptOf, NameRefused, publishApp, restoreRelease, type Refusal, renameApp, republish, stopBuild, stopPublishing, updateApp } from "../../building.vibe"
 import { historyOf, type Shown } from "../../design.vibe"
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -21,7 +21,8 @@ import { Refused } from "../../transport.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import type { Place } from "./acting.tsx"
 import { NativeReleases } from "./NativeReleases.tsx"
-import { domainWords, historySaid, leftSaid, usesSaid } from "./words.ts"
+import { planName } from "../account/words.ts"
+import { domainWords, historySaid, leftSaid, protectionSaid, roomSaid, usesSaid } from "./words.ts"
 
 export type AppDialog = "none" | "create" | "update" | "rename" | "stop"
 
@@ -205,7 +206,27 @@ function KeptData({ address }: { readonly address: string }) {
   return <Button asChild size="sm" variant="ghost"><a href={`https://${address}/_slop/maker?next=${encodeURIComponent("/_slop/data")}`} target="_blank" rel="noreferrer" aria-label={`See what your app keeps at ${address}`}>See what your app keeps</a></Button>
 }
 
-function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean }) {
+function Full({ place, view, part, owner }: { readonly place: Place; readonly view: AppView; readonly part: keyof Kept; readonly owner: boolean }) {
+  const kept = useLive(place.runtime, `kept/${place.project}`, () => keptOf(place.org, place.project))
+  const { app } = view.hosting
+  if (kept.kind !== "value" || !fullAt(kept.value[part], app)) return null
+  const plan = `${owner ? "Your" : "The owner's"} plan, ${planName(app.plan)}, keeps ${roomSaid(addressBytesOf(app.plan))} here`
+  const larger = !largerPlanOffered(app) ? "" : owner ? ", or move to a larger plan" : ", or ask the owner to move to a larger plan"
+  return (
+    <Alert variant="warn" className="flex flex-col gap-2">
+      <strong>Full</strong>
+      <p className="text-sm">{`${plan}, and it is full: what people using the app save next may be refused. Remove what it no longer needs in See what your app keeps${larger}.`}</p>
+      {owner && largerPlanOffered(app) ? <SeePlans project={place.project} size="sm" /> : null}
+    </Alert>
+  )
+}
+
+function SignInProtection({ view, part, updatePaid }: { readonly view: AppView; readonly part: "ThePreview" | "ThePublished"; readonly updatePaid: boolean }) {
+  const protection = protectionAt(view.hosting.app, part, primaryNow(view))
+  return protection === "Protected" || protection === "NothingToPress" ? null : <p className="text-sm">{protectionSaid(protection, updatePaid)}</p>
+}
+
+function Track({ place, view, canEdit, owner, opensPreview, updatePaid }: { readonly place: Place; readonly view: AppView; readonly canEdit: boolean; readonly owner: boolean; readonly opensPreview: boolean; readonly updatePaid: boolean }) {
   const { app, takenDown } = view.hosting
   const previewOpens = previewOffered(app, opensPreview)
   const addresses = addressesOf(view)
@@ -238,6 +259,8 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
               {canEdit ? <KeptData address={addresses.preview} /> : null}
             </div>
           ) : takenDown.preview === "" && previewOffered(app, true) ? <p className="text-sm text-muted-foreground">Ask the owner to invite you to the preview.</p> : null}
+          {canEdit && previewOpens ? <SignInProtection view={view} part="ThePreview" updatePaid={updatePaid} /> : null}
+          {canEdit && previewOpens ? <Full place={place} view={view} part="preview" owner={owner} /> : null}
         </Part>
         <Part title="Published">
           {takenDown.published !== "" ? (
@@ -257,6 +280,8 @@ function Track({ place, view, canEdit, owner, opensPreview }: { readonly place: 
                 {canEdit ? <Button size="sm" variant="ghost" onClick={() => void stop()}>Stop publishing</Button> : null}
                 {canEdit && publishedOffered(app) ? <KeptData address={addresses.answers} /> : null}
               </div>
+              {canEdit && publishedOffered(app) ? <SignInProtection view={view} part="ThePublished" updatePaid={updatePaid} /> : null}
+              {canEdit && publishedOffered(app) ? <Full place={place} view={view} part="published" owner={owner} /> : null}
             </>
           ) : (
             <>
@@ -451,7 +476,7 @@ export function AppPane({ place, view, failed, shown, account, canEdit, opensPre
                 )}
               </div>
             ) : null}
-            <Track place={place} view={view} canEdit={canEdit} owner={owner} opensPreview={opensPreview} />
+            <Track place={place} view={view} canEdit={canEdit} owner={owner} opensPreview={opensPreview} updatePaid={account !== undefined && updateIsPaidFor(account)} />
             <Details place={place} view={view} canEdit={canEdit} onOpen={onOpen} />
             {canEdit ? <Releases place={place} view={view} onExport={onExport} /> : null}
             {owner ? <NativeReleases place={place} view={view} /> : null}

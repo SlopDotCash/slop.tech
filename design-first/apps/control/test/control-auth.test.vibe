@@ -316,6 +316,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         CF_ACCOUNT_ID: "00000000000000000000000000000001",
         EMAIL_FROM: "slop.tech <auth@slop.test>",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
+        TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
         GOOGLE_CLIENT_ID: "vc-web",
         GOOGLE_CLIENT_SECRET: "GOCSPX-twin-google-client-secret",
       },
@@ -336,6 +337,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       auth: { handle: (req) => auth.handler(req) },
     })
 
+    const checkGiven = try promise(() => httpCall(handler, `${base}/auth/human-check`, { method: "GET" }))
     const noTurnstile = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -431,6 +433,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
+      assert.deepStrictEqual([checkGiven.status, checkGiven.body], [200, { check: "turnstile", siteKey: "1x00000000000000000000AA", script: `${endpoints.turnstile}/turnstile/v0/api.js?render=explicit` }])
       assert.strictEqual(noTurnstile.status, 403)
       assert.strictEqual(failTurnstile.status, 403)
       assert.strictEqual(sent.status, 200)
@@ -687,6 +690,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const roomsMem = memoryD1()
+    try Effect.try(() => roomsMem.raw.exec("CREATE TABLE app_rooms (app TEXT NOT NULL, part TEXT NOT NULL, bytes INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (app, part))"))
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
     const lists = d1ListsStore(mem.db, roomsMem.db)
     const staffAudit = d1StaffAudit(mem.db)
@@ -763,6 +767,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
     try Effect.try(() => roomsMem.raw.exec(`INSERT INTO app_rooms (app, part, bytes, at) VALUES ('${org}/${project}', 'preview', 50000000, ${now}), ('${org}/${project}', 'published', 2000000000, ${now}), ('${org}/${purged}', 'published', 0, ${now})`))
     const staffRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const ownerRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer session:${owner}` } }))
+    const ownerKept = try promise(() => httpCall(handler, `${base}/api/v1/lists/kept?org=${org}&project=${project}`, { headers: { authorization: `Bearer session:${owner}` } }))
     const pagedRooms = try promise(() => httpCall(handler, `${base}/api/v1/lists/rooms?offset=1`, { headers: { authorization: `Bearer staff:${owner}` } }))
     const roomsUnwired = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: stubCredentials, lists: d1ListsStore(mem.db), staffAudit })
     const unwiredRooms = try promise(() => httpCall(roomsUnwired, `${base}/api/v1/lists/rooms`, { headers: { authorization: `Bearer staff:${owner}` } }))
@@ -793,6 +798,7 @@ it.live(`Start a project from a prompt & Watch each person's margin: D1 Lists re
         { org, project, name: "Alpha v2", part: "published", bytes: 2000000000, centsAMonth: 40, at: now, allBytes: 2050000000 },
         { org, project, name: "Alpha v2", part: "preview", bytes: 50000000, centsAMonth: 1, at: now, allBytes: 2050000000 },
       ], 403, 503])
+      assert.deepStrictEqual([ownerKept.status, items(ownerKept)], [200, [{ part: "preview", kept: 0, at: now }, { part: "published", kept: 0, at: now }]])
       assert.deepStrictEqual((items(pagedRooms) as ReadonlyArray<{ readonly part: string; readonly allBytes: number }>).map((row) => [row.part, row.allBytes]), [["preview", 2050000000]])
       assert.deepStrictEqual(items(takerMine), [{ org: spaceOf(outsider), project, name: "Taken", changedAt: now + 50, state: "Active", access: "Owner", appSeq: 0 }])
       assert.deepStrictEqual(openings.map((each) => [each.id, each.seen, each.why]).toSorted(), [[opening, "Account", "Checking a margin"], [recordOpening, "Record", "Explaining a margin"]].toSorted())

@@ -10,6 +10,7 @@ import { Schema } from "effect"
 import { App } from "../src/App.tsx"
 import type { Helper, HelperChange, Script } from "../src/dev/chatTwin.ts"
 import { type ControlTwin, makeControlTwin } from "../src/dev/control.ts"
+import { installTurnstileTwin, turnstileTestKeys } from "../src/dev/turnstileTwin.ts"
 import { navigate } from "../src/location.ts"
 import { appRuntime } from "../src/runtime.vibe"
 import { bridge } from "../src/screens/project/bridge.ts"
@@ -123,8 +124,15 @@ const emptyDesign = "Say what you want to make in the chat. Your design appears 
 
 const cardNames = () => [...document.querySelectorAll("main ul li")].map((li) => li.querySelector("a, span")?.textContent?.trim())
 
-it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
-  const twin = makeControlTwin()
+it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my projects"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/identity/index.md, "Story: Sign in and stay signed in")', async () => {
+  const unwidgeted = installTurnstileTwin(window)
+  cleanups.push(() => Promise.resolve(unwidgeted()))
+  const blocked = open(makeControlTwin({ turnstile: turnstileTestKeys.block }), "/signin")
+  await shows("The check that you are a person did not work, so no link can be sent.")
+  assert.isTrue(pick("button", "Email me a link").matches(":disabled"))
+  await blocked()
+
+  const twin = makeControlTwin({ turnstile: turnstileTestKeys.pass })
   const prompt = "A booking page for my yoga studio with class passes"
 
   const signedOut = open(twin, "/")
@@ -133,6 +141,7 @@ it('Keep my projects in order (spec/web/index.md, "Story: Find and manage my pro
   await click("button", "Start")
   await lands("/signin")
   await shows(prompt)
+  await shows("Success!")
   await type('input[aria-label="Email"]', "mara@example.com")
   await click("button", "Email me a link")
   await shows("Check your email")

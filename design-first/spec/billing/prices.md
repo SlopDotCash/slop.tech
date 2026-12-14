@@ -121,6 +121,22 @@ pure def lawShownCallsAreWholeAndRoundedDown(q: int): bool =
   q >= 0 implies (creditCents(q) * 20000 <= q and q < (creditCents(q) + 1) * 20000)
 ```
 
+### A built app keeps 100 MiB at each of its addresses on Free, 1 GiB on $20 and $25, 5 GiB on $100 and 10 GiB on $200
+
+The plan is its owner's, and the preview and the published app each have
+that much room of their own. A larger plan never keeps less. Free builds no
+app, so a Free app is one whose owner's paid plan ended: it keeps running
+in the smaller room.
+
+```quint
+pure val mebibyte = 1048576
+pure def addressBytesOf(p: Plan): int =
+  if (p == Free) 100 * mebibyte else if (p == P100) 5120 * mebibyte else if (p == P200) 10240 * mebibyte else 1024 * mebibyte
+pure def lawALargerPlanNeverKeepsLess(a: Plan, b: Plan): bool =
+  priceOf(a) <= priceOf(b) implies addressBytesOf(a) <= addressBytesOf(b)
+pure def lawEveryPlanKeepsAtLeast100MiB(p: Plan): bool = addressBytesOf(p) >= 100 * mebibyte
+```
+
 ### Reservations are estimates; the provider receipt determines the charge
 
 Generation reserves its full current model catalog quote for the bounded request, and the picker estimates current market rates from `GET /api/markets`. The historical one/three-credit weights are illustrative prototype fixtures, never production charges or admission thresholds. Build buttons show an estimate rather than a fixed charge. Each repair, retry and helper request reserves separately. No paid request starts with no available
