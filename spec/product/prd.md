@@ -180,7 +180,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the
-  edges. Reduced motion shows the assembled app. Sign in becomes Open
+  edges. Turning on reduced motion shows the assembled app and pauses
+  the walkthrough immediately. Choosing a step plays it once. Turning
+  reduced motion off resumes the walkthrough when visible. Sign in becomes Open
   workspace when the session is confirmed. The homepage never waits for
   sign-in or loads organizations in the background. A visitor can type
   and attach files while the check runs. If a private brief was saved before
