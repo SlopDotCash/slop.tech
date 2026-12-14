@@ -925,8 +925,18 @@ export function withProjectTimer(store: SqlDriver, key: string, frame: Frame): F
 const promptTitle = (prompt?: string) => prompt?.trim().split(/\s+/, 4).join(" ")
 
 export function supportProjectName(project: string, name: unknown, prompt: unknown) {
-  if (typeof name !== "string" || !name.trim() || name === project || (typeof prompt === "string" && name === promptTitle(prompt))) {
-    return "Untitled project"
+  const hidden = "Untitled project"
+  if (typeof name !== "string" || !name.trim() || name === project) return hidden
+  if (typeof prompt !== "string") return name
+  const title = name.trim().replace(/\s+/g, " ").toLowerCase()
+  const opening = promptTitle(prompt)?.toLowerCase()
+  if (title === opening) return hidden
+  if (!opening?.startsWith("attached ")) return name
+  const files = prompt.trim().replace(/\s+/g, " ").toLowerCase()
+  const attachment = `attached ${title}`
+  if (files.startsWith(attachment)) {
+    const suffix = files.slice(attachment.length).split(", ", 1)[0]?.trim()
+    if (!suffix || /^\.[^.]+$/.test(suffix)) return hidden
   }
   return name
 }

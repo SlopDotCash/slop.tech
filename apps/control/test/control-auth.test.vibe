@@ -1136,6 +1136,29 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       assert.strictEqual((await lists.query({ kind: "deleted", orgId: otherStudio, limit: 1, offset: 0, now: now + 2 }))[0]?.name, inferred)
       const deletedPage = await readLogs({ ...slice, before: page.before })
       assert.deepStrictEqual(deletedPage.items.map((event) => event.position), after.items.map((event) => event.position))
+      const attachments = [
+        { name: "Private  contract, Q4.v2", prompt: "Attached Private  contract, Q4.v2 .PDF, notes.md" },
+        { name: "Private notes", prompt: "Attached PRIVATE   NOTES, photo.png" },
+        { name: "Studio", prompt: "Attached Studio.draft.pdf" },
+      ]
+      for (const [index, { name, prompt }] of attachments.entries()) {
+        const projectId = apps[index + 1].id
+        await lists.project({
+          kind: "projects", op: "upsert", orgId: otherStudio, projectId, name, slug: `studio-app-${index + 1}`,
+          status: "Active", seq: 2, updatedAt: now - index, data: { prompt },
+        })
+        await lists.project({
+          kind: "activity", op: "upsert", orgId: otherStudio, projectId, actor: founder.userId, occurredAt: now - index,
+          eventId: `attachment-${index}`, eventKind: "projects_create", summary: "Started a project",
+        })
+      }
+      const customerProjects = await lists.query({ kind: "projects", orgId: otherStudio, limit: attachments.length, offset: 0, now })
+      assert.deepStrictEqual(customerProjects.map(({ name }) => name), attachments.map(({ name }) => name))
+      const staffTitles = ["Untitled project", "Untitled project", "Studio"]
+      const directoryView = await supportSummary(otherStudio, "attachment-projects")
+      assert.deepStrictEqual(directoryView.projects.slice(0, attachments.length).map(({ name }) => name), staffTitles)
+      const projectLog = await readLogs({ org: otherStudio, category: "project" })
+      assert.deepStrictEqual(projectLog.items.map(({ projectName }) => projectName), staffTitles)
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(operator).run()
       assert.strictEqual((await logs({ before: page.before })).status, 403)
       assert.deepStrictEqual((await staffAccess(operatorHeaders)).body, { staff: false })
