@@ -903,7 +903,7 @@ effect function retrySource(key: InstanceKey, allowed: (source: SourceRevision) 
   if (Option.isNone(found)) return undefined
   const source = found.value
   if (source.id !== pushId(source, source.ref, source.sha) || !matchesCheckRun(key, source.ref, source.sha)) return undefined
-  const run = try baseChecksLens.load(key)
+  const run = try readChecksState(key)
   const runner = try actionsBinding(source.project)
   const recorded = (try readStoredDetail(key))?.runner
   const sameRunner = run.external ? Boolean(recorded && runner && sameBinding(recorded, runner)) : runner === undefined && allowed(source)
