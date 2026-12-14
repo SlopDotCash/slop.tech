@@ -1447,7 +1447,8 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
       if (result.kind === "prepared") {
         if (result.input.draft) {
           const written = result.input.draft.files.length
-          const step = result.input.draft.query ? "Reading project files" : result.input.draft.awaitingWrite ? "Continuing in smaller steps"
+          const step = result.input.draft.query ? "Reading project files" : result.input.draft.planReview ? "Checking how data is shared"
+            : result.input.draft.awaitingWrite ? "Continuing in smaller steps"
             : written ? `Drafted ${written} ${written === 1 ? "file" : "files"}` : "Building application modules"
           try writeBuildState(key, { ...current, phase: "writing", currentStep: step, updatedAt: now,
             steps: updateBuildStep(current, "code", { status: "running", detail: step }) })
