@@ -629,6 +629,11 @@ it.live(`Meter Boat usage through a restart and lost settlement acknowledgement,
       const after = try promise(() => sendHttp("GET", `${origin}/__control/requests?method=POST&path=${messages}`))
       const calls = try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(after.json)
       assert.lengthOf(calls.requests, 3)
+      try fault({ method: "POST", path: messages, status: 503, headers: { "x-request-id": "billed" },
+        body: { id: "message-billed", usage: { input_tokens: 10, output_tokens: 0, buyer_cost_micro: 40_000 } } })
+      const partial = try Effect.result(generateSurplus({ ...generation, operation: ids.make("IdemKey") }, request))
+      assert.isTrue(Result.isFailure(partial) && !partial.failure.retryable)
+      assert.deepStrictEqual((try charges())[0], [40_000, 10, true, 0])
       provide makeSwarmProviders(cells.secrets, endpoints) {
         const path = "/harness/codex/v1/handoff"
         const launch = (try SwarmProviders).dispatchWorker("codex", "shop-t1", "swarm/shop/1", ids.make("IdemKey"), "Add pagination")

@@ -173,18 +173,33 @@ export function generateSurplus(
     }
     const { requestId: headerId, result: response } = try readSurplus(HttpClientRequest.setHeaders(post, headers), "3 minutes")
     const raw = response?.body
+    const usageReceived = Schema.is(Receipt)(raw)
+    const finalize = (entry: SurplusEntry) => effect {
+      if (settle.surplus) {
+        Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
+      }
+      if (!usageReceived && response?.status !== 503) throw unresolvedCharge
+      const cost = settleSurplus(entry, settle, base, apiKey) catch effect (failure) => {
+        if ("message" in failure) throw failure
+        throw unresolvedCharge
+      }
+      if (settle.surplus) {
+        settle.surplus.finish(key, "settled") catch effect (failure) => {
+          if (!failure.retryable) throw unresolvedCharge
+        }
+      }
+      if (response?.status === 503) {
+        throw { ...terminal, message: cost === 0
+          ? "Surplus could not serve this model. There was no provider charge. Retry later or choose another model for a new message."
+          : "Surplus billed this request without returning a reply. Review the receipt in Billing before sending a new message." }
+      }
+      return cost
+    }
     const requestId = headerId || (Schema.is(RequestId)(raw) ? raw.request_id : undefined)
-    if (!response || !Schema.is(Receipt)(raw)) {
+    if (!response || !usageReceived) {
       if (!response || !raw || response.status === 200 || response.status === 408 || response.status >= 500) {
         if (requestId && settle.surplus) {
-          const entry = { ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }
-          Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
-          if (response?.status === 503) {
-            const cost = recoverSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
-            throw { ...terminal, message: cost === 0
-              ? "Surplus could not serve this model. There was no provider charge. Retry later or choose another model for a new message."
-              : "Surplus billed this request without returning a reply. Review the receipt in Billing before sending a new message." }
-          }
+          try finalize({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 })
         }
         throw unresolvedCharge
       }
@@ -202,15 +217,7 @@ export function generateSurplus(
     const outputTokens = usage.output_tokens
     if ((buyerCostMicro !== undefined && !Number.isSafeInteger(buyerCostMicro)) || !Number.isSafeInteger(inputTokens)) throw unresolvedCharge
     const entry = { ...attempt, receipt, requestId: requestId || receipt, buyerCostMicro, inputTokens, outputTokens }
-    if (settle.surplus) {
-      Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
-    }
-    const cost = settleSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
-    if (settle.surplus) {
-      settle.surplus.finish(key, "settled") catch effect (failure) => {
-        if (!failure.retryable) throw unresolvedCharge
-      }
-    }
+    const cost = try finalize(entry)
     if (response.status !== 200 || !Schema.is(Message)(raw) || raw.model !== model || !outputTokens) throw terminal
     const text = raw.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n").trim()
     const calls = raw.content.filter((block) => block.type === "tool_use")
