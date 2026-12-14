@@ -241,8 +241,10 @@ export type ListRef =
   | { readonly kind: "sections"; readonly org: OrgId; readonly project: ProjectId }
   | { readonly kind: "threads"; readonly org: OrgId; readonly project: ProjectId }
 
+export type ListFailure = { readonly kind: "Forbidden" } | { readonly kind: "Unavailable" }
+
 export service Lists {
-  readonly watch: (list: ListRef) => Stream.Stream<Frame, { readonly kind: "Forbidden" }>
+  readonly watch: (list: ListRef) => Stream.Stream<Frame, ListFailure>
 }
 
 export interface CellWatch<A> {
@@ -678,7 +680,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
   return raw
 }
 
-function framesOf<A>(watch: Watch<A>): Stream.Stream<Frame, { readonly kind: "Forbidden" }, Transport | Lists> {
+function framesOf<A>(watch: Watch<A>): Stream.Stream<Frame, ListFailure, Transport | Lists> {
   if ("list" in watch) return Stream.unwrap(Lists.use((lists) => succeed(lists.watch(watch.list))))
   return Stream.unwrap(Transport.use((transport) => succeed(transport.watch(watch.cell, watch.area, watch.key))))
 }

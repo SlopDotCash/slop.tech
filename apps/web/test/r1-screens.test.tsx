@@ -71,6 +71,7 @@ interface FakeServerOptions {
   readonly getAssertion?: () => Promise<Credential>
   readonly role?: Role
   readonly signedIn?: boolean
+  readonly projectsResponse?: () => Response | undefined
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly running: number; readonly waiting: number }>
   readonly dropFirstWatch?: boolean
   readonly stepUpTools?: ReadonlySet<string>
@@ -331,7 +332,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
     }
     if (path === "/api/v1/lists/projects") {
       if (!isSignedIn) return jsonResponse({ error: "forbidden" }, 403)
-      return jsonResponse({ seq: 1, state: { projects } })
+      return options.projectsResponse?.() ?? jsonResponse({ seq: 1, state: { projects } })
     }
     if (path === "/api/v1/lists/deleted") {
       if (!isSignedIn || (role !== "Owner" && role !== "Admin")) return jsonResponse({ error: "forbidden" }, 403)
@@ -650,9 +651,24 @@ it(`Recover the requested account page after session and organization failures a
 })
 
 it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted restore, and missing-resource toast, and the first workspace tour (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Decide what waits on me")`, async () => {
+  let projectList: "offline" | "empty" | "ready" = "offline"
+  let failedReads = 0
   const page = mountApp("/tidewater?missing=project", {
     authResponse: (path) => path === "/auth/organization/list" ? jsonResponse([{ id: chatOrg, slug: "tidewater", name: "Tidewater Studio" }]) : undefined,
+    projectsResponse() {
+      if (projectList === "empty") return jsonResponse({ seq: 1, state: { projects: [] } })
+      if (projectList === "ready") return undefined
+      failedReads += 1
+      return jsonResponse({}, 503)
+    },
   })
+  await page.shows("Try again")
+  assert.notInclude(page.text(), "Start your first project")
+  projectList = "empty"
+  clickByText("Try again")
+  await page.shows("Start your first project")
+  projectList = "ready"
+  act(() => { window.dispatchEvent(new Event("online")) })
   await page.shows("Harbor Booking")
   await page.shows("Approve deposit policy")
   await page.shows("That project was deleted or is no longer available.")
@@ -664,6 +680,14 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
 
   const promptInput = document.querySelector<HTMLInputElement>('input[aria-label="What do you want to build?"]') ?? assert.fail("no prompt input")
   setInputValue(promptInput, "Dockside Weather")
+  projectList = "offline"
+  failedReads = 0
+  act(() => { window.dispatchEvent(new Event("online")) })
+  await waitForUi(() => assert.isAtLeast(failedReads, 3), { timeout: 3000 })
+  assert.include(page.text(), "Harbor Booking")
+  assert.isTrue(promptInput.isConnected)
+  assert.strictEqual(promptInput.value, "Dockside Weather")
+  projectList = "ready"
   clickByText("Start")
   await waitForUi(() => assert.deepInclude(page.server.toolCalls.find((c) => c.tool === "projects_create")?.input, { org: chatOrg }))
   await page.close()

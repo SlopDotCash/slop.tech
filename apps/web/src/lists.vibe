@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
+// spec/identity/index.md, "Story: Sign in and stay signed in"
 import { type Frame, ids, type OrgId, type PersonId } from "@vc/kit"
-import { type ListRef, Lists, type ProjectRow, WaitingRelease, type WaitRow } from "./frames.vibe"
+import { type ListFailure, type ListRef, Lists, type ProjectRow, WaitingRelease, type WaitRow } from "./frames.vibe"
 import { streamActor } from "./session.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
 import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
@@ -310,7 +311,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
 
   return Layer.succeed(Lists, {
     watch: (list: ListRef) =>
-      Stream.callback<Frame, { readonly kind: "Forbidden" }>((queue) => effect {
+      Stream.callback<Frame, ListFailure>((queue) => effect {
         const actor = try streamActor()
         const seed = actor.person && list.kind === "projects" ? seedKey(actor.person, list.org) : undefined
         let closed = false
@@ -365,7 +366,11 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
             try emit(normalizeListEnvelope(list.kind, payload, seq))
             return
           }
-          if (!closed && (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting")) {
+          if (closed) return
+          if (list.kind === "projects" && lastFrame === undefined) {
+            closed = true
+            try Queue.fail(queue, { kind: "Unavailable" as const })
+          } else if (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting") {
             seq += 1
             try emit({ seq, state: { unavailable: true } })
           }
