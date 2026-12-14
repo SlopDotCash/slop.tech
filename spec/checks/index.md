@@ -20,6 +20,11 @@ checked version, which production takes once a thread is
 merged ([Hosting](../hosting/index.md#story-ship-to-production-safely)), is
 a merge whose run on main passed.
 
+If an active build goes quiet for 30 seconds, Chat and Build reopen the
+affected live view to read the current result. Refreshing never submits
+another prompt or reruns checks. Settled results stay subscribed without
+periodic refreshes.
+
 When I stop or pause checks through a thread or branch, the change belongs
 to the run selected at that moment. Its saved state, event log and sequence
 number agree whether I read through the thread or open that run directly.
@@ -194,6 +199,13 @@ When the plan names successful write outcomes, a browser write must
 match one of them by method, route and status. A read-only app must
 match a planned successful read when one is specified. A direct probe
 can cover the same outcome without replacing the browser interaction.
+The generated server journey checks the API through HTTP. It can open a
+second page and inspect the rendered app after a reload. It has no direct
+access to Worker bindings. Verify saved content with a fresh read, then
+compare what the page shows. Only create accounts if the plan needs them.
+The runner checks storage independently. Give the same instructions
+when repairing a failed journey.
+
 A blank page, broken application script, failed interaction, server error
 or missing browser must stop the release. Distinguish a runner that
 cannot launch Chromium from application failures the agent can repair.

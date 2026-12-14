@@ -11,6 +11,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   chat,
+  chatSystemPrompt,
   chatWithAdmission,
   classifyAttachment,
   makeChatProviders,
@@ -1427,6 +1428,26 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same([fixed.buildState.repairs, fixed.buildState.phase, fixed.buildState.diffFiles?.map(file => file.path)], [1, "checking", [broken.path]])
     try same((try read(broken.path)).text, "export const topic: number = 199")
     try same((try tip(repo, branch))?.parents, [large.buildState.sha])
+    const backendKey = fixed.buildState.runKey as InstanceKey
+    const backend = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: backendKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
+      diagnostic: "Check the result of the GET in server/check.mjs.",
+    }, 31)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Check the feed response.", files: [{ path: "server/check.mjs", content:
+        'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200) }' }],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...backend, cause: { cell: from, area: "checks", key: backendKey, seq: 31 } } })
+    try cells.deliverAll()
+    const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+    const repair = history.messages.at(-1)?.prompt ?? ""
+    try check(repair.includes("Check the result of the GET") && repair.includes("server/check.mjs"), "the failed journey reaches the repair request")
+    for (const prompt of [chatSystemPrompt({ mode: "Build", phase: "staged", committed: false }), repair]) {
+      try check(prompt.includes("only site.page and site.open()") && prompt.includes("Neither site nor request exposes env"), "checks cannot read Worker bindings")
+      try check(prompt.includes("Cache-Control is unavailable") && prompt.includes("fresh GET") && prompt.includes("reload"), "verify saved content through HTTP and the UI")
+      try check(prompt.includes("separate accounts only when the plan requires them"), "public workflows need no invented accounts")
+    }
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },

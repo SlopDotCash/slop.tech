@@ -319,7 +319,7 @@ async function startRealShapeServer() {
     }
     await new Promise<void>((resolve) => server.close(() => resolve()))
   }
-  return { orgId, personId, generation, containerId, baseUrl, projects, threads, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, publish, invalidateList, close }
+  return { orgId, personId, generation, containerId, baseUrl, projects, threads, deleted, revokeTrash: () => { trashAccess = false }, toolCalls, steerReplies, watchRequests, historyRequests, cells, publish, invalidateList, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -957,7 +957,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const chatSub = `thread:${srv.orgId}/${projectId}/${threadId}/chat/${threadId}`
   const sha = "e".repeat(40)
   const runKey = `refs/heads/thread/${threadId}:${sha}`
-  srv.publish(`project:${srv.orgId}/${projectId}/checks/${runKey}`, { trigger: "Push", result: "Running", position: 1 },
+  const checksSub = `project:${srv.orgId}/${projectId}/checks/${runKey}`
+  srv.publish(checksSub, { trigger: "Push", result: "Running", position: 1 },
     [{ kind: "checks_detail", thread: threadId, runKey, sha }])
   srv.publish(chatSub, {
     stage: "Review", need: "NoNeed", mode: "Build", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
@@ -1013,8 +1014,8 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await projectsPage.close()
 
   srv.threads.push({ thread_id: threadId, project_id: projectId, title: "Todo Pro", stage: "Review", mode: "Build" })
-  const page = mountRealApp(`/${srv.orgId}/${projectId}`, srv.baseUrl)
-  await page.shows("Todo Pro")
+  const live = mountRealApp(`/${srv.orgId}/${projectId}`, srv.baseUrl, true)
+  await live.shows("Todo Pro")
   const progress = await clickButton("Checking Generate")
   assert.strictEqual(progress.getAttribute("aria-expanded"), "true")
   assert.isNotNull(document.querySelector('[aria-label="Build progress"] [aria-label="running"]'))
@@ -1029,6 +1030,26 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     stage: "Waiting", need: "Question", mode: "Plan", autoMerge: false, cantMerge: false, checksPassed: false, checksFailed: false,
     agents: 0, subagents: 0, commands: 0, failures: 0, steers: 0, stopped: false, restarted: false, paused: false, starterLeft: false, merged: false,
   }
+  const watches = () => [chatSub, checksSub].map((sub) => srv.watchRequests.filter((request) => request === sub).length)
+  const refreshed = watches().map((count) => count + 1)
+  const tools = srv.toolCalls.length
+  srv.cells.set(checksSub, { state: { trigger: "Push", result: "Failed", position: 2 }, rows: [{ kind: "checks_detail", thread: threadId, runKey, sha }] })
+  srv.cells.set(chatSub, { state: { ...waitingPlan, mode: "Build", checksFailed: true }, rows: [{
+    kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],
+    buildState: { phase: "failed", branch: `thread/${threadId}`, sha, runKey, error: "Model failed.", currentStep: "Checks failed", steps: [] },
+  }] })
+  await live.advance(30_000)
+  await live.shows("Model failed.")
+  await live.shows("Retry checks")
+  assert.isNull(document.querySelector('[aria-label="Build progress"]'))
+  await waitForUi(() => assert.deepStrictEqual(watches(), refreshed))
+  await live.advance(30_000)
+  assert.deepStrictEqual(watches(), refreshed)
+  assert.strictEqual(srv.toolCalls.length, tools)
+  await live.close()
+
+  const page = mountRealApp(`/${srv.orgId}/${projectId}/chat/${threadId}`, srv.baseUrl)
+  await page.shows("Retry checks")
   const problem = "Generation requires an active trial or subscription."
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [],
     turns: [{ id: "blocked", role: "assistant", kind: "error", text: problem, createdAt: 1 }],
