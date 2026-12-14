@@ -18,6 +18,7 @@ import { clockTwin, container, everyCell, misnamed, notesKey, org, outsider, own
 import { prebuild } from "./build.ts";
 import { control } from "./control.ts";
 
+const stubMain = Effect.runSync(Effect.cached(Effect.promise(() => prebuild("stub.ts"))));
 const twinScope = Effect.runSync(Scope.make());
 const endpoints = await Effect.runPromise(clockTwin(twinScope));
 process.env.VC_ENDPOINTS = JSON.stringify(endpoints);
@@ -32,7 +33,7 @@ const ControlStack = Alchemy.Stack(
   Effect.gen(function* () {
     const storage = yield* Cloudflare.R2.Bucket("ControlStorage", {});
     const worker = yield* control(undefined, { port: 14100, env: { STORAGE: storage } });
-    const main = yield* Effect.promise(() => prebuild("stub.ts"));
+    const main = yield* stubMain;
     const stubbed = yield* Cloudflare.Worker("ControlStub", { main, dev: { port: 14101 }, env: { STORAGE: storage } }, controlWorker(stubAreas, stubCredentials));
     return { url: worker.url, stub: stubbed.url };
   }),
@@ -229,7 +230,7 @@ test("Work runs only while the team may work: in workerd every cell keeps time b
 }));
 
 test.provider("Work as a team: a deploy with a tool whose needs names no permission is refused while Alchemy plans it, before any Worker is uploaded (spec/identity/index.md, \"Each role may do what its row of the permission table says, and nothing else\")", (scratch) => Effect.gen(function* () {
-  const main = yield* Effect.promise(() => prebuild("stub.ts"));
+  const main = yield* stubMain;
   const planned = yield* Effect.exit(scratch.plan(Cloudflare.Worker("ControlMisnamed", { main }, controlWorker([...stubAreas, misnamed], stubCredentials))));
   expect(Exit.isFailure(planned)).toBe(true);
   if (Exit.isFailure(planned)) expect(String(Cause.squash(planned.cause))).toMatch(/misnamed_build needs "build"/);
