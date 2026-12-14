@@ -26,8 +26,8 @@ export const discussionProject = {
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
   ],
-  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
-  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL);",
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], origins: ["PUBLIC_SITE_URL"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL, origin TEXT NOT NULL);",
   client: `import { useState } from "react"
     export default function App() {
       const [posts, update] = useState<string[]>([])
@@ -50,8 +50,8 @@ export const discussionProject = {
   ]`,
   server: `import { schema } from "./schema.mjs"
     export default {
-      async scheduled({ scheduledTime, cron }, { DB }, ctx) {
-        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?)").bind(scheduledTime,cron).run())
+      async scheduled({ scheduledTime, cron }, { DB, PUBLIC_SITE_URL }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?,?)").bind(scheduledTime,cron,PUBLIC_SITE_URL).run())
       },
       async fetch(request,{DB, EVIDENCE, APP_KEY}) {
       const url = new URL(request.url)

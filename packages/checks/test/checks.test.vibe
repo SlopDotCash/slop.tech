@@ -489,6 +489,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["serverPersistence", 9, "Preview", true],
           ["serverPostgres", 9, "Preview", false],
           ["serverBinding", 9, "Preview", false],
+          ["serverStorage", 9, "Preview", false],
           ["network", 9, "Preview", false],
           [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],

@@ -349,6 +349,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   invalidArtifact: "The preview bundle is incomplete or belongs to a different revision. Rebuild from the current commit.",
   serverEntry: "The backend did not build. Check the Worker entry point, its imports and the server build output.",
   serverBinding: "This backend needs additional services. Review the bindings in its deployment configuration before publishing.",
+  serverStorage: "Managed app storage is unavailable. Ask a Slop administrator to enable database and file storage, then retry verification.",
   serverPostgres: "This backend requires a PostgreSQL connection. Connect it before publishing or migrate the application to the managed SQLite database.",
   serverSecret: "A required server secret is missing. Ask an owner to connect it for this environment. Keep the value out of chat.",
   serverMail: "Email is not connected for this environment. Ask an owner to approve the sender and recipients.",

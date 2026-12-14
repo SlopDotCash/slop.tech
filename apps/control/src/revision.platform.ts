@@ -37,13 +37,20 @@ function callable(value: unknown): value is (input: unknown) => unknown {
   return typeof value === "function";
 }
 
+interface ScheduledInvocation {
+  readonly url: string;
+  readonly signal: AbortSignal;
+}
+
 export function tenantInvoker(dispatcher: unknown) {
   if (!dispatcher || typeof dispatcher !== "object" || !("get" in dispatcher) || !callable(dispatcher.get)) return undefined;
   const get = dispatcher.get.bind(dispatcher);
-  return async (script: string, headers: Record<string, string>) => {
+  return async (script: string, headers: Record<string, string>, schedule?: ScheduledInvocation) => {
     const worker = get(script);
     if (!worker || typeof worker !== "object" || !("fetch" in worker) || !callable(worker.fetch)) throw new Error("Missing application handler");
-    const reply: unknown = await worker.fetch(new Request("https://app.invalid/", { method: "POST", headers, redirect: "manual" }));
+    const reply: unknown = await worker.fetch(new Request(schedule?.url ?? "https://app.invalid/", {
+      method: "POST", headers, redirect: "manual", signal: schedule?.signal,
+    }));
     if (!(reply instanceof Response)) throw new Error("Missing application response");
     await reply.body?.cancel();
     return reply.status;

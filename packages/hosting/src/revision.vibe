@@ -1,6 +1,6 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
 import { AppBinding, AppService, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
-import { deleteDispatchWorker, inspectDispatchWorker, sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
+import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface BuiltRevision {
   readonly revision: SourceRevision
@@ -128,8 +128,8 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
   const hashes: Array<[string, string, string]> = []
   for (const file of sorted) hashes.push([file.path, assetType(file.path), await sha256Hex(file.content)])
   const { bindings, connections } = await resolveConnections(config, revision, server)
-  if (server) {
-    if (!config.storage) throw new Error("Application storage unavailable")
+  if (server && (server.database || server.buckets.length)) {
+    if (!config.storage || !appStorageToken(config)) throw new AppStorageUnavailable()
     if (server.database) bindings.push({ type: "d1", name: server.database, id: await config.storage(revision, null, signal) })
     for (const name of server.buckets) {
       bindings.push({ type: "r2_bucket", name, bucket_name: await config.storage(revision, name, signal) })
@@ -206,7 +206,9 @@ export async function prepareDatabase(config: DispatchConfig, script: string) {
 export effect function uploadRevision(config: RevisionTarget, build: BuiltRevision): UploadedRevision!RevisionUploadFailed {
   return try (Effect.tryPromise({
     try: (signal) => upload(config, build, signal),
-    catch: (error) => error instanceof RevisionUploadFailed ? error : new RevisionUploadFailed({ retryable: true }),
+    catch: (error) => error instanceof RevisionUploadFailed ? error
+      : error instanceof AppStorageUnavailable ? new RevisionUploadFailed({ retryable: false, issue: "serverStorage" })
+      : new RevisionUploadFailed({ retryable: true }),
   }) |> Effect.timeoutOrElse(%, { duration: revisionUploadMs, orElse: () => Effect.fail(new RevisionUploadFailed({ retryable: true })) }))
 }
 
