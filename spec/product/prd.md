@@ -612,6 +612,12 @@ Stories: [Build for every screen](../builds/index.md#story-build-for-every-scree
 Spec: [agents](../agents/). Prototype: `#agents`, `#start`, `#settings`.
 
 Studio checks generation access for the signed-in builder in this workspace.
+If Surplus reports a service outage with a request ID, check that order
+before showing a billing warning. A verified zero price means the model
+was unavailable and there was no provider charge. A verified nonzero
+price stays visible in Billing even when no reply arrived. If the price
+cannot be verified, keep the order for reconciliation. None of these
+outcomes authorizes another order automatically.
 Agents and Chat distinguish an active trial, a covered seat, a seat awaiting
 approval and a workspace that needs a subscription. A pause or an unavailable
 check cannot promise access. Refresh coverage on return to the page and

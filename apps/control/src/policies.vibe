@@ -116,7 +116,7 @@ export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
       kind: "outside", type: "billing.reserve_prompt", body: { ...attempt, turn: turn ?? attempt.key }, id, receipt: id,
     }))
     if (Exit.isFailure(result)) throw { retryable: true }
-    if (result.value.kind !== "ack") throw { retryable: false, message: "Generation is paused. Check your remaining free prompts or choose a Builder plan in Billing." }
+    if (result.value.kind !== "ack") throw { retryable: false, message: "Generation is paused. Check your remaining free prompts or workspace points in Billing." }
     try journal.begin(attempt)
   }
   return Object.assign(deliver, { surplus: { ...journal, begin } })

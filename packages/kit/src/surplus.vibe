@@ -177,8 +177,14 @@ export function generateSurplus(
     if (!response || !Schema.is(Receipt)(raw)) {
       if (!response || !raw || response.status === 200 || response.status === 408 || response.status >= 500) {
         if (requestId && settle.surplus) {
-          const pending = settle.surplus.record({ ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 })
-          Effect.retry(pending, { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
+          const entry = { ...attempt, requestId, receipt: requestId, inputTokens: 0, outputTokens: 0 }
+          Effect.retry(settle.surplus.record(entry), { times: 2, while: (failure) => failure.retryable }) catch effect () => { throw unresolvedCharge }
+          if (response?.status === 503) {
+            const cost = recoverSurplus(entry, settle, base, apiKey) catch effect () => { throw unresolvedCharge }
+            throw { ...terminal, message: cost === 0
+              ? "Surplus could not serve this model. There was no provider charge. Retry later or choose another model for a new message."
+              : "Surplus billed this request without returning a reply. Review the receipt in Billing before sending a new message." }
+          }
         }
         throw unresolvedCharge
       }
