@@ -173,14 +173,19 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       fs.writeFileSync(path.join(dir, "package.json"), "uncommitted-token");
       const status = () => [git("rev-parse", "HEAD"), git("status", "--porcelain"), git("diff")];
       const before = status();
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "app-check-"));
+      tempDirs.push(temp);
+      vi.stubEnv("TMPDIR", temp);
       const result = await execCli(["app-check", "--json", "--case", "feed", "--directory", dir]);
       expect(result.code).toBe(1);
+      expect(fs.readdirSync(temp)).toEqual([]);
       expect(result.json).toMatchObject({ ok: false });
       expect(result.json).toHaveProperty("data.stage", expect.stringMatching(/[0-9a-f]{40}/));
       expect(result.out + result.err).not.toContain(dir);
       expect(result.out + result.err).not.toContain("uncommitted-token");
       expect(status()).toEqual(before);
     } finally {
+      vi.unstubAllEnvs();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -235,18 +235,26 @@ export const appCheckCommand = defineCommand({
     const project: Project = scenario === "discussion" ? { kind: scenario } : { kind: scenario, directory: flags.directory ?? "" };
     const scratch = mkdtempSync(join(tmpdir(), "slop-verify-"));
     let stage = "Reading the committed source";
+    let result: CommandResult;
     try {
-      return await verify(context, project, scratch, name => {
+      result = await verify(context, project, scratch, name => {
         stage = name;
         if (!context.json) context.io.writeErr(name + "\n");
       });
     } catch (error) {
-      if (error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"))) {
-        return { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } };
-      }
-      return { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
+      const expired = error instanceof Error && (error.name === "TimeoutError" || ("code" in error && error.code === "ETIMEDOUT"));
+      result = expired
+        ? { ok: false, message: `${stage} exceeded the workflow deadline.`, data: { stage, issue: "timeout" } }
+        : { ok: false, message: `${stage} failed. No verified result.`, data: { stage } };
     }
+    try {
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      const warning = "Cleanup failed. Discard this builder.";
+      return result.ok
+        ? { ok: false, message: warning, data: { stage: "Cleanup", issue: "cleanup" } }
+        : { ...result, message: `${result.message} ${warning}` };
+    }
+    return result;
   },
 });

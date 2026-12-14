@@ -87,7 +87,7 @@ module local {
       if (statSync(path).size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4100) throw new Error("Oversized receipt")
       return await readCheckArtifact(readFileSync(path), { request, sha, branch, conclusion: job.status === 0 ? "success" : "failure" })
     } finally {
-      rmSync(scratch, { recursive: true, force: true })
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
     }
   }
 
