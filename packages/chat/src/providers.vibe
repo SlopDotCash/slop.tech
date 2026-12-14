@@ -448,7 +448,11 @@ const mergeScript = (branch: MergeTarget) => [
   '  test "$target" = refs/heads/develop && test "$attempt" = 1 || exit 1',
   '  refs="$(upstream ls-remote "$SLOP_REPO_URL" "$target")"',
   "done",
-  ...verifyHead,
+  ...(branch === "develop" ? [
+    'upstream fetch --no-tags "$SLOP_REPO_URL" "$target"',
+    "git merge-base --is-ancestor HEAD FETCH_HEAD",
+    "git rev-parse HEAD",
+  ] : verifyHead),
 ].join("\n")
 
 function boatEditors(sandboxes: string, boatHeaders: Record<string, string>, activeBuilds?: ActiveBuilds) {

@@ -204,6 +204,12 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Before the first chat, Plan is dimmed. Design and Build wait for a design,
   and Publish waits for a checked build. A dimmed tab still opens its section
   at half opacity with a hint. Its actions are unavailable until it is ready.
+  When the current preview is rebuilding or fails, a valid previous
+  preview keeps Design usable. If a checked preview fails or expires,
+  Design still lets the builder remove a mark and keep the draft. Build
+  still shows the checks and a way back to Chat. Only a current, live
+  preview can be merged from Build. Local merge waits for an active
+  project that explicitly reports it has no GitHub mirror.
 - `git clone` works for every member at any time. Git over HTTPS signs in
   with the person's VibeCloud account through the `vibecloud` CLI's git
   credential helper (device-code sign-in, as in
@@ -274,6 +280,9 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   revision and identifies when the build has changed. After checks pass, local
   work integrates into develop automatically while the project is active,
   the starter has access and the revision is current and conflict-free.
+  Build names the scope before a release merge. It moves the full checked
+  version into main, including changes inherited from develop. The request
+  identifies that revision and fails if it has changed.
   A release merge to main and publishing remain separate operations.
 
 Stories: [Talk to one chat per project](../chat/index.md#story-talk-to-one-chat-per-project),
@@ -349,6 +358,7 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
   Edit with Chat opens that same thread and revision. Switching threads
   clears the previous thread’s section and story. A saved review link
   that no longer identifies one checked preview offers a fresh choice.
+  When there is no preview to choose, the link returns to project Chat.
   Opening the stale link never substitutes another version or shares it.
 - In Design, a builder can mark a spot in the checked preview while
   editing with Chat. The mark records the viewport and a position within
@@ -750,13 +760,16 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 
 - On first sign-in, a skippable walkthrough introduces the workspace, each
   project stage, connecting a computer and finding earlier versions. Finishing
-  or dismissing the tour applies to that account across devices.
+  or dismissing the tour applies to that account across devices. If saving
+  fails, the workspace stays usable and offers a retry.
 - Sign in with a passkey, GitHub, Google or an emailed link. The
   first sign-in by GitHub, Google or an emailed link makes the
-  account; a passkey signs in only to an account that holds one. Signing up by GitHub,
-  Google or email adds no passkey; a person without one adds it when a
-  step asks for it, and the step goes on. An emailed link works once and
-  expires after 15 minutes. A deleted account is never signed in to again: a
+  account. Each provider sign-in confirms the same verified address, which
+  may be private on GitHub. A passkey signs in only to an account that holds one. Signing up by GitHub,
+  Google or email adds no passkey. A person with a verified address adds
+  one when a step asks for it, and the step goes on. An emailed link works once and
+  expires after 15 minutes. Requesting a replacement invalidates the
+  earlier link. A deleted account is never signed in to again: a
   sign-in by GitHub, Google or an emailed link whose identity belonged
   to a deleted account makes a new, empty account, and nothing of the deleted
   one carries over to it.

@@ -1535,6 +1535,8 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
           const reply = try cell.command({ kind: "tool", tool, acting, input, idem: ids.make("IdemKey") })
           try same([tool, reply.kind === "refused" && reply.why.kind], [tool, "NotAnInput"])
         }
+        try cell.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, destination,
+          address.thread as unknown as InstanceKey, "approvalsStopChat", { project, thread: address.thread }, seq) })
       }
       return try submit("chat_readThread", address)
     }
@@ -1633,5 +1635,43 @@ it.live(`Talk to one chat per project: competing edits pause on conflict and onl
     const restarted = try submit("chat_readThread", toRebase)
     try same((try tip(repo, branch))?.parents, [newHead])
     try race(restarted, 38, "delete")
+
+    const week = { org, project, thread: ids.make("ThreadId") }
+    try scriptReplies(endpoints.llm, appReply("Weekly calendar"))
+    const weekly = try submit("chat_startThread", week)
+    const baseSha = weekly.buildState.sha
+    if (!baseSha) throw new UnexpectedReply({ label: "missing weekly calendar" })
+    const hold = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/hold-receive-pack`))
+    try same(hold.status, 200)
+    const saving = fork pass(week, weekly, 39)
+    const next = try Effect.ensuring(effect {
+      try Effect.timeout(Effect.repeat(head(repo, "develop"), {
+        until: (sha) => sha === baseSha, schedule: Schedule.spaced("50 millis"),
+      }), "30 seconds")
+      provide makeChatProviders(buildSecrets, endpoints) {
+        const editor = try ChatProviders
+        const thread = ids.make("ThreadId")
+        const writer = { org, project, thread, branch: `thread/${thread}`, canPublish: Effect.succeed(true) }
+        const child = try editor.executeWorkspace({
+          ...writer, baseSha, preferDevelop: true, createOnly: true, operationId: ids.make("IdemKey"),
+          files: [{ path: "src/styles.css", content: "main { display: flex }" }], commitMessage: "Arrange calendar columns",
+        })
+        if (!child.pushed) throw new UnexpectedReply({ label: "create the following calendar edit" })
+        const saved = try editor.mergeBranch({
+          ...writer, target: "develop", sha: child.sha, sandboxId: child.sandboxId, operationId: ids.make("IdemKey"),
+        })
+        try same(saved, { merged: true, sha: child.sha })
+        return child.sha
+      }
+    }, Effect.orDie(Effect.tryPromise(() => sendHttp("POST", `${endpoints.artifacts}/__twin/release-receive-pack`))))
+    const earlier = join saving
+    try same([earlier.buildState.sha, earlier.buildState.developing, earlier.buildState.developError,
+      try tip(repo, "develop"), try head(repo, "main")],
+      [baseSha, undefined, undefined, { sha: next, parents: [baseSha] }, reverted.buildState.sha])
+    const savedThread = { kind: "thread" as const, ...week }
+    try (try cells.at(savedThread)).command({ kind: "signal", signal: wireSignal({ kind: "org", org }, savedThread,
+      week.thread as unknown as InstanceKey, "approvalsStopChat", { project, thread: week.thread }, 40) })
+    const closed = try submit("chat_readThread", week)
+    try same([closed.state.stage, closed.state.merged, closed.buildState.phase], ["Done", false, "done"])
   }
 }, 180_000)

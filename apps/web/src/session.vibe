@@ -37,7 +37,7 @@ export type Door =
   | { readonly kind: "provider"; readonly provider: Provider }
   | { readonly kind: "email"; readonly email: string }
 
-export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string }
+export type Entry = { readonly kind: "signedIn"; readonly viewer: Viewer } | { readonly kind: "linkSent"; readonly email: string } | { readonly kind: "redirecting"; readonly provider: Provider }
 
 export error SignInRefused { reason: string; draft?: boolean }
 
@@ -683,8 +683,8 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
       viewer: viewerStream,
       refreshViewer: () => refreshViewer,
       effect finishWorkspaceTour(person: PersonId) {
-        try SubscriptionRef.update(ref, (current) => current?.id === person ? { ...current, workspaceTourPending: false } : current)
         try accountRequest(person, "update-user", { workspaceTourPending: false })
+        try SubscriptionRef.update(ref, (current) => current?.id === person ? { ...current, workspaceTourPending: false } : current)
       },
       effect signIn(door: Door, mode: "in" | "join", returnTo?: SignInReturn) {
         const callbackURL = typeof returnTo === "object"
@@ -696,10 +696,12 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
             catch: () => new SignInRefused({ reason: "Open a valid workspace link to continue." }),
           })
           : returnTo ?? (mode === "join" ? "/start" : "/")
+        const retry = callbackURL === "/" ? "/signin?mode=in" : callbackURL
+        const errorCallbackURL = `${retry}${retry.includes("?") ? "&" : "?"}signInFailed=${door.kind}`
         if (door.kind === "email") {
           const res = try jsonReq("/auth/sign-in/magic-link", {
             method: "POST",
-            body: JSON.stringify({ email: door.email, callbackURL }),
+            body: JSON.stringify({ email: door.email, callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, "Could not send sign-in link.") })
           return { kind: "linkSent", email: door.email } satisfies Entry
@@ -710,20 +712,16 @@ export function makeHttpSession(options: HttpSessionOptions = {}) {
           const draft = try Effect.sync(() => loadHomeDraft())
           const res = try jsonReq("/auth/sign-in/social", {
             method: "POST",
-            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL }),
+            body: JSON.stringify({ provider: door.provider.toLowerCase(), callbackURL, errorCallbackURL }),
           })
           if (!res.ok) throw new SignInRefused({ reason: errorReason(res.body, `Could not start ${door.provider} sign-in.`) })
-          const target = isRecord(res.body) && typeof res.body.url === "string" ? res.body.url : undefined
-          if (target) try Effect.mapError(verifySignInDraft(), (reason) => new SignInRefused({ reason, draft: true }))
+          const target = isRecord(res.body) && res.body.redirect === true && typeof res.body.url === "string" ? URL.parse(res.body.url) : null
+          if (!target || target.protocol !== "https:" || target.username || target.password) throw new SignInRefused({ reason: `Could not open ${door.provider}. Try again.` })
+          try Effect.mapError(verifySignInDraft(), (reason) => new SignInRefused({ reason, draft: true }))
           const current = try Effect.sync(() => stillHere() && draft === loadHomeDraft())
           if (!current) throw new SignInRefused({ reason: "Check your draft and start sign-in again." })
-          if (target) try Effect.try({ try: () => redirect(target), catch: () => new SignInRefused({ reason: "Could not open the sign-in page." }) })
-          const who = try fetchViewer
-          if (who === undefined) {
-            throw new SignInRefused({ reason: `Continue in ${door.provider} to finish signing in.` })
-          }
-          try SubscriptionRef.set(ref, who)
-          return { kind: "signedIn", viewer: who } satisfies Entry
+          try Effect.try({ try: () => redirect(target.href), catch: () => new SignInRefused({ reason: "Could not open the sign-in page." }) })
+          return { kind: "redirecting", provider: door.provider } satisfies Entry
         }
 
         try verifyPasskey()

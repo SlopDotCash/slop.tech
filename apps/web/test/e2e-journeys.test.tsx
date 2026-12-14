@@ -17,10 +17,10 @@ import { approvalServer, expired, pending as pendingApproval, policy, webRequest
 import { nativeTarget } from "./native-target.ts"
 import { waitForUi } from "./wait-for-ui.ts"
 import { App } from "../src/App.tsx"
-import { clearHomeDraft, loadHomeDraft, saveHomeDraft } from "../src/attachments.ts"
+import { clearHomeDraft, loadHomeDraft, restoreHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
-import { makeHttpSession, type OrgLink } from "../src/session.vibe"
+import { makeHttpSession, type OrgLink, type Provider } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
 await import("../src/Workspace.tsx")
@@ -175,6 +175,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const decisions: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = []
   const connections = [{ id: "grant-1", name: "Slop CLI", clientId: "terminal-1", scopes: ["openid", "mcp"], createdAt: new Date().toISOString() }]
   const signInReturns: Array<unknown> = []
+  const pendingSignIns = new Map<string, { callbackURL: string; errorCallbackURL: string }>()
   const resume = "R".repeat(32)
   let pendingConsent: string | undefined
   let invalidCallback = false
@@ -533,9 +534,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { ok: true })
       }
       if (path === "/auth/sign-in/social") {
-        signInReturns.push((await readJsonBody(req)).callbackURL)
-        signedIn = true
-        return writeJson(req, res, 200, { ok: true })
+        const { provider, callbackURL, errorCallbackURL } = await readJsonBody(req)
+        if ((provider !== "google" && provider !== "github") || typeof callbackURL !== "string" || typeof errorCallbackURL !== "string") return writeJson(req, res, 400, { message: "Invalid sign-in" })
+        signInReturns.push(callbackURL)
+        const url = `https://oauth.example/${provider}/${ids.make("IdemKey")}`
+        pendingSignIns.set(url, { callbackURL, errorCallbackURL })
+        return writeJson(req, res, 200, { redirect: true, url })
       }
       if (path === "/auth/passkey/list-user-passkeys") {
         return writeJson(req, res, 200, hasPasskey ? [{ id: "pk-1" }] : [])
@@ -1176,6 +1180,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     connections,
     invalidateCallback: () => { invalidCallback = true },
     signInReturns,
+    finishSignIn: (url: string, result: "allow" | "deny") => {
+      const back = pendingSignIns.get(url) ?? assert.fail("No sign-in waiting for this provider")
+      pendingSignIns.delete(url)
+      if (result === "deny") return `${back.errorCallbackURL}&error=access_denied&error_description=private_detail`
+      signedIn = true
+      return back.callbackURL
+    },
     joinedOrg,
     checkoutUrl,
     domainOrder: () => domainOrder,
@@ -1273,12 +1284,30 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
     makeHttpLists({ baseUrl: srv.baseUrl }),
     options.membershipReady ? TestClock.layer() : Layer.empty,
   )
-  const runtime = ManagedRuntime.make(layer)
-  navigate(to, { replace: true })
   const host = document.createElement("div")
   document.body.append(host)
-  const root = createRoot(host)
-  act(() => root.render(<App runtime={runtime} />))
+  const mount = (path: string) => {
+    const runtime = ManagedRuntime.make(layer)
+    navigate(path, { replace: true })
+    const root = createRoot(host)
+    act(() => root.render(<App runtime={runtime} />))
+    return { runtime, root }
+  }
+  let page = mount(to)
+  const leave = async () => {
+    act(() => page.root.unmount())
+    await page.runtime.dispose()
+  }
+  const throughProvider = async (provider: Provider, result: "allow" | "deny" = "allow") => {
+    const before = redirects.length
+    await clickButton(provider)
+    await waitForUi(() => assert.lengthOf(redirects, before + 1))
+    const url = redirects.pop() ?? assert.fail("Missing sign-in redirect")
+    assert.strictEqual(new URL(url).pathname.split("/")[1], provider.toLowerCase())
+    await leave()
+    restoreHomeDraft()
+    page = mount(srv.finishSignIn(url, result))
+  }
 
   let closed = false
   const close = async () => {
@@ -1286,9 +1315,8 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
     closed = true
     window.removeEventListener("error", onWindowError)
     errorSpy.mockRestore()
-    act(() => root.unmount())
+    await leave()
     host.remove()
-    await runtime.dispose()
     await srv.stop()
     assert.deepStrictEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`)
     assert.deepStrictEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`)
@@ -1299,7 +1327,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 4000 })
   const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
   const lands = (addr: string) => waitForUi(() => assert.strictEqual(here(), addr), { timeout: 4000 })
-  return { srv, redirects, stepUps, runtime, text, shows, here, lands, close }
+  return { srv, redirects, stepUps, get runtime() { return page.runtime }, throughProvider, text, shows, here, lands, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -1542,6 +1570,7 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
   const runKey = `refs/heads/thread/${threadId}:${sha}`
   const host = "tenant.slop.tech"
   const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
+  srv.publish(`project:${org}/${project}/projects/${project}`, { name: title, phase: "Active", provisioned: 4, mirrored: false, running: 0, waiting: 0 })
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   srv.publish(`project:${org}/${project}/checks/${runKey}`, { trigger: "Push", position: 10, result: "Passed" }, [{
     kind: "checks_detail", thread: threadId, sha, runKey, stages: stages.map((name) => ({ name, status: "ok" })),
@@ -1648,7 +1677,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("Google")
+  await direct.throughProvider("Google")
   await direct.shows("Slop CLI on MacBook Air")
   assert.deepStrictEqual(direct.srv.signInReturns, ["/signin?user_code=KQ7M2298", "/signin?user_code=KQ7M2298"])
   assert.deepStrictEqual(direct.srv.decisions, [])
@@ -1671,11 +1700,16 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   setInput(field, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("GitHub")
-  await consent.shows("Slop CLI on MacBook Air")
   const resume = `/signin/consent?resume=${"R".repeat(32)}`
+  await consent.throughProvider("GitHub", "deny")
   await consent.lands(resume)
-  assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume])
+  await consent.shows("request an email link for your original account")
+  assert.notInclude(consent.text(), "private_detail")
+  assert.deepStrictEqual(consent.srv.decisions, [])
+  await consent.throughProvider("GitHub")
+  await consent.shows("Slop CLI on MacBook Air")
+  await consent.lands(resume)
+  assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume, resume])
   assert.deepStrictEqual(consent.srv.decisions, [])
   await clickButton("Deny")
   await waitForUi(() => assert.lengthOf(consent.redirects, 1))
@@ -1957,7 +1991,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
       await clickButton("Start")
     } else {
       await launch.lands("/signin?mode=join")
-      await clickButton("Google")
+      await launch.throughProvider("Google")
       await launch.lands(resume)
       assert.deepStrictEqual(launch.srv.signInReturns, [resume])
       await launch.shows(prompt)
@@ -2100,7 +2134,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await returning.shows("Check your email")
   assert.exists(document.querySelector(`main a[href="${destination}"]`))
   await clickButton("Back")
-  await clickButton("Google")
+  await returning.throughProvider("Google")
   await returning.shows("Start your first project")
   assert.deepStrictEqual(returning.srv.signInReturns, [destination, destination])
   await returning.lands(destination)
@@ -2502,7 +2536,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     setInput(email, "mara@tidewater.example")
     await clickButton("Email me a link")
     await clickButton("Back")
-    await clickButton("GitHub")
+    await guest.throughProvider("GitHub")
     await guest.shows("Spending cap increase")
     assert.deepStrictEqual(guest.srv.signInReturns, [link, link])
     assert.strictEqual(guest.here(), link)
@@ -3041,7 +3075,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate(`${payerLink}?back=https%3A%2F%2Fother.example#ignore`))
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("GitHub")
+  await payer.throughProvider("GitHub")
   await payer.shows("42.00 credits")
   assert.deepStrictEqual(payer.srv.signInReturns, ["/", payerLink, payerLink])
   assert.isNull(document.querySelector('[aria-label="Production"]'))
@@ -3189,7 +3223,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("Google")
+  await guest.throughProvider("Google")
   await guest.shows("Harbor Group")
   assert.deepStrictEqual(guest.srv.signInReturns, [invitation, invitation])
   assert.strictEqual(guest.here(), invitation)
@@ -3351,7 +3385,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   const project = `/${org}/${reviewedProject}/ship/web`
   const pinned = `${project}?revision=${sha}&revisionId=repo%3Aharbor%2Frefs%2Fheads%2Fmain&version=13&requestSeq=17`
   const guest = await mountLoopback(pinned, { signedIn: false, checkoutOrg: org, workspaceApproval: true, publishRelease: true })
-  await clickButton("GitHub")
+  await guest.throughProvider("GitHub")
   await guest.shows("Review current release")
   assert.deepStrictEqual(guest.srv.signInReturns, [pinned])
   assert.notInclude(guest.text(), "Request production approval")
@@ -3483,7 +3517,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.shows(listing.description)
   assert.isNotNull(document.querySelector(`a[href="${listing.image}"]`))
   assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/chat/${threadId}"]`))
-  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/build/${threadId}"]`))
+  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/build/${threadId}?revision=${sha}"]`))
   await page.shows("Domain linking is currently unavailable")
   assert.isNull(document.querySelector("#ship-domain"))
   await clickButton("Request production approval")

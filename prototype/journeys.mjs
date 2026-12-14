@@ -406,7 +406,8 @@ const JOURNEYS = [
     at("mark a spot in the daily report preview");
     const markReport = async (refresh = false) => {
       await open("build/t4");
-      await page.getByRole("tab", { name: "Preview" }).click();
+      if (refresh) await page.getByRole("tab", { name: "Checks" }).press("ArrowRight");
+      else await page.getByRole("tab", { name: "Preview" }).click();
       await page.evaluate(() => VC.render());
       await press("Mark a spot");
       await page.evaluate(() => VC.render());

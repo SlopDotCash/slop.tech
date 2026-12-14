@@ -21,6 +21,7 @@ export interface Kept {
 }
 
 export interface Here {
+  readonly signInFailure?: "email" | "provider"
   readonly href: string
   readonly hash: string
   readonly route: Route | undefined
@@ -69,6 +70,13 @@ const keptOf = (state: unknown): Kept => {
 }
 
 function read(): Entry {
+  const current = new URL(window.location.href)
+  const failed = current.searchParams.get("signInFailed")
+  const signInFailure = failed === "email" || failed === "provider" ? failed : undefined
+  if (signInFailure) {
+    for (const field of ["signInFailed", "error", "error_description"]) current.searchParams.delete(field)
+    window.history.replaceState(window.history.state, "", current.href)
+  }
   const to = canonical(window.location)
   if (to !== undefined) window.history.replaceState(window.history.state, "", to)
   const { pathname, search, hash } = window.location
@@ -78,7 +86,7 @@ function read(): Entry {
     return { href: route.pattern, hash, route, kept: {} }
   }
   const state: unknown = window.history.state
-  return { href: `${pathname}${search}${hash}`, hash, route, kept: () => keptOf(state) }
+  return { href: `${pathname}${search}${hash}`, hash, route, signInFailure, kept: () => keptOf(state) }
 }
 
 function publish(next: Entry) {

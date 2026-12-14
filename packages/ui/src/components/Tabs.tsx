@@ -92,7 +92,7 @@ export function TabsList({ className, onKeyDown, ...props }: TabsListProps) {
     if (![prevKey, nextKey, "Home", "End"].includes(event.key)) return;
     const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]:not(:disabled)')];
     if (tabs.length === 0) return;
-    const active = document.activeElement instanceof HTMLButtonElement ? tabs.indexOf(document.activeElement) : -1;
+    const active = event.target instanceof HTMLButtonElement ? tabs.indexOf(event.target) : -1;
     let nextIndex = active;
     if (event.key === nextKey) nextIndex = active < 0 ? 0 : (active + 1) % tabs.length;
     else if (event.key === prevKey) nextIndex = active < 0 ? tabs.length - 1 : (active - 1 + tabs.length) % tabs.length;

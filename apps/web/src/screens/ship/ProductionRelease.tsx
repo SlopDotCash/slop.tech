@@ -64,6 +64,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const candidate = focused === release?.candidate ? release?.candidate : undefined
   const status = candidate ? release?.approval?.status : undefined
   const reviewed = build?.sha && build.sha === focused?.sha ? build : undefined
+  const combined = reviewed?.threadSha && reviewed.threadSha !== reviewed.sha
   const preview = candidate && inferred && record?.state === "Live"
     ? normalizePreviewUrl(record.previewUrl, candidate.sha, window.location.hostname) : undefined
   const listing = reviewed?.listing
@@ -151,10 +152,12 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
             <Badge variant="success" dot>Main checks passed</Badge>
           </div>
           <span className="break-all font-mono text-xs text-muted-foreground">{candidate.sha}</span>
+          {combined ? <p className="text-sm text-muted-foreground">This version includes a merge on main. The plan and sharing details describe the original chat.</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             {preview ? <Button asChild size="sm" variant="outline"><a href={preview} target="_blank" rel="noopener noreferrer">Review preview ↗</a></Button>
               : <span className="text-muted-foreground">No live preview for this commit.</span>}
-            {reviewed ? <Link className="font-medium text-primary" to={to.spine(project.org, project.project, "build", thread)}>View checks</Link> : null}
+            {reviewed ? <Link className="font-medium text-primary" to={to.spine(project.org, project.project, "build", thread, { revision: candidate.sha })}>View checks</Link> : null}
+            {canBuild ? <Link className="font-medium text-primary" to={to.settings(project.org, project.project, "history")}>Version History</Link> : null}
           </div>
         </section>
       ) : null}

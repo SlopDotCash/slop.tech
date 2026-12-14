@@ -325,7 +325,7 @@ export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint)
   `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
 
 export type ResolvedPreview =
-  | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
+  | { readonly state: "Live"; readonly sha: string; readonly url: string; readonly displayUrl: string }
   | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
   | {
       readonly state: "Building" | "Failed" | "Stopped"
@@ -355,7 +355,7 @@ export const resolvePreview = (
   if (current.state === "Lapsed") return { state: "Lapsed" }
   if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
-  return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
+  return url ? { state: "Live", sha: checks.sha, url, displayUrl: new URL(url).host } : { state: "Failed" }
 }
 
 export interface ResolvedChecks {

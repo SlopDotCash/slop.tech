@@ -793,7 +793,12 @@ starter still has access and the project is active, local and free of
 merge conflicts. Steering before checks finish supersedes that revision.
 Once checks pass, the save reserves the revision until Git responds.
 The person can draft the next message during the save. Sending, closing and
-release merges wait for the reservation to clear. Each new local thread
+release merges wait for the reservation to clear. A stop sent from a
+connected channel during the save is refused. Send it again after the
+save finishes to close the thread. A concurrent save can advance
+`develop` again before the first writer verifies its push. The first
+writer can confirm its own commit if the newer tip still contains it.
+Each new local thread
 starts from `develop` when it exists. This keeps the original thread
 open for edits and preview. Releasing to `main` remains a separate
 decision. A failed integration leaves the preview available and reports
@@ -1160,8 +1165,10 @@ pure val eval_witness_canMergeReady =
 ### A requested merge stays in review until Git confirms the revision on main
 
 The person's request reserves this thread's revision. The release button
-sends the exact revision shown in Build. A changed revision or one without
-passing checks requires another review. A request for a ready
+sends the exact revision shown in Build. This request requires another
+review when the revision changed or the checks did not pass. A manual
+merge requested without a revision uses the ordinary thread merge rules.
+It does not approve publication. A request for a ready
 thread also needs passing checks and the conditions for Merge all ready.
 Until Git answers, another request, steering, closing and changes to the
 checks result wait. Only a confirmed merge ends the thread, updates review

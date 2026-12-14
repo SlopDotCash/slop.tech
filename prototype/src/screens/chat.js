@@ -1057,7 +1057,7 @@
     })) : [];
     const stages = run.stages.map(([id, state, secs, log]) => [STAGE[id] || id, state === "cut" ? "off" : state, secs, state === "fail" ? log : undefined]);
     const preview = latest && env?.state === "ok" && run.state === "ok" && VC.may("preview") && s.design.versions.length
-      ? { state: "Live", displayUrl: env.url, url: view.preview(VC.mock(s, s.design.versions[0].n)) }
+      ? { state: "Live", sha: run.id, displayUrl: env.url, url: view.preview(VC.mock(s, s.design.versions[0].n)) }
       : { state: run.state === "run" ? "Building" : run.state === "fail" ? "Failed" : "None" };
     const mark = t && ready(s).includes(t) && VC.may("build") && preview.state === "Live" ? (label) => {
       if (!view.isConnected || buildRun(s) !== run || !ready(s).includes(t) || !VC.may("build") || !VC.may("preview")) return;

@@ -1021,6 +1021,10 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (event.type !== "startThread" && (try managedByGoal(key))) {
     throw { kind: "NotAnInput" as const, issues: "This task is managed by a swarm. Use the task controls in the project goal." }
   }
+  if (event.type === "discard") {
+    const current = try requireAvailableRevision(key)
+    try writeBuildState(key, { ...current, phase: "done", developing: undefined, developError: undefined, currentStep: "Closed without merging", updatedAt: now })
+  }
   if (goalActions.has(event.type)) return { kind: "skip" as const }
   if (event.type === "answer" || event.type === "steer") {
     const stored = try readRowJson<unknown>("savedBuild", key)
@@ -1436,6 +1440,7 @@ effect function requireAvailableRevision(key: InstanceKey, expectedSha?: string)
   if (expectedSha !== undefined && (expectedSha !== build.sha || !(try readThreadState(key)).checksPassed)) {
     throw { kind: "NotAnInput" as const, issues: "This build changed. Review the latest checked version before merging." }
   }
+  return build
 }
 
 effect function requireReviewedPlan(key: InstanceKey, input: SteerInput | AnswerInput, current: Thread, actor: Actor) {
@@ -1705,10 +1710,7 @@ const chatTools = bindTools(
       at: threadAt,
       run: (acting, input, send) => effect {
         const key = input.thread as InstanceKey
-        try requireAvailableRevision(key)
         const { after } = try send(key, { type: "discard" }, actorFor(acting), { ...baseDetail(acting, input), worker: try readWorker(key) })
-        const current = try readBuildState(key)
-        try writeBuildState(key, { ...current, phase: "done", developing: undefined, developError: undefined, currentStep: "Closed without merging", updatedAt: Date.now() })
         return try snapshotFor(key, after as Thread, acting)
       },
     },

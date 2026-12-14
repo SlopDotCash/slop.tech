@@ -5,7 +5,7 @@ import { Stream } from "effect"
 import { useState } from "react"
 import { verifySignInDraft } from "../../drafts.vibe"
 import { Link } from "../../Link.tsx"
-import { trackVisit } from "../../location.ts"
+import { trackVisit, useHere } from "../../location.ts"
 import { useHomeDraft, useHomeFiles } from "./useProjectDraft.tsx"
 import { Icon } from "../../Icon.tsx"
 import { useLive } from "../../live.ts"
@@ -27,6 +27,7 @@ type Step =
   | { readonly kind: "choose"; readonly note?: string }
   | { readonly kind: "draft"; readonly note: string }
   | { readonly kind: "busy" }
+  | { readonly kind: "redirecting"; readonly provider: Provider }
   | { readonly kind: "sent"; readonly email: string; readonly note?: string; readonly checking?: boolean }
 
 interface DoorsProps {
@@ -39,7 +40,12 @@ interface DoorsProps {
 }
 
 export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered }: DoorsProps) {
-  const [step, setStep] = useState<Step>({ kind: "choose" })
+  const { signInFailure } = useHere()
+  const [step, setStep] = useState<Step>(() => ({
+    kind: "choose",
+    note: signInFailure === "email" ? "That link did not work. Request a new email link."
+      : signInFailure === "provider" ? "Sign-in did not finish. Try again or request an email link for your original account." : undefined,
+  }))
   const [email, setEmail] = useState("")
   const [typo, setTypo] = useState(false)
   const { reading, error } = useHomeFiles()
@@ -55,10 +61,17 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
     const outcome = await attempt(runtime, signIn(door, mode, returnTo))
     if (!stillHere()) return setStep({ kind: "choose" })
     if (outcome.kind === "failed") return setStep({ kind: outcome.error?.draft ? "draft" : "choose", note: outcome.error?.reason ?? "Sign-in did not finish. Try again." })
+    if (outcome.value.kind === "redirecting") return setStep(outcome.value)
     if (outcome.value.kind === "linkSent") return setStep({ kind: "sent", email: outcome.value.email })
     setStep({ kind: "choose" })
     onEntered(outcome.value.viewer)
   }
+  if (step.kind === "redirecting") return (
+    <div className="flex flex-col gap-2">
+      <p role="status">Continue in {step.provider} to finish signing in.</p>
+      <Button variant="ghost" className="self-start" onClick={() => setStep({ kind: "choose" })}>Back</Button>
+    </div>
+  )
   if (step.kind === "sent") {
     const destination = returnTo === "/signin?mode=in" ? returnTo
       : typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" ? startHref(returnTo) : "/start"
@@ -75,6 +88,7 @@ export function Doors({ runtime, mode, passkey, resumeDraft, returnTo, onEntered
       <div className="flex flex-col gap-2">
         <strong>Check your email</strong>
         <span className="truncate text-sm text-muted-foreground">{step.email}</span>
+        <p className="text-sm text-muted-foreground">Only the latest link works. Use it once within 15 minutes.</p>
         {resumeDraft ? (
           <>
             <p className="text-sm">Your draft is saved in this tab. Open the email link in this browser, then return here if it opens a new tab.</p>

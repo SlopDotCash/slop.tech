@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Close the organization"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/approvals/index.md, "An approval is for one action"; spec/review/index.md, "Story: Comment and approve as a client"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Watch each organization's margin"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/system/index.md, "Story: Work runs only while the organization may pay for it"; spec/hosting/index.md, "Story: Preview every change"
 import { assert, it } from "@effect/vitest"
+import { vi } from "vitest"
 import { approvals } from "@vc/approvals"
 import { billing, BuilderPlanSchema, UsageReceiptSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
@@ -391,6 +392,7 @@ async function enrollPasskey(handler: Parameters<typeof httpCall>[0], cookie: st
 }
 
 schema SessionIdentity { user: { id: string; workspaceTourPending?: boolean | null }; session: { id: string; expiresAt: string } }
+schema SocialSession { user: { id: string; email: string; emailVerified: boolean }; session: { id: string } }
 
 function projectLists(lists: ReturnType<typeof d1ListsStore>): NonNullable<CellsOptions["bindHosts"]> {
   return (ref, db, hosts) => ref.kind === "project" ? projectListHosts(hosts, lists, db) : hosts
@@ -1107,6 +1109,12 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       const colleagueCookie = await signIn(colleague)
       const ownerReview = () => getTeam(`get-invitation?id=${ownerInvite.invitationId}`, colleagueCookie)
       assert.strictEqual((await ownerReview()).status, 200)
+      await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(founder.userId).run()
+      assert.strictEqual((await post("update", { organizationId, data: { name: "New name" } })).status, 403)
+      assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id })).status, 403)
+      assert.strictEqual((await post("cancel-invitation", ownerInvite)).status, 403)
+      assert.strictEqual((await role("admin")).status, 403)
+      await mem.db.prepare("UPDATE user SET emailVerified = 1 WHERE id = ?").bind(founder.userId).run()
       assert.strictEqual((await role("admin")).status, 200)
       await mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(joined.userId).run()
       assert.strictEqual((await decide("refuse", ordinary)).status, 409)
@@ -1578,9 +1586,15 @@ it.live(`Work as a team: resume interrupted setup, recover the roster, require a
       httpCall(handler, `${base}/api/v1/staff/access`, { headers: pending.operatorHeaders }))
     const authorizedById = try accessAt(idAllowed)
     const accessRemoved = try accessAt(denied)
+    const verified = (value: number) => promise(() =>
+      mem.db.prepare("UPDATE user SET emailVerified = ? WHERE id = ?").bind(value, pending.operatorHeaders["x-slop-person"]).run())
+    try verified(0)
+    const unverifiedById = try accessAt(idAllowed)
+    try verified(1)
     try Effect.try(() => {
       assert.deepStrictEqual(authorizedById.body, { staff: true })
       assert.deepStrictEqual(accessRemoved.body, { staff: false })
+      assert.deepStrictEqual(unverifiedById.body, { staff: false })
     })
     const team = cells.transport(releaseOwner(pending.org, pending.founder))
     const closeInput = { org: pending.org }
@@ -1625,7 +1639,15 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
     const tombstones = d1Tombstones(mem.db)
-    const retiredApple = { APPLE_CLIENT_ID: "app.vibecloud", APPLE_CLIENT_SECRET: "stale-config" }
+    const clients = {
+      github: { client_id: "Iv1.vc", client_secret: "twin-github-client-secret" },
+      google: { client_id: "twin-google-client", client_secret: "twin-google-client-secret" },
+    }
+    const socialSecrets = {
+      GITHUB_CLIENT_ID: clients.github.client_id, GITHUB_CLIENT_SECRET: clients.github.client_secret,
+      GOOGLE_CLIENT_ID: clients.google.client_id, GOOGLE_CLIENT_SECRET: clients.google.client_secret,
+      APPLE_CLIENT_ID: "app.vibecloud", APPLE_CLIENT_SECRET: "stale-config",
+    }
     const auth = try makeAuth({
       database: mem.db as never,
       origin: base,
@@ -1637,11 +1659,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         CF_ACCOUNT_ID: "00000000000000000000000000000001",
         EMAIL_FROM: "slop.tech <auth@slop.test>",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
-        GITHUB_CLIENT_ID: "Iv1.vc",
-        GITHUB_CLIENT_SECRET: "twin-github-client-secret",
-        GOOGLE_CLIENT_ID: "twin-google-client",
-        GOOGLE_CLIENT_SECRET: "twin-google-client-secret",
-        ...retiredApple,
+        ...socialSecrets,
       },
       tombstones,
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
@@ -1710,9 +1728,20 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ email: "ada@vibecloud.test", callbackURL }),
     }))
 
-    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
-    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly links: ReadonlyArray<string> }>
-    const magicUrl = messages[0]?.links.find((l) => l.includes("/auth/magic-link/verify")) ?? ""
+    const mailbox = async () => {
+      const inbox = await twinJson(`${endpoints.email}/__twin/messages`)
+      return Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+        to: Schema.Array(Schema.String), links: Schema.Array(Schema.String),
+      })) }))(inbox).messages
+    }
+    const messages = try promise(mailbox)
+    const email = "ada@vibecloud.test"
+    const linkFor = (inbox: typeof messages, recipient: string) => {
+      const link = inbox.findLast((message) => message.to.some((address) => address.toLowerCase() === recipient))
+        ?.links.find((url) => url.includes("/auth/magic-link/verify"))
+      return link ?? assert.fail("Missing sign-in link")
+    }
+    const magicUrl = linkFor(messages, email)
     const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
     const cookie = cookiePair(verified.setCookies)
     const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
@@ -1922,24 +1951,38 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX", "cf-connecting-ip": "10.0.0.9" },
       body: JSON.stringify({ email: "ada@vibecloud.test" }),
     }))
-    const tok2 = try mintTs()
-    const rate2 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok2, "cf-connecting-ip": "10.0.0.2" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
-    }))
-    const tok3 = try mintTs()
-    const rate3 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok3, "cf-connecting-ip": "10.0.0.3" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
-    }))
-    const tok4 = try mintTs()
-    const rate4 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok4, "cf-connecting-ip": "10.0.0.4" },
-      body: JSON.stringify({ email: "ada@vibecloud.test" }),
-    }))
+    const sendLink = (email: string, device: number) => effect {
+      const token = try mintTs()
+      return try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-turnstile-response": token, "cf-connecting-ip": `10.0.0.${device}` },
+        body: JSON.stringify({ email }),
+      }))
+    }
+    const rate2 = try sendLink(email, 2)
+    const replaced = linkFor(try promise(mailbox), email)
+    try sendLink("nada@vibecloud.test", 5)
+    const rate3 = try sendLink(email.toUpperCase(), 3)
+    const rate4 = try sendLink(email, 4)
+    try sendLink("later@vibecloud.test", 6)
+    try promise(async () => {
+      const inbox = await mailbox()
+      const latest = linkFor(inbox, email)
+      const opens = async (link: string) => hostCookie((await httpCall(handler, link)).setCookies, "session_token") !== undefined
+      const now = Date.now()
+      assert.isFalse(await opens(magicUrl))
+      assert.isFalse(await opens(replaced))
+      try {
+        vi.setSystemTime(now + 14 * 60_000)
+        assert.isTrue(await opens(linkFor(inbox, "nada@vibecloud.test")))
+        assert.isTrue(await opens(latest))
+        assert.isFalse(await opens(latest))
+        vi.setSystemTime(now + 15 * 60_000)
+        assert.isFalse(await opens(linkFor(inbox, "later@vibecloud.test")))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
 
     try promise(() => tombstones.add("closed-co", org, 1000))
     const tombstonedOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
@@ -1953,8 +1996,10 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ name: "Fresh Co", slug: "fresh-co" }),
     }))
 
+    let device = 10
     const social = (target: typeof handler, provider: string) => promise(() => httpCall(target, `${base}/auth/sign-in/social`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, callbackURL: `${base}/` }),
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `10.0.0.${device++}` },
+      body: JSON.stringify({ provider, callbackURL: `${base}/` }),
     }))
     const github = try social(handler, "github")
     const google = try social(handler, "google")
@@ -1963,10 +2008,95 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: "apple", callbackURL: `${base}/` }),
     }))
     const nativeDb = memoryD1()
-    const native = try makeAuth({ database: nativeDb.db as never, origin: base, secret: authSecret, clock, secrets: retiredApple })
+    const native = try makeAuth({ database: nativeDb.db as never, origin: base, secret: authSecret, clock, secrets: socialSecrets })
     try promise(() => ensureAuthSchema(native, nativeDb.db))
-    const retiredNative = try social((request) => native.handler(request), "apple")
+    const nativeStart = (provider: string) => social((request) => native.handler(request), provider)
+    const retiredNative = try nativeStart("apple")
     const discovery = try promise(() => httpCall(handler, `${base}/.well-known/oauth-authorization-server`))
+    const control = (action: string, body: object) => promise(() =>
+      sendHttp("POST", `${endpoints.oauth.replace(/\/oauth\/?$/, "")}/__control/oauth/${action}`, { body }))
+    for (const [provider, client] of Object.entries(clients)) {
+      const callback = `${base}/auth/callback/${provider}`
+      const registration = try control("clients", { provider, ...client, redirect_uris: [callback] })
+      const { url } = try Schema.decodeUnknownEffect(Schema.Struct({ url: Schema.String }))((try nativeStart(provider)).body)
+      try Effect.try(() => {
+        assert.strictEqual(registration.status, 200)
+        const target = new URL(url)
+        assert.strictEqual(target.origin, provider === "github" ? "https://github.com" : "https://accounts.google.com")
+        assert.strictEqual(target.searchParams.get("redirect_uri"), callback)
+        assert.strictEqual(target.searchParams.get("client_id"), client.client_id)
+        assert.include((target.searchParams.get("scope") ?? "").split(" "), provider === "github" ? "user:email" : "email")
+      })
+    }
+    const login = (provider: keyof typeof clients, emailVerified: boolean, address = email, id?: string) => effect {
+      const queued = try control("script", { provider, user: { id, email: address, emailVerified, privateEmail: true } })
+      const start = try social(handler, provider)
+      const { url } = try Schema.decodeUnknownEffect(Schema.Struct({ url: Schema.String }))(start.body)
+      try Effect.try(() => {
+        assert.strictEqual(queued.status, 200)
+        assert.isTrue(url.startsWith(`${endpoints.oauth}/${provider}/`))
+      })
+      const authorized = try promise(() => sendHttp("GET", url))
+      const location = authorized.headers.location ?? ""
+      try Effect.try(() => assert.isTrue(location.startsWith(`${base}/auth/callback/${provider}?`)))
+      const complete = () => promise(async () => {
+        const returned = await httpCall(handler, location, { headers: { cookie: cookiePair(start.setCookies) } })
+        const headers = { cookie: cookiePair(returned.setCookies) }
+        const session = await httpCall(handler, `${base}/auth/get-session`, { headers })
+        return { to: returned.headers.location, session: session.body, headers }
+      })
+      return { complete, first: try complete() }
+    }
+    const rejected = try login("github", false, "new@vibecloud.test", "2002")
+    const created = try login("github", true, "new@vibecloud.test", "2002")
+    const newcomer = try Schema.decodeUnknownEffect(SocialSession)(created.first.session)
+    const firstVisit = try Schema.decodeUnknownEffect(SessionIdentity)(created.first.session)
+    try promise(() => mem.db.prepare("UPDATE user SET emailVerified = 0 WHERE id = ?").bind(newcomer.user.id).run())
+    const enrollment = try promise(() => httpCall(handler, `${base}/auth/passkey/generate-register-options`, {
+      headers: { ...created.first.headers, "x-slop-person": newcomer.user.id },
+    }))
+    const demoted = try login("github", true, newcomer.user.email, "2002")
+    const oldSession = () => promise(() => httpCall(handler, `${base}/auth/get-session`, { headers: created.first.headers }))
+    const unverified = try Schema.decodeUnknownEffect(SocialSession)((try oldSession()).body)
+    try sendLink(newcomer.user.email, 7)
+    const recovery = linkFor(try promise(mailbox), newcomer.user.email)
+    const recovered = try promise(async () => {
+      const cookie = cookiePair((await httpCall(handler, recovery)).setCookies)
+      return httpCall(handler, `${base}/auth/get-session`, { headers: { cookie } })
+    })
+    const restoredUser = try Schema.decodeUnknownEffect(SocialSession)(recovered.body)
+    const invalidated = try oldSession()
+    try Effect.try(() => {
+      assert.isNull(rejected.first.session)
+      assert.notStrictEqual(newcomer.user.id, userId)
+      assert.isTrue(newcomer.user.emailVerified)
+      assert.isTrue(firstVisit.user.workspaceTourPending)
+      assert.strictEqual(enrollment.status, 403)
+      assert.isNull(demoted.first.session)
+      assert.isFalse(unverified.user.emailVerified)
+      assert.deepStrictEqual(restoredUser.user, newcomer.user)
+      assert.isNull(invalidated.body)
+    })
+    for (const provider of ["github", "google"] as const) {
+      const refused = try login(provider, false)
+      const linked = try login(provider, true)
+      const signed = try Schema.decodeUnknownEffect(SocialSession)(linked.first.session)
+      const replay = try linked.complete()
+      const unconfirmed = try login(provider, false)
+      const changed = try login(provider, true, "new@vibecloud.test")
+      const restored = try login(provider, true, email.toUpperCase())
+      const returning = try Schema.decodeUnknownEffect(SocialSession)(restored.first.session)
+      const memberships = try promise(() => httpCall(handler, `${base}/auth/organization/list`, { headers: restored.first.headers }))
+      const organizations = try Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ slug: Schema.String })))(memberships.body)
+      try Effect.try(() => {
+        assert.deepStrictEqual([refused.first.session, replay.session, unconfirmed.first.session, changed.first.session], [null, null, null, null])
+        assert.strictEqual(linked.first.to, `${base}/`)
+        assert.deepStrictEqual(signed.user, { id: userId, email, emailVerified: true })
+        assert.deepStrictEqual(returning.user, signed.user)
+        assert.notStrictEqual(returning.session.id, signed.session.id)
+        assert.deepStrictEqual(organizations, [{ slug: "fresh-co" }])
+      })
+    }
 
     try Effect.try(() => mem.close())
     try Effect.try(() => nativeDb.close())

@@ -568,7 +568,8 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await previews.close()
 
   const recover = async (path: string, url?: string) => {
-    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`main a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    assert.isNull(link.closest("[inert]"))
     assert.isNull(document.querySelector("iframe"))
     assert.isNull(document.querySelector("#design-share"))
     act(() => link.click())
@@ -663,7 +664,7 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await conflict.close()
 
   const empty = mountApp(`${reviewPath}&${pinned}&section=deposits&story=s4`, { unsharedRevision: true, previews: [] })
-  await recover(`/${designOrg}/${designProject}/design?view=edit`)
+  await recover(`/${designOrg}/${designProject}/chat`)
   await empty.close()
 
   const review = mountApp(`/r/${sharedLink}`, { signedIn: false })

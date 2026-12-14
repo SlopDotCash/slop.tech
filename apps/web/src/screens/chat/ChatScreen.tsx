@@ -822,7 +822,7 @@ function useThreadWorkspace(where: Where) {
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
   const go = (place: "prd" | "design" | "build" | "chat") =>
-    to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
+    to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: preview.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
@@ -877,6 +877,8 @@ function CheckedBuild({ workspace, busy, context, runAction }: {
     : preview.state === "Lapsed" ? "Preview expired"
     : active.state === "review" ? checks.result === "Passed" ? "Preparing preview" : "Waiting for checks"
     : "No build yet"
+  const reviewProject = canMerge && canBuild && projectLive?.phase === "Active" ? projectLive : undefined
+  const mergeSha = reviewProject?.mirrored === false && preview.state === "Live" ? preview.sha : undefined
   return (
     <section className="mx-auto w-full max-w-2xl">
       <div className="flex min-w-0 flex-col gap-5">
@@ -890,10 +892,11 @@ function CheckedBuild({ workspace, busy, context, runAction }: {
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
         {progress ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
+        {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
         {checks.failedStage ? <p>{checks.stages.find((step) => step.state === "fail")?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {canMerge && canBuild ? projectLive?.mirrored ? <GitHubReview repo={projectLive.githubRepo} />
-            : <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id, expectedSha: active.buildState?.sha }, "Merge requested")}>{active.buildState?.mergeError ? "Retry merge" : "Merge for release"}</Button> : null}
+          {reviewProject?.mirrored ? <GitHubReview repo={reviewProject.githubRepo} /> : null}
+          {mergeSha ? <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id, expectedSha: mergeSha }, "Merge requested")}>{active.buildState?.mergeError ? "Retry merge" : "Merge for release"}</Button> : null}
           {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
           {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
           {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}

@@ -1001,7 +1001,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const destination = "https://provider.example/continue"
     const page = mountApp("/", {
       signedIn: false,
-      socialReplies: [stale.promise, removed.promise, Promise.resolve(jsonResponse({ url: destination }))],
+      socialReplies: [stale.promise, removed.promise, Promise.resolve(jsonResponse({ redirect: true, url: destination }))],
     })
     await page.shows("What do you want to build?")
 
@@ -1069,7 +1069,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     await waitForUi(() => assert.lengthOf(page.server.social, 1))
     await signIn()
     await act(async () => {
-      stale.resolve(jsonResponse({ url: "https://provider.example/stale" }))
+      stale.resolve(jsonResponse({ redirect: true, url: "https://provider.example/stale" }))
       await stale.promise
     })
     await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
@@ -1077,14 +1077,16 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     clickButton("GitHub")
     await waitForUi(() => assert.lengthOf(page.server.social, 2))
     await draftFile(hero().id, "remove")
-    removed.resolve(jsonResponse({ url: "https://provider.example/missing" }))
+    removed.resolve(jsonResponse({ redirect: true, url: "https://provider.example/missing" }))
     await page.shows("Remove and reattach hero.png")
     await editDraft()
     await reattach()
     clickButton("GitHub")
     await page.shows("Continue in GitHub")
     assert.deepStrictEqual(page.redirects, [destination])
-    assert.deepStrictEqual(page.server.social, ["google", "github", "github"].map((provider) => ({ provider, callbackURL: "/signin?mode=in" })))
+    clickButton("Back")
+    await waitForUi(() => assert.isFalse(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled))
+    assert.deepStrictEqual(page.server.social, ["google", "github", "github"].map((provider) => ({ provider, callbackURL: "/signin?mode=in", errorCallbackURL: "/signin?mode=in&signInFailed=provider" })))
     await page.close()
 
     const restored = restoreHomeDraft()

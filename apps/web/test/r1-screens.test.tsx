@@ -197,7 +197,7 @@ function makeFakeServer(options: FakeServerOptions = {}) {
       return jsonResponse({ ok: true })
     }
     if (path === "/auth/sign-in/social") {
-      return jsonResponse({ url: "https://github.com/login/oauth/authorize?state=abc" })
+      return jsonResponse({ redirect: true, url: "https://github.com/login/oauth/authorize?state=abc" })
     }
     if (path === "/auth/passkey/list-user-passkeys") return jsonResponse([{ id: "pk-1" }])
     if (path === "/auth/passkey/generate-authenticate-options") {
@@ -436,11 +436,15 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   let organizationReads = 0
   let accountChanged = false
   let deviceDecisions = 0
+  let unavailable = true
+  let sessionReads = 0
   const server = makeFakeServer({
     signedIn: false,
     dropFirstWatch: true,
     stepUpTools: new Set(["billing_refund"]),
     authResponse(path) {
+      if (path === "/auth/get-session") sessionReads++
+      if (path === "/auth/sign-in/social" && unavailable) return jsonResponse({ redirect: true, url: "http://provider.example/unavailable" })
       if (accountChanged && path === "/auth/get-session") return jsonResponse({ user: { id: "devon", email: "devon@tidewater.example" } })
       if (accountChanged && path === "/auth/organization/get-invitation") return jsonResponse({ code: "ACCOUNT_CHANGED" }, 403)
       if (path === "/auth/device/approve" || path === "/auth/device/deny") {
@@ -486,8 +490,16 @@ it(`Real Transport, Lists, and Better Auth Session handle HTTP tools, step-up re
   const linkEntry = await rt.runPromise(signIn({ kind: "email", email: "mara@tidewater.example" }, "in"))
   assert.deepStrictEqual(linkEntry, { kind: "linkSent", email: "mara@tidewater.example" })
 
-  const providerExit = await rt.runPromiseExit(signIn({ kind: "provider", provider: "GitHub" }, "in"))
-  assert.strictEqual(providerExit._tag, "Failure")
+  const refused = await rt.runPromiseExit(signIn({ kind: "provider", provider: "GitHub" }, "in"))
+  assert.strictEqual(refused._tag, "Failure")
+  assert.isEmpty(redirects)
+  unavailable = false
+  const before = sessionReads
+  const handoff = await rt.runPromise(signIn({ kind: "provider", provider: "GitHub" }, "in"))
+  assert.deepStrictEqual(handoff, { kind: "redirecting", provider: "GitHub" })
+  assert.strictEqual(sessionReads, before)
+  assert.isUndefined(await currentViewer(rt))
+  assert.strictEqual(organizationReads, 0)
   assert.strictEqual(redirects[0], "https://github.com/login/oauth/authorize?state=abc")
 
   const deviceAsk = await rt.runPromise(askOf("HBRK4472"))
@@ -587,10 +599,12 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   await page.close()
 
   let workspaceTourPending = true
+  let tourOffline = true
   const account = {
     authResponse(path: string, init?: RequestInit) {
       if (path === "/auth/get-session") return jsonResponse({ user: { ...mara, workspaceTourPending } })
       if (path !== "/auth/update-user") return undefined
+      if (tourOffline) return jsonResponse({}, 503)
       workspaceTourPending = new Headers(init?.headers).get("x-slop-person") !== "mara" || init?.body !== JSON.stringify({ workspaceTourPending: false })
       return jsonResponse({ status: true })
     },
@@ -601,6 +615,10 @@ it(`Projects screen renders grid, waiting-on-you list, prompt creation, deleted 
   clickByText("Back")
   for (let n = 0; n < 7; n++) clickByText("Next")
   clickByText("Done")
+  await firstVisit.shows("Retry saving")
+  assert.isTrue(workspaceTourPending)
+  tourOffline = false
+  clickByText("Retry saving")
   await waitForUi(() => assert.isFalse(workspaceTourPending))
   assert.strictEqual(firstVisit.server.watchCounts.size, 0)
   await firstVisit.close()

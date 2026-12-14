@@ -152,7 +152,7 @@ export schema ProjectCellFrame {
   readonly retryAt?: number
   readonly running: number
   readonly waiting: number
-  readonly mirrored: boolean
+  readonly mirrored?: boolean
   readonly githubRepo?: string
   readonly prompt?: string
   readonly importRepo?: string
@@ -520,7 +520,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
         ? { retryAt: metaRec.retryAt } : {}),
       running: num(raw.running),
       waiting: num(raw.waiting),
-      mirrored: raw.mirrored === true,
+      ...(typeof raw.mirrored === "boolean" ? { mirrored: raw.mirrored } : {}),
       ...(typeof metaRec?.importRepo === "string" ? { importRepo: metaRec.importRepo } : {}),
       ...(typeof metaRec?.importError === "string" ? { importError: metaRec.importError } : {}),
       ...(isRecord(metaRec?.importRevision) && typeof metaRec.importRevision.sha === "string" && typeof metaRec.importRevision.ref === "string"
