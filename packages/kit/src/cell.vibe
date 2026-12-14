@@ -1,7 +1,7 @@
 // spec/delivery/index.md, "Story: A message between cells is applied once"; spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import type {
   Acting, AskId, CellDef, CellKind, CellRef, CellReply, CellRuntime, Command, Frame, IdemKey, InstanceKey, Instant, JobPlan, LogPosition,
-  PersonId, Policies, Principal, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
+  PersonId, Policies, Principal, PumpObserver, Reply, ServiceName, Signal, SqlValue, ToolError, Verified,
 } from "./kit.ts"
 import { CellStore, Clock, Courier, CurrentArea, ProviderInputs } from "./services.ts"
 import type { CellStore as Store } from "./services.ts"
@@ -1050,6 +1050,50 @@ effect function mayRead(cell: Cell, area: string, key: InstanceKey, viewer: Acti
   return (try askedBy(key)) === principalKey(viewer.principal)
 }
 
+effect function deliverBatch(
+  due: ReadonlyArray<OutboxRow>,
+  sending: Set<string>,
+  deliverRow: (row: OutboxRow) => void!never,
+  rearm: void!never,
+  observer?: PumpObserver,
+) {
+  const claimed = new Set<string>()
+  try ensuring(effect {
+    const signals: string[] = []
+    let jobs = 0
+    for (const row of due) {
+      if (sending.has(row.id)) continue
+      sending.add(row.id)
+      claimed.add(row.id)
+      if (observer) {
+        if (row.kind === "signal") signals.push(row.id)
+        else jobs++
+      }
+    }
+    if (sending.size > 0) try rearm
+    if (observer && signals.length) {
+      try observer.claim(signals)
+      if (jobs === 0) try observer.jobsDone
+    }
+    for concurrent (const row of due) {
+      if (!claimed.has(row.id)) continue
+      try ensuring(deliverRow(row), effect {
+        claimed.delete(row.id)
+        sending.delete(row.id)
+        try rearm
+      })
+      if (observer && signals.length && row.kind !== "signal") {
+        jobs--
+        if (jobs === 0) try observer.jobsDone
+      }
+    }
+  }, effect {
+    if (claimed.size === 0) return
+    for (const id of claimed) sending.delete(id)
+    try rearm
+  })
+}
+
 export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extract<CellRef, { kind: K }>, policy: Policies) {
   const store = try CellStore
   const clock = try Clock
@@ -1230,31 +1274,11 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
     })
   }
 
-  const pump = effect {
+  effect function pumpBatch(observer?: PumpObserver) {
     const now = try clock.now
     const due = (try inStore(rows<OutboxRow>(`select id, kind, target, body, due, attempts from outbox where due <= ? and ${sendable} order by due`, now, ...orgQueue(ref))))
       .filter((row) => !sending.has(row.id))
-    const claimed = new Set<string>()
-    try ensuring(effect {
-      for (const row of due) {
-        if (sending.has(row.id)) continue
-        sending.add(row.id)
-        claimed.add(row.id)
-      }
-      if (sending.size > 0) try rearm
-      for concurrent (const row of due) {
-        if (!claimed.has(row.id)) continue
-        try ensuring(deliverRow(row), effect {
-          claimed.delete(row.id)
-          sending.delete(row.id)
-          try rearm
-        })
-      }
-    }, effect {
-      if (claimed.size === 0) return
-      for (const id of claimed) sending.delete(id)
-      try rearm
-    })
+    try deliverBatch(due, sending, deliverRow, rearm, observer)
   }
 
   function watch(area: string, key: InstanceKey, viewer: Acting) {
@@ -1309,6 +1333,6 @@ export effect function serveCell<K extends CellKind>(def: CellDef<K>, ref: Extra
   if (Exit.isFailure(opened)) return try orDie(Effect.failCause(opened.cause))
   const askingKey = opened.value
 
-  const runtime: CellRuntime = { command, watch, pump }
+  const runtime: CellRuntime = { command, watch, pump: pumpBatch(), pumpBatch }
   return runtime
 }

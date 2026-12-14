@@ -96,8 +96,10 @@ pure val fair_arrive = "weak"
 
 ### The leased container reports results for the revision it actually checked
 
-The report belongs to one accepted push. Restoring dependencies and verifying
-the project happen on that commit. Public GitHub submodules are checked out
+The report belongs to one accepted push. Download pinned tools over HTTPS,
+retry a transient transfer failure at most twice within the command deadline,
+and verify the archive digest before unpacking. Restoring dependencies and
+verifying the project happen on that commit. Public GitHub submodules are checked out
 at the commit recorded in the parent repository without its credentials.
 When the workspace includes Eliza and declares its generation step, that
 step runs before the app dependencies build. The final stage also needs the built
@@ -105,6 +107,11 @@ artifact uploaded. A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
 stage results advance the run in order. If provisioning fails before any
 stage starts, the initial report fails the run with zero elapsed seconds.
+If no usable report arrives, show the last known obstacle to verification
+in the build log and the thread. Distinguish workspace access, starting the
+machine, installing its tools, reading the commit and delivering the result.
+Keep commands, credentials and provider responses out of those messages.
+An interrupted check never authorizes a source edit or a preview.
 
 ```quint
 pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
@@ -219,8 +226,8 @@ pure def sometimesFailedAtProofs(r: Run): bool = r.result == Failed and upNext(r
 
 It is opened once and stays where it stopped, and its Checks open at the
 stage that failed. A failed run on a thread's branch opens in that thread. A
-failed run on main opens in the project chat and on the merged thread's
-strip. Only a failed run is opened. The thread records it as failed checks,
+failed run on main opens in the project chat and in Build for the
+merged thread. Only a failed run is opened. The thread records it as failed checks,
 and goes back to work once its project has a free place and is not paused;
 until then it waits as ready for review, marked Checks failed
 ([Chat](../chat/index.md#a-thread-marked-checks-failed-stays-ready-for-review-until-its-project-has-a-free-place-then-goes-back-to-work)).
@@ -318,8 +325,8 @@ pure def lawARuleNotReachedKeepsItsLastState(r: Run, named: bool, hasProof: bool
 
 ### The PRD shows each rule as main's latest finished run found it, and a run on a thread's branch shows only in its thread
 
-What a run on a thread's branch finds shows only in that thread's Checks
-and Changes, beside the stories and rules the thread has not merged; it
+What a run on a thread's branch finds shows in Build for that thread,
+beside the stories and rules the thread has not merged. It
 never sets the state the PRD shows. The PRD shows each section's stories
 and rules as they stand on main, each with what the latest run on main that
 passed or failed found of it.

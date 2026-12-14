@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
+// spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Delete my account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Each role may do what its row of the permission table says, and nothing else"
 import { betterAuth, type BetterAuthOptions, type BetterAuthPlugin } from "better-auth"
 import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from "better-auth/api"
 import { getMigrations } from "better-auth/db/migration"
@@ -44,8 +44,8 @@ function isAuthD1(value: unknown): value is AuthD1Database {
 export interface SocialOAuthSecrets {
   readonly googleClientId?: string
   readonly googleClientSecret?: string
-  readonly appleClientId?: string
-  readonly appleClientSecret?: string
+  readonly githubClientId?: string
+  readonly githubClientSecret?: string
 }
 
 export interface EmailRateLimitConfig {
@@ -118,14 +118,14 @@ export function d1Invitees(db: AuthD1Database): Invitees {
 }
 
 function invitedAccounts(invitees: Invitees | undefined): NonNullable<BetterAuthOptions["databaseHooks"]>["user"] {
-  if (invitees === undefined) return undefined
   return {
     create: {
       before: async (user) => {
-        const person = await invitees.reserved(user.email.toLowerCase())
+        if (!user.emailVerified) throw new APIError("FORBIDDEN", { message: "Verify your email before signing in." })
+        const person = await invitees?.reserved(user.email.toLowerCase())
         return person === undefined ? undefined : { data: { ...user, id: person } }
       },
-      after: async (user) => invitees.claimed(user.email.toLowerCase()),
+      after: async (user) => invitees?.claimed(user.email.toLowerCase()),
     },
   }
 }
@@ -182,12 +182,12 @@ function humanCheckOf(config: TurnstileConfig | undefined): HumanCheck {
   return { check: "turnstile", siteKey: config.siteKey, script: `${config.endpoint.replace(/\/+$/, "")}/turnstile/v0/api.js?render=explicit` }
 }
 
-function socialSecretsFrom(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets): SocialOAuthSecrets {
+function socialProviders(secrets?: Readonly<Record<string, string>>, override?: SocialOAuthSecrets) {
+  const client = (clientId?: string, clientSecret?: string) =>
+    clientId && clientSecret ? { clientId, clientSecret, requireEmailVerification: true } : undefined
   return {
-    googleClientId: override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID,
-    googleClientSecret: override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET,
-    appleClientId: override?.appleClientId ?? secrets?.APPLE_CLIENT_ID,
-    appleClientSecret: override?.appleClientSecret ?? secrets?.APPLE_CLIENT_SECRET,
+    google: client(override?.googleClientId ?? secrets?.GOOGLE_CLIENT_ID, override?.googleClientSecret ?? secrets?.GOOGLE_CLIENT_SECRET),
+    github: client(override?.githubClientId ?? secrets?.GITHUB_CLIENT_ID, override?.githubClientSecret ?? secrets?.GITHUB_CLIENT_SECRET),
   }
 }
 
@@ -234,6 +234,7 @@ function passkeysNeedAPasskey(clock: ClockShape) {
         handler: createAuthMiddleware(async (context) => {
           const signedIn = await getSessionFromCtx(context)
           if (signedIn === null) return
+          if (context.path !== passkeyRemoval && signedIn.user.emailVerified !== true) throw new APIError("FORBIDDEN", { message: "Verify your email before adding a passkey." })
           const held = await context.context.adapter.count({ model: "passkey", where: [{ field: "userId", value: signedIn.user.id }] })
           if (context.path === passkeyRemoval && held <= 1) throw new APIError("FORBIDDEN", { message: "your last passkey stays: only deleting the account removes it" })
           const at = presentedAt(signedIn.session)
@@ -246,29 +247,6 @@ function passkeysNeedAPasskey(clock: ClockShape) {
 }
 
 const linkRequest = "/sign-in/magic-link"
-
-const oneLinkAtATime = {
-  id: "one-link-at-a-time",
-  hooks: {
-    after: [{
-      matcher: (context) => context.path === linkRequest,
-      handler: createAuthMiddleware(async (context) => {
-        const email = typeof context.body === "object" && context.body !== null && "email" in context.body ? context.body.email : undefined
-        if (typeof email !== "string" || email === "") return
-        const links = await context.context.adapter.findMany<{ readonly id: string }>({
-          model: "verification",
-          where: [
-            { field: "identifier", operator: "starts_with", value: "magic-link:" },
-            { field: "value", operator: "contains", value: `"email":${JSON.stringify(email)}` },
-          ],
-          sortBy: { field: "createdAt", direction: "desc" },
-        })
-        const earlier = links.slice(1).map((link) => link.id)
-        if (earlier.length > 0) await context.context.adapter.deleteMany({ model: "verification", where: [{ field: "id", operator: "in", value: earlier }] })
-      }),
-    }],
-  },
-} satisfies BetterAuthPlugin
 
 const turnstileProtected: ReadonlySet<string> = new Set([linkRequest, "/sign-up/email"])
 
@@ -318,7 +296,7 @@ function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig)
     id: "magic-link-email-rate-limit",
     hooks: {
       before: [{
-        matcher: (context) => context.path === "/sign-in/magic-link",
+        matcher: (context) => context.path === linkRequest,
         handler: createAuthMiddleware(async (context) => {
           const body = (typeof context.body === "object" && context.body !== null ? context.body : {}) as Record<string, unknown>
           const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
@@ -338,15 +316,34 @@ function magicLinkEmailRateLimit(clock: ClockShape, limit: EmailRateLimitConfig)
   } satisfies BetterAuthPlugin
 }
 
-function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets): Array<GenericOAuthConfig> {
+schema GitHubProfile { id: Schema.Int; login: Schema.NonEmptyString; name: string | null; email: string | null }
+schema GitHubAddress { email: Schema.NonEmptyString; verified: boolean; primary: boolean }
+
+effect function githubIdentity(base: string, token: string) {
+  provide FetchHttpClient.layer {
+    const get = (path: string) => effect {
+      const response = try HttpClient.execute(HttpClientRequest.get(`${base}/github/${path}`)
+        |> HttpClientRequest.setHeader(%, "authorization", `Bearer ${token}`))
+      return response.status === 200 ? try response.json : undefined
+    }
+    const [user, emails] = try Effect.all([get("user"), get("user/emails")], { concurrency: 2 })
+    const profile = try Schema.decodeUnknownEffect(GitHubProfile)(user)
+    const addresses = try Schema.decodeUnknownEffect(Schema.Array(GitHubAddress))(emails)
+    const address = addresses.find((row) => profile.email === null ? row.primary : row.email === profile.email)
+    if (!address) return null
+    return { id: profile.id, name: profile.name || profile.login, email: address.email, emailVerified: address.verified }
+  }
+}
+
+function buildGenericOAuthConfigs(oauthBase: string, social: ReturnType<typeof socialProviders>): Array<GenericOAuthConfig> {
   const base = oauthBase.replace(/\/+$/, "")
   const configs: Array<GenericOAuthConfig> = []
-  if (social.googleClientId && social.googleClientSecret) {
+  if (social.google) {
     configs.push({
       providerId: "google",
-      clientId: social.googleClientId,
-      clientSecret: social.googleClientSecret,
+      ...social.google,
       discoveryUrl: `${base}/google/.well-known/openid-configuration`,
+      requireIdTokenVerification: true,
       authorizationUrl: `${base}/google/o/oauth2/v2/auth`,
       tokenUrl: `${base}/google/token`,
       userInfoUrl: `${base}/google/v1/userinfo`,
@@ -354,49 +351,38 @@ function buildGenericOAuthConfigs(oauthBase: string, social: SocialOAuthSecrets)
       pkce: true,
     })
   }
-  if (social.appleClientId && social.appleClientSecret) {
+  if (social.github) {
     configs.push({
-      providerId: "apple",
-      clientId: social.appleClientId,
-      clientSecret: social.appleClientSecret,
-      discoveryUrl: `${base}/apple/.well-known/openid-configuration`,
-      authorizationUrl: `${base}/apple/auth/authorize`,
-      tokenUrl: `${base}/apple/auth/token`,
-      scopes: ["openid", "name", "email"],
+      providerId: "github",
+      ...social.github,
+      authorizationUrl: `${base}/github/login/oauth/authorize`,
+      tokenUrl: `${base}/github/login/oauth/access_token`,
+      getUserInfo: async ({ accessToken }) => accessToken
+        ? Effect.runPromise(githubIdentity(base, accessToken).pipe(Effect.catch(() => succeed(null))))
+        : null,
+      scopes: ["read:user", "user:email"],
       pkce: true,
     })
   }
   return configs
 }
 
-function nativeSocialProviders(social: SocialOAuthSecrets): BetterAuthOptions["socialProviders"] {
-  const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {}
-  if (social.googleClientId && social.googleClientSecret) {
-    providers.google = { clientId: social.googleClientId, clientSecret: social.googleClientSecret }
-  }
-  if (social.appleClientId && social.appleClientSecret) {
-    providers.apple = { clientId: social.appleClientId, clientSecret: social.appleClientSecret }
-  }
-  return Object.keys(providers).length > 0 ? providers : undefined
-}
-
 const minuteS = 60
 
 export const signInLimits = {
-  "/sign-in/magic-link": { window: 10 * minuteS, max: 5 },
+  [linkRequest]: { window: 10 * minuteS, max: 5 },
 } as const
 
 function options(setup: AuthSetup, invitees: Invitees | undefined) {
   const sendMagicLink = magicLinkSenderOf(setup)
   const turnstileCfg = setup.turnstile ?? turnstileConfigFrom(setup.endpoints, setup.secrets)
-  const social = socialSecretsFrom(setup.secrets, setup.social)
+  const social = socialProviders(setup.secrets, setup.social)
   const oauthEndpoint = setup.endpoints?.oauth ?? ""
   const genericConfigs = oauthEndpoint !== "" ? buildGenericOAuthConfigs(oauthEndpoint, social) : []
   const extraPlugins: Array<BetterAuthPlugin> = [humanCheck(turnstileCfg)]
   if (turnstileCfg !== undefined) extraPlugins.push(turnstileGuard(turnstileCfg))
   extraPlugins.push(magicLinkEmailRateLimit(setup.clock, setup.emailRateLimit ?? defaultEmailRateLimit))
   if (genericConfigs.length > 0) extraPlugins.push(genericOAuth({ config: genericConfigs }))
-  const nativeSocial = oauthEndpoint === "" ? nativeSocialProviders(social) : undefined
 
   return {
     appName: "slop.tech",
@@ -405,6 +391,16 @@ function options(setup: AuthSetup, invitees: Invitees | undefined) {
     secret: setup.secret,
     database: setup.database,
     trustedOrigins: [setup.origin],
+    user: social.google || social.github ? {
+      validateUserInfo: async ({ user, source }, ctx) => {
+        if (source.method !== "oauth") return
+        if (!user.email || user.emailVerified !== true) return { error: "email_not_verified" }
+        if (source.action === "create-user") return
+        const owner = user.id && await ctx.context.internalAdapter.findUserById(user.id)
+        if (!owner || owner.email.toLowerCase() !== user.email.toLowerCase()) return { error: "email_does_not_match" }
+        if (!owner.emailVerified) return { error: "verify_with_email_link" }
+      },
+    } : undefined,
     rateLimit: { enabled: true, storage: "database", customRules: signInLimits },
     advanced: {
       useSecureCookies: false,
@@ -417,11 +413,10 @@ function options(setup: AuthSetup, invitees: Invitees | undefined) {
       user: invitedAccounts(invitees),
       session: { create: { after: async (session) => setup.welcome?.(session.userId as PersonId) } },
     },
-    ...(nativeSocial !== undefined ? { socialProviders: nativeSocial } : {}),
+    ...(oauthEndpoint === "" ? { socialProviders: social } : {}),
     plugins: [
       passkey({ rpID: new URL(setup.origin).hostname, rpName: "slop.tech", origin: setup.origin }),
       passkeysNeedAPasskey(setup.clock),
-      oneLinkAtATime,
       magicLink({ storeToken: "hashed", expiresIn: linkLifeMinutes * 60, sendMagicLink: ({ email, url }) => sendMagicLink({ email, url }) }),
       ...extraPlugins,
     ],
@@ -441,6 +436,17 @@ export async function ensureAuthSchema(auth: Auth, db?: AuthD1Database) {
   await migrations.runMigrations()
   if (db === undefined) return
   await ensureInviteeTable(db)
+  const linkEmail = "CASE WHEN json_valid(value) THEN lower(json_extract(value, '$.email')) END"
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_replace_magic_link AFTER INSERT ON verification
+    WHEN NEW.identifier GLOB 'magic-link:*' AND json_valid(NEW.value)
+    BEGIN
+      DELETE FROM verification WHERE id <> NEW.id AND identifier GLOB 'magic-link:*'
+        AND ${linkEmail} = lower(json_extract(NEW.value, '$.email'));
+    END`).run()
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS control_revoke_magic_links AFTER DELETE ON "user"
+    BEGIN
+      DELETE FROM verification WHERE identifier GLOB 'magic-link:*' AND ${linkEmail} = lower(OLD.email);
+    END`).run()
   await db.prepare("DROP TABLE IF EXISTS passkey_step_ups").run()
 }
 

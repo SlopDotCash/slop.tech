@@ -51,6 +51,9 @@ type Role = "Owner" | "Admin" | "Developer" | "Billing"
 const sharedLink = "a".repeat(64)
 const endedLink = "b".repeat(64)
 const invalidPreviewLink = "d".repeat(64)
+const protectedLink = "f".repeat(64)
+const reviewGrant = "a".repeat(43)
+const reviewPassword = "harbor design May"
 const designOrg = ids.make("OrgId")
 const designProject = ids.make("ProjectId")
 const designThread = ids.make("ThreadId")
@@ -84,6 +87,7 @@ interface ServerOptions {
 }
 
 function makeServer(options: ServerOptions = {}) {
+  const windows = { target: "macos", version: "1.0.2" }
   let publishPreviews = (_previews: Previews): void => assert.fail("No preview subscription")
   let publishShare = (_link: string): void => assert.fail("No review subscription")
   const share = {
@@ -92,12 +96,16 @@ function makeServer(options: ServerOptions = {}) {
   }
   const role = options.role ?? "Owner"
   let reviewer: { name: string; subscribed: boolean; verdict?: "approved" } | undefined
+  const privateAccess = { grant: reviewGrant, visitor: "visitor:" + "b".repeat(64) }
   const staff = {
+    invites: new Map<string, Record<string, unknown>>(),
+    logs: new Array<Record<string, unknown>>(),
+    changes: new Array<Record<string, unknown>>(),
     granted: options.staff === true,
     accessDelays: new Array<Promise<void>>(),
     status: 200,
     organizations: [
-      { id: ids.make("OrgId"), name: "Trial Heavy", slug: "heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450 },
+      { id: ids.make("OrgId"), name: "Trial Heavy", slug: "heavy", builders: 1, revenueCents: 0, costCents: 450, marginCents: -450, suspended: false },
       { id: ids.make("OrgId"), name: "Tidewater Studio", slug: "tidewater", builders: 2, revenueCents: 9000, costCents: 6200, marginCents: 2800 },
       { id: ids.make("OrgId"), name: "Anchor Labs", slug: "anchor", builders: 4, revenueCents: 18000, costCents: 6000, marginCents: 12000 },
       ...Array.from({ length: 23 }, (_, index) => ({ id: ids.make("OrgId"), name: `Workspace ${index}`, slug: `workspace-${index}`, builders: 1 })),
@@ -112,7 +120,7 @@ function makeServer(options: ServerOptions = {}) {
   const org = design || options.canonicalOrg ? designOrg : "tidewater"
   const approvals = approvalServer(org, "ProductionDeploy", 1500)
   const project = design ? designProject : "harbor"
-  const userId = "mara"
+  let userId = "mara"
   const createdAt = new Date().toISOString()
   const generation: { status: number; reply: { kind: string; person: string; org: string; through?: number } } = {
     status: 200,
@@ -131,7 +139,7 @@ function makeServer(options: ServerOptions = {}) {
     id: `s${i}`, token: `device-${i}`, userId, userAgent, updatedAt: createdAt,
   }))
   let passkeyAt = Date.now() - 12 * 60_000
-  const toolCalls: Array<{ readonly tool: string; readonly input: unknown }> = []
+  const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown> }> = []
 
   const scenes: Record<string, unknown> = {
     [`org:${org}/identity/mara`]: { name: "Tidewater Studio", role, phase: "Active", suspended: false, daysDeleted: 0 },
@@ -142,7 +150,9 @@ function makeServer(options: ServerOptions = {}) {
           id: "deposits",
           title: "Deposits and refunds",
           body: "Guests pay a 25% deposit on booking.",
+          version: 7,
           stories: [
+            { spec: "payments", story: "s2", title: "Charge a deposit", drift: "prd", thread: "charge-deposit", specVersion: 1, rules: [] },
             {
               spec: "payments",
               story: "s4",
@@ -155,6 +165,7 @@ function makeServer(options: ServerOptions = {}) {
                 { id: "r4", title: "Currency rounds down to cents", state: "unchecked" },
               ],
             },
+            { spec: "payments", story: "s5", title: "Extend a booking", drift: "spec", specVersion: 2, rules: [] },
           ],
         },
         {
@@ -244,7 +255,7 @@ function makeServer(options: ServerOptions = {}) {
 
     if (path === "/auth/get-session") {
       if (!signedIn) return jsonResponse({ error: "unauthorized" }, 401)
-      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: "Mara Okafor", email: "mara@tidewater.example", staff: true, role: "admin" } })
+      return jsonResponse({ session: { id: "s0", passkeyAt }, user: { id: userId, name: userId === "mara" ? "Mara Okafor" : "Sam Lee", email: `${userId}@tidewater.example`, staff: true, role: "admin" } })
     }
     if (path === "/auth/organization/list") {
       if (!signedIn) return jsonResponse([], 401)
@@ -255,10 +266,38 @@ function makeServer(options: ServerOptions = {}) {
       if (url.searchParams.get("org") !== org || init.cache !== "no-store") return jsonResponse({}, 400)
       return jsonResponse(generation.reply, generation.status)
     }
-    if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+    if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs" || path === "/api/v1/staff/invites" || path === "/api/v1/staff/suspension" || path === "/api/v1/staff/logs") {
       if (!signedIn || init?.credentials !== "include" || new Headers(init.headers).get("x-slop-person") !== userId) return jsonResponse({}, 403)
       if (path === "/api/v1/staff/access") return jsonResponse({ staff: staff.granted })
       if (!staff.granted) return jsonResponse({}, 403)
+      if (path === "/api/v1/staff/logs") {
+        if (typeof init.body !== "string" || init.method !== "POST" || !new Headers(init.headers).has("idempotency-key")) return jsonResponse({}, 400)
+        const query = decodeRequestBody(init.body)
+        staff.logs.push(query)
+        const org = staff.organizations[0]
+        const at = 1700000000000
+        return jsonResponse({
+          items: [{ at, position: query.before ? 1 : 2, category: "build", summary: query.before ? "Earlier check" : "Verified build", org: org.id, name: org.name }],
+          ...(!query.before && { before: { at, position: 2 } }),
+        })
+      }
+      if (path === "/api/v1/staff/suspension") {
+        const headers = new Headers(init.headers)
+        if (typeof init.body !== "string" || init.method !== "POST" || headers.has("x-vibecloud-support") || !headers.has("idempotency-key")) return jsonResponse({}, 400)
+        const action = decodeRequestBody(init.body)
+        staff.changes.push(action)
+        const row = staff.organizations.find((item) => item.id === action.org)
+        if (!row || !("suspended" in row) || row.name !== action.name || row.suspended === (action.kind === "suspend")) return jsonResponse({}, 409)
+        row.suspended = action.kind === "suspend"
+        return jsonResponse({ org: row.id, suspended: row.suspended })
+      }
+      if (path === "/api/v1/staff/invites") {
+        if (typeof init.body !== "string" || init.method !== "POST" || !new Headers(init.headers).has("idempotency-key")) return jsonResponse({}, 400)
+        const action = decodeRequestBody(init.body)
+        if (action.kind === "issue") staff.invites.set("promo_test", { ...action, active: true, redemptions: 0, promotion: "promo_test" })
+        if (action.kind === "revoke" && typeof action.promotion === "string") staff.invites.delete(action.promotion)
+        return jsonResponse({ items: [...staff.invites.values()] })
+      }
       const limit = Number(url.searchParams.get("limit"))
       const offset = Number(url.searchParams.get("offset"))
       return jsonResponse({ kind: "orgs", limit, offset, items: staff.organizations.slice(offset, offset + limit) }, staff.status)
@@ -317,6 +356,8 @@ function makeServer(options: ServerOptions = {}) {
     }
 
     if (path.startsWith("/api/v1/tools/")) {
+      const person = new Headers(init?.headers).get("x-slop-person")
+      if (person !== null && (!signedIn || person !== userId)) return jsonResponse({ error: "unauthorized" }, 401)
       const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
       const body: Record<string, unknown> = typeof init?.body === "string" ? decodeRequestBody(init.body) : {}
       if (!webRequest(init?.method, tool, body)) return jsonResponse({}, 400)
@@ -333,7 +374,11 @@ function makeServer(options: ServerOptions = {}) {
         return jsonResponse({ kind: "done", seq: staff.visits.size, value: {
           org: staff.mismatch ? ids.make("OrgId") : row.id, name: row.name, builders: row.builders, suspended: false, plan: "Trial",
           ...(staff.inconsistentBill ? { billCents: 1200, planChargedCents: 0, cashSpentCents: 600 } : {}),
-          projects: [{ id: "delta", name: "Project Delta" }], activity: [],
+          stopped: false, freePromptsUsed: 8, freeSecondsUsed: 61,
+          projects: [{ id: "delta", name: "Project Delta", running: 4, waiting: 1, leases: 2, usage: { project: "delta", calls: 12, prompts: 8, tokens: 150, seconds: 61, charged: 28 } }],
+          ...(JSON.stringify(body.activity) === JSON.stringify({ through: 400, offset: 5 })
+            ? { activity: [{ id: "earlier", summary: "Updated a thread", occurredAt: 300 }] }
+            : { activity: [{ id: "later", summary: "Requested a merge", occurredAt: 400 }], older: { through: 400, offset: 5 } }),
         } })
       }
       if (tool === "builds_readTarget") {
@@ -343,9 +388,11 @@ function makeServer(options: ServerOptions = {}) {
         }
         const state = scenes[`project:${org}/${project}/builds/${key}`]
         const metadata = key === "windows"
-          ? { org, project, key: "macos", activeDeviceSessionId: "mac-2", lastRecordingUrl: "https://r2.slop.example/rec-2.mp4" }
+          ? { org, project, key: windows.target, activeDeviceSessionId: "mac-2", lastRecordingUrl: "https://r2.slop.example/rec-2.mp4" }
           : { org, project, key, activeDeviceSessionId: "sim-1", lastRecordingUrl: "https://r2.slop.example/rec-1.mp4" }
-        return jsonResponse({ kind: "done", seq: 1, value: { ...nativeTarget(key, target, state, metadata), deviceAvailable: true } })
+        const current = nativeTarget(key, target, state, metadata)
+        if (key === "windows") current.storeFile.version = windows.version
+        return jsonResponse({ kind: "done", seq: 1, value: { ...current, deviceAvailable: true } })
       }
 
       if (tool === "hosting_readHosting") {
@@ -370,15 +417,20 @@ function makeServer(options: ServerOptions = {}) {
         return jsonResponse({ kind: "done", seq: 0, value: { linkOpens: false } })
       }
       if (tool === "review_share") return jsonResponse({ kind: "done", seq: 1, value: { linkOpens: true, link: sharedLink } })
-      if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name, subscribed: !!body.email }
-      if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
-      if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve") {
+      if (tool === "review_openLink" || tool === "review_joinReview" || tool === "review_approve" || tool === "review_comment") {
         if (body.link === endedLink) return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: tool } }, 409)
+        if (body.link === protectedLink && body.password !== reviewPassword && body.grant !== privateAccess.grant) {
+          if (tool !== "review_openLink") return jsonResponse({ kind: "refused", why: { kind: "Rejected", event: "reviewGrantExpired" } }, 403)
+          return jsonResponse({ kind: "done", seq: 0, value: { passwordRequired: true } })
+        }
+        if (tool === "review_joinReview" && typeof body.name === "string") reviewer = { name: body.name, subscribed: !!body.email }
+        if (tool === "review_approve" && reviewer) reviewer.verdict = "approved"
         return jsonResponse({
           kind: "done",
           seq: 1,
           value: {
             project: "Harbor Booking",
+            ...(body.link === protectedLink && { grant: privateAccess.grant, reviewerKey: privateAccess.visitor }),
             me: reviewer,
             versions: [{ n: 2, minutesAgo: 5, url: body.link === invalidPreviewLink ? "https://tidewater--harbor--t2.preview.slop.tech" : `https://tenant.slop.tech/_slop/review/${"c".repeat(64)}/${"b".repeat(40)}/` }],
             comments: [{ n: 1, v: 2, x: 40, y: 30, by: "Mara", text: "Check mobile spacing", state: "open", replies: [] }],
@@ -441,7 +493,11 @@ function makeServer(options: ServerOptions = {}) {
     return response
   }
   return {
-    fetcher, toolCalls, passkeys, sessions, staff, agents,
+    fetcher, toolCalls, passkeys, sessions, staff, agents, windows, privateAccess,
+    switchAccount: () => {
+      userId = "sam"
+      scenes[`org:${org}/identity/sam`] = scenes[`org:${org}/identity/mara`]
+    },
     publishPreviews: (previews: Previews) => publishPreviews(previews),
     publishShare: (link: string) => publishShare(link),
   }
@@ -520,8 +576,19 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await page.shows("Saved Deposits and refunds")
 
   clickByText("Update story")
-  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && typeof c.input === "object" && c.input !== null && "id" in c.input && c.input.id === 4)))
+  await waitForUi(() => assert.isTrue(page.server.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
   await page.close()
+
+  const update = mountApp("/tidewater/harbor/prd/deposits?story=s5")
+  await update.shows("Extend a booking")
+  clickByText("Add to PRD")
+  const revision = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no PRD draft")
+  const body = "Guests pay a 25% deposit and can extend by one night."
+  setInput(revision, body)
+  clickByText("Save")
+  const target = { org: "tidewater", project: "harbor", section: "deposits", id: 5, expectedVersion: 7, expectedSpecVersion: 2 }
+  await waitForUi(() => assert.deepEqual(update.server.toolCalls.find((c) => c.tool === "prd_catchUpPrd")?.input, { ...target, body }))
+  await update.close()
 })
 
 it(`Design screen and bare Client Review surface handle versions, share links, comments, verdicts, and ended links (spec/review/index.md, "Story: Share a prototype with a client"; spec/review/index.md, "Story: Comment and approve as a client")`, async () => {
@@ -550,6 +617,29 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   }))
   await changed.close()
 
+  const secured = mountApp(`/tidewater/${designProject}/design`, { unsharedRevision: true })
+  await secured.shows("Password (optional)")
+  const password = await waitForUi(() => document.querySelector<HTMLInputElement>("#share-password") ?? assert.fail("no password input"))
+  setInput(password, reviewPassword)
+  act(() => document.querySelector<HTMLButtonElement>("#design-share")?.click())
+  await waitForUi(() => assert.deepEqual(secured.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
+    org: designOrg, project: designProject, threadId: designThread, sha: designSha, password: reviewPassword,
+  }))
+  await secured.close()
+
+  const switched = mountApp(`/tidewater/${designProject}/design`, { unsharedRevision: true })
+  const previous = await waitForUi(() => document.querySelector<HTMLInputElement>("#share-password") ?? assert.fail("no password input"))
+  setInput(previous, reviewPassword)
+  switched.server.switchAccount()
+  act(() => document.querySelector<HTMLButtonElement>("#design-share")?.click())
+  await waitForUi(() => assert.strictEqual(document.querySelector<HTMLInputElement>("#share-password")?.value, ""))
+  assert.isFalse(switched.server.toolCalls.some((c) => c.tool === "review_share"))
+  act(() => document.querySelector<HTMLButtonElement>("#design-share")?.click())
+  await waitForUi(() => assert.deepEqual(switched.server.toolCalls.find((c) => c.tool === "review_share")?.input, {
+    org: designOrg, project: designProject, threadId: designThread, sha: designSha,
+  }))
+  await switched.close()
+
   const reviewPath = `/${designOrg}/${designProject}/design?view=review`
   const pinned = `thread=${designThread}&revision=${designSha}`
   const designUrl = currentPreview.previewUrl
@@ -568,7 +658,8 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await previews.close()
 
   const recover = async (path: string, url?: string) => {
-    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    const link = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`main a[href="${path}"]`) ?? assert.fail(`No recovery link to ${path}`))
+    assert.isNull(link.closest("[inert]"))
     assert.isNull(document.querySelector("iframe"))
     assert.isNull(document.querySelector("#design-share"))
     act(() => link.click())
@@ -663,7 +754,7 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await conflict.close()
 
   const empty = mountApp(`${reviewPath}&${pinned}&section=deposits&story=s4`, { unsharedRevision: true, previews: [] })
-  await recover(`/${designOrg}/${designProject}/design?view=edit`)
+  await recover(`/${designOrg}/${designProject}/chat`)
   await empty.close()
 
   const review = mountApp(`/r/${sharedLink}`, { signedIn: false })
@@ -679,6 +770,51 @@ it(`Design screen and bare Client Review surface handle versions, share links, c
   await waitForUi(() => assert.isTrue(review.server.toolCalls.some((c) => c.tool === "review_approve")))
   await review.shows("You approved v2")
   await review.close()
+
+  const privateReview = mountApp(`/r/${protectedLink}`, { signedIn: false })
+  const unlock = await waitForUi(() => document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("no unlock field"))
+  assert.isNull(document.querySelector("iframe"))
+  setInput(unlock, "incorrect")
+  clickByText("Open review")
+  await waitForUi(() => assert.isNotNull(document.querySelector('[role="alert"]')))
+  assert.isNull(document.querySelector("iframe"))
+  setInput(unlock, reviewPassword)
+  clickByText("Open review")
+  const guest = await waitForUi(() => document.querySelector<HTMLInputElement>("#review-name") ?? assert.fail("no guest field"))
+  setInput(guest, "Sam")
+  clickByText("Continue")
+  await privateReview.shows("Looks good")
+  assert.deepEqual(privateReview.server.toolCalls.find((c) => c.tool === "review_joinReview")?.input,
+    { link: protectedLink, name: "Sam", grant: reviewGrant })
+  const comment = () => document.querySelector<HTMLTextAreaElement>("#review-comment") ?? assert.fail("no comment field")
+  const feedback = () => privateReview.server.toolCalls.filter(({ tool }) => tool === "review_comment")
+  const renew = async (nextGrant: string) => {
+    privateReview.server.privateAccess.grant = nextGrant
+    clickByText("Post")
+    await privateReview.shows("Your session expired")
+    assert.isNull(document.querySelector("iframe"))
+    assert.isNull(document.querySelector("#review-comment"))
+    setInput(document.querySelector<HTMLInputElement>("#review-password") ?? assert.fail("no password prompt"), reviewPassword)
+    clickByText("Open review")
+    await privateReview.shows("Looks good")
+  }
+  setInput(comment(), "Move the total above the button")
+  const selectThread = () => act(() => (document.querySelector<HTMLButtonElement>('[aria-label="Comment threads"] button') ?? assert.fail("no discussion")).click())
+  const reply = () => document.querySelector<HTMLInputElement>('[aria-label="Reply to comment 1"]') ?? assert.fail("no reply field")
+  selectThread()
+  setInput(reply(), "Keep the mobile spacing")
+  await renew("c".repeat(43))
+  assert.strictEqual(comment().value, "Move the total above the button")
+  assert.strictEqual(reply().value, "Keep the mobile spacing")
+  assert.lengthOf(feedback(), 1)
+  privateReview.server.privateAccess.visitor = "visitor:" + "d".repeat(64)
+  await renew("e".repeat(43))
+  assert.strictEqual(comment().value, "")
+  selectThread()
+  assert.strictEqual(reply().value, "")
+  assert.lengthOf(feedback(), 2)
+  assert.deepEqual(feedback()[1]?.input, { link: protectedLink, text: "Move the total above the button", version: 2, grant: "c".repeat(43) })
+  await privateReview.close()
 
   const invalid = mountApp(`/r/${invalidPreviewLink}`, { signedIn: false })
   await invalid.shows("This preview is unavailable.")
@@ -746,6 +882,14 @@ it(`Ship screen covers all 7 targets (Web, PWA, iOS, Android, macOS, Windows, Li
   assert.isFalse(document.body.textContent.includes("https://releases.slop.example/harbor/windows/latest.json"))
   assert.isNull(document.querySelector('a[href="https://r2.slop.example/rec-2.mp4"]'))
   assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Stop"))
+  web.server.windows.target = "windows"
+  clickByText("Check again")
+  await web.shows("Could not verify this device session")
+  assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Release download"))
+  web.server.windows.version = "1.0.3"
+  clickByText("Check again")
+  await web.shows("Release download")
+  assert.isFalse(web.server.toolCalls.some(({ tool, input }) => tool !== "builds_readTarget" && input.key === "windows"))
   await web.close()
 })
 
@@ -753,8 +897,12 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   const page = mountApp("/tidewater/agents", { role: "Developer", canonicalOrg: true })
   await page.shows("studio-a")
   const access = page.server.agents.generation
-  await page.shows("Surplus generation uses your trial points.")
+  await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
   const refresh = () => act(() => { window.dispatchEvent(new Event("pageshow")) })
+  access.reply.kind = "promptLimit"
+  refresh()
+  await page.shows("All 10 free prompts used.")
+  assert.isNull(document.querySelector('a[href$="/billing"]'))
   access.reply.kind = "approvalRequired"
   refresh()
   await page.shows("Ask an Owner or Billing member to approve your builder seat.")
@@ -782,7 +930,7 @@ it(`Agents screen verifies a disconnect, keeps other grants and offers setup wit
   access.reply.kind = "subscriptionRequired"
   delete access.reply.through
   clickByText("Check again")
-  await page.shows("A Builder subscription is required")
+  await page.shows("A paid subscription is required")
   const row = (clientId: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="Disconnect Studio CLI (${clientId})"]`) ?? assert.fail("Missing client")
   assert.include(row("studio-a").closest("li")?.textContent ?? "", "openid, mcp")
   assert.include(row("studio-b").closest("li")?.textContent ?? "", "No workspace access")
@@ -930,7 +1078,7 @@ it(`Account and Approve screens handle passkey freshness, notifications, approva
   }
 })
 
-it(`Staff console sorts organizations lowest margin first, opens read-only support view, protects unavailable actions and refuses non-staff (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
+it(`Staff console sorts organizations lowest margin first, confirms suspension separately from support and refuses non-staff (spec/billing/index.md, "Story: Watch each organization's margin"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Only staff suspend or reinstate an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/containers/index.md, "Story: Clean up after me")`, async () => {
   const nonStaff = mountApp("/staff/organizations", { staff: false })
   await nonStaff.shows("Not found")
   await nonStaff.close()
@@ -965,6 +1113,32 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   clickByText("Previous")
   await page.shows("Trial Heavy")
 
+  const target = staff.organizations[0] ?? assert.fail("Missing organization")
+  const confirm = () => document.querySelector<HTMLInputElement>("main label input") ?? assert.fail("Missing name confirmation")
+  assert.isNull(document.querySelector('[aria-label="Manage access for Anchor Labs"]'))
+  clickByText("Manage access")
+  setInput(confirm(), "Anchor Labs")
+  clickByText("Suspend organization")
+  assert.isEmpty(staff.changes)
+  setInput(confirm(), target.name)
+  target.name = "Updated Studio"
+  clickByText("Suspend organization")
+  await page.shows("Organization details changed")
+  assert.deepStrictEqual(staff.changes, [{ org: target.id, name: "Trial Heavy", kind: "suspend" }])
+  target.name = "Trial Heavy"
+  clickByText("Refresh")
+  await page.shows("Trial Heavy")
+  clickByText("Manage access")
+  setInput(confirm(), target.name)
+  clickByText("Suspend organization")
+  await page.shows("Suspended")
+  clickByText("Manage access")
+  setInput(confirm(), target.name)
+  clickByText("Reinstate organization")
+  await page.shows("Not suspended")
+  assert.deepStrictEqual(staff.changes.slice(1), ["suspend", "reinstate"].map((kind) => ({ kind, org: target.id, name: target.name })))
+  assert.isEmpty([...staff.visits])
+
   const openButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => b.textContent?.trim() === "Open read-only")
   staff.mismatch = true
   act(() => openButtons[0]?.click())
@@ -979,6 +1153,7 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   staff.inconsistentBill = false
   clickByText("Try again")
   await page.shows("Support view · read-only for Trial Heavy")
+  assert.isNull(document.querySelector('[aria-label^="Manage access for"]'))
   await page.shows("Project Delta")
   assert.strictEqual(staff.visits.size, 1)
   assert.notInclude(page.text(), "$0.00")
@@ -998,16 +1173,52 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   clickByText("Open read-only")
   await page.shows("Project Delta")
   assert.strictEqual(staff.visits.size, 3)
+  await page.shows("8 prompts")
+  await page.shows("2 active leases")
+  clickByText("View as customer")
+  await page.shows("1 waiting on you")
+  await page.shows("118m 59s")
+  const grid = document.querySelector('[aria-label="Project list"]') ?? assert.fail("Missing read-only workspace")
+  assert.include(grid.textContent, "Project Delta")
+  assert.isNull(grid.querySelector("a, button, input, textarea"))
+  assert.notInclude(page.text(), "Requested a merge")
+  clickByText("Back to usage")
+  clickByText("Older activity")
+  await page.shows("Updated a thread")
+  await page.shows("Requested a merge")
+  assert.strictEqual(staff.visits.size, 4)
   clickByText("Close support view")
 
-  clickByText("Keys")
-  await page.shows("Deal keys unavailable")
+  clickByText("Discounts")
+  await page.shows("No active codes")
   assert.notInclude(page.text(), "New deal key")
-
-  clickByText("Cleanup")
-  await page.shows("Provider inventory unavailable")
+  const inviteFields = document.querySelectorAll<HTMLInputElement>("form label input")
+  setInput(inviteFields.item(0), "studio25")
+  setInput(inviteFields.item(1), "25")
+  setInput(inviteFields.item(2), "3")
+  clickByText("Create code")
+  await page.shows("STUDIO25")
+  assert.deepInclude(staff.invites.get("promo_test"), { months: 3, percent: 25, code: "STUDIO25" })
+  clickByText("Revoke")
+  await page.shows("Stop new redemptions")
+  assert.strictEqual(staff.invites.size, 1)
+  clickByText("Stop new redemptions")
+  await page.shows("No active codes")
+  assert.strictEqual(staff.invites.size, 0)
   assert.notInclude(page.text(), "Nothing unowned at providers")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
+  clickByText("Logs")
+  await page.shows("Verified build")
+  clickByText("Trial Heavy")
+  const org = staff.organizations[0].id
+  await waitForUi(() => assert.deepEqual(staff.logs.at(-1), { org }))
+  await page.shows("Older events")
+  clickByText("Older events")
+  await page.shows("Earlier check")
+  assert.deepEqual(staff.logs.at(-1), { org, before: { at: 1700000000000, position: 2 } })
+  clickByText("Reset")
+  await page.shows("Verified build")
+  assert.deepEqual(staff.logs.at(-1), {})
   clickByText("Organizations")
   await page.shows("Trial Heavy")
   clickByText("Open read-only")
@@ -1039,6 +1250,6 @@ it(`Staff console sorts organizations lowest margin first, opens read-only suppo
   })
   assert.notInclude(page.text(), "Project Delta")
   assert.notInclude(page.text(), "Trial Heavy")
-  assert.strictEqual(staff.visits.size, 4)
+  assert.strictEqual(staff.visits.size, 5)
   await page.close()
 })

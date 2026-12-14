@@ -138,8 +138,9 @@ lemma InitialActivity(w: Wallet, hadTrial: bool)
 }
 
 lemma InitialTrial(w: Wallet, hadTrial: bool)
+  requires w.freePromptsUsed == 0 && w.freeSecondsUsed == 0
   requires !w.trialGranted && w.trialDays == 0 && w.trialCredit == 0
-  requires w.spent == 0 && w.cashSpent == 0 && w.planCharged == 0 && !w.dormantClosed
+  requires w.spent == 0 && w.cashSpent == 0 && w.planCharged == 0 && w.planDiscount == 0 && !w.dormantClosed
   ensures alwaysTrialRunsWhileCreditAndDaysLast(makeOrganization(w, hadTrial))
   ensures alwaysTrialWithinItsGrant(makeOrganization(w, hadTrial))
   ensures alwaysCashSpentWithinSpent(makeOrganization(w, hadTrial))
@@ -264,18 +265,18 @@ lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, i
   }
 }
 
-lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMilli: int, by_: Role)
-  ensures (lawSettlementStaysWithinBothCaps(w, due, providerMilli, by_) == true)
+lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMilli: int, seconds: int, by_: Role)
+  ensures (lawSettlementStaysWithinBothCaps(w, due, providerMilli, seconds, by_) == true)
 {
-  if canSettleUsage(w, due, providerMilli, by_) {
-    var after := settleUsage(w, due, providerMilli, by_);
+  if canSettleUsage(w, due, providerMilli, seconds, by_) {
+    var after := settleUsage(w, due, providerMilli, seconds, by_);
     assert machineBudget(w) >= 0;
     if w.projectPaused || w.buildsPaused || funds(w) <= 0 {
       assert after.spent == w.spent && funds(after) == funds(w);
     } else {
       var paid := billing__prices_atMost(billing__prices_atMost(due, machineBudget(w)), funds(w));
       assert 0 <= paid <= due && paid <= machineBudget(w);
-      assert after == payQuotedUsage(due, providerMilli, w);
+      assert after == payQuotedUsage(due, providerMilli, w).(freeSecondsUsed := w.freeSecondsUsed + coveredSeconds(w, seconds));
       assert after.spent == w.spent + paid;
       assert funds(after) == funds(w) - paid;
     }

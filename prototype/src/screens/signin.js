@@ -11,7 +11,6 @@
 .public-body > .page.signin { max-width: 24rem; gap: 2rem; padding-top: clamp(1rem, 6vw, 4rem); }
 .public-body > .page.signin.device { max-width: 28rem; }
 .public-body > .page.start { max-width: 36rem; gap: 2rem; padding-top: clamp(1rem, 5vw, 3rem); }
-.signin-trial { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
 .signin-providers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.5rem; }
 .signin-ids { display: flex; flex-direction: column; gap: 1rem; }
 .signin-ids .btn.lg { width: 100%; justify-content: center; }
@@ -31,6 +30,7 @@
       <form class="signin-email" data-submit="signin-email"><label class="sr" for="signin-email">Email</label><input class="input" type="email" id="signin-email" data-model="ui.signinEmail" value="${esc(s.ui.signinEmail)}" placeholder="you@example.com" autocomplete="email"><button type="submit" class="btn">Email me a link</button></form>
     </div>`;
   const sent = (s, act) => `<div class="stack" data-email-act="${act}"><strong>Check your email</strong><span class="small quiet clip">${esc(s.ui.signinEmail)}</span>
+      <span class="small quiet">Only the latest link works. Use it once within 15 minutes.</span>
       <div class="row">${ui.btn("Back", "set", { kind: "ghost", data: { path: "ui.signinStep", value: "choose" } })}</div></div>`;
   const doors = (s, act, passkey) => (s.ui.signinStep === "sent" ? sent(s, act) : ids(s, act, passkey));
 
@@ -45,7 +45,7 @@
       return `<div class="page signin device"><h1>Confirm sign-in</h1>
         <div class="card device-card"><p><strong>${esc(harness)} on ${esc(computer)}</strong> wants to sign in</p><div class="device-code">${esc(p.code)}</div></div>
         ${doors(s, "signin-device-join", "signin-back")}
-        <p class="small quiet">New here? Continuing creates your account · 5 trial credits, 30 days, no card</p></div>`;
+        <p class="small quiet">New here? Continuing creates your account. ${VC.free.terms}</p></div>`;
     }
     if (s.ui.deviceDone === p.code) return `<div class="page signin device"><h1>Confirm sign-in</h1><div class="row">${ui.dot("ok", "approved")}<span>You can go back to your terminal.</span></div></div>`;
     const asks = p.pair ? `<strong>${esc(p.pair)}</strong> wants to run ${esc(harness)} for <strong class="nowrap">${esc(s.me.name)}</strong>`
@@ -140,15 +140,14 @@
       const atts = s.ui.promptAttachments || [];
       return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: 5 trial credits, 30 days, no card"><span>5 trial credits</span><span>30 days</span><span>No card</span></div>` : ""}
+        ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : ""}
+        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
       </div>`;
     },
   });
 
-  /* A new organization on the trial: no projects yet, 5 trial credits for 30 days and no card. */
-  const TRIAL = { cents: 500, days: 30 };
+  const TRIAL = { cents: Studio.trialGrant, days: Studio.trialLength };
   const newOrg = (s, name, me, trial, k = null) => {
     const b = s.billing;
     const entry = (what) => ({ icon: "receipt", what, by: me.name, channel: "web", ...VC.activityStamp() });
@@ -283,7 +282,6 @@
     const s = VC.state;
     const before = s.projects.length;
     Object.assign(s.ui.newProject, { start: "browser", from: "prompt", repo: null });
-    s.ui.buildMode = "build";
     VC.act("create-project");
     if (s.projects.length > before) s.ui.startDone = null;
   });

@@ -31,10 +31,12 @@ import { navigate } from "../../location.ts"
 import { agoText, points } from "../../money.ts"
 import { confirmedRefusal, replyFailureMessage } from "../../projects.ts"
 import { attempt } from "../../run.ts"
+import { may } from "../../shell/may.ts"
+import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
 import { buildSendInput } from "../chat/chatFrames.ts"
 import { DomainRegistration } from "./DomainRegistration.tsx"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { type ShipAct, stateVariant, type WebFrame } from "./frames.ts"
 import { ProductionRelease } from "./ProductionRelease.tsx"
 import { type DomainInfo, type HostingRelease, refreshHosting, releasePending, type ReleaseProject, watchHosting } from "./release.vibe"
@@ -93,15 +95,21 @@ function ReleaseHistory({ web, release, act, canApprove }: {
   )
 }
 
-function Domains({ where, project, info, canApprove, loading, needsRelease }: {
+function Domains({ where, project, info, production, canApprove, loading, managedDomains }: {
   readonly where: Where
   readonly project: ReleaseProject
   readonly info?: DomainInfo
-  readonly needsRelease: boolean
+  readonly production?: HostingRelease["production"]
+  readonly managedDomains: boolean
   readonly canApprove: boolean
   readonly loading: boolean
 }) {
-  const [draft, setDraft] = useState("")
+  const [draft, setDraft] = useState<string>()
+  const meter = valueOf(useFrame(where.runtime, may(where.orgFrame?.role, "topUp") ? meterOf(project.org) : undefined, "missing"))
+  const registered = meter?.registration?.orders.find((order) => order.org === project.org && order.project === project.project &&
+    !order.sandbox && order.status === "registered" && order.approvedAt && order.registrationCents && order.expiresOn &&
+    Date.parse(order.expiresOn) > Date.now())
+  const address = draft ?? registered?.hostname ?? ""
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [refreshing, setRefreshing] = useState<DomainInfo>()
@@ -112,11 +120,11 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
     : info?.customDomain?.status === "removing" ? info.customDomain.hostname : undefined
   const provider = info?.customDomain?.hostname === current ? info?.customDomain : undefined
   const connected = app?.domain === "Serving" && provider?.status === "active"
-  const live = connected && !app.stopped
+  const live = connected && !app.stopped && production?.status === "live"
   const quote = info?.quotes.domain
-  const canAdd = info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
-  const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
-  const hostname = draft.trim().toLowerCase()
+  const canAdd = production?.status === "live" && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
+  const canRemove = canApprove && managedDomains && provider !== undefined && provider.status !== "removing"
+  const hostname = address.trim().toLowerCase()
   const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
   const refresh = () => {
     setRefreshing(info)
@@ -126,8 +134,8 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
     setBusy(true)
     setError(undefined)
     const outcome = await attempt(where.runtime, "add" in command
-      ? callTool("hosting_addDomain", { ...project, hostname: command.add, quotedMonthlyCents: command.quotedMonthlyCents })
-      : callTool("hosting_removeDomain", { ...project, hostname: command.remove }))
+      ? launchTool(where.viewer.id, "hosting_addDomain", { ...project, hostname: command.add, quotedMonthlyCents: command.quotedMonthlyCents })
+      : launchTool(where.viewer.id, "hosting_removeDomain", { ...project, hostname: command.remove }))
     const failure = replyFailureMessage(outcome, "Could not confirm the domain change. Refresh to check its status.")
     setError(failure)
     if (failure === undefined) {
@@ -150,7 +158,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="break-all font-mono text-sm">{current}</span>
             <Badge variant={live ? "success" : provider?.status === "failed" ? "danger" : "warning"} dot>
-              {live ? "Live" : connected ? "Production stopped" : provider?.status === "removing" ? "Removing" : provider?.status === "failed" ? "Verification failed"
+              {live ? "Live" : connected && (app.stopped || production?.status === "stopped") ? "Production stopped" : provider?.status === "removing" ? "Removing" : provider?.status === "failed" ? "Verification failed"
                 : provider?.status === "pending" ? "Waiting for DNS and certificate" : "Connection unconfirmed"}
             </Badge>
           </div>
@@ -194,7 +202,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
         >
           <Label htmlFor="ship-domain">Link a domain you own</Label>
           <div className="flex flex-wrap items-center gap-2">
-            <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={draft} disabled={pending}
+            <Input id="ship-domain" placeholder="www.example.com" className="min-w-48 flex-1 font-mono" value={address} disabled={pending}
               onChange={(e) => { setDraft(e.target.value); setError(undefined) }} />
             <Button type="submit" variant="outline" disabled={pending || !valid}>Add for {points(canAdd.quotedMonthlyCents)}/month</Button>
           </div>
@@ -203,7 +211,7 @@ function Domains({ where, project, info, canApprove, loading, needsRelease }: {
       ) : (
         <p className="text-sm text-muted-foreground">{loading ? "Loading domain" : !info ? "Could not load domain status."
           : info.app.paused ? "Resume builds to link a domain." : !canApprove ? "An owner or admin can link an existing domain."
-          : needsRelease ? "Publish this project to production before linking a domain."
+          : managedDomains && !production ? "Publish this project to production before linking a domain."
           : "Domain linking is currently unavailable."}</p>
       )}
     </section>
@@ -301,7 +309,7 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
   readonly canBuild: boolean
 }) {
   const scope = `${project.org}/${project.project}`
-  const live = useLive(where.runtime, `hosting/${scope}`, () => watchHosting(project))
+  const live = useLive(where.runtime, `hosting/${where.viewer.id}/${scope}`, () => watchHosting(where.viewer.id, project))
   const hosting = live.kind === "value" ? live.value : undefined
   const awaitingMain = (hosting?.publication === "platform" || hosting?.publication === "platformAndCustom") && !hosting.release
   const candidate = hosting?.release?.candidate
@@ -314,8 +322,8 @@ export function WebTarget({ where, project, web, act, canApprove, canBuild }: {
       />
       <DomainRegistration key={`registrar/${project.org}/${project.project}/${where.viewer.id}`} where={where} project={project} />
       {web?.production?.state === "stopped" ? <Alert variant="destructive">Production stopped · data, domains and secrets kept 30 days</Alert> : null}
-      <Domains key={`domain/${scope}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} loading={live.kind === "waiting"}
-        needsRelease={hosting?.publication === "platformAndCustom" && !hosting.release?.production} />
+      <Domains key={`domain/${scope}/${where.viewer.id}`} where={where} project={project} canApprove={canApprove} info={hosting?.domain} production={hosting?.release?.production} loading={live.kind === "waiting"}
+        managedDomains={hosting?.publication === "platformAndCustom"} />
       {canBuild ? <ReleaseHistory web={web} release={hosting?.release} act={act} canApprove={canApprove} /> : null}
       {web ? <>
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
@@ -351,7 +359,7 @@ export function PwaTarget({ where, project, canBuild }: { readonly where: Where;
     }
     const { thread, clientId, key, saved } = intent.value
     const input = buildSendInput("chat_startThread", where.org, project, thread, "build", pwaPrompt, [], clientId, tier)
-    const outcome = await attempt(where.runtime, callTool("chat_startThread", input, clientId))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "chat_startThread", input, clientId))
     const accepted = outcome.kind === "ok" && outcome.value.kind === "done"
     if ((accepted && current()) || confirmedRefusal(outcome)) await attempt(where.runtime, finishLaunch(key, saved))
     setBusy(false)

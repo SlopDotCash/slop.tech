@@ -144,7 +144,7 @@ export const emit: <Proof, Detail, Msg>(
 export interface AcceptRule<Ev, By, Detail, Msg> {
   readonly wire: WireInstance & { readonly side: "Accept" }
   readonly decode: Schema.Schema<Msg>
-  /** @throws {never} */ readonly event: (msg: Msg) => { readonly event: Ev; readonly detail: Detail }
+  /** @throws {never} */ readonly event: (msg: Msg, cause: LogPosition) => { readonly event: Ev; readonly detail: Detail }
   readonly sender: (delivered: Verified<Extract<Principal, { kind: "service" }>>) => Effect.Effect<By>
   readonly instances?: (msg: Msg) => Effect.Effect<ReadonlyArray<InstanceKey>, never, CellStore>
 }

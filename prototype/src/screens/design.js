@@ -335,7 +335,8 @@
         : VC.may("build") ? ui.btn("Draw the first screen", "design-first", { kind: "primary", icon: "play" }) : `<span class="small quiet">No prototype yet</span>`}</div></div></div>`;
   };
   VC.on("design-change", () => {
-    Object.assign(VC.state.ui, { thread: "root", focus: "chat-input", buildMode: "plan" });
+    VC.chatDraft(VC.state, "root").draft.designChange = true;
+    Object.assign(VC.state.ui, { thread: "root", focus: "chat-input" });
     VC.go("chat");
   });
   VC.on("design-first", () => {

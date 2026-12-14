@@ -25,7 +25,7 @@ import { SharedView } from "./screens/shared/SharedView.tsx"
 import { Staff } from "./screens/staff/Staff.tsx"
 import { type Viewer, viewer as viewerStream } from "./session.vibe"
 import { LearnAdvanced, Leave, LoadFailed, Redirect } from "./shell/Notices.tsx"
-import { Shell } from "./shell/Shell.tsx"
+import { Paused, Shell } from "./shell/Shell.tsx"
 
 function Unreachable({ retry }: { readonly retry: () => void }) {
   return (
@@ -67,6 +67,7 @@ function AccountPlace({ runtime, viewer, place }: { readonly runtime: AppRuntime
 }
 
 function returnPath(route: Route) {
+  if (route.kind === "projects" && route.shelf === "SharedWithMe") return to.sharedWithMe
   if (route.kind === "place" && route.place === "billing") return to.place(route.place)
   if (route.kind !== "project" || !ids.parse("ProjectId", route.project)) return undefined
   return route.sharing ? to.share(route.project, route.pane) : to.tab(route.project, route.pane)
@@ -74,14 +75,15 @@ function returnPath(route: Route) {
 
 function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
   const invite = route.kind === "signin" ? route.invite : undefined
-  const invitedAs = route.kind === "signin" ? route.invitedAs : undefined
-  const plan = route.kind === "signin" ? route.plan : undefined
+  const plan = route.kind === "signin" && invite === undefined ? route.plan : undefined
   const next = route.kind === "signin" && invite === undefined && plan === undefined ? route.next : undefined
+  const invitedAs = route.kind === "signin" && plan === undefined && next === undefined ? route.invitedAs : undefined
   const back = invite !== undefined ? to.invite(invite) : plan !== undefined ? to.chosen(plan) : next ?? (invitedAs === undefined ? returnPath(route) : to.sharedWithMe)
+  const retry = next !== undefined ? `${to.signin}?next=${encodeURIComponent(next)}` : plan !== undefined ? to.choose(plan) : back ?? to.signin
   const entered = () => (next !== undefined ? void attempt(runtime, goTo(next)) : navigate(invite !== undefined ? to.invite(invite, invitedAs) : back ?? to.projects, { replace: true }))
   const signIn = (
     <PublicLayout runtime={runtime} viewer={undefined} signingIn>
-      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} back={back} onEntered={entered} />
+      <SignIn runtime={runtime} invite={invite} invitedAs={invitedAs} plan={plan} returnTo={{ callbackURL: back ?? to.projects, retry }} onEntered={entered} />
     </PublicLayout>
   )
   switch (route.kind) {
@@ -102,7 +104,12 @@ function Page({ runtime, viewer, route }: { readonly runtime: AppRuntime; readon
     case "shared":
       return <SharedView key={route.link} runtime={runtime} viewer={viewer} org={route.org} project={route.project} link={route.link} />
     case "report":
-      return <ReportPage key={`${viewer?.id ?? ""}/${route.page}`} runtime={runtime} page={route.page} person={viewer?.id} />
+      return (
+        <>
+          {viewer ? <Paused runtime={runtime} viewer={viewer} /> : null}
+          <ReportPage key={route.page} runtime={runtime} page={route.page} person={viewer?.id} />
+        </>
+      )
     case "place":
       if (route.place === "pricing") return viewer ? <Shell runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={route.from} /></Shell> : <PublicLayout runtime={runtime} viewer={viewer}><Pricing runtime={runtime} viewer={viewer} chosen={route.plan} from={undefined} /></PublicLayout>
       if (route.place === "privacy") return <PublicLayout runtime={runtime} viewer={viewer}><Privacy viewer={viewer} /></PublicLayout>
@@ -133,7 +140,7 @@ export function App({ runtime }: { readonly runtime: AppRuntime }) {
     <ToastProvider scope={href.split("?")[0]} limit={1}>
       <title>{title ? `${title} · slop.tech` : "slop.tech"}</title>
       <LearnAdvanced runtime={runtime} />
-      {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page runtime={runtime} viewer={viewer.value} route={route} />}
+      {viewer.kind === "waiting" ? <Loading /> : viewer.kind === "failed" ? <Unreachable retry={viewer.retry} /> : <Page key={viewer.value?.id} runtime={runtime} viewer={viewer.value} route={route} />}
       <Toaster position="bottom-center" />
     </ToastProvider>
   )

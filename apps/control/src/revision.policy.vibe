@@ -298,7 +298,11 @@ const threadWires = new Set([haltChat, mirrorChat, purgeChat])
 const threadPage = 32
 const activity = ["startThread", "chatStartThread", "syncWorker", "steer", "answer", "rebase", "continueThread", "requestMerge", "startGoal", "addToGoal"] as const
 const registerActivity = Schema.is(Schema.Struct({ type: Schema.Literals(activity) }))
-const deletedHalt = Schema.is(Schema.Struct({ type: Schema.Literal("halt"), why: Schema.Literal("Deleted") }))
+// spec/identity/index.md, "Story: Answer a support question"
+const refreshThread = Schema.is(Schema.Union([
+  Schema.Struct({ type: Schema.Literal("halt"), why: Schema.Literal("Deleted") }),
+  Schema.Struct({ type: Schema.Literal("recordChecks") }),
+]))
 const draft = Schema.is(Schema.Struct({ type: Schema.Literals(["attachFile", "setMode"]) }))
 const unstarted = Schema.is(Schema.Struct({ stage: Schema.Literal("Unstarted") }))
 schema ChatPolicy { mirrored: boolean }
@@ -412,10 +416,10 @@ function chatPolicy(area: AreaModule<string>): AreaModule<string> {
 export function threadPolicyHosts(hosts: AreaModule<string>["hosts"], lists: ListsStore, store: SqlDriver, read: Cells.Shape["read"], courier: CourierShape) {
   const register: Job<unknown, unknown> = {
     name: "register_project_thread",
-    when: (state, event) => registerActivity(event) || deletedHalt(event) || (unstarted(state) && draft(event)),
+    when: (state, event) => registerActivity(event) || refreshThread(event) || (unstarted(state) && draft(event)),
     prepare: ({ cell, key, event }) => effect {
       if (cell.kind !== "thread" || String(key) !== cell.thread) return { kind: "skip" as const }
-      if (deletedHalt(event) || draft(event)) return { kind: "run" as const, input: "refresh" }
+      if (refreshThread(event) || draft(event)) return { kind: "run" as const, input: "refresh" }
       const [next] = store.rows<{ readonly seq: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM log WHERE area = 'chat' AND key = ?", key)
       return { kind: "run" as const, input: next.seq }
     },

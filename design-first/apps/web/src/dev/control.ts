@@ -11,6 +11,7 @@ import { makeStaffTwin, type StaffKept } from "./staffTwin.ts"
 import { type ChatKept, type HelperChange, type Helper, type Landed, makeChatTwin } from "./chatTwin.ts"
 import { type Done, designTool, freshDesign, landTurn, reads, type TwinDesign, wholeOf } from "./designTwin.vibe"
 import { parseJson } from "../shell/browser.ts"
+import { providers } from "../session.vibe"
 import { makeShareTwin, projectSub, type Role, type ShareKept, type Visitor } from "./shareTwin.ts"
 import { turnstileTestToken } from "./turnstileTwin.ts"
 
@@ -34,10 +35,12 @@ interface Kept extends AccountKept, ChatKept, ShareKept, AppKept, DomainKept, St
 
 export interface ControlTwin {
   readonly fetch: typeof globalThis.fetch
-  readonly openLink: (email: string) => string | undefined
+  readonly openLink: (email: string, failure?: "expired") => string | undefined
+  readonly finishProvider: (url: string, failure?: "cancel") => string | undefined
   readonly projects: () => ReadonlyArray<TwinProject>
   readonly tools: () => ReadonlyArray<string>
   readonly failNextList: (status: number) => void
+  readonly failNextSignOut: (status: number) => void
   readonly failNextRead: () => void
   readonly stripe: (url: string, picked?: PaidPlan) => string
   readonly endSubscription: (email: string) => boolean
@@ -225,10 +228,37 @@ function mineList({ projects, cards }: Kept, who: Person, url: URL) {
   return json({ kind: "mine", person: who.id, items, limit, offset })
 }
 
+function signInPaths(body: unknown) {
+  const callback = text(isRecord(body) ? body.callbackURL : "") || "/projects"
+  const retry = text(isRecord(body) ? body.errorCallbackURL : "") || "/auth/error"
+  return { callback, retry }
+}
+
+function providerTwin(signIn: (email: string) => void) {
+  const pending = new Map<string, { email: string } & ReturnType<typeof signInPaths>>()
+  return {
+    start: (body: unknown) => {
+      const provider = text(isRecord(body) ? body.provider : "")
+      if (!providers.some((name) => name.toLowerCase() === provider)) return json({ message: "Choose an available sign-in method." }, 400)
+      const url = `https://oauth.localhost/${provider}/${ids.make("IdemKey")}`
+      pending.set(url, { email: `${provider}@example.com`, ...signInPaths(body) })
+      return json({ url, redirect: true })
+    },
+    finishProvider: (url: string, failure?: "cancel") => {
+      const entry = pending.get(url)
+      if (!entry) return undefined
+      pending.delete(url)
+      if (failure) return `${entry.retry}&error=access_denied&error_description=provider_detail`
+      signIn(entry.email)
+      return entry.callback
+    },
+  }
+}
+
 export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
   const now = options.now ?? (() => Date.now())
   const kept = restore(options.storage)
-  const links = new Map<string, string>()
+  const links = new Map<string, ReturnType<typeof signInPaths>>()
   const called: Array<string> = []
   const failing: Array<number> = []
   let refusedReads = 0
@@ -241,7 +271,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   const clock = { now, next, save, tell }
   const { billingTool, stripe, billingFrame, hold, settle, accountOf, setAccount, viewOf, endSubscription } = makeBillingTwin(kept, clock)
-  const { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
+  const { someone, addDevice, teamTool, lists, signOut, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls: peopleControls } = makePeopleTwin(kept, clock)
 
   const signIn = (email: string) => {
     const who = someone(email)
@@ -251,6 +281,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     save()
   }
 
+  const social = providerTwin(signIn)
   const changed = () => {
     save()
     const who = kept.person
@@ -428,13 +459,10 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
     const who = person()
     if (path === "/auth/get-session") return json(who ? { user: { id: who.id, name: who.name, email: who.email }, session: { token: kept.here } } : null)
     if (path === "/auth/sign-in/magic-link" && method === "POST") {
-      links.set(text(isRecord(body) ? body.email : ""), text(isRecord(body) ? body.callbackURL : "") || "/projects")
+      links.set(text(isRecord(body) ? body.email : ""), signInPaths(body))
       return json({ status: true })
     }
-    if (path === "/auth/sign-in/social" && method === "POST") {
-      signIn(`${text(isRecord(body) ? body.provider : "someone")}@example.com`)
-      return json({ url: text(isRecord(body) ? body.callbackURL : "/projects"), redirect: true })
-    }
+    if (path === "/auth/sign-in/social" && method === "POST") return social.start(body)
     if (path === "/auth/passkey/generate-authenticate-options") {
       return Object.values(kept.passkeys).some((keys) => keys.length > 0) ? json({ challenge: "Y2hhbGxlbmdl", rpId: "slop.localhost", allowCredentials: [] }) : json({ message: "There is no passkey on this device yet." }, 400)
     }
@@ -445,12 +473,7 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
       passkeySignedIn(kept.here)
       return json({ session: { token: kept.here } })
     }
-    if (path === "/auth/sign-out" && method === "POST") {
-      if (who !== undefined) kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token !== kept.here)
-      kept.signedIn = false
-      save()
-      return json({ success: true })
-    }
+    if (path === "/auth/sign-out" && method === "POST") return signOut(who)
     if (path.startsWith("/api/v1/tools/") && method === "POST") return tool(decodeURIComponent(path.slice("/api/v1/tools/".length)), body, headers.get("idempotency-key") ?? "", headers)
     const visitor = share.visitorOf(headers)
     if (visitor !== undefined && path === "/api/v1/watch") {
@@ -483,12 +506,14 @@ export function makeControlTwin(options: ControlTwinOptions = {}): ControlTwin {
 
   return {
     fetch,
-    openLink: (email) => {
+    finishProvider: social.finishProvider,
+    openLink: (email, failure) => {
       const back = links.get(email)
       if (back === undefined) return undefined
       links.delete(email)
+      if (failure) return `${back.retry}&error=EXPIRED_TOKEN`
       signIn(email)
-      return back
+      return back.callback
     },
     projects: () => kept.projects,
     tools: () => called,

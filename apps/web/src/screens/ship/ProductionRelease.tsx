@@ -64,6 +64,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
   const candidate = focused === release?.candidate ? release?.candidate : undefined
   const status = candidate ? release?.approval?.status : undefined
   const reviewed = build?.sha && build.sha === focused?.sha ? build : undefined
+  const combined = reviewed?.threadSha && reviewed.threadSha !== reviewed.sha
   const preview = candidate && inferred && record?.state === "Live"
     ? normalizePreviewUrl(record.previewUrl, candidate.sha, window.location.hostname) : undefined
   const listing = reviewed?.listing
@@ -75,7 +76,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
 
   const command = async (action: ReleaseAction, exact: ReleaseCandidate, idem: IdemKey, ask?: AskId) => {
     const from = window.location.href
-    const outcome = await attempt(where.runtime, releaseCommand(project, exact, action, idem, ask))
+    const outcome = await attempt(where.runtime, releaseCommand(where.viewer.id, project, exact, action, idem, ask))
     if (outcome.kind === "ok" && outcome.value.kind === "done") {
       setPending(undefined)
       if (window.location.href !== from) return
@@ -107,14 +108,16 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
     setBusy(false)
   }
 
-  const approve = async (step: ApprovalPrompt) => {
+  const approve = async (step: ApprovalPrompt, button: HTMLButtonElement) => {
     setBusy(true)
     if (step.kind === "enroll") {
       const outcome = await attempt(where.runtime, registerPasskey(where.viewer.id))
+      if (!button.isConnected) return setBusy(false)
       if (outcome.kind === "ok") setPending({ ...step, kind: "assert" })
       else toast({ title: outcome.error?.reason ?? "Could not add the passkey", variant: "danger" })
     } else {
       const outcome = await attempt(where.runtime, verifyStepUp({ ask: step.ask, person: where.viewer.id }))
+      if (!button.isConnected) return setBusy(false)
       if (outcome.kind === "ok") await command({ kind: "approve", requestSeq: step.requestSeq }, step.candidate, step.idem, step.ask)
       else {
         refreshHosting(project)
@@ -151,10 +154,12 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
             <Badge variant="success" dot>Main checks passed</Badge>
           </div>
           <span className="break-all font-mono text-xs text-muted-foreground">{candidate.sha}</span>
+          {combined ? <p className="text-sm text-muted-foreground">This version includes a merge on main. The plan and sharing details describe the original chat.</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             {preview ? <Button asChild size="sm" variant="outline"><a href={preview} target="_blank" rel="noopener noreferrer">Review preview ↗</a></Button>
               : <span className="text-muted-foreground">No live preview for this commit.</span>}
-            {reviewed ? <Link className="font-medium text-primary" to={to.spine(project.org, project.project, "build", thread)}>View checks</Link> : null}
+            {reviewed ? <Link className="font-medium text-primary" to={to.spine(project.org, project.project, "build", thread, { revision: candidate.sha })}>View checks</Link> : null}
+            {canBuild ? <Link className="font-medium text-primary" to={to.settings(project.org, project.project, "history")}>Version History</Link> : null}
           </div>
         </section>
       ) : null}
@@ -187,7 +192,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}
           {request?.status === "requested" && canApprove ? (
             <>
-              <Button disabled={busy} onClick={() => void (prompt ? approve(prompt) : submit({ kind: "approve", requestSeq: request.requestSeq }, candidate))}>
+              <Button key={request.requestSeq} disabled={busy} onClick={(event) => void (prompt ? approve(prompt, event.currentTarget) : submit({ kind: "approve", requestSeq: request.requestSeq }, candidate))}>
                 {prompt?.kind === "enroll" ? "Add a passkey" : prompt ? "Approve with passkey" : "Approve release"}
               </Button>
               <Button variant="outline" disabled={busy} onClick={() => void submit({ kind: "refuseApproval", requestSeq: request.requestSeq }, candidate)}>

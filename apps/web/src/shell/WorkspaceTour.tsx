@@ -1,5 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/chat/index.md, "Story: Talk to one chat per project"
-import { Button, cn, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@repo/ui"
+import { Alert, Button, cn, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@repo/ui"
 import type { PersonId } from "@vc/kit"
 import { useState } from "react"
 import { Icon, type IconName } from "../Icon.tsx"
@@ -25,10 +25,23 @@ const steps = [
 
 export default function WorkspaceTour({ runtime, person }: { readonly runtime: AppRuntime; readonly person: PersonId }) {
   const [index, setIndex] = useState(0)
+  const [dismissal, setDismissal] = useState<"open" | "saving" | "failed">("open")
+  const finish = async () => {
+    setDismissal("saving")
+    const outcome = await attempt(runtime, finishWorkspaceTour(person))
+    if (outcome.kind === "failed") setDismissal("failed")
+  }
+  if (dismissal === "failed") return (
+    <Alert className="fixed inset-x-4 bottom-4 z-50 mx-auto flex w-auto max-w-md items-center justify-between gap-2">
+      Could not save your tour preference.
+      <Button size="sm" variant="outline" onClick={() => void finish()}>Retry saving</Button>
+    </Alert>
+  )
+  if (dismissal === "saving") return null
   const step = steps[index]
   if (!step) return null
   return (
-    <Dialog defaultOpen onOpenChange={(open) => { if (!open) void attempt(runtime, finishWorkspaceTour(person)) }}>
+    <Dialog defaultOpen onOpenChange={(open) => { if (!open) void finish() }}>
       <DialogContent closeLabel="Close tour" className="gap-5 p-4 sm:p-6">
         <div className="flex items-center justify-between gap-1 pr-8">
           {steps.map(({ icon, title }, i) => (

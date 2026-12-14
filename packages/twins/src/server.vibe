@@ -379,6 +379,7 @@ type TwinEndpoints = Endpoints & { readonly githubusercontent: string }
 
 export service Twins {
   readonly endpoints: TwinEndpoints
+  now(namespace: string): number!!
   webhookTo(twin: string, url: string, namespace?: string): void!!
 }
 
@@ -749,6 +750,9 @@ export function serveTwins(twins: ReadonlyArray<Twin>, port = 0) {
       const base = "port" in address ? `http://127.0.0.1:${address.port}` : ""
       return {
         endpoints: endpointsAt(base),
+        now: (namespace: string) => effect {
+          return try nowIn(try worldOf(state, sanitizeNamespace(namespace) ?? DEFAULT_NAMESPACE))
+        },
         webhookTo: (twin: string, url: string, namespace?: string) => effect {
           if (namespace === undefined) {
             try Ref.update(state.defaultWebhooks, (webhooks) => new Map([...webhooks, [twin, url]]))

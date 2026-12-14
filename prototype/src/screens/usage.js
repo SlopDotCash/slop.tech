@@ -130,7 +130,7 @@
     if (p.spentCents < capOf(p)) return null;
     return { spent: p.spentCents, cap: capOf(p), label: `Raise to ${ui.credits(raiseTo(p.spentCents, capOf(p)))}`, act: "raise-cap", data: { id: p.id, cents: raiseTo(p.spentCents, capOf(p)) } };
   };
-  VC.pauseWord = (s, p, cap = "Paused at the cap") => ({ "builder-quote": "Trial credit used up", "banner-top-up": "Wallet empty", "builder-invoice": `The ${s.billing.month} plan charge was declined` })[(VC.limit(s, p) || {}).act] || cap;
+  VC.pauseWord = (s, p, cap = "Paused at the cap") => ({ "builder-quote": "Trial points used up", "banner-top-up": "Wallet empty", "builder-invoice": `The ${s.billing.month} plan charge was declined` })[(VC.limit(s, p) || {}).act] || cap;
   VC.pausedAs = (s, p) => VC.pauseWord(s, p).replace(/^./, (c) => c.toLowerCase());
   VC.heldAs = (s, p) => (VC.pauseWord(s, p, "") ? `paused · ${VC.pauseWord(s, p)}` : "paused at the cap");
   VC.raiseAction = (s, p, opts = {}) => {
@@ -218,7 +218,7 @@
     const pct = Math.round(bl.markup * 100);
     const k = bl.key;
     const hourly = "Machine and browser rates round once before discounts and bill by the second.";
-    if (!k) return `Internal compute and hosting use points at 1.80× provider cost. Surplus generation uses 2.5× actual cost; prices vary by model and request. ${hourly}`;
+    if (!k) return `Internal compute and hosting use points at 1.80× provider cost. Surplus generation uses 2.5× actual cost. Prices vary by model and request. ${hourly}`;
     const from = new Date(2026, 11, k.day || bl.day).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
     const now = k.kind === "unlimited" ? 0 : Math.round(pct * (1 - k.percent / 100));
     return `Markup is ${now}% from ${from} with ${esc(k.label)}, ${pct}% before. ${hourly}`;
@@ -255,7 +255,7 @@
       ${k || off.provider + off.markup ? tr([k ? esc(k.label) : "Deal key", ui.credits(-off.provider), ui.credits(-off.markup), ui.credits(-off.provider - off.markup)]) : ""}
       ${!bl.planCents ? "" : tr([`${bl.workspace ? bl.workspace.offer.plan + " workspace" : "Builder plan"}<span class="usage-sub">${bl.workspace ? "All builders included" : seats}${bl.planDeclined ? " · declined" : plan !== bl.planCents ? ` · ${price(plan)} from ${next}` : ""}</span>`, "", "", bl.planDeclined ? `<span class="tone-fail">Unpaid</span>` : ui.money(b.plan)])}
       ${b.included ? tr(["Included usage", "", "", ui.credits(-b.included)]) : ""}
-      ${b.credit ? tr(["Trial credit", "", "", ui.credits(-b.credit)]) : ""}
+      ${b.credit ? tr(["Trial points", "", "", ui.credits(-b.credit)]) : ""}
       ${tr([bl.workspace ? "Paid points used" : "Top-up points used", "", "", ui.credits(b.total - b.plan)], "sum grand")}</tbody></table></div>
       <p class="small quiet usage-note">${markupNote(bl)}</p>`;
   };
@@ -323,12 +323,12 @@
     return `<section class="card stack" aria-label="Wallet">
       <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Paid wallet balance</span><span class="big${w.funds <= 0 ? " tone-fail" : ""}" data-tick="balance">${ui.credits(w.balance)}</span></div>
         ${VC.may("topUp") ? `<span class="row tight wrap">${bl.card ? ui.btn("Other amount", "open-top-up", { kind: "ghost" }) : ""}${ui.topUp(s, "", urgent(s) ? "primary" : "")}</span>` : ""}</div>
-      ${w.trialLeft ? `<div class="row small"><span class="grow">Trial credit · ${ui.plural(bl.trialDaysLeft, "day")} left</span><span class="num" data-tick="trial-left">${ui.credits(w.trialLeft)}</span></div>` : ""}
+      ${w.trialLeft ? `<div class="row small"><span class="grow">Trial points · ${ui.plural(bl.trialDaysLeft, "day")} left</span><span class="num" data-tick="trial-left">${ui.credits(w.trialLeft)}</span></div>` : ""}
       <div class="row small"><span class="grow">Included points remaining</span><span class="num" data-tick="included-left">${ui.credits(w.included - w.used)}</span></div>
       <div class="row small"><span class="grow">Total points remaining</span><span class="num" data-tick="remaining">${ui.credits(w.funds)}</span></div>
       <p class="small quiet">Generation, internal compute and hosting use the trial first, then included points, then top-up points. Paid work pauses at zero or the cap. Top up or raise a reached cap to resume. GitHub Actions costs 0 points to Slop.</p>
-      ${VC.may("topUp") ? `<label class="row"><input type="checkbox" class="switch" id="usage-auto" data-model="billing.autoTopUp.on"${auto.on ? " checked" : ""}><span class="grow">Auto top-up · ${ui.dollars(auto.amountCents)} buys ${ui.credits(auto.amountCents)} when under ${ui.credits(auto.belowCents)}</span></label>`
-        : `<div class="stack tight small"><span>Auto top-up ${auto.on ? "on" : "off"} · ${ui.dollars(auto.amountCents)} buys ${ui.credits(auto.amountCents)} when under ${ui.credits(auto.belowCents)}</span><span class="quiet">An Owner or Billing member tops up</span></div>`}
+      ${VC.may("topUp") ? `<label class="row"><input type="checkbox" class="switch" id="usage-auto" data-model="billing.autoTopUp.on"${auto.on ? " checked" : ""}><span class="grow">Auto top-up · ${ui.dollars(auto.amountCents)} buys ${ui.credits(ui.purchasedCredits(auto.amountCents))} when under ${ui.credits(auto.belowCents)}</span></label>`
+        : `<div class="stack tight small"><span>Auto top-up ${auto.on ? "on" : "off"} · ${ui.dollars(auto.amountCents)} buys ${ui.credits(ui.purchasedCredits(auto.amountCents))} when under ${ui.credits(auto.belowCents)}</span><span class="quiet">An Owner or Billing member tops up</span></div>`}
       ${bl.card && VC.may("topUp") ? `<div class="row small"><span class="grow clip">${esc(bl.card)}${bl.declined ? ` <span class="tone-fail">· declined</span>` : ""}</span>${ui.btn(bl.declined ? "Use another card" : "Replace", "open-replace-card", { kind: "ghost", size: "sm" })}</div>` : ""}
       <div class="stack tight">${w.rows.slice(0, 3).map((r, i) => `<button type="button" class="plain row small" data-act="usage-wallet-row" data-i="${i}">
         <span class="grow clip">${esc(ledgerName(r))}</span><span class="num quiet">${r.live ? "now" : ui.ago(r.minutesAgo)}</span><span class="num nowrap${r.cents < 0 ? "" : " tone-ok"}">${r.cents < 0 ? "" : "+"}${ui.credits(r.cents)}</span></button>`).join("")}</div>
@@ -342,11 +342,13 @@
     const bl = s.billing;
     const days = bl.trial.daysLeft;
     return `<section class="card stack loose" aria-label="Trial">
-      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Trial credit</span><span class="huge" data-tick="trial-left">${ui.credits(VC.wallet(s).trialLeft)}</span></div>
+      <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Trial points</span><span class="huge" data-tick="trial-left">${ui.credits(VC.wallet(s).trialLeft)}</span></div>
         ${VC.may("topUp") ? ui.btn("Add a card", "builder-quote", { kind: "primary" }) : ""}</div>
       <div class="stack">
-        <div class="stack tight">${ui.meter(bl.spentCents, bl.trial.creditCents, tone(bl.spentCents / bl.trial.creditCents), "Trial credit used")}<span class="row between small"><span class="quiet">Used</span><span class="num">${ui.credits(bl.spentCents)} <span class="quiet">of ${ui.credits(bl.trial.creditCents)}</span></span></span></div>
-        <div class="stack tight">${ui.meter(30 - days, 30, days <= 3 ? "warn" : "", "Trial days used")}<span class="row between small"><span class="quiet">Days</span><span class="num">${30 - days} <span class="quiet">of 30</span></span></span></div>
+        <div class="row between small"><span>Free prompts left</span><span class="num">${VC.free.prompts(s)} of ${Studio.freePromptLimit}</span></div>
+        <div class="row between small"><span>Free build time left</span><span class="num" data-tick="free-seconds">${ui.dur(VC.free.seconds(s))}</span></div>
+        <div class="stack tight">${ui.meter(bl.spentCents, bl.trial.creditCents, tone(bl.spentCents / bl.trial.creditCents), "Trial points used")}<span class="row between small"><span class="quiet">Used</span><span class="num">${ui.credits(bl.spentCents)} <span class="quiet">of ${ui.credits(bl.trial.creditCents)}</span></span></span></div>
+        <div class="stack tight">${ui.meter(Studio.trialLength - days, Studio.trialLength, days <= 3 ? "warn" : "", "Trial days used")}<span class="row between small"><span class="quiet">Days</span><span class="num">${Studio.trialLength - days} <span class="quiet">of ${Studio.trialLength}</span></span></span></div>
       </div>
     </section>`;
   };
@@ -446,45 +448,50 @@
   });
 
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
+  const belowMinimum = (amount) => amount > 0 && amount < 50;
   const terms = (s) => {
     const b = s.billing;
     const plan = s.plans.find((p) => p.id === "builder");
     const roster = VC.builders(s).map((m) => ({ name: m.name, seat: m.seat, covered: VC.covered(s, m) }));
     const seats = roster.filter((m) => !m.covered).map((m) => m.seat);
     const price = plan.price * 100;
-    const amount = seats.length * price / (b.term ? 2 : 1);
-    const end = b.term?.end ?? `${MONTHS[(MONTHS.indexOf(b.month) + 1) % 12]} ${b.day}`;
+    const discount = b.term.discount;
+    const amount = Math.round(seats.length * price * (100 - (discount?.percent ?? 0)) / 200);
+    const renewal = (n) => Math.round(n * price * (100 - (discount?.months === 1 ? 0 : discount?.percent ?? 0)) / 100);
     return {
-      org: s.org.slug, revision: b.rosterRevision || 0, roster, seats, price, included: plan.includedCents,
-      end, prorated: !!b.term, amount, credit: ui.purchasedCredits(amount),
+      org: s.org.slug, revision: b.rosterRevision || 0, roster, seats, price, included: plan.includedCents, discount,
+      end: b.term.end, amount, credit: ui.purchasedCredits(amount), renewal: renewal(roster.length), current: renewal(roster.length - seats.length),
     };
   };
   const members = (q, quoted) => q.roster.map((m) => `<div class="row small"><span class="grow clip">${esc(m.name)}</span><span class="quiet">${m.covered ? "Active" : quoted ? "After payment" : "No paid seat"}</span></div>`).join("");
   const builderCard = (s) => {
     const q = terms(s);
     const renewing = q.roster.length - q.seats.length;
+    const renewal = q.current;
     const checkout = s.billing.checkout;
-    const review = q.prorated ? "Review prorated price" : "Get Builder quote";
-    const action = checkout ? ui.btn("Open Stripe Checkout", "builder-resume", { kind: "primary" }) : ui.btn(review, "builder-quote", { kind: "primary" });
+    const action = checkout ? ui.btn("Open Stripe Checkout", "builder-resume", { kind: "primary" }) : ui.btn("Review prorated price", "builder-quote", { kind: "primary" });
     return `<section class="card stack" aria-label="Builder plan">
       <h2>Builder plan</h2>
       <p class="small">${usd(q.price)} per builder each month adds ${ui.credits(q.included)} for generation, internal compute and hosting.</p>
       ${members(q, !!checkout)}
-      ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewing * q.price)}/mo</strong></div>`}
-      ${q.prorated && !s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${ui.credits(VC.wallet(s).included)} shared credit this term</p>` : ""}
+      ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : renewing ? `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewal)}/mo</strong></div>` : ""}
+      ${belowMinimum(renewal) ? '<p role="status" class="tone-warn">Your renewal is below the $0.50 minimum. Contact support before your paid term ends.</p>' : ""}
+      ${!s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${ui.credits(VC.wallet(s).included)} shared points this term</p>` : ""}
       ${checkout ? '<p role="status">Waiting for Stripe to confirm payment. Paid access hasn’t changed.</p>' : ""}
-      ${s.billing.planDeclined ? "<p>Generation and included credit resume when Stripe confirms payment.</p>" : !q.roster.length ? "<p>A workspace needs a builder to start a plan.</p>" : checkout || q.seats.length ? canPay(s) ? `<div>${action}</div>` : '<p class="quiet small">An Owner or Billing member can approve payment in an active workspace.</p>' : ""}
+      ${s.billing.planDeclined ? "<p>Generation and included points resume when Stripe confirms payment.</p>" : !q.roster.length ? "<p>A workspace needs a builder to start a plan.</p>" : checkout || q.seats.length ? canPay(s) ? `<div>${action}</div>` : '<p class="quiet small">An Owner or Billing member can approve payment in an active workspace.</p>' : ""}
     </section>`;
   };
   const details = (q) => `<div class="stack tight">
     ${members(q, true)}
-    <div class="row"><span class="grow">${q.prorated ? "Prorated charge" : "First month"} · ${q.seats.length} new</span><strong>${usd(q.amount)}</strong></div>
-    <div class="row"><span class="grow">Shared credit added</span><strong>${ui.credits(q.credit)}</strong></div>
-    ${q.prorated ? `<p class="quiet small">This example adds seats halfway through the term. It keeps the ${esc(q.end)} renewal date.</p>` : ""}
-    <div class="row"><span class="grow">Renewal after payment · ${q.roster.length}</span><strong>${usd(q.roster.length * q.price)}/mo</strong></div>
-    <div class="row"><span class="grow">Shared credit at renewal</span><strong>${ui.credits(q.roster.length * q.included)}</strong></div>
+    ${q.discount ? `<div class="row"><span class="grow">Builder discount</span><strong>${q.discount.percent}% off · ${q.discount.months ? ui.plural(q.discount.months, "month") : "Unlimited"}</strong></div>` : ""}
+    <div class="row"><span class="grow">Prorated charge · ${q.seats.length} new</span><strong>${usd(q.amount)}</strong></div>
+    <div class="row"><span class="grow">Shared points added</span><strong>${ui.credits(q.credit)}</strong></div>
+    <p class="quiet small">This example adds seats halfway through the term. It keeps the ${esc(q.end)} renewal date.</p>
+    <div class="row"><span class="grow">Renewal after payment · ${q.roster.length}</span><strong>${usd(q.renewal)}/mo</strong></div>
+    ${q.discount?.months ? `<div class="row"><span class="grow">After discount ends</span><strong>${usd(q.roster.length * q.price)}/mo</strong></div>` : ""}
+    <div class="row"><span class="grow">Shared points at renewal</span><strong>${ui.credits(q.roster.length * q.included)}</strong></div>
   </div>`;
-  const matches = (s, order) => canPay(s) && !s.billing.planDeclined && order && JSON.stringify(order.quote) === JSON.stringify(terms(s));
+  const matches = (s, order) => canPay(s) && s.billing.term && !s.billing.workspace && !s.billing.planDeclined && order && JSON.stringify(order.quote) === JSON.stringify(terms(s));
   const stale = () => {
     VC.state.ui.dialog = null;
     VC.toast("The plan changed or the quote expired. Request a fresh price.");
@@ -495,6 +502,7 @@
     if (!canPay(s) || s.billing.planDeclined) return;
     if (s.billing.checkout) { s.ui.dialog = "builder-checkout"; return; }
     const quote = terms(s);
+    if (belowMinimum(quote.amount)) return VC.toast("Check the code and builder count. The discounted total must be $0 or at least $0.50.");
     if (!quote.seats.length) return;
     s.ui.builderOrder = { id: crypto.randomUUID(), quote, actor: s.me.email, expires: Date.now() + 300000 };
     s.ui.dialog = "builder-price";
@@ -543,7 +551,7 @@
       const cancel = ui.btn("Cancel checkout", "builder-cancel", { kind: "ghost", data: { id: order.id } });
       if (!matches(s, order)) return `<div class="stack"><p>The team changed. Cancel this checkout to request a fresh price.</p>${cancel}</div>`;
       return `<div class="stack loose">
-        <p>Prototype only. No real card will be charged. New seats and shared credit activate when Stripe confirms payment.</p>
+        <p>Prototype only. No real card will be charged. New seats and shared points activate when Stripe confirms payment.</p>
         ${details(order.quote)}
         <div class="row end wrap">${cancel}${ui.btn(`Simulate payment of ${usd(order.quote.amount)}`, "builder-pay", { kind: "primary", data: { id: order.id } })}</div>
       </div>`;
@@ -565,19 +573,16 @@
     const q = order.quote;
     const alreadyPaid = VC.wallet(s).past;
     b.checkout = null;
-    b.term ??= { end: q.end, receipts: [] };
     b.term.alreadyPaid = alreadyPaid;
     b.term.receipts.push({ id: order.id, seats: q.seats, amount: q.amount, credit: q.credit });
     b.card ??= "Card ending 4242";
-    if (b.trial) Object.assign(b, { trialCredit: b.trial.creditCents, trialDaysLeft: b.trial.daysLeft, trial: null });
-    if (!b.capCents && !q.prorated) b.capCents = 5000;
     b.planCents = q.price;
     b.planIncludedCents = q.included;
     s.org.plan = "Builder";
-    record(s, `Stripe confirmed ${usd(q.amount)} for ${ui.plural(q.seats.length, "builder")} · ${ui.credits(q.credit)} shared credit`);
+    record(s, `Stripe confirmed ${usd(q.amount)} for ${ui.plural(q.seats.length, "builder")} · ${ui.credits(q.credit)} shared points`);
     s.ui.dialog = null;
     reckon(s);
-    VC.toast("Simulated payment confirmed. Builder access is active.");
+    VC.toast("Simulated payment confirmed. Generation is active.");
   });
 
   VC.on("builder-invoice", () => {
@@ -589,7 +594,7 @@
     render: (s) => {
       const due = s.billing.planDeclined;
       if (!due || !canPay(s)) return "<p>Invoice unavailable.</p>";
-      return `<div class="stack"><p>Pay the original Builder invoice using ${esc(cardName(s))}. This is a simulation. No real card will be charged.</p>
+      return `<div class="stack"><p>Pay the original subscription invoice using ${esc(cardName(s))}. This is a simulation. No real card will be charged.</p>
         <div class="row end wrap">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${ui.btn(`Simulate payment of ${usd(due.amount)}`, "builder-retry", { kind: "primary", data: { id: due.id } })}</div></div>`;
     },
   });
@@ -599,9 +604,9 @@
     if (!canPay(s) || !due || due.id !== el.dataset.id) return;
     s.billing.planDeclined = false;
     s.ui.dialog = null;
-    record(s, `Stripe confirmed the outstanding ${usd(due.amount)} Builder invoice`);
+    record(s, `Stripe confirmed the outstanding ${usd(due.amount)} subscription invoice`);
     reckon(s);
-    VC.toast("Simulated payment confirmed. Builder access is active.");
+    VC.toast("Simulated payment confirmed. Generation is active.");
   });
   VC.on("open-replace-card", (el) => { Object.assign(VC.state.ui, { replaceThen: el.dataset.then || null, dialog: "replace-card" }); });
   VC.dialog("replace-card", {
@@ -628,17 +633,17 @@
     if (!VC.may("topUp")) return;
     if (s.billing.workspace) return VC.act("workspace-top-up");
     const amount = cents(s.ui.topUp.amount);
-    s.ui.topUp.note = amount < 1500 || amount % 1500 ? "Choose a multiple of $15 (50 points)" : null;
+    s.ui.topUp.note = amount < Studio.minimumTopUp ? `Add at least ${usd(Studio.minimumTopUp)}` : null;
     if (s.ui.topUp.note) { s.ui.dialog = "top-up"; return; }
     const figure = usd(amount, amount % 100 ? 2 : 0);
-    if (VC.ask("spend", "top-up", el.dataset, { title: `Add ${figure} from ${cardName(s)}`, detail: `${ui.credits(amount)} to the wallet, valid for 12 months`, cents: amount, verb: `Add ${figure}` })) return;
+    if (VC.ask("spend", "top-up", el.dataset, { title: `Add ${figure} from ${cardName(s)}`, detail: `${ui.credits(ui.purchasedCredits(amount))} to the prepaid wallet`, cents: amount, verb: `Add ${figure}` })) return;
     if (s.billing.declineNext) {
       s.billing.declineNext = false;
       s.billing.declined = true;
       Object.assign(s.ui, { dialog: "top-up", topUp: { amount: s.ui.topUp.amount, note: `Your ${cardName(s)} was declined. Nothing was charged`, declined: true } });
       return;
     }
-    s.billing.ledger.unshift({ minutesAgo: 0, cents: amount, cashCents: amount, expiresAt: VC.topUpExpiry(), what: s.billing.card });
+    s.billing.ledger.unshift({ minutesAgo: 0, cents: ui.purchasedCredits(amount), cashCents: amount, what: s.billing.card });
     record(s, `Added ${figure} to the wallet from ${cardName(s)}`);
     s.billing.declined = false;
     s.ui.dialog = null;
@@ -654,7 +659,7 @@
       return `<form class="stack loose" data-submit="top-up">
         <div class="stack tight">${ui.amount({ model: "ui.topUp.amount", presets: [15, 30, 60, 150], id: "usage-top-up", label: "Amount in dollars", live: true, invalid: !!t.note })}
           ${t.note ? `<span class="small tone-fail" role="alert">${esc(t.note)}</span>` : ""}</div>
-        <p role="status">${ui.credits(cents(t.amount))} added after payment, valid for 12 months. A top-up does not raise your cap or start a subscription.</p>
+        <p role="status">${ui.credits(ui.purchasedCredits(cents(t.amount)))} added after payment, including a 50% bonus. Prepaid wallet points do not expire. A top-up does not raise your cap or start a subscription.</p>
         ${t.declined ? `<div>${ui.btn("Use another card", "open-replace-card", { kind: "ghost", size: "sm", data: { then: "top-up" } })}</div>` : ""}
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}<button type="submit" class="btn primary">Add ${esc(usd(cents(t.amount), cents(t.amount) % 100 ? 2 : 0))} from ${esc(cardName(s))}</button></div>
       </form>`;
@@ -715,7 +720,7 @@
         auto.on = false;
         VC.toast(`Auto top-up declined on ${cardName(s)}, and turned off`);
       } else {
-        b.ledger.unshift({ minutesAgo: 0, cents: auto.amountCents, cashCents: auto.amountCents, expiresAt: VC.topUpExpiry(), what: "Automatic" });
+        b.ledger.unshift({ minutesAgo: 0, cents: ui.purchasedCredits(auto.amountCents), cashCents: auto.amountCents, what: "Automatic" });
         record(s, `Auto top-up added ${usd(auto.amountCents)} from ${cardName(s)}`, "slop.tech");
       }
     }
@@ -779,7 +784,7 @@
       const balance = Math.max(0, VC.wallet(s).balance);
       const back = Math.floor(balance / 1.5);
       const live = productions(s).length && VC.wallet(s).funds - balance <= 0;
-      return `<div class="stack loose"><p>${ui.credits(balance)} are removed, including unused bonus credits. ${usd(back)} goes back to ${esc(cardName(s))}, and auto top-up turns off.${live ? " With the wallet empty, builds pause and production stops 72 hours later." : ""}</p>
+      return `<div class="stack loose"><p>${ui.credits(balance)} are removed, including unused bonus points. ${usd(back)} goes back to ${esc(cardName(s))}, and auto top-up turns off.${live ? " With the wallet empty, builds pause and production stops 72 hours later." : ""}</p>
         <div class="row end">${ui.btn("Cancel", "close-dialog", { kind: "ghost" })}${VC.needs("spend", back) ? ui.passkey("wallet-refund", {}, `Refund ${usd(back)}`, "", { label: `Refund ${usd(back)}` }) : ui.btn(`Refund ${usd(back)}`, "wallet-refund", { kind: "primary" })}</div></div>`;
     },
   });
@@ -790,7 +795,7 @@
     const back = Math.floor(balance / 1.5);
     if (!back || !b.card || !VC.may("topUp")) return;
     const card = cardName(s);
-    if (VC.ask("spend", "wallet-refund", { confirmed: el.dataset.confirmed }, { title: `Refund ${usd(back)} to ${card}`, detail: "Paid cash only; unused bonus credits are removed", cents: back, verb: `Refund ${usd(back)}` })) return;
+    if (VC.ask("spend", "wallet-refund", { confirmed: el.dataset.confirmed }, { title: `Refund ${usd(back)} to ${card}`, detail: "Only cash is refundable. Unused bonus points are removed.", cents: back, verb: `Refund ${usd(back)}` })) return;
     b.ledger.unshift({ minutesAgo: 0, cents: -balance, cashCents: -back, what: `Refund to ${card}`, refund: true });
     record(s, `Refunded ${usd(back)} from the wallet to ${card}`);
     b.autoTopUp.on = false;

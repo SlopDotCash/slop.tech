@@ -3,7 +3,7 @@ import { nativeWorkflow } from "@vc/builds"
 import { archivePath, repositoryCommand } from "@vc/chat"
 import { checksWorkflow } from "@vc/checks"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
-import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, boatCanExecute, builderPerson, ids } from "@vc/kit"
+import { ExportReceipt, ProviderInputs, SourceRequest, SourceResult, SourceRevisionSchema, boatAcceptsCommands, builderPerson, ids } from "@vc/kit"
 import type { Acting, BuildOwner, CellRef, Evidence, IdemKey, InstanceKey, ProviderInputsShape, Reply, SourceRevision } from "@vc/kit"
 import { MirrorAuthority, buildProjectExportFiles, hmacSha256Hex, mirrorRefusalMessage, projectOperations } from "@vc/projects"
 import { builds, parseState as organizationOf } from "../gen/identity.effect.vibe"
@@ -522,11 +522,11 @@ effect function execute(
     }
     let retain = false
     return try ensuring(effect {
-      let ready = boatCanExecute(sandbox.state)
+      let ready = boatAcceptsCommands(sandbox.state)
       for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
         try sleep("1 second")
         const current = boat.getSandbox(sandbox.id) catch effect () => { throw unavailable }
-        ready = boatCanExecute(current?.state)
+        ready = current?.id === sandbox.id && boatAcceptsCommands(current.state)
       }
       if (!ready) throw unavailable
       bootstrapRevisionSandbox(sandbox.id) catch effect () => { throw unavailable }

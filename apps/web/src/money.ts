@@ -15,6 +15,4 @@ export const agoText = (minutes: number) =>
 export const points = (hundredths: number, digits = 2) =>
   `${hundredths < 0 ? "−" : ""}${(Math.abs(hundredths) / pointUnits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} points`
 
-export const credits = points
-
 export { creditGrant as purchasedCredits } from "@vc/billing"

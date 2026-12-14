@@ -61,6 +61,7 @@ export const BuildStateSchema = Schema.Struct({
   runKey: Schema.optional(Schema.String),
   developing: Schema.optional(Schema.Boolean),
   developError: Schema.optional(Schema.String),
+  repairable: Schema.optional(Schema.Boolean),
   mergeError: Schema.optional(Schema.String),
   sha: Schema.optional(Schema.String),
   threadSha: Schema.optional(SourceRevisionSchema.fields.sha),
@@ -280,11 +281,30 @@ export const reconcileMessages = (
     pendingLocal.push(msg)
   }
 
-  return [...keptList, ...serverMessages, ...pendingLocal]
+  const transcript = serverMessages.filter((msg) => msg.kind !== "error" || !msg.text.includes(legacySetupFailure))
+  return [...keptList, ...transcript, ...pendingLocal]
+}
+
+const legacySetupFailure = "The build machine could not complete the checks. Retry the build before changing the app."
+
+export function buildProblem(active: Thread) {
+  const error = active.error ?? active.buildState?.error
+  return error?.includes(legacySetupFailure) ? "Setup stopped before checks ran." : error
+}
+
+export function retryFor(active: Thread) {
+  const build = active.buildState
+  if (active.workerGoal !== undefined || active.savedBuild || active.requiresFreshInstruction || active.paused || active.starterLeft ||
+      (active.state !== "waiting" && active.state !== "review")) return undefined
+  if (active.state !== "waiting" || active.need !== "Question" || build?.phase !== "failed" || build.repairable ||
+      (!build.sha && !build.runKey)) return { kind: "build" } as const
+  if (active.draftAttachments?.length || !build.sha || (build.threadSha ?? build.sha) !== build.sha ||
+      build.branch !== `thread/${active.id}` || build.runKey !== checksRunKey(`refs/heads/${build.branch}`, build.sha)) return { kind: "instruction" } as const
+  return { kind: "checks", sha: build.sha } as const
 }
 
 export const sendActionFor = (active: Thread, goalActive: boolean): { readonly tool: SendTool; readonly label: string } => {
-  if (active.state === "waiting") return { tool: "chat_answer", label: "Send answer" }
+  if (active.state === "waiting") return { tool: "chat_answer", label: "Send" }
   if (active.state === "done") return { tool: "chat_startThread", label: "Start new thread" }
   if (active.id === "root" || active.unstarted || active.state === "unstarted") {
     return goalActive ? { tool: "chat_addToGoal", label: "Add to goal" } : { tool: "chat_startThread", label: "Send" }
@@ -330,7 +350,7 @@ export const previewLocation = ({ x, y, width, height, viewport }: PreviewPoint)
   `${viewport} preview (${width} × ${height}) · ${x}% from the left, ${y}% from the top`
 
 export type ResolvedPreview =
-  | { readonly state: "Live"; readonly url: string; readonly displayUrl: string }
+  | { readonly state: "Live"; readonly sha: string; readonly url: string; readonly displayUrl: string }
   | { readonly state: "Lapsed" | "None"; readonly url?: never; readonly displayUrl?: never; readonly previous?: never }
   | {
       readonly state: "Building" | "Failed" | "Stopped"
@@ -360,7 +380,7 @@ export const resolvePreview = (
   if (current.state === "Lapsed") return { state: "Lapsed" }
   if (current.state !== "Live") return { state: current.state, previous }
   const url = normalizePreviewUrl(current.previewUrl, checks.sha, window.location.hostname)
-  return url ? { state: "Live", url, displayUrl: new URL(url).host } : { state: "Failed" }
+  return url ? { state: "Live", sha: checks.sha, url, displayUrl: new URL(url).host } : { state: "Failed" }
 }
 
 export interface ResolvedChecks {
@@ -374,13 +394,15 @@ export interface ResolvedChecks {
   readonly shows: string | undefined
 }
 
+const checkDetails = (log?: string) => log?.split("\n").filter((line) => !line.includes(legacySetupFailure)).join("\n").trim() || undefined
+
 const mapCheckRow = (row: CheckStageRow): CheckStage => ({
   name: row.name,
   ...(row.label !== undefined ? { label: row.label } : {}),
   state: row.state,
   ...(row.secs !== undefined ? { secs: row.secs } : {}),
   ...(row.cached !== undefined ? { cached: row.cached } : {}),
-  ...(row.log !== undefined ? { log: row.log } : {}),
+  log: checkDetails(row.log),
 })
 
 export const resolveChecks = (checksState: ChecksCellFrame | undefined): ResolvedChecks => {
@@ -392,7 +414,7 @@ export const resolveChecks = (checksState: ChecksCellFrame | undefined): Resolve
     .filter((s) => typeof s.log === "string" && s.log.trim() !== "")
     .map((s) => `[${s.label ?? s.name}]\n${s.log}`)
     .join("\n\n")
-  const checkLog = checksState?.checkLog ?? (stageLogs || undefined)
+  const checkLog = checkDetails(checksState?.checkLog) || stageLogs || undefined
   return {
     stages,
     checkLog,

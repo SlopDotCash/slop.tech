@@ -41,7 +41,7 @@ import { changeTeam, roster } from "../../session.vibe"
 import { may, type Role } from "../../shell/may.ts"
 import { orgStatus, useFrame, valueOf } from "../../shell/watches.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { RemoveWithPasskey } from "../approve/RemoveWithPasskey.tsx"
 import { builderApproval } from "../public/catalog.ts"
 import { roleOf, type TeamChange, type TeamMember, type TeamRow } from "./team.vibe"
@@ -181,7 +181,7 @@ function ActivityControls({ where, kinds, kind, setKind, filtered }: {
   const [download, setDownload] = useState<"busy" | "failed" | { readonly url: string }>()
   const prepareExport = async () => {
     setDownload("busy")
-    const result = await attempt(where.runtime, callTool("identity_exportRecord", { org: where.org }))
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, "identity_exportRecord", { org: where.org }))
     if (result.kind !== "ok" || result.value.kind !== "done" || !exported(result.value.value)) {
       setDownload("failed")
       return

@@ -1376,7 +1376,7 @@ effect function reopenLegacyAccount(env: FullStack, person: PersonId) {
   try env.stack.cells.crash(cell)
 }
 
-it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain the ten-credit trial, grant paid credits only from confirmed Stripe payments once, carry purchased credits into renewal, preserve cancellation and hosting grace periods, and size what a published app keeps by its owner's plan, full on Free and lifted by an upgrade (${j11Cite})`, () =>
+it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain the ten-credit trial, grant paid credits only from confirmed Stripe payments once, carry purchased credits into renewal, preserve cancellation and hosting grace periods, and keep the published app full on Free through a delayed paid notice until an upgrade (${j11Cite})`, () =>
   effect {
     provide fullTwinLayer() {
       const env = try openFullStack("j11")
@@ -1523,6 +1523,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try check(upgraded.status === 303, `j11 upgraded in the portal: ${upgraded.status}`)
       try env.stack.cells.settle()
       const larger = try account()
+      const paidPlan = try env.readMachineState<{ readonly plan: Account["plan"]; readonly planRevision: number }>(projRef, "hosting", "" as InstanceKey)
+      if (paidPlan?.plan !== "Pro800" || !(paidPlan.planRevision > 0)) return try die(new Error("The app did not receive the paid plan"))
+      const delayed = wireSignal({ kind: "person", person: owner }, projRef, "" as InstanceKey, "billingPlanHosting",
+        { plan: paidPlan.plan }, paidPlan.planRevision)
       const smallerPortal = try forPlan("Pro400")
       const smaller = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", "/v1/prices?lookup_keys[]=slop_pro400&active=true", { headers: stripeKey })
       const downgraded = try env.stack.http.post(smallerPortal, undefined, { raw: `action=switch&price=${smaller.json.data[0]?.id ?? ""}`, headers: form })
@@ -1546,6 +1550,12 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
       try env.stack.cells.settle()
       const lapsed = try account()
+      try projRt.command({ kind: "signal", signal: delayed })
+      try projRt.command({ kind: "signal", signal: {
+        ...delayed, id: `${delayed.id}:versioned`,
+        body: { kind: "wire", wire: "billingPlanHosting", msg: { plan: paidPlan.plan, planRevision: Number.MAX_SAFE_INTEGER } },
+      } })
+      try env.stack.cells.settle()
       const stillLive = try published()
       const freeNote = try leaveANote("on Free")
       try keptBytes(nearlyFree)

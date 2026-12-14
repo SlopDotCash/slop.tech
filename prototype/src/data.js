@@ -76,7 +76,7 @@ const VC_PILOT_THREADS = ["t6", "t5", "t4", "t1", "t2", "t3", "t7"];
 const VC_SEED = {
   ui: {
     project: "harbor", rail: false, drawer: null, dialog: null, dialogArg: null, focus: null,
-    thread: "root", buildMode: "build", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
+    thread: "root", chatDrafts: {}, prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "", menu: null, reveal: null, dealOpen: null, prdStory: null,
     prdSection: "booking", prdEdit: null,
     designVersion: 4, pin: 2, reviewName: "", reviewDraft: "", reviewMode: "comment",
     keyDraft: "", joinKey: null,
@@ -413,8 +413,8 @@ const VC_SEED = {
   },
 
   billing: {
-    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: 500, amountCents: 1500 },
-    planCents: 2500, planIncludedCents: 3750, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
+    month: "December", day: 2, spentCents: 0, capCents: 10000, card: "Card ending 4242", stop: null, trial: null, autoTopUp: { on: false, belowCents: Studio.autoTopUpBelow, amountCents: Studio.autoTopUpAmount },
+    planCents: Studio.planPrice, planIncludedCents: Studio.includedPerBuilder, markup: VC_MARKUP, key: null, keyOff: { provider: 0, markup: 0 },
     term: { end: "January 2", receipts: [{ id: "december", seats: ["mara", "jonas", "priya"], amount: 7500, credit: 11250 }] },
     lines: [
       { cat: "Containers", what: "Agent and build boxes", unit: "hours", icon: "box" },
@@ -442,7 +442,7 @@ const VC_SEED = {
     invoices: [["November", 9612, "paid", 5510, 4500, 1500], ["October", 3890, "paid", 2409, 1500, 500], ["September", 2204, "paid", 1004, 1500, 500]],
     /* The wallet's own history, newest first: top-ups in, and each closed month's usage past what the plan included out. November's bill was the plan on the card and this on the wallet. */
     ledger: [
-      { minutesAgo: 2021, cents: -5112, what: "November past 15.00 credits included", month: "November" },
+      { minutesAgo: 2021, cents: -5112, what: "November past 50.00 points included", month: "November" },
       { minutesAgo: 20000, cents: 3750, cashCents: 2500, what: "Card ending 4242" },
       { minutesAgo: 42000, cents: 7500, cashCents: 5000, what: "Card ending 4242" },
     ],
@@ -450,8 +450,8 @@ const VC_SEED = {
   },
   prices: VC_PRICES,
   plans: [
-    { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["5 trial credits", "No card", "Stops at zero"] },
-    { id: "builder", name: "Builder", price: 25, includedCents: 3750, per: "builder / month", gives: ["Generation uses credits", "37.50 shared credits each month", "Unlimited projects and client reviewers"] },
+    { id: "trial", name: "Trial", price: 0, per: "30 days", gives: ["16.67 trial points", "No card", "Stops at zero"] },
+    { id: "builder", name: "Builder", price: Studio.planPrice / 100, includedCents: Studio.includedPerBuilder, per: "builder / month", gives: ["Generation uses points", "125.00 shared points each month", "Unlimited projects and client reviewers"] },
   ],
 
   team: [

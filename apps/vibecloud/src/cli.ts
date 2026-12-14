@@ -5,6 +5,7 @@ import { connectAgents, isAgentName, SUPPORTED_AGENTS, type AgentName } from "./
 import { getContainerLogs, getContainerStatus, runInContainer } from "./containers.ts";
 import { handleGitCredential, pushRepository } from "./git.ts";
 import { handoffWork } from "./handoff.ts";
+import { localAgent } from "./local-agent.ts";
 
 export interface CliIo {
   readonly writeOut: (text: string) => void;
@@ -31,7 +32,7 @@ interface ParsedFlags {
 const VALUE_FLAGS = new Set([
   "--dir", "--url", "--org", "--project", "--name", "--branch", "--remote",
   "--thread", "--container", "--note", "--target", "--computer", "--cwd", "--run", "--tail",
-  "--confirm", "--poll-interval",
+  "--confirm", "--poll-interval", "--agent", "--task",
 ]);
 
 function parseCommandArgs(args: readonly string[], stopAtFirstPositional = false): ParsedFlags {
@@ -96,11 +97,13 @@ function usageText(): string {
     "",
     "Commands:",
     "  connect <claude|codex|antigravity|grok|muse> [--all] [--dir <path>] [--url <url>] [--dry-run]",
+    "  connect <claude|codex> --status [--json]",
+    "  connect <claude|codex> --open [--dir <path>] [--url <url>]",
     "  login [--url <url>] [--computer <name>] [--org <id>]",
     "  logout",
     "  whoami",
     "  pair --project <id> --thread <id> [--org <id>] [--name <computer>] [--url <url>]",
-    "  handoff --target local [--dir <project-repository>]",
+    "  handoff --target local [--dir <project-repository>] [--agent <claude|codex> [--task <description>]]",
     "  handoff --note <message> [--confirm <digest>] [--dir <thread-checkout>]",
     "  unpair [--org <id>] [--project <id>] [--thread <id>] [--url <url>]",
     "  push [--org <id>] [--project <id>] [--name <name>] [--branch <branch>] [--remote <name>] [--dir <path>]",
@@ -126,20 +129,32 @@ function handleConnect(rest: readonly string[], options: RunCliOptions): number 
       agents.push(raw);
     }
   }
+  const status = boolFlag(flags, "status");
+  const launch = boolFlag(flags, "open");
+  if ((launch || status) && (agents.length !== 1 || boolFlag(flags, "dry-run") || (launch && (jsonMode || status)))) {
+    throw new Error("Use --status or --open with one agent. Use --open in an interactive terminal.");
+  }
+  const dir = strFlag(flags, "dir") ?? options.cwd;
+  const agent = launch || status ? localAgent(agents[0], dir, options.env) : undefined;
+  if (status && agent) {
+    printResult(options.io, jsonMode, agent.account, [`Signed in to ${agent.account.agent} with ${agent.account.signedInWith}. Check usage in your agent.`]);
+    return 0;
+  }
   const existing = loadSession(options.configDir, options.env);
   const controlUrl = resolveControlUrl(strFlag(flags, "url"), existing, options.env);
   const result = connectAgents({
     agents,
-    dir: strFlag(flags, "dir") ?? options.cwd,
+    dir,
     controlUrl,
     dryRun: boolFlag(flags, "dry-run"),
   });
   const lines = [
     `${result.dryRun ? "Would configure" : "Configured"} ${result.agents.join(", ")} for ${result.mcpUrl}`,
     ...result.files.map((f) => `  ${f.changed ? (result.dryRun ? "would update" : "updated") : "unchanged"} ${f.path}`),
-    ...(result.dryRun ? [] : ["Reload the agent, authorize Slop in the browser when prompted, then check its MCP tools."]),
+    ...(result.dryRun ? [] : [launch ? "Authorize Slop in the browser when your agent asks." : "Reload the agent, authorize Slop in the browser when prompted, then check its MCP tools."]),
   ];
   printResult(options.io, jsonMode, result, lines);
+  agent?.open(result.dir);
   return 0;
 }
 
@@ -337,16 +352,21 @@ async function handleContainerCommands(cmd: string, rest: readonly string[], opt
 async function handleHandoffCommands(cmd: string, rest: readonly string[], options: RunCliOptions): Promise<number> {
   if (cmd === "daemon") throw new Error("Automatic transfers are unavailable. To review changes before sharing them, use `slop handoff --note <message>`.");
   const { flags, positionals } = parseCommandArgs(rest);
-  const allowed = ["json", "target", "dir", "url", "org", "project", "thread", "note", "confirm"];
+  const allowed = ["json", "target", "dir", "url", "org", "project", "thread", "note", "confirm", "agent", "task"];
   if (positionals.length || Object.keys(flags).some((key) => !allowed.includes(key))) throw new Error("Check the options for `slop handoff`.");
   for (const [key, value] of Object.entries(flags)) {
     if (key !== "json" && (typeof value !== "string" || !value.trim() || value.startsWith("--"))) throw new Error(`Supply a value for --${key}.`);
   }
   const target = flags.target ?? "cloud";
   if (target !== "local" && target !== "cloud") throw new Error("Choose --target local or --target cloud.");
+  const agentName = strFlag(flags, "agent");
+  if (flags.task && !agentName) throw new Error("Choose a local agent with --agent before supplying a task.");
+  if (agentName && (target !== "local" || boolFlag(flags, "json"))) throw new Error("Use --agent with --target local in an interactive terminal.");
+  const dir = strFlag(flags, "dir") ?? options.cwd;
+  const agent = agentName && localAgent(agentName, dir, options.env);
   const result = await handoffWork({
     controlUrl: strFlag(flags, "url"),
-    dir: strFlag(flags, "dir") ?? options.cwd,
+    dir,
     threadId: strFlag(flags, "thread"),
     note: strFlag(flags, "note"),
     confirm: strFlag(flags, "confirm"),
@@ -370,6 +390,10 @@ async function handleHandoffCommands(cmd: string, rest: readonly string[], optio
     }
   }
   printResult(options.io, boolFlag(flags, "json"), result, lines);
+  if (agent && result.kind === "checkout") {
+    agent.open(result.directory, strFlag(flags, "task"));
+    options.io.writeOut(`Review the edits in ${JSON.stringify(result.directory)}. Run slop handoff --note "Describe the changes" there to preview what you can send.\n`);
+  }
   return 0;
 }
 

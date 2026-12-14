@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
 import { BoatProvider, makeBoatProviderLayer, type LeasedRevisionWork, type BoatProviderShape } from "@vc/containers"
 import { uploadRevision, type RevisionTarget } from "@vc/hosting"
-import { boatCanExecute, ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, ids, type ActiveBuilds, type BuildOwner, type SourceRevision } from "@vc/kit"
 import type { ProjectAdmission } from "@vc/chat"
 import { isBucket, projectFiles } from "./attachments.vibe"
 import { mintBuildRepoRead, type GitEdgeConfig } from "./git.platform.ts"
@@ -21,7 +21,7 @@ export async function checkedFiles(storage: unknown, source: SourceRevision) {
   return nativeAssets(saved.body, source.sha)
 }
 
-const revoked = { retryable: false } as const
+const revoked = { retryable: false, setupFailure: "access" } as const
 
 export function makeLeasedRevisionWork(
   config: RevisionBuildConfig,
@@ -47,9 +47,11 @@ export function makeLeasedRevisionWork(
     if (!org || !project) throw revoked
     if (managed) {
       if (!owner) throw revoked
-      if (sandboxId) try managed.builds.guard({ org, owner }, sandboxId)
+      if (sandboxId) try (managed.builds.guard({ org, owner }, sandboxId)
+        |> Effect.mapError(%, (failure) => failure.retryable ? failure : revoked))
       const status = try managed.admit({ org, project, queuedAt: revision.queuedAt ?? 0 }, "infrastructure", owner.person, owner)
-      if (status !== "ready") throw { retryable: status === "unavailable" || status === "provisioning" }
+      if (status === "unavailable" || status === "provisioning") throw { retryable: true }
+      if (status !== "ready") throw revoked
     }
     return { org, project }
   }
@@ -72,36 +74,43 @@ export function makeLeasedRevisionWork(
       provide provider {
         const boat = try BoatProvider
         const reservation = managed && owner
-          ? try managed.builds.reserve({ org, owner, kind: "revision", operation, ttlSeconds }) : undefined
+          ? try managed.builds.reserve({ org, project, owner, kind: "revision", operation, ttlSeconds }) : undefined
         const sandbox = reservation?.sandboxId
           ? try boat.getSandbox(reservation.sandboxId)
-          : try boat.createSandbox({
+          : try (boat.createSandbox({
             name: reservation?.name ?? `build-${revision.sha.slice(0, 12)}`,
             noEnv: true, ttlSeconds, idempotencyKey: reservation?.idempotencyKey ?? operation,
             ...(reservation && { labels: { slop: reservation.idempotencyKey } }),
-          })
-        if (!sandbox) throw revoked
+          }) |> Effect.mapError(%, (failure) => ({
+            retryable: failure.retryable,
+            setupFailure: failure.status === 402 || failure.status === 429 ? "capacity" as const : "provision" as const,
+          })))
+        if (!sandbox || !sandbox.id) throw { retryable: false, setupFailure: "provision" as const }
         if (managed && reservation) try managed.builds.attach(reservation, sandbox)
         const requester = authorize(revision, owner, sandbox.id)
         const setup = effect {
-          let ready = boatCanExecute(sandbox.state)
+          let ready = boatAcceptsCommands(sandbox.state)
           for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
             try sleep("1 second")
             try requester
             const current = try boat.getSandbox(sandbox.id)
-            ready = boatCanExecute(current?.state)
+            ready = current?.id === sandbox.id && boatAcceptsCommands(current.state)
           }
-          if (!ready) throw { retryable: true }
-          try bootstrapRevisionSandbox(sandbox.id)
+          if (!ready) throw { retryable: true, setupFailure: "startupTimeout" as const }
+          try (bootstrapRevisionSandbox(sandbox.id) |> Effect.mapError(%, (error) => ({
+            retryable: error.retryable, setupFailure: error.issue === "network" ? "network" as const : "bootstrap" as const,
+          })))
           try requester
           const repo = Effect.tryPromise({
             try: () => mintBuildRepoRead(git, { org, project }, `build:${project}`),
-            catch: () => ({ retryable: true }),
+            catch: () => ({ retryable: true, setupFailure: "checkout" as const }),
           })
           try syncMirror(revision, { state: "pending", sandboxId: sandbox.id, source: repo }, requester)
           const source = try repo
           try requester
-          try checkoutRevisionInSandbox(sandbox.id, revision, source)
+          try (checkoutRevisionInSandbox(sandbox.id, revision, source) |> Effect.mapError(%, (error) => ({
+            retryable: error.retryable, setupFailure: error.issue === "network" ? "network" as const : "checkout" as const,
+          })))
           return { sandboxId: sandbox.id }
         }
         const checked = try (setup |> Effect.provideService(%, BoatProvider, guarded(boat, sandbox.id, requester)) |> Effect.result(%))
@@ -140,14 +149,15 @@ export function makeLeasedRevisionWork(
           }
         }
         try requester
-        const artifact = try uploadRevision(dispatch, bundle.success)
+        const artifact = try (uploadRevision(dispatch, bundle.success)
+          |> Effect.mapError(%, (error) => ({ retryable: error.retryable, setupFailure: "upload" as const })))
         try requester
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
           const saved = try Effect.tryPromise({
             try: () => storage.put(packageKey(revision, artifact.scriptName), encodeManifest(revision.sha, bundle.success.assets)),
-            catch: () => ({ retryable: true }),
+            catch: () => ({ retryable: true, setupFailure: "upload" as const }),
           })
-          if (!saved) throw { retryable: true }
+          if (!saved) throw { retryable: true, setupFailure: "upload" as const }
         }
         try syncMirror(revision, { state: "success" }, requester)
         return {

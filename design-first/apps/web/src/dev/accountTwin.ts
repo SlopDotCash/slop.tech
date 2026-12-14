@@ -383,6 +383,16 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     save()
   }
 
+  const signOutFailures: Array<number> = []
+  const signOut = (who: Person | undefined) => {
+    const status = signOutFailures.shift()
+    if (status !== undefined) return json({ success: false }, status)
+    if (who !== undefined) kept.devices[who.id] = (kept.devices[who.id] ?? []).filter((d) => d.token !== kept.here)
+    kept.signedIn = false
+    save()
+    return json({ success: true })
+  }
+
   const revoke = (path: string, body: unknown, who: Person): Response | undefined => {
     if (path === "/auth/revoke-session") {
       const token = text(isRecord(body) ? body.token : "")
@@ -409,6 +419,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
   }
 
   const controls = {
+    failNextSignOut: (status: number) => void signOutFailures.push(status),
     signInElsewhere: (email: string, userAgent: string) => {
       addDevice(someone(email), userAgent)
       save()
@@ -422,7 +433,7 @@ export function makePeopleTwin(kept: AccountKept, { now, next, save, tell }: Twi
     },
   }
 
-  return { someone, addDevice, teamTool, lists, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls }
+  return { someone, addDevice, teamTool, lists, signOut, revoke, identityFrame, identitySub, orgFrame, passkeyOptions, passkeyOf, passkeyChange, passkeySignedIn, controls }
 }
 
 export function pageOf(url: URL): { readonly limit: number; readonly offset: number } {

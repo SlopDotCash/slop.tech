@@ -142,7 +142,7 @@ flowchart LR
 |---|---|---|
 | Home | One prompt box: "What do you want to make?" The prompt survives sign-up. | `#home` |
 | Pricing | The four plans and what one message at each size uses; signed in, the slim top bar and a way back to the project the person came from | `#pricing` |
-| Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `apple`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
+| Sign in | The sign-in doors; with an invitation, who invited the person and to what | `#signin`, `#signin?invite=<id>`; the provider's account page `#signin?with=google` or `github`; "Check your email" `#signin?step=sent`; the emailed link `#signin?link=<id>` |
 | Privacy | What is recorded, who can read it and how to delete it | `#privacy` |
 | Shared view | A shared design, to click through and comment on; or the way in to a shared app preview | `#shared/design`, `#shared/app` |
 | Report a page | Reached from "Report this page" in the bar at the foot of every app preview and published app: its address and what is wrong with it. Public pages need no sign-in. Private previews require access before showing the app and maker | `/report?page=<address>`; in the prototype, the Report this page dialog of `#shared/app?live=1` |
@@ -718,8 +718,9 @@ leaves installed versions alone.
 
 Spec area: `identity`. Prototype: `#signin`, `#settings`.
 
-1. A person signs in with Google, Apple or a link sent to their email. There
-   is no password.
+1. A person signs in with GitHub, Google or a link sent to their email.
+   A provider confirms the email before an invitation is claimed.
+   There is no password.
 2. The first sign-in makes the account. An emailed link works once and
    expires after 15 minutes.
 3. A passkey can be added in Settings. On that device Sign in then offers
@@ -812,6 +813,8 @@ Free retains ten internal credits of monthly usage, displayed as 33.33 points. A
 
 The owner's monthly list price determines storage at each address, including on yearly plans. Free keeps 100 MiB, paid plans under $100 keep 1 GiB, plans from $100 up to $200 keep 5 GiB and plans at $200 or more keep 10 GiB. Grandfathered $20 and $25 subscriptions retain 1 GiB, $100 retains 5 GiB and $200 retains 10 GiB. Free supports Normal generation. Paid plans also support High.
 
+Indexes, user accounts and in-progress Site copies also occupy the address's database. Its storage limit can stop a write before the record limit is reached.
+
 | Choice | Model | Gateway id |
 |---|---|---|
 | Surplus Normal | GPT-6.2 Sol | `gpt-6.2-sol` |
@@ -870,7 +873,7 @@ The privacy page says this in the same plain words.
   keeps a keyed digest of each email and network that asked, never the
   email or address itself, for two days.
 - **Your name on your app.** The bar at the foot of every public page of an
-  app names its maker by the name on their account, as Google or Apple gave
+  app names its maker by the name on their account, as Google or GitHub gave
   it, so anyone who opens the app sees it. Someone with no name on their
   account is left off the bar, and no part of their email is shown.
 - **What is never held.** Card numbers stay with Stripe. slop.tech holds no
@@ -1032,7 +1035,7 @@ Not settled by the owner; chosen so the requirements are complete.
 | Do unused points carry over? | Through their expiry dates. Unused trial points expire when the trial refreshes. |
 | Does a reply that only asks a question use credits? | Yes, according to its actual provider receipt. |
 | Does a stopped build use credits? | All provider and machine usage already incurred is paid. |
-| Is GitHub sign-in, which the code has today, kept? | No: Google, Apple and an emailed link. |
+| How can I sign in? | GitHub, Google, an emailed link or a passkey I already added. |
 | What sign-in does a built app give its own users? | A link sent to their email. |
 | May a viewer of a shared design read its stories? | Yes. |
 | Do stakeholders give a verdict ("Looks good", "Needs changes"), which the code has today? | No: commenting is enough. |

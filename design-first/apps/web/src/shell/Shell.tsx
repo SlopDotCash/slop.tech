@@ -1,5 +1,5 @@
 // spec/web/index.md, "Every signed-in page of a paused account says it is paused and why"; spec/web/index.md, "Story: Find and manage my projects"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/web/index.md, "Story: Choose a plan and know what is left"; spec/web/index.md, "Story: Work with my teams"
-import { Alert, Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@repo/ui"
+import { Alert, Badge, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, useToast } from "@repo/ui"
 import { type ReactNode, useSyncExternalStore } from "react"
 import { creditsLeft, switcherOf, teamsOf } from "../../gen/web.effect.vibe"
 import { accountOf, pausedFor, spacesOf } from "../account.vibe"
@@ -8,6 +8,7 @@ import { Link } from "../Link.tsx"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import { type Place, to } from "../routes.ts"
+import { attempt } from "../run.ts"
 import type { AppRuntime } from "../runtime.vibe"
 import { leftSaid } from "../screens/project/words.ts"
 import { signOut, type Viewer } from "../session.vibe"
@@ -45,8 +46,11 @@ function AccountMenu({ runtime, viewer }: { readonly runtime: AppRuntime; readon
   const memberships = spaces.kind === "value" ? spaces.value : []
   const teams = teamsOf([...memberships])
   const switcher = switcherOf([...memberships])
+  const { toast, clear } = useToast()
   const leave = async () => {
-    await runtime.runPromise(signOut())
+    const outcome = await attempt(runtime, signOut())
+    if (outcome.kind === "failed") return toast({ title: outcome.error?.reason ?? "Could not confirm sign-out. Try again.", variant: "danger" })
+    clear()
     navigate(to.home)
   }
   return (

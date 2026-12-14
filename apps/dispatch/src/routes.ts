@@ -360,6 +360,7 @@ export interface ReviewPublication {
   readonly sha: string
   readonly expiresAt?: number
   readonly active: boolean
+  readonly passwordProtected?: boolean
 }
 
 export async function storeReviewPublication(db: DispatchRouteDatabase, share: ReviewPublication) {
@@ -375,7 +376,7 @@ export async function storeReviewPublication(db: DispatchRouteDatabase, share: R
       handle=excluded.handle, sha=excluded.sha, expires_at=excluded.expires_at, active=excluded.active
     WHERE (excluded.seq > dispatch_review.seq OR (excluded.link_hash = dispatch_review.link_hash AND excluded.active = -1))
       AND (dispatch_review.active != -1 OR excluded.link_hash != dispatch_review.link_hash)`)
-    .bind(share.org, share.project, share.seq, share.linkHash, hex(crypto.getRandomValues(new Uint8Array(32))),
+    .bind(share.org, share.project, share.seq, share.linkHash, hex(crypto.getRandomValues(new Uint8Array(share.passwordProtected ? 16 : 32))),
       share.registration, share.sha, share.expiresAt ?? null, share.revoked ? -1 : share.active ? 1 : 0).run()
 }
 
@@ -385,16 +386,21 @@ export async function lookupReviewPublication(
   const row = await db.prepare(`SELECT s.token,s.expires_at,r.payload FROM dispatch_review s
     JOIN dispatch_private_preview r ON r.handle = s.handle
     JOIN dispatch_org_policy p ON p.org_id = s.org_id
-    WHERE s.${"token" in key ? "token" : "link_hash"} = ? AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)
+    WHERE ${"token" in key ? "s.token IN (?, ?)" : "s.link_hash = ?"} AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)
       AND s.sha = json_extract(r.payload, '$.sha') AND s.org_id = json_extract(r.payload, '$.org')
       AND s.project_id = json_extract(r.payload, '$.project') AND ${currentPreview}`)
-    .bind("token" in key ? key.token : key.linkHash, now, now)
+    .bind(...("token" in key ? [key.token, key.token.slice(0, 32)] : [key.linkHash]), now, now)
     .first<{ token: string; expires_at: number | null; payload: unknown }>()
-  if (!row || !/^[a-f0-9]{64}$/.test(row.token)) return undefined
+  if (!row || !/^(?:[a-f0-9]{32}){1,2}$/.test(row.token)) return undefined
   const preview = validAt(row.payload, host, now)
   if (!preview) return undefined
+  const passwordProtected = row.token.length === 32
+  const grant = passwordProtected ? await previewGrant(preview, row.token, now) : row.token
+  if ("token" in key && !sameGrant(grant, key.token) &&
+      (!passwordProtected || !sameGrant(await previewGrant(preview, row.token, now - grantWindow), key.token))) return undefined
   return {
-    url: `https://${host}/_slop/review/${row.token}/${preview.sha}/`,
+    url: `https://${host}/_slop/review/${grant}/${preview.sha}/`,
+    passwordProtected,
     route: previewRecord(preview),
     expiresAt: row.expires_at ?? undefined,
   }

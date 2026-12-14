@@ -8,7 +8,7 @@ import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool, launchTool, readSource } from "../../transport.vibe"
+import { launchTool, readSource } from "../../transport.vibe"
 import { watchHosting } from "../ship/release.vibe"
 
 type BranchHead = Pick<SourceRecovery, "branch" | "head">
@@ -43,7 +43,7 @@ type ExportState =
 
 function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "project"> & { readonly selected?: string }) {
   const { org } = where
-  const live = useLive(where.runtime, `hosting/${org}/${project}`, () => watchHosting({ org, project }))
+  const live = useLive(where.runtime, `hosting/${where.viewer.id}/${org}/${project}`, () => watchHosting(where.viewer.id, { org, project }))
   const production = live.kind === "value" ? live.value?.release?.production : undefined
   const current = selected ?? production?.sha
   const [state, setState] = useState<ExportState>()
@@ -56,7 +56,7 @@ function ExportPanel({ where, project, selected }: Pick<SourceProps, "where" | "
       ? state.request
       : { scope, revision: current, idem: ids.make("IdemKey") }
     setState({ kind: "preparing", request })
-    const response = await attempt(where.runtime, callTool("projects_exportProject", { org, project, selected: request.revision, scope }, request.idem))
+    const response = await attempt(where.runtime, launchTool(where.viewer.id, "projects_exportProject", { org, project, selected: request.revision, scope }, request.idem))
     const reply = response.kind === "ok" ? response.value : undefined
     if (reply?.kind === "done" && Schema.is(ExportReceipt)(reply.value) && (!request.revision || request.revision === reply.value.sha)) {
       setState(Date.now() >= reply.value.expires ? { kind: "failed", error: expired } : { kind: "ready", receipt: reply.value })
@@ -121,7 +121,7 @@ export function SourceHistoryPanel({ where, project, canBuild, thread }: SourceP
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const load = async (request: SourceRequest) => {
-    const response = await attempt(where.runtime, readSource(where.org, project, request))
+    const response = await attempt(where.runtime, readSource(where.viewer.id, where.org, project, request))
     if (response.kind === "ok") return response.value
     setError(response.error ?? "Could not read project history. Try again.")
     return undefined

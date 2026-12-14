@@ -113,7 +113,7 @@ const walker = (page, errors) => {
 
 const JOURNEYS = [
   ["First app from my agent", "connect", async ({ at, press, toast, see, route, tap, reach, dialog, demo, expect, open, nav, exportActivity }) => {
-    at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude", "HBRK-4471");
+    at("pick Claude"); await tap('[data-act="connect-vendor"][data-key="connect"][data-id="claude"]'); await see("https://slop.tech/mcp", "slop login --url https://slop.tech", "slop connect claude --url https://slop.tech --open", "HBRK-4471");
     at("copy the command"); await press("Copy command"); await toast("Copied");
     at("the page says what the terminal prints"); await see("Your terminal shows a link and a code");
     at("confirm the code"); await demo("confirm-code"); await route("connect"); await toast("Signed in by device code"); await see("Signed in as mara@tidewater.example");
@@ -221,7 +221,7 @@ const JOURNEYS = [
     if (!homeKindsOk) throw new Error("home composer did not render all five attachment kind badges or did not clear error");
     await press("Remove copy.txt");
     if (await has('.composer-attachments .att-chip:has-text("copy.txt")')) throw new Error("removed attachment chip stayed in home composer");
-    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "5 trial credits", "No card");
+    await press("Start"); await route("signin?mode=join"); await see("Start free", "A kayak rental with deposits and a waiver", "mockup.png", "landing.html", "waiver.pdf", "notes.md", "10 prompts", "2 hours of machine builds", "16.67 points", "No card", "Google", "GitHub");
     at("sign up by email"); await fill("#signin-email", "sam@kayaks.example"); await press("Email me a link"); await see("Check your email", "sam@kayaks.example"); if (await has('#app [data-act="signin-join"]')) throw new Error("the page opens the link itself"); await demo("email-link"); await toast("sam@kayaks.example confirmed. Trial started"); await route("start"); await see("Connect your agent", "A kayak rental with deposits and a waiver", "mockup.png", "waiver.pdf");
     if (await page.evaluate(() => VC.state.ui.newProject.tier) !== "High") throw new Error("sign-in lost the selected model");
     at("return from agent setup to edit the same brief");
@@ -270,7 +270,7 @@ const JOURNEYS = [
     await nav("usage");
     await press("Review workspace price");
     await press("Add a passkey to approve this");
-    if (await has('[data-act="builder-pay"]')) throw new Error("enrollment approved the price");
+    if (await has('[data-act="workspace-pay"]')) throw new Error("enrollment approved the price");
     await press("Cancel", dialog());
     await project(await page.evaluate(() => VC.state.ui.project));
     at("review the exact checked release"); await nav("build"); await press("Review release"); await see("Search and sharing", "Kayak rental with refundable deposits and a waiver.");
@@ -311,8 +311,9 @@ const JOURNEYS = [
     if (!chatSentOk) throw new Error("chat attachments did not render on sent turn or clear from composer");
     const planTiers = await page.evaluate(() => VC.state.messages.root.filter((m) => m.from === "me").map((m) => m.tier));
     if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
-    if (await has('.chat-foot [role="status"]:has-text("trial credits")')) throw new Error("The trial meter is visible in Chat");
-    at("the trial is on the meter"); await nav("usage"); await see("Trial credit", "Add a card");
+    if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("the trial lost access after sending a prompt");
+    if (await has('.chat-foot [role="status"]:has-text("Free includes")')) throw new Error("The trial meter is visible in Chat");
+    at("the trial is on the meter"); await nav("usage"); await see("Trial points", "Free prompts left", "Free build time left", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
     await open("home");
@@ -338,11 +339,11 @@ const JOURNEYS = [
     await expect('.dialog [data-act="workspace-pay"]');
     if (!await page.evaluate(() => !VC.state.billing.term && !VC.state.billing.card && VC.wallet(VC.state).included === 0)) throw new Error("approval alone activated the subscription");
     await press("Cancel checkout");
-    await see("Trial credit", "Review workspace price");
+    await see("Trial points", "Review workspace price");
     await press("Add a card");
     await press("Approve $25.00 with passkey");
     await press("Simulate payment of $25.00");
-    await see("All builders included", "Available points", "Current monthly issue");
+    await see("All builders included", "Available points", "Current monthly deposit");
     if (await has('[aria-label="Trial"]') || !await page.evaluate(() => {
       const w = VC.wallet(VC.state);
       return w.balance === 0 && w.included === 3000 && w.trialLeft > 0 && VC.bill(VC.state).plan === 2500;
@@ -376,6 +377,15 @@ const JOURNEYS = [
     if (!await page.evaluate(() => VC.state.projects.length === 3 && !VC.state.accounts.length)) throw new Error("the trial unexpectedly needed a personal account");
     at("keep same-name threads distinct across projects");
     await open("home"); await fill("#home-prompt", "Kiln bookings"); await press("Start"); await route("chat");
+    at("one Free allowance covers all projects and automatic checks");
+    if (!await page.evaluate(() => VC.free.prompts(VC.state) === 4 && VC.free.seconds(VC.state) < 7200 && VC.wallet(VC.state).trialLeft === 500)) throw new Error("Free used credits or counted automatic work as a prompt");
+    for (const edit of ["Reserve by date", "Add a waitlist", "Show open seats", "Offer a cancellation link"]) {
+      await fill("#chat-input", edit); await press("Send"); await see(edit);
+    }
+    await see("All 10 free prompts used.");
+    await fill("#chat-input", "Add another room"); await press("Send"); await toast("All 10 free prompts used.");
+    if (await page.evaluate(() => VC.canGenerate(VC.state) || VC.state.messages.root.some((m) => m.text === "Add another room"))) throw new Error("An eleventh free prompt started work");
+    await nav("usage"); await see("0 of 10", "Free build time left");
     await nav("team"); await press("Activity");
     await page.locator("#team-kind").selectOption("chat_startThread");
     const sameTitle = (await exportActivity()).filter((r) => r.summary.includes("Kiln Bookings"));
@@ -466,7 +476,7 @@ const JOURNEYS = [
     await demo("phone");
     if (await has("#phone-input") || await has(".dialog " + files)) throw new Error("private draft visible in client review");
   }],
-  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page }) => {
+  ["Client review", "design", async ({ at, press, toast, see, tap, fill, wait, open, demo, route, expect, visible, page, project }) => {
     at("copy the client link"); await press("Copy link"); await toast("Copied");
     at("the client opens v4"); await open("review"); await see("v4", "Approve v4");
     at("the client pins a comment"); await tap(".review-drop", [0.25, 0.38]); await fill("#review-new", "Show the tide time beside each arrival"); if (await visible("#review-name").count()) await fill("#review-name", "Ines Ortega"); await press("Post"); await toast("Comment 4 posted");
@@ -484,6 +494,17 @@ const JOURNEYS = [
     at("the email still lets the client unsubscribe"); await open(stop); await press("Stop emailing me"); await see("Version emails stopped");
     at("old mail cannot stop a later subscription"); await open("design"); await tap("#design-share"); await open("review"); await see("You approved v5"); await press("Email me new versions"); await fill("input#review-email", "ines@portofastoria.example"); await press("Save");
     await open(stop); await press("Stop emailing me"); await open("review"); await see("Version emails on", "You approved v5");
+    at("keep a design request with its project while building in another");
+    await demo("builder"); await press("Ask for a change"); await route("chat");
+    const change = "Emphasize arrival times on the harbor map";
+    await fill("#chat-input", change);
+    await open("projects"); await project("ledgerline");
+    const invoice = "Show the refund date on statements";
+    await fill("#chat-input", invoice); await press("Send");
+    if (await page.evaluate(() => VC.state.goal?.text) !== invoice) throw new Error("The Harbor design request stopped Ledgerline from building");
+    await open("projects"); await project("harbor");
+    if (await page.locator("#chat-input").inputValue() !== change) throw new Error("Harbor lost its design request");
+    await press("Send"); await expect('[data-act="build-plan"]', "The design change skipped approval");
   }],
   ["A limit hits", "agents", async ({ at, press, toast, see, tap, fill, demo, expect, project, page, has, dialog, thread }) => {
     at("the 5-hour window fills"); await demo("limit"); await toast("ChatGPT Pro");
@@ -540,7 +561,7 @@ const JOURNEYS = [
     if (await page.locator("#usage-auto").isChecked()) throw new Error("automatic payment must be opt-in");
     await press("Other amount");
     await fill("#usage-top-up", "15");
-    await see("50.00 points added after payment", "valid for 12 months");
+    await see("75.00 points added after payment", "Prepaid wallet points do not expire");
     await press("Cancel", dialog());
     at("set a cap"); await tap('[data-act="open-cap"]'); await fill("#usage-cap-input", "10"); await tap('.dialog button[type="submit"], .dialog [data-act="passkey"]'); if (await dialog().count()) await passkey(); await toast("10.00 points");
     at("the spending cap also locks the Projects model picker");
@@ -558,8 +579,8 @@ const JOURNEYS = [
     if (await has(".chat-foot .strip.warn")) throw new Error("the thread is still paused");
     at("the wallet runs out"); await demo("run-out"); await see("Production stops in 7");
     at("production stops"); await demo("skip-stop"); await see("Production stopped · data, domains and secrets kept 30 days");
-    at("add $15 with a passkey"); await press("Add $15"); await passkey(); await toast("production is back");
-    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("top-up did not grant 50 points for $15");
+    at("add $25 to the prepaid wallet with a passkey"); await press("Add $25"); await passkey(); await toast("production is back");
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 3750 && VC.state.billing.ledger[0].cashCents === 2500 && !VC.state.billing.ledger[0].expiresAt)) throw new Error("the legacy wallet lost its nonexpiring 50% bonus");
     if (await has(".banner")) throw new Error("the banner stayed");
     at("builds resume at once"); if (await page.evaluate(() => VC.state.threads.some((t) => t.capPaused) || [...document.querySelectorAll("#app button")].some((b) => { const m = b.innerText.match(/^Raise to (\d+)/); return m && Number(m[1]) * 30 <= VC.state.billing.capCents; }))) throw new Error("a thread is still paused, or a raise is not above the cap");
     at("choose a model again when the project form resumes");
@@ -601,8 +622,8 @@ const JOURNEYS = [
       await project("harbor");
       await thread("root");
       if (paid) {
-        if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("The paid builder lost generation access in Chat");
-        if (await has('.chat-foot [role="status"]:has-text("shared credits")')) throw new Error("The shared credit meter is visible in Chat");
+        await expect("#chat-input", "a paid builder cannot type without a personal agent");
+        if (await has(".chat-foot [role=status]") || !await page.evaluate(() => VC.canGenerate(VC.state) && VC.nextAccount(VC.state)?.where === "slop")) throw new Error("a paid builder is blocked or sees a routine credit notice");
       } else await see(message);
       if (await has('[data-go="usage"]')) throw new Error("developer sees billing controls");
       if (!paid) {
@@ -629,8 +650,9 @@ const JOURNEYS = [
     await press("Open Stripe Checkout");
     if (await has('[data-act="builder-pay"]')) throw new Error("the stale checkout still accepts payment");
     await press("Cancel checkout");
-    at("half a month adds one seat and 18.75 credits without changing the term or wallet");
+    at("half a month adds one seat and 62.50 points without changing the term or wallet");
     await press("Review prorated price");
+    await see("62.50 points");
     await passkey();
     await press("Simulate payment of $12.50");
     const after = await seat();
@@ -647,7 +669,7 @@ const JOURNEYS = [
     await reach('[data-act="open-dialog"][data-name="orgs"]');
     await press("Mara Okafor", dialog());
     await nav("agents");
-    await see("Surplus generation uses your trial credits.");
+    await see("Free includes 10 prompts and 2 hours of machine builds.");
     await demo("end-trial");
     await see("A paid workspace subscription is required to generate apps.");
     await press("Open billing");
@@ -686,7 +708,7 @@ const JOURNEYS = [
     if (!(await has("#toasts .toast-undo"))) throw new Error("the rollback has no Undo");
     at("set a secret in Project settings"); await page.evaluate(() => { location.hash = "settings/secrets"; }); await tap('[data-act="settings-secret-add"]'); await fill("#settings-secret-name", "STRIPE_SECRET_KEY"); await fill('input[data-model="ui.secret.value"]', "sk_test_rotated"); await page.locator('form[data-submit="settings-secret-save"]').evaluate((f) => f.requestSubmit()); if (await dialog().count()) await passkey(); await toast("STRIPE_SECRET_KEY");
   }],
-  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, passkey, expect, page, nav, reach, demo, open, has, exportActivity }) => {
+  ["Staff", "projects", async ({ at, press, toast, see, fill, tap, route, avatar, dialog, expect, page, nav, reach, demo, open, has, exportActivity, passkey }) => {
     at("open the Staff console"); await avatar("Staff console"); await route("admin"); await see("Staff console", "kite.dev", "Not suspended", "Status unavailable");
     at("kite.dev loses money"); await expect('tr:has-text("kite.dev") .tone-fail, .admin-cards > div:has-text("kite.dev") .tone-fail', "kite.dev does not show a loss");
     at("open read-only and show only prior activity within the UTC year");
@@ -710,26 +732,43 @@ const JOURNEYS = [
     await see("Support view · read-only for kite.dev");
     if (await recent.count() !== 3) throw new Error("returning to support lost a visit");
     await press("Close support view");
-    at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "Spend by project is unavailable.", "Organization activity");
+    at("verify the paid workspace without exposing its activity details"); await press("Open Tidewater Studio read-only"); await see("Workspace plan", "Builder", "$75.00", "Harbor Booking", "1 prompt", "compute", "Organization activity");
     if (await recent.count() !== 5) throw new Error("support did not limit the prior activity to five entries");
+    at("check the customer workspace without inheriting their actions");
+    await press("View as customer");
+    await see("Harbor Booking", "waiting on you", "Ready");
+    const workspace = page.locator('[aria-label="Customer workspace"]');
+    if (await workspace.locator("article").count() !== 3 || await workspace.locator("a, button, input").count()) throw new Error("support lost a project or allowed a customer action");
+    await press("Back to usage");
+    await see("Plan charges");
+    await press("Older activity");
+    if (await recent.count() <= 5) throw new Error("support did not expose older retained activity");
     if (await page.locator('[aria-label="Recent activity"]').filter({ hasText: /Deployed|Harbor Booking|Mara Okafor/ }).count()) throw new Error("support included private activity details");
     await press("Close support view");
-    at("preview planned suspension"); await tap('summary:has-text("Preview planned suspension")'); await see("Design preview");
-    at("suspend it"); await tap('[data-name="suspend-org"][data-arg="kite-dev"]'); await passkey(); await toast("Suspended kite.dev"); await see("Suspended");
-    at("reinstate it"); await tap('[data-act="restore-org"][data-slug="kite-dev"]'); await toast("Reinstated kite.dev");
+    const manage = async (name, action) => {
+      await press("Manage access for " + name);
+      await fill("#access-name", name.slice(1));
+      await expect('[data-act="change-access"]:disabled', "a different name allowed a change");
+      await fill("#access-name", name);
+      await press(action + " organization");
+      await toast((action === "Suspend" ? "Suspended " : "Reinstated ") + name);
+    };
+    at("confirm the organization before suspending it"); await manage("kite.dev", "Suspend"); await see("Suspended");
+    at("reinstate it"); await manage("kite.dev", "Reinstate");
     at("check the other organization’s record"); await press("Open kite.dev read-only"); await see("Slop staff suspended the organization", "Slop staff reinstated the organization"); await press("Close support view");
-    at("suspend my organization"); await tap('[data-name="suspend-org"][data-arg="tidewater"]'); await passkey(); await toast("Suspended Tidewater Studio");
-    at("reinstate my organization"); await tap('[data-act="restore-org"][data-slug="tidewater"]'); await toast("Reinstated Tidewater Studio");
+    at("suspend my organization"); await manage("Tidewater Studio", "Suspend");
+    at("reinstate my organization"); await manage("Tidewater Studio", "Reinstate");
     at("switch people before confirming a staff action");
-    await tap('[data-name="suspend-org"][data-arg="tidewater"]');
-    await expect('.dialog [data-act="passkey"]');
+    await press("Manage access for Tidewater Studio");
+    await fill("#access-name", "Tidewater Studio");
+    await expect('[data-act="change-access"]:enabled');
     const visits = () => page.evaluate(() => VC.state.audit.filter((entry) => entry.channel === "staff").length);
     const before = await visits();
     for (const person of ["Priya Raman", "Ana Souza"]) {
       await demo("view-as");
       await toast("Viewing as " + person);
       await route("projects");
-      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended)) throw new Error("the previous person's staff action survived the switch");
+      if (await dialog().count() || await page.evaluate(() => VC.state.org.suspended || VC.state.ui.manageAccess)) throw new Error("the previous person's staff action survived the switch");
       await tap(await has('.avatar-menu [data-act="menu"]') ? '.avatar-menu [data-act="menu"]' : '[data-act="toggle-rail"]');
       if (await has('[data-go="admin"]')) throw new Error(person + " inherited staff access");
       await page.keyboard.press("Escape");
@@ -790,7 +829,80 @@ const JOURNEYS = [
     await press("Open Tidewater Studio read-only");
     if (await recent.count() !== 5) throw new Error("support lost the previous workspace's activity");
     await press("Close support view");
-    at("issue a deal key"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Deal keys unavailable"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
+    at("issue and revoke a workspace discount"); await tap('a[href="#admin/keys"], [data-go="admin/keys"]'); await see("Workspace discounts");
+    await fill("#invite-code", "studio25"); await fill("#invite-percent", "25"); await fill("#invite-months", "3"); await press("Create code");
+    await see("STUDIO25", "25% off · 3 months"); await press("Revoke"); await press("Stop new redemptions"); await see("No active codes");
+    at("review staff logs without exposing invite codes or customer content");
+    await press("Logs");
+    const logs = page.locator('[aria-label="Logs"]');
+    await page.locator("#log-category").selectOption("discount");
+    await see("Issued a discount code", "Revoked a discount code");
+    if ((await logs.innerText()).includes("STUDIO25")) throw new Error("a discount code appeared in logs");
+    await fill("#log-from", "2026-12-06");
+    await see("No matching events");
+    await press("Reset", logs);
+    await page.evaluate(() => {
+      const workspace = VC.state.orgs.find((o) => o.org.slug === "tidewater");
+      for (let i = 0; i < 51; i++) workspace.audit.push({ eventKind: i === 50 ? "build_previewing" : "build_failed", project: "harbor", what: "sensitive output", ...VC.activityStamp(5) });
+    });
+    await page.locator("#log-category").selectOption("build");
+    await press("Tidewater Studio", logs);
+    await press("Harbor Booking", logs);
+    await see("Build failed", "Harbor Booking ×");
+    if ((await logs.innerText()).includes("sensitive output") || await logs.locator("time").count() !== 50) throw new Error("staff logs included private output or missed a page");
+    await press("Older events", logs);
+    await see("Checks passed");
+    if (await logs.locator("time").count() !== 1) throw new Error("events at the same time repeated on the next page");
+    await press("Newest events", logs);
+    await see("Build failed");
+    at("refuse a discounted charge below the minimum and allow a fully covered month");
+    await press("Discounts");
+    for (const percent of ["99", "100"]) {
+      await fill("#invite-code", "STUDIO" + percent); await fill("#invite-percent", percent); await press("Create code");
+    }
+    await fill("#invite-code", "firsttwo"); await fill("#invite-percent", "25"); await fill("#invite-months", "2"); await press("Create code");
+    await open("usage");
+    const reviewCode = async (code) => {
+      await fill("#workspace-code", code);
+      await press("Review workspace price");
+    };
+    await reviewCode("studio25");
+    await toast("Check the invite code");
+    await reviewCode("studio99");
+    await toast("The discounted total must be $0 or at least $0.50.");
+    if (await dialog().count()) throw new Error("an unpayable quote reached approval");
+    await reviewCode("studio100");
+    await see("Review workspace price", "100% off", "$0.00", "100.00 points"); await press("Cancel", dialog());
+    at("annual plans accept only unlimited codes");
+    const cycle = page.locator('select[data-model="ui.workspaceOffer.cadence"]');
+    await cycle.selectOption("year");
+    await reviewCode("firsttwo");
+    await toast("Time-limited discounts require a monthly plan.");
+    if (await dialog().count()) throw new Error("an annual quote used a time-limited code");
+    await reviewCode("studio100");
+    await see("100% off each term", "100.00 points", "$0.00/year");
+    await press("Cancel", dialog());
+    await cycle.selectOption("month");
+    at("discount the first two terms without reducing points or top-up prices");
+    await reviewCode("firsttwo");
+    await see("25% off for 2 months", "$18.75/month", "$25.00/month", "100.00 points");
+    await passkey();
+    await press("Simulate payment of $18.75");
+    if (await has("#workspace-code") || !await page.evaluate(() => VC.bill(VC.state).plan === 1875 && VC.wallet(VC.state).current === 3000)) throw new Error("payment lost points or left first-purchase discounts available");
+    await press("Buy 50 points"); await see("$15.00"); await passkey();
+    if (!await page.evaluate(() => VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("a subscription discount changed the top-up price");
+    await open("admin/keys");
+    const redeemed = page.locator(".row").filter({ has: page.getByText("FIRSTTWO", { exact: true }) }).filter({ hasText: "1 redeemed" }).last();
+    await press("Revoke", redeemed);
+    await press("Stop new redemptions");
+    await open("usage");
+    at("withdrawn codes keep approved terms through expiry");
+    await demo("workspace-cycle");
+    if (!await page.evaluate(() => VC.bill(VC.state).plan === 1875 && VC.wallet(VC.state).current === 3000)) throw new Error("withdrawing an invite changed an active discount");
+    await demo("workspace-cycle");
+    if (!await page.evaluate(() => VC.bill(VC.state).plan === 2500 && VC.wallet(VC.state).current === 3000)) throw new Error("renewal ignored the discount end");
+    await open("admin/keys");
+    at("issue a sample deal key"); await tap('summary:has-text("Preview planned key management")'); await see("Design preview"); await tap('[data-act="admin-new-key"]'); await fill("#admin-label", "Harbor meetup"); await tap('.dialog button[type="submit"]'); await toast("Issued");
     at("check cleanup availability"); await tap('[data-go="admin/cleanup"]'); await see("Provider inventory unavailable", "Preview planned cleanup");
     at("on leap day export the filtered Activity back through March 1 at midnight UTC");
     await page.clock.setFixedTime(new Date("2028-02-29T15:00:00Z"));
@@ -1139,6 +1251,7 @@ const JOURNEYS = [
     at("migrate an existing subscription without losing paid balances");
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
     const before = await snapshot();
+    if (await has("#workspace-code")) throw new Error("an existing subscription can claim a first-purchase discount");
     await press("Review workspace price");
     const quoted = await page.evaluate(() => JSON.stringify(VC.state.ui.workspaceOrder.quote));
     await passkey();
@@ -1158,7 +1271,7 @@ const JOURNEYS = [
     await nav("usage");
     if ((await snapshot()).paid !== migrated.paid) throw new Error("adding a builder charged the workspace");
     at("top up once and retain the cash amount separately");
-    await press("Buy 50 points"); await passkey();
+    await press("Buy 50 points"); await see("$15.00", "Expires"); await passkey();
     if (!await page.evaluate(() => VC.state.billing.ledger[0].cents === 1500 && VC.state.billing.ledger[0].cashCents === 1500)) throw new Error("Pro top-up price or point units are wrong");
     at("the previous monthly issue rolls over, then expires");
     await demo("workspace-cycle");

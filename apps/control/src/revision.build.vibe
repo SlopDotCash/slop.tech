@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
 import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
-import { boatCanExecute, type Endpoints, type SourceRevision } from "@vc/kit"
+import { boatAcceptsCommands, downloadPinnedTool, type Endpoints, type SourceRevision } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
 import { assetLimits, assetPath, downloadManifest, InvalidManifest } from "./revision.platform.ts"
 
@@ -21,8 +21,8 @@ export error RevisionBuildFailed {
 }
 
 export function commandIssue(command: BoatCommandResult): "network" | "timeout" | "invalidReport" | undefined {
-  if (command.timedOut) return "timeout"
   if (command.egressBlocked || command.blockedHost) return "network"
+  if (command.timedOut) return "timeout"
   if (command.refusalReason || command.exitCode === null || !Number.isSafeInteger(command.exitCode) ||
       command.exitCode < 0 || command.exitCode >= 126 || command.success !== (command.exitCode === 0)) return "invalidReport"
   return undefined
@@ -63,9 +63,9 @@ const bootstrapCommand = [
   'work="$(mktemp -d)"',
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
-  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz',
+  `${downloadPinnedTool} --location "https://github.com/actions/node-versions/releases/download/26.13.0-41378513395/node-26.13.0-linux-$arch.tar.gz" -o node.tar.gz`,
   'printf "%s  node.tar.gz\\n" "$digest" | sha256sum --check --strict',
-  `curl --fail --silent --show-error --proto =https https://registry.npmjs.org/pnpm/-/pnpm-${pnpmVersion}.tgz -o pnpm.tgz`,
+  `${downloadPinnedTool} https://registry.npmjs.org/pnpm/-/pnpm-${pnpmVersion}.tgz -o pnpm.tgz`,
   'printf "%s  pnpm.tgz\\n" 01ff8ae71b4419903b65c60fb2dc9d34cf8bb6e06d03bde112ef38f7a34d6904c424ba66bea5cdcf12890230bf39f9580473140ed9c946fef328b6e5238a345a | sha512sum --check --strict',
   "rm -rf -- /tmp/slop-runtime",
   "mkdir -p /tmp/slop-runtime/pnpm",
@@ -180,7 +180,8 @@ export effect function bootstrapRevisionSandbox(sandboxId: string): void!Revisio
   const boat = try BoatProvider
   const prepared = try (boat.execCommand({ sandboxId, command: bootstrapCommand, timeoutSeconds: revisionSeconds.bootstrap })
     |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
-  if (!prepared.success || prepared.exitCode !== 0) throw new RevisionBuildFailed({ retryable: prepared.timedOut, stage: "sandbox" })
+  const issue = commandIssue(prepared)
+  if (!prepared.success || issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "sandbox", issue })
 }
 
 export effect function checkoutRevisionInSandbox(sandboxId: string, revision: SourceRevision, source: BuildRepository): void!RevisionBuildFailed!BoatProvider {
@@ -196,7 +197,8 @@ export effect function checkoutRevisionInSandbox(sandboxId: string, revision: So
     sandboxId, command: checkoutCommand, timeoutSeconds: revisionSeconds.checkout,
     env: { SLOP_REPO_URL: sourceUrl.href, SLOP_REPO_AUTH: source.token, SLOP_SHA: revision.sha, GIT_TERMINAL_PROMPT: "0" },
   }) |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "checkout" })))
-  if (!checkout.success || checkout.exitCode !== 0) throw new RevisionBuildFailed({ retryable: checkout.timedOut, stage: "checkout" })
+  const issue = commandIssue(checkout)
+  if (!checkout.success || issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "checkout", issue })
 }
 
 export effect function buildRevisionInSandbox(
@@ -210,7 +212,7 @@ export effect function buildRevisionInSandbox(
   const built = try (boat.execCommand({ sandboxId, command, cwd: sourcePath, timeoutSeconds: revisionSeconds.build })
     |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
   const issue = commandIssue(built)
-  if (issue) throw new RevisionBuildFailed({ retryable: built.timedOut, stage: "build", issue })
+  if (issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "build", issue })
   if (!built.success) throw new RevisionBuildFailed({ retryable: false, stage: built.exitCode === artifactFailure ? "artifact" : "build" })
   const assets = try Effect.tryPromise({
     try: () => downloadManifest({ apiUrl: config.endpoints.boat, apiKey: config.apiKey }, sandboxId, manifestPath, revision.sha),
@@ -227,12 +229,12 @@ export effect function buildRevision(config: RevisionBuildConfig, revision: Sour
       |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
     return try ensuring(
       effect {
-        let ready = boatCanExecute(created.state)
+        let ready = boatAcceptsCommands(created.state)
         for (let attempt = 0; attempt < revisionSeconds.ready && !ready; attempt += 1) {
           try sleep("1 second")
           const sandbox = try (boat.getSandbox(created.id)
             |> Effect.mapError(%, (cause) => new RevisionBuildFailed({ ...cause, stage: "sandbox" })))
-          ready = boatCanExecute(sandbox?.state)
+          ready = sandbox?.id === created.id && boatAcceptsCommands(sandbox.state)
         }
         if (!ready) throw new RevisionBuildFailed({ retryable: true, stage: "sandbox" })
         try bootstrapRevisionSandbox(created.id)

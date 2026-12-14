@@ -37,15 +37,31 @@ does signed in
 > for, signed in by me through the vendor's own flow, so that I pay nothing
 > twice and my logins stay mine.
 
-Hosted generation uses the workspace's credits at the
+Outside a free prompt reservation, hosted generation uses the workspace's credits at the
 [chat model rate](../chat/index.md#story-talk-to-one-chat-per-project).
 Adding a personal account offers my computer, my cloud box or my own
 API key where supported. Vendor subscriptions and personal keys stay
 separate from Slop's Surplus account.
 The setup link names only the provider. It guides me through connecting
 my agent. I enter my own key and set its spending limits at the provider.
-Slop never asks for the secret in this setup. I can see my own usage
-when the provider reports it. The organization's usage needs SeeUsage.
+Slop never asks for the secret in this setup. The connector prepares
+settings in this project only. It stops before changing any file if a
+configuration path would lead through a link. I can see my own usage
+when the provider reports it. A usage reading must come from that vendor's
+harness. An unsupported, unavailable or malformed report is unknown.
+Show the time left only when the provider supplies a reset, never the
+length of the window in its place. The organization's usage needs SeeUsage.
+
+On my computer, I can check my current Claude Code or Codex sign-in
+before opening a project. Check from the same folder where the agent
+will run, including a separate checkout. Only a verified Claude or
+ChatGPT account can open through this subscription option. A key, another sign-in type or an
+unavailable check leaves the work with me. The vendor handles sign-in and
+usage limits. Slop neither collects the credential nor retries with a paid
+key. I can launch my agent in a separate checkout of a paired thread,
+review the edits and explicitly confirm them before they go to Studio
+([Handoff](../handoff/index.md#only-the-paired-computer-can-offer-edits-for-its-owner-to-review)).
+
 The model's `payAsYouGo` identifies a key metered by the provider.
 I pay that provider directly. A key that goes, which I remove or
 VibeCloud deletes when I stop building there, takes only new work off it: a

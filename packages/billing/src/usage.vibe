@@ -1,7 +1,8 @@
 // spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Runtime and model charges keep fractions across receipts"; spec/billing/index.md, "Story: Know what everything costs"
+// spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
 import { CellStore, fingerprint as receiptKey, type CellRef, type InstanceKey, type SqlDriver } from "@vc/kit"
 import { BusinessReport, type InvoiceSummary } from "./plan.ts"
-import type { Event, Wallet } from "../gen/billing.effect.vibe"
+import { billableSeconds, freePlan, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { providerTicks, retailTicks, ticksPerHundredth, ticksPerMillicent, usageLine, type UsageRate } from "../gen/billing__prices.effect.vibe"
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
@@ -11,16 +12,46 @@ const platform = Schema.Literals(["Ios", "Android", "MacOs", "Windows", "Linux"]
 const inference = {
   model: Schema.Literals(["gpt-6.2-sol", "gpt-6.3-astra"]), buyerCostMicro: units, inputTokens: count, outputTokens: count,
 }
+const operation = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+export const Prompt = Schema.Struct({ org: resource.org, project: resource.project, key: operation, turn: operation })
+
+effect function reserved({ project, turn }: typeof Prompt.Type) {
+  const rows = (try CellStore).rows("select id from row where area='billing' and kind='freePrompt' and id=?", JSON.stringify([project, turn]))
+  return rows.length > 0
+}
+
+export effect function promptEvents(detail: typeof Prompt.Type) {
+  return [{ event: { type: "reservePrompt" as const, repeated: try reserved(detail) }, detail }]
+}
+
+export effect function recordPrompt(cell: CellRef, key: InstanceKey, event: Extract<Event, { type: "reservePrompt" }>, raw: unknown, prior: Wallet) {
+  const parsed = Schema.decodeUnknownOption(Prompt)(raw)
+  if (Option.isNone(parsed) || key !== "" || cell.kind !== "org" || cell.org !== parsed.value.org ||
+      event.repeated !== (try reserved(parsed.value))) throw { kind: "Rejected" as const, event: event.type }
+  const store = try CellStore
+  const request = parsed.value
+  const id = JSON.stringify([request.project, request.turn])
+  if (!event.repeated && !freePlan(prior)) {
+    store.run("insert or ignore into row (area,kind,id,body) values ('billing','paidPrompt',?,'null')", id)
+    return
+  }
+  if (!event.repeated) store.run("insert into row (area,kind,id,body) values ('billing','freePrompt',?,'null')", id)
+  store.run("insert or ignore into row (area,kind,id,body) values ('billing','freeOperation',?,?)", request.key, id)
+  const [match] = store.rows("select id from row where area='billing' and kind='freeOperation' and id=? and body=?", request.key, id)
+  if (!match) throw { kind: "Rejected" as const, event: event.type }
+}
+
 export const UsageReading = Schema.Union([
   Schema.Struct({ ...resource, kind: Schema.Literal("boat"), seconds: units }),
   Schema.Struct({ ...resource, kind: Schema.Literal("runner"), seconds: units, platform }),
-  Schema.Struct({ ...resource, kind: Schema.Literal("surplus"), ...inference }),
+  Schema.Struct({ ...resource, kind: Schema.Literal("surplus"), ...inference, operation: Schema.optional(operation) }),
 ])
 type Reading = typeof UsageReading.Type
 const receipt = {
   kind: Schema.Literal("usageReceipt"), id: Schema.NonEmptyString, project: resource.project,
   at: count.check(Schema.isLessThanOrEqualTo(8_640_000_000_000_000)),
   quoted: count, charged: count, providerMilli: count, creditTicks: count, providerTicks: count,
+  includedPrompt: Schema.optional(Schema.Literal(true)), includedSeconds: Schema.optional(count),
 }
 export const UsageReceiptSchema = Schema.Union([
   Schema.Struct({ ...receipt, meter: Schema.Literal("surplus"), ...inference }),
@@ -43,7 +74,7 @@ function rateOf(item: Reading): UsageRate {
   return "BoatRuntime"
 }
 
-effect function quote(item: Reading) {
+effect function quote(item: Reading, wallet: Wallet) {
   const store = try CellStore
   const id = JSON.stringify([item.kind, item.receipt])
   const fingerprint = JSON.stringify([item.project, item.kind === "surplus" ? [item.model, item.buyerCostMicro, item.inputTokens, item.outputTokens] : item.kind === "runner" ? item.platform : item.kind])
@@ -53,21 +84,28 @@ effect function quote(item: Reading) {
   const carry = remaining ? try orDie(Schema.decodeUnknownEffect(Carry)(remaining.body)) : { creditCarry: 0, costCarry: 0 }
   const total = item.kind === "surplus" ? item.buyerCostMicro : item.seconds
   const delta = Math.max(0, total - (mark?.units ?? 0))
-  const line = usageLine(rateOf(item), delta, carry.creditCarry, carry.costCarry)
-  return { id, fingerprint, total, delta, line, carry, duplicate: !!mark && delta === 0, conflict: !!mark && fingerprint !== mark.fingerprint }
+  const seconds = item.kind === "surplus" ? 0 : delta
+  const includedPrompt = item.kind === "surplus" && item.operation !== undefined &&
+    store.rows("select id from row where area='billing' and kind='freeOperation' and id=? and json_extract(body,'$[0]')=?", item.operation, item.project).length > 0
+  const billed = item.kind === "surplus" ? includedPrompt ? 0 : delta : billableSeconds(wallet, seconds)
+  const full = usageLine(rateOf(item), delta, carry.creditCarry, carry.costCarry)
+  const retail = billed === delta ? full : usageLine(rateOf(item), billed, carry.creditCarry, carry.costCarry)
+  const line = { ...full, due: retail.due, creditCarry: retail.creditCarry }
+  const included = includedPrompt ? { includedPrompt: true as const } : seconds > billed ? { includedSeconds: seconds - billed } : {}
+  return { id, fingerprint, total, delta, seconds, line, included, carry, duplicate: !!mark && delta === 0, conflict: !!mark && fingerprint !== mark.fingerprint }
 }
 
-export effect function usageEvents(detail: Reading) {
-  const { line } = try quote(detail)
-  return [{ event: { type: "settleUsage" as const, due: line.due, providerMilli: line.providerMilli }, detail }]
+export effect function usageEvents(detail: Reading, wallet: Wallet) {
+  const { line, seconds } = try quote(detail, wallet)
+  return [{ event: { type: "settleUsage" as const, due: line.due, providerMilli: line.providerMilli, seconds }, detail }]
 }
 
 export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extract<Event, { type: "settleUsage" }>, detail: unknown, prior: Wallet, accepted: Wallet, at: number) {
   const parsed = Schema.decodeUnknownOption(UsageReading)(detail)
   if (Option.isNone(parsed) || key !== "" || cell.kind !== "org" || cell.org !== parsed.value.org) throw { kind: "Rejected" as const, event: event.type }
   const item = parsed.value
-  const { id, fingerprint, total, delta, line, carry, duplicate, conflict } = try quote(item)
-  if (conflict || event.due !== line.due || event.providerMilli !== line.providerMilli) throw { kind: "Rejected" as const, event: event.type }
+  const { id, fingerprint, total, delta, seconds, line, included, carry, duplicate, conflict } = try quote(item, prior)
+  if (conflict || event.due !== line.due || event.providerMilli !== line.providerMilli || event.seconds !== seconds) throw { kind: "Rejected" as const, event: event.type }
   if (duplicate) return
   const store = try CellStore
   const charged = accepted.spent - prior.spent
@@ -77,7 +115,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
   const rate = rateOf(item)
   const recorded = {
     kind: "usageReceipt", id: receiptKey([id, String(total)]), project: item.project, at,
-    quoted: line.due, providerMilli: line.providerMilli, charged,
+    quoted: line.due, providerMilli: line.providerMilli, charged, ...included,
     creditTicks: retailTicks(rate) * delta, providerTicks: providerTicks(rate) * delta,
   } as const
   const row: UsageReceipt = item.kind === "surplus"
@@ -88,7 +126,28 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
   store.run("insert into row (area,kind,id,body) values ('billing','usageReceipt',?,?)", row.id, JSON.stringify(row))
 }
 
+export const supportUsageKey = "support-usage" as InstanceKey
+export const SupportUsage = Schema.Struct({
+  project: resource.project, calls: count, tokens: count, seconds: count, charged: count, prompts: count,
+})
+
 export effect function usageRows(key: InstanceKey) {
+  if (key === supportUsageKey) {
+    const rows = (try CellStore).rows(`
+      select project, sum(calls) as calls, sum(tokens) as tokens, sum(seconds) as seconds, sum(charged) as charged, sum(prompts) as prompts
+      from (
+        select json_extract(body, '$.project') as project, json_extract(body, '$.meter') = 'surplus' as calls,
+               coalesce(json_extract(body, '$.inputTokens') + json_extract(body, '$.outputTokens'), 0) as tokens,
+               coalesce(json_extract(body, '$.seconds'), 0) as seconds, json_extract(body, '$.charged') as charged, 0 as prompts
+        from row where area = 'billing' and kind = 'usageReceipt'
+        union all
+        select id, 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
+        from row where area = 'billing' and kind = 'machineUsage'
+        union all
+        select json_extract(id, '$[0]'), 0, 0, 0, 0, 1 from row where area = 'billing' and kind in ('freePrompt','paidPrompt')
+      ) group by project order by project`)
+    return try orDie(Schema.decodeUnknownEffect(Schema.Array(SupportUsage))(rows))
+  }
   if (key !== "") return []
   const rows = (try CellStore).rows<{ readonly body: string }>(
     "select body from row where area='billing' and kind='usageReceipt' order by json_extract(body, '$.at') desc, rowid desc limit 100",

@@ -1199,7 +1199,7 @@ pure val oldInvite: Membership = { org: "org_4", team: true, name: "Old", watche
 pure val msValues = Set(List(), List(own), List(own, studio), List(own, studio, shopInvite), List(own, shopInvite), List(own, oldTeam), List(own, studio, oldTeam), List(own, oldInvite))
 ```
 
-### An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them
+### An invitation lets the intended person join or tells them they already belong, the team is gone or the invitation is for someone else
 
 ```quint
 type InviteSeen = JoinIt | AlreadyIn | TeamDeleted | NotForThisAddress
@@ -1827,7 +1827,7 @@ pure val suggestionValues = Set("yoga-app")
 pure val freeValues = Set(true, false)
 ```
 
-### A preview or published app staff took down says so on App, with the reason they gave, and offers nothing that opens it and no Go back
+### A takedown explains why the affected address cannot open, and a published takedown also prevents Go back
 
 The preview's Open and Share, and the finished build's Open preview, are
 offered only while the preview answers, and only to someone who may open it:
@@ -1951,8 +1951,9 @@ record and switches the domain on as soon as it sees it;
 and a search, which shows each name no one holds with its price for a year
 and buys it on Stripe's page, after which the domain sets itself up with
 nothing to add. A domain reads Setting up, Active, Needs attention, which
-says what to do, or Disconnecting; while staff took the published app down
-it reads "Paused while the app is taken down". While the domain is Active,
+says what to do, or Disconnecting. A connected domain reads "Paused while
+the app is taken down" during a published takedown, unless it is already
+disconnecting. Disconnecting stays visible until removal. While the domain is Active,
 every place that names where the app answers, published or not yet, names
 the domain: the published app's address and its Open, what Publishing
 opens it to, and Open app; its slop.tech address then sends visitors there.

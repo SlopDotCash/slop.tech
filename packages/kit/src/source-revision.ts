@@ -66,6 +66,17 @@ export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string
 
 const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(600))
 
+// spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"
+export const boatAcceptsCommands = Schema.is(Schema.Literals(["ready", "idle", "running"]))
+
+// spec/checks/index.md, "The leased container reports results for the revision it actually checked"
+export const downloadPinnedTool = 'curl --fail --silent --show-error --retry 2 --connect-timeout 10 --proto "=https" --proto-redir "=https"'
+
+export const RevisionSetupFailure = Schema.Literals([
+  "access", "capacity", "provision", "startupTimeout", "bootstrap", "checkout", "network", "verification", "upload", "report",
+])
+export type RevisionSetupFailure = typeof RevisionSetupFailure.Type
+
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
@@ -95,6 +106,7 @@ export const RevisionChecksSchema = Schema.Struct({
       kind: Schema.Literal("failed"),
       seconds: Schema.Tuple([]),
       failedSeconds: Schema.Literal(0),
+      setupFailure: Schema.optionalKey(RevisionSetupFailure),
     }),
   ]),
 })

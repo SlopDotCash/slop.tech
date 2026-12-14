@@ -173,7 +173,7 @@ it.live(`Sign in, work as a team, delete a team, suspend and support: invite/acc
     const s2sStale = try appleSays(signedJwt, { org })
 
     try promise(() => Promise.resolve(driver.reset()))
-    const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "Apple" }, "Owner")))
+    const d1 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "signIn", door: "GitHub" }, "Owner")))
     const d2 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "invite", forMe: true }, "Owner")))
     const d3 = try promise(() => Promise.resolve(driver.dispatch("org-a", { type: "acceptInvite" }, "Invited")))
     const obs = try promise(() => Promise.resolve(driver.observe("org-a")))

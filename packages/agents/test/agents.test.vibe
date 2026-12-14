@@ -62,6 +62,11 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
 
     try tryPromise(() => sendHttp("POST", `${world.endpoints.harness}/claude/heartbeat`, { namespace: world.namespace, body: {} }))
 
+    const offline = makeAgentsProviderLayer({}, { ...world.endpoints, harness: "" })
+    provide offline {
+      const provider = try AgentsProvider
+      assert.deepStrictEqual(try provider.pollUsage("codex"), { vendor: "codex", ok: false })
+    }
     const providerLayer = makeAgentsProviderLayer({ BOAT_API_KEY: "boat_twin_key", LLM_API_KEY: "sk-ant-twin-key" }, world.endpoints)
     provide providerLayer {
       const provider = try AgentsProvider
@@ -70,6 +75,16 @@ it.live('Bring my own subscriptions: Vendor Terms matrix, encrypted API keys, cl
       const agy = try provider.pollUsage("antigravity")
       const muse = try provider.pollUsage("muse")
       const origin = world.endpoints.llm.replace(/\/llm$/, "")
+      assert.deepStrictEqual(try provider.pollUsage("grok"), { vendor: "grok", ok: false })
+      const primary = { usedPercent: 35, windowDurationMins: 300, resetsAt: Math.floor((try Clock.currentTimeMillis) / 1000) + 600 }
+      for (const reading of [primary, { ...primary, usedPercent: 120 }, { ...primary, usedPercent: null }]) {
+        const response = try tryPromise(() => sendHttp("POST", `${origin}/__control/fault`, {
+          body: { method: "POST", path: "/harness/codex/rpc", status: 200, body: { result: { rateLimits: { primary: reading } } } },
+        }))
+        assert.strictEqual(response.status, 200)
+        assert.deepStrictEqual(try provider.pollUsage("codex"), reading === primary
+          ? { vendor: "codex", ok: true, usedPercent: 35, resetInMinutes: 10 } : { vendor: "codex", ok: false })
+      }
       provide FetchHttpClient.RequestInit = { headers: { authorization: "local session" } } {
         assert.deepStrictEqual(try surplusQuote("Normal", world.endpoints.llm), { inputCredits: 0.5, outputCredits: 2.5, minimumDiscount: 80 })
         assert.deepStrictEqual(try surplusQuote("High", world.endpoints.llm), { inputCredits: 5, outputCredits: 25, minimumDiscount: 75 })

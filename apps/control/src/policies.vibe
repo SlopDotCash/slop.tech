@@ -3,14 +3,14 @@
 // spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"; spec/billing/index.md, "A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made"
 import type { ProjectAdmission } from "@vc/chat"
 import { BuilderGrants } from "@vc/billing"
-import { Clock, ids, type ProviderInputsShape, type UsageSink, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
+import { Clock, ids, type ProviderInputsShape, type UsageSink, type SurplusJournal, type BuildOwner, type GenerationAdmission, type InstanceKey, type OrgId, type PersonId, type Policies, type ProjectId } from "@vc/kit"
 import { parsePersonId } from "./lists.vibe"
 import { parseProject } from "@vc/projects"
 import type { Cells } from "./cells.vibe"
 import type { D1DatabaseLike } from "./db.vibe"
 import { surplusJournal } from "./surplus-meter.vibe"
 import { edgeViewer, membership } from "./edge.auth.vibe"
-import { generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
+import { canReservePrompt, generationIncluded, parseState as walletOf } from "../gen/billing.effect.vibe"
 import { builds, parseState as orgOf } from "../gen/identity.effect.vibe"
 import { mayDeliverReply, mayWork, minute, quantum } from "../gen/system.effect.vibe"
 
@@ -47,7 +47,7 @@ effect function mayLease(read: WorkReader, project: ProjectId) {
 
 export schema WalletStatus { readonly kind: "walletRefunds"; readonly organizationActive: boolean; readonly organizationSuspended?: boolean }
 
-export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Operation, person?: PersonId) {
+export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Operation | "newPrompt", person?: PersonId) {
   const cell = { kind: "org" as const, org }
   const frame = try cells.read(cell, "billing", wholeOrg, edgeViewer)
   const status = Option.getOrUndefined(Schema.decodeUnknownOption(WalletStatus)(frame?.rows?.[0]))
@@ -57,7 +57,7 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Opera
   const through = wallet.paidThroughMs
   if (kind !== "infrastructure") {
     if (!person) return undefined
-    if (kind === "generation" && !generationIncluded(wallet)) return { kind: "subscriptionRequired" } as const
+    if ((kind === "generation" || kind === "newPrompt") && !generationIncluded(wallet)) return { kind: "subscriptionRequired" } as const
     if (through > 0) {
       const clock = try Effect.serviceOption(Clock)
       if ((Option.isSome(clock) ? try clock.value.now : Date.now()) >= through) return { kind: "subscriptionRequired" } as const
@@ -73,6 +73,7 @@ export effect function workspaceAccess(cells: WorkCells, org: OrgId, kind: Opera
   if (kind === "deliverReply") return mayDeliverReply(wallet, identity) ? { kind } as const : { kind: "paused" } as const
   if (!mayWork(wallet, identity)) return { kind: "paused" } as const
   if (kind === "infrastructure") return { kind } as const
+  if (kind === "newPrompt" && !canReservePrompt(wallet, false, "Staff")) return { kind: "promptLimit" } as const
   return through > 0 ? { kind: "included", through } as const : { kind: "trial" } as const
 }
 
@@ -106,7 +107,19 @@ export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
     if (Exit.isFailure(result)) throw { retryable: true }
     if (result.value.kind !== "ack") throw { retryable: false }
   }
-  return Object.assign(deliver, { surplus: surplusJournal(db) })
+  const journal = surplusJournal(db)
+  const begin: SurplusJournal["begin"] = (attempt, turn) => effect {
+    const org = ids.parse("OrgId", attempt.org)
+    if (!org || !ids.parse("ProjectId", attempt.project)) throw { retryable: false }
+    const id = "prompt/v1/" + attempt.key
+    const result = try Effect.exit(command({ kind: "org", org }, {
+      kind: "outside", type: "billing.reserve_prompt", body: { ...attempt, turn: turn ?? attempt.key }, id, receipt: id,
+    }))
+    if (Exit.isFailure(result)) throw { retryable: true }
+    if (result.value.kind !== "ack") throw { retryable: false, message: "Generation is paused. Check your remaining free prompts or choose a Builder plan in Billing." }
+    try journal.begin(attempt)
+  }
+  return Object.assign(deliver, { surplus: { ...journal, begin } })
 }
 
 export function usageAdmission(cells: WorkCells): NonNullable<ProviderInputsShape["admitUsage"]> {

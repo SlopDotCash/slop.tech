@@ -2,9 +2,9 @@
 
 One deal key and what it does to one organization's prices: a percent key or
 a free-usage key, issued by staff and redeemed by the organization. Money is
-whole cents and time is whole days. These prices describe the local model
-and walkthrough. Hosted [Billing](../billing/index.md) still quotes and
-settles at list price. See [PRD, Deal keys](../product/prd.md#deal-keys).
+whole cents and time is whole days. These prices describe the local model.
+Hosted [Billing](../billing/index.md) has a separate Builder invitation
+with its terms confirmed by Stripe. See [PRD, Deal keys](../product/prd.md#deal-keys).
 
 ## Story: Redeem a key
 
@@ -12,8 +12,17 @@ settles at list price. See [PRD, Deal keys](../product/prd.md#deal-keys).
 > to redeem it and see exactly what it takes off, so that I know what we will
 > pay before we use anything.
 
-Hosted Studio cannot issue, redeem, surrender or revoke a deal until
-quotes, invoices and wallet debits all honor its terms. Keep any existing
+Staff can issue a Builder discount of 1–100 percent for a positive
+number of months or indefinitely. Staff see active codes and redemption
+counts. Revoking a code blocks new redemptions without taking a discount
+away from a subscriber. Only an Owner or Billing member applies an
+invitation, when requesting the first subscription quote. Check the code
+against the service's own active promotions and repeat that check before
+checkout. Show the discount, duration, regular monthly fee and actual
+amount for approval. An invalid or revoked code never falls back to a
+full-price checkout. Never apply these terms to top-ups or domain purchases.
+
+Hosted Studio cannot issue, redeem, surrender or revoke local deals. Keep any existing
 record. An Owner or Billing member with a recorded key sees that a discount
 is unconfirmed and should check the quoted price before paying. Neither the
 label nor the key alone proves a saving. Without a record, omit the offer.

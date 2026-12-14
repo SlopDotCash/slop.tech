@@ -13,7 +13,6 @@
     d.setUTCDate(Math.min(day, last));
     return d.getTime();
   };
-  VC.topUpExpiry = () => month(Date.now(), 12);
   const now = (s) => s.billing.workspace?.clock ?? Date.now();
   const sum = (rows) => rows.reduce((n, row) => n + row.left, 0);
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
@@ -21,6 +20,11 @@
   const valid = (offer) => ["Pro", "Business"].includes(offer.plan) && ["month", "year"].includes(offer.cadence) && workspaceTiers.includes(offer.points);
   const same = (a, b) => a?.plan === b?.plan && a?.cadence === b?.cadence && a?.points === b?.points;
   const label = (offer) => `${offer.plan} · ${offer.points.toLocaleString()} points/month · ${offer.cadence === "year" ? "annual" : "monthly"}`;
+  const price = (offer, discount) => Math.round(offerPrice(offer) * (100 - (discount?.percent ?? 0)) / 100);
+  const discountAt = (w, at) => w?.discount && (!w.discount.months || at < month(w.started, w.discount.months)) ? w.discount : undefined;
+  const discountLabel = ({ percent, months }) => `${percent}% off ${months ? "for " + ui.plural(months, "month") : "each term"}`;
+  const availableCode = (s, discount) => s.builderCodes?.some((item) => item.promotion === discount.promotion && item.percent === discount.percent && item.months === discount.months);
+  const firstPurchase = (s) => !s.billing.term && !s.billing.workspace;
   Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingCadence: "month", pricingPoints: 100 });
 
   VC.workspaceWallet = (s) => {
@@ -49,15 +53,18 @@
     const expiresAt = Math.min(...available.filter((x) => x.left > 0 && x.kind !== "prior").map((x) => x.expiresAt));
     return { balance: usable ? balance : 0, funds: (usable ? paid : 0) + trial - credit, rows: [], trialLeft: trial - credit, credit, included, used: 0, past: 0, current: usable ? current : 0, rollover: usable ? rollover : 0, frozen: usable ? 0 : paid, expiresAt: Number.isFinite(expiresAt) ? expiresAt : null };
   };
+  const expires = (w) => w.offer.cadence === "year" ? month(w.termEnd, 1) : month(w.started, w.offset + 2);
   const issue = (s, instant) => {
     const w = s.billing.workspace;
     w.issuedAt = instant;
-    w.buckets.push({ kind: "plan", left: w.offer.points * pointUnits, issuedAt: instant, expiresAt: month(w.offer.cadence === "year" ? w.termEnd : instant, w.offer.cadence === "year" ? 1 : 2) });
-    w.releasesAt = month(w.anchor, ++w.issues);
+    w.buckets.push({ kind: "plan", left: w.offer.points * pointUnits, issuedAt: instant, expiresAt: expires(w) });
+    w.releasesAt = month(w.started, w.offset + ++w.issues);
   };
-  const begin = (s, offer, instant) => {
+  const begin = (s, offer, instant, discount) => {
     const w = s.billing.workspace;
-    Object.assign(w, { offer: { ...offer }, active: true, cancel: false, nextOffer: null, anchor: instant, issues: 0, termEnd: month(instant, offer.cadence === "year" ? 12 : 1), paid: offerPrice(offer), revision: w.revision + 1 });
+    if (!w.active) Object.assign(w, { started: instant, offset: 0 });
+    else w.offset += w.issues;
+    Object.assign(w, { offer: { ...offer }, discount, active: true, cancel: false, nextOffer: null, issues: 0, termEnd: month(w.started, w.offset + (offer.cadence === "year" ? 12 : 1)), paid: price(offer, discount), revision: w.revision + 1 });
     issue(s, instant);
     s.billing.term = { end: date(w.termEnd), receipts: [] };
     (w.invoices ??= []).push({ start: instant, end: w.termEnd, plan: offer.plan, amount: w.paid });
@@ -67,26 +74,32 @@
     s.billing.autoTopUp.amountCents = offer.plan === "Business" ? 3000 : 1500;
     s.org.plan = offer.plan;
   };
-  const quote = (s) => {
+  const quote = (s, invite) => {
     const offer = selected(s);
     if (!valid(offer)) return null;
     const w = s.billing.workspace;
-    const change = !w ? "start" : !w.active ? "resume" : offer.cadence !== w.offer.cadence || offerPrice({ ...offer, cadence: "month" }) < offerPrice({ ...w.offer, cadence: "month" }) ? "schedule" : "upgrade";
+    const change = !w ? "start" : !w.active ? "resume" : offer.cadence === w.offer.cadence && offer.points >= w.offer.points && offerPrice(offer) > offerPrice(w.offer) ? "upgrade" : "schedule";
     const effectiveAt = change === "schedule" ? w.termEnd : now(s);
+    const discount = invite ?? (w?.active ? discountAt(w, effectiveAt) : undefined);
+    const renewal = w?.active ? discountAt(w, w.termEnd) : discount?.months === 1 ? undefined : discount;
     const fraction = change === "upgrade" && offer.cadence === "year" ? (13 - w.issues) / 12 : 1;
-    const amount = change === "schedule" ? 0 : change === "upgrade" ? Math.round(offerPrice(offer) * fraction) - Math.round(offerPrice(w.offer) * fraction) : offerPrice(offer);
+    const amount = change === "schedule" ? 0 : change === "upgrade" ? Math.round(price(offer, discount) * fraction) - Math.round(price(w.offer, discount) * fraction) : price(offer, discount);
     const credit = change === "schedule" ? 0 : change === "upgrade" ? Math.max(0, offer.points - w.offer.points) * pointUnits : offer.points * pointUnits;
-    return { offer, change, amount, credit, effectiveAt, renewal: offerPrice(offer), revision: w?.revision ?? 0, org: s.org.slug };
+    return { offer, change, amount, credit, discount, effectiveAt, renewal: price(offer, renewal), revision: w?.revision ?? 0, roster: s.billing.rosterRevision ?? 0, org: s.org.slug };
   };
-  const usableOrder = (s, order) => canPay(s) && !s.billing.planDeclined && order && order.actor === s.me.email && order.expires > Date.now() && order.quote.org === s.org.slug && order.quote.revision === (s.billing.workspace?.revision ?? 0);
+  const usableOrder = (s, order) => canPay(s) && !s.billing.planDeclined && order && order.actor === s.me.email && order.expires > Date.now() &&
+    order.quote.org === s.org.slug && order.quote.revision === (s.billing.workspace?.revision ?? 0) && order.quote.roster === (s.billing.rosterRevision ?? 0) &&
+    (order.quote.change !== "start" || !order.quote.discount || (firstPurchase(s) && availableCode(s, order.quote.discount)));
   const stale = () => { VC.state.ui.dialog = null; VC.toast("The quote expired or the plan changed. Review a fresh price."); };
   const details = (q) => `<div class="stack">
     <strong>${esc(label(q.offer))}</strong>
+    ${q.discount ? `<div class="row between"><span>Invite discount</span><strong>${discountLabel(q.discount)}</strong></div>` : ""}
     <div class="row between"><span>Due now</span><strong>${ui.usd(q.amount)}</strong></div>
     <div class="row between"><span>Points added after payment</span><strong>${ui.credits(q.credit)}</strong></div>
     <div class="row between"><span>${q.change === "schedule" ? "Starts" : "Effective"}</span><span>${date(q.effectiveAt)}</span></div>
     <div class="row between"><span>Renewal</span><strong>${ui.usd(q.renewal)}/${q.offer.cadence === "year" ? "year" : "month"}</strong></div>
-    <p class="small">All builders included. ${q.offer.cadence === "year" ? "Pay once a year and receive points in 12 monthly installments. They expire one month after the annual term ends." : "Each monthly issue expires two billing cycles after issue."}</p>
+    ${q.discount?.months ? `<div class="row between"><span>After discount ends</span><strong>${ui.usd(offerPrice(q.offer))}/month</strong></div>` : ""}
+    <p class="small">All builders included. ${q.offer.cadence === "year" ? "Pay once a year and receive points in 12 monthly installments. They expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</p>
     ${q.change === "upgrade" ? '<p class="small">The charge covers this full monthly allocation and any remaining months. The renewal date stays the same.</p>' : ""}
   </div>`;
   VC.workspaceCard = (s) => {
@@ -95,16 +108,20 @@
     const offer = selected(s);
     const row = (name, value) => `<div class="row between wrap"><span>${name}</span><strong>${value}</strong></div>`;
     return `<section class="card stack" aria-label="Workspace plan"><h2>Workspace plan</h2>
-      ${w ? `${row(label(w.offer), w.active ? `${ui.usd(offerPrice(w.offer))}/${w.offer.cadence === "year" ? "year" : "month"}` : "Ended")}
+      ${w ? `${row(label(w.offer), w.active ? `${ui.usd(w.paid)}/${w.offer.cadence === "year" ? "year" : "month"}` : "Ended")}
+        ${w.active && w.discount ? row("Plan discount", discountLabel(w.discount)) : ""}
+        ${w.active && !w.cancel ? row("Renewal", ui.usd(price(w.nextOffer ?? w.offer, discountAt(w, w.termEnd)))) : ""}
         ${row(w.cancel ? "Ends" : "Paid through", date(w.termEnd))}
-        ${w.active ? row("Next monthly issue", date(w.releasesAt)) : ""}
+        ${w.active && (!w.cancel || w.releasesAt < w.termEnd) ? row("Next monthly deposit", date(w.releasesAt)) : ""}
         ${w.nextOffer ? row("Scheduled for " + date(w.termEnd), esc(label(w.nextOffer))) : ""}` : s.billing.term ? '<p class="small">Your existing Builder subscription continues. Switching preserves your paid balance.</p>' : ""}
-      <p class="small">All builders included. No added seat charges.</p>
+      <p class="small">All builders included. No added seat charges. Business includes spending reports and invoice exports.</p>
       ${canPay(s) ? `<div class="row wrap">
         <label>Plan<select class="input" data-model-live data-model="ui.workspaceOffer.plan">${["Pro", "Business"].map((p) => `<option${p === offer.plan ? " selected" : ""}>${p}</option>`).join("")}</select></label>
         <label>Monthly points<select class="input" data-model-live data-model="ui.workspaceOffer.points">${workspaceTiers.map((p) => `<option value="${p}"${p === offer.points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label>
         <label>Billing<select class="input" data-model-live data-model="ui.workspaceOffer.cadence"><option value="month"${offer.cadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${offer.cadence === "year" ? " selected" : ""}>Annual · pay for 10 months</option></select></label>
         <strong>${ui.usd(offerPrice(offer))}/${offer.cadence === "year" ? "year" : "month"}</strong></div>
+        ${firstPurchase(s) && !s.billing.workspaceCheckout ? `<label class="field">Invite code (optional)<input class="input" id="workspace-code" data-model="ui.workspaceCode" value="${esc(s.ui.workspaceCode || "")}" maxlength="32"></label>
+          <p class="small quiet">First subscription only. ${offer.cadence === "year" ? "Annual plans accept only codes with no time limit." : "Time-limited codes apply to monthly plans."} Discounts do not reduce points or apply to top-ups.</p>` : ""}
         <div class="row wrap">${s.billing.workspaceCheckout ? ui.btn("Open Stripe Checkout", "workspace-checkout", { kind: "primary" }) : !w?.active || !same(offer, w.offer) ? ui.btn("Review workspace price", "workspace-quote", { kind: "primary" }) : ""}
           ${w?.active ? ui.btn(w.cancel ? "Keep subscription" : "Cancel renewal", "workspace-cancel", { kind: "ghost" }) : ""}
           ${w?.nextOffer ? ui.btn("Keep current plan", "workspace-unschedule", { kind: "ghost" }) : ""}</div>` : '<p class="small quiet">An Owner or Billing member manages the plan.</p>'}
@@ -115,7 +132,7 @@
     const w = VC.wallet(s);
     const b = s.billing;
     return `<section class="card stack" aria-label="Wallet"><div class="row between"><strong>Available points</strong><span class="big" data-tick="remaining">${ui.credits(w.funds)}</span></div>
-      ${[["Current monthly issue", "current"], ["Rollover", "rollover"], ["Top-ups and prior paid balance", "balance"], ["Trial remaining", "trialLeft"], ["Suspended paid points", "frozen"]].map(([name, key]) => `<div class="row between"><span>${name}</span><span data-tick="workspace-${key}">${ui.credits(w[key])}</span></div>`).join("")}
+      ${[["Current monthly deposit", "current"], ["Rollover", "rollover"], ["Top-ups and prior paid balance", "balance"], ["Trial remaining", "trialLeft"], ["Suspended paid points", "frozen"]].map(([name, key]) => `<div class="row between"><span>${name}</span><span data-tick="workspace-${key}">${ui.credits(w[key])}</span></div>`).join("")}
       ${w.expiresAt ? `<div class="row between"><span>Next expiry</span><span>${date(w.expiresAt)}</span></div>` : ""}
       ${w.frozen ? '<p class="small">Resubscribe before expiry to reactivate suspended paid points. Expiry dates keep running.</p>' : ""}
       <p class="small">Points with the earliest expiry are used first. Top-ups last 12 months. Prior paid balances are honored.</p>
@@ -128,8 +145,13 @@
     if (!canPay(s) || s.billing.planDeclined || s.billing.checkout) return;
     if (s.billing.workspaceCheckout) { s.ui.dialog = "workspace-checkout"; return; }
     s.ui.workspaceOffer ??= initialOffer();
-    const q = quote(s);
+    const code = firstPurchase(s) && s.ui.workspaceCode?.trim().toUpperCase();
+    const invite = code && s.builderCodes?.find((item) => item.code === code);
+    if (code && !invite) return VC.toast("Check the invite code or remove it for the regular price.");
+    const q = quote(s, invite ? { promotion: invite.promotion, percent: invite.percent, months: invite.months } : undefined);
     if (!q || s.billing.workspace?.active && same(q.offer, s.billing.workspace.offer)) return;
+    if (q.offer.cadence === "year" && q.discount?.months) return VC.toast("Time-limited discounts require a monthly plan.");
+    if (q.amount > 0 && q.amount < 50) return VC.toast("The discounted total must be $0 or at least $0.50.");
     s.ui.workspaceOrder = { id: crypto.randomUUID(), quote: q, actor: s.me.email, expires: Date.now() + 300000 };
     s.ui.dialog = "workspace-price";
   });
@@ -182,7 +204,7 @@
     const order = b.workspaceCheckout;
     if (!order || order.id !== el.dataset.id) return;
     if (!usableOrder(s, order)) return stale();
-    if (b.declineNext) { b.declineNext = false; VC.toast("Payment declined. Your plan and points are unchanged."); return; }
+    if (order.quote.amount > 0 && b.declineNext) { b.declineNext = false; VC.toast("Payment declined. Your plan and points are unchanged."); return; }
     const q = order.quote;
     if (!b.workspace) {
       const old = VC.wallet(s);
@@ -204,10 +226,14 @@
       w.nextOffer = null;
       b.planCents = offerPrice(q.offer);
       b.planIncludedCents = q.offer.points * pointUnits;
-      w.buckets.push({ kind: "plan", left: q.credit, issuedAt: w.issuedAt, expiresAt: month(q.offer.cadence === "year" ? w.termEnd : w.issuedAt, q.offer.cadence === "year" ? 1 : 2) });
+      w.buckets.push({ kind: "plan", left: q.credit, issuedAt: w.issuedAt, expiresAt: expires(w) });
       b.autoTopUp.amountCents = q.offer.plan === "Business" ? 3000 : 1500;
       s.org.plan = q.offer.plan;
-    } else begin(s, q.offer, now(s));
+    } else {
+      if (q.discount) s.builderCodes.find((item) => item.promotion === q.discount.promotion).redeemed++;
+      begin(s, q.offer, now(s), q.discount);
+      s.ui.workspaceCode = "";
+    }
     b.card ??= "Card ending 4242";
     if (!b.capCents && q.change === "start") b.capCents = 5000;
     if (b.trial) Object.assign(b, { trialCredit: b.trial.creditCents, trialDaysLeft: b.trial.daysLeft, trial: null });
@@ -274,8 +300,11 @@
     w.clock = w.active ? w.releasesAt : month(now(s), 1);
     if (w.active && w.clock >= w.termEnd) {
       if (w.cancel || s.billing.planDeclined) { w.active = false; w.revision += 1; s.org.plan = "Free"; }
-      else begin(s, w.nextOffer ?? w.offer, w.clock);
-    } else if (w.active) issue(s, w.clock);
+      else begin(s, w.nextOffer ?? w.offer, w.clock, discountAt(w, w.clock));
+    } else if (w.active) {
+      issue(s, w.clock);
+      w.revision += 1;
+    }
     VC.reckon(s);
     VC.toast("Advanced one billing cycle · simulation");
   });

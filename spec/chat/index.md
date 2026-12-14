@@ -12,6 +12,12 @@ at a time; sub-agents and commands are counted, not named. Why:
 > thread for each piece of it and reports back, so that I talk to one place
 > and can still open and steer any thread.
 
+Opening a project with an empty default conversation brings back the
+most recently updated open conversation. Respect a selected thread,
+pending prompt, draft files, active goal and imported project. New thread
+always opens a separate draft. Carry the selection through Plan, Design,
+Build and Publish.
+
 The composer sends one message. The coordinator can propose a plan, design
 the interface or build the requested change. Planning waits for approval.
 Design and Build share the checked preview pipeline. A build goal is split into threads
@@ -35,7 +41,9 @@ an order. Slop requests at least 80% off the direct reference rate when
 available. Otherwise it requires the best healthy, available offer's
 discount rounded down to a whole percent, with a hard minimum of 50%.
 
-The workspace pays 2.5 times the actual Surplus cost in credits. A provider
+Free prompt reservations cover retries and repairs for that prompt.
+For metered generation, the workspace pays 2.5 credits per dollar of
+actual Surplus cost. A provider
 receipt counts once, including a paid response that ends early or is no
 longer needed. Missing prices or an unavailable wallet stop work. A new
 attempt at the same job reuses its Surplus idempotency key. If a model
@@ -793,7 +801,12 @@ starter still has access and the project is active, local and free of
 merge conflicts. Steering before checks finish supersedes that revision.
 Once checks pass, the save reserves the revision until Git responds.
 The person can draft the next message during the save. Sending, closing and
-release merges wait for the reservation to clear. Each new local thread
+release merges wait for the reservation to clear. A stop sent from a
+connected channel during the save is refused. Send it again after the
+save finishes to close the thread. A concurrent save can advance
+`develop` again before the first writer verifies its push. The first
+writer can confirm its own commit if the newer tip still contains it.
+Each new local thread
 starts from `develop` when it exists. This keeps the original thread
 open for edits and preview. Releasing to `main` remains a separate
 decision. A failed integration leaves the preview available and reports
@@ -817,16 +830,28 @@ the coordinator repairs generated changes and resubmits them through the
 same checks. Failures on edits from a paired computer and other failures
 leave the diagnosis in the thread and wait
 for direction without spending a repair attempt or calling the model.
+Show one explanation with the next action in Chat and Build. Put file
+counts and revision identifiers in the inspector or history. A working
+composer says Send. Show access problems there only when action is needed.
+
+For a setup failure, Retry checks answers the waiting thread with the
+failed revision. It runs on infrastructure alone. The builder must still
+have access, the thread must still own that failed submission and the
+branch must have the same head. Make a single child commit with exactly
+the parent's tree so the previous check result remains immutable. Keep
+the reviewed files and plan. A stale request, saved change, pending file,
+paired edit or new instruction cannot be bundled into that retry.
 After local edits fail, a blank answer or “Retry” cannot turn the transfer
 into a model request. The builder supplies a new instruction first.
 After three unsuccessful repairs in a row the coordinator asks for
 direction before using more credit. A new user instruction starts a new
 attempt. A superseded result cannot start work on a newer revision.
 
-Each failed check sends the thread back to work, as a fresh start that may
-again be put back once, as soon as its project has a free place under its
-parallel limit; until then it stays ready for review, marked Checks failed,
-as a task of a goal does
+Recording a failed check sends the thread back to work as soon as its
+project has a free place under its parallel limit. This fresh start can be
+put back once. The coordinator can wait for direction without generating code.
+Until a place is free the thread stays ready for review, marked Checks
+failed, as a task of a goal does
 ([Goals and swarm](../swarm/index.md#failing-checks-send-a-task-ready-for-review-back-to-running-when-a-place-is-free-and-are-not-a-failure)).
 A swarm retry holds a place while its replacement worker starts. Count
 the agent only after the worker accepts the task.
@@ -1160,8 +1185,10 @@ pure val eval_witness_canMergeReady =
 ### A requested merge stays in review until Git confirms the revision on main
 
 The person's request reserves this thread's revision. The release button
-sends the exact revision shown in Build. A changed revision or one without
-passing checks requires another review. A request for a ready
+sends the exact revision shown in Build. This request requires another
+review when the revision changed or the checks did not pass. A manual
+merge requested without a revision uses the ordinary thread merge rules.
+It does not approve publication. A request for a ready
 thread also needs passing checks and the conditions for Merge all ready.
 Until Git answers, another request, steering, closing and changes to the
 checks result wait. Only a confirmed merge ends the thread, updates review

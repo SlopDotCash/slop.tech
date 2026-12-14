@@ -1,6 +1,8 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/identity/index.md, "Story: Work as a team"
-import { type Frame, ids, type OrgId } from "@vc/kit"
-import { type ListRef, Lists, type ProjectRow, WaitingRelease, type WaitRow } from "./frames.vibe"
+// spec/identity/index.md, "Story: Sign in and stay signed in"
+import { type Frame, ids, type OrgId, type PersonId } from "@vc/kit"
+import { type ListFailure, type ListRef, Lists, type ProjectRow, ProjectsFrame, WaitingRelease, type WaitRow } from "./frames.vibe"
+import { streamActor } from "./session.vibe"
 import { defaultFetch, observePageResume, openBodyReader, pageAvailable } from "./shell/browser.ts"
 import { notifyInvalidation, subscribeInvalidation } from "./transport.vibe"
 
@@ -9,35 +11,39 @@ export interface HttpListsOptions {
   readonly fetch?: typeof globalThis.fetch
 }
 
-const seededProjectsByOrg = new Map<string, ReadonlyArray<ProjectRow>>()
+const seededProjects = new Map<string, ReadonlyArray<ProjectRow>>()
+const seedKey = (person: PersonId, org: OrgId) => `seed:projects:${JSON.stringify([person, org])}`
 
-export function seedProject(org: OrgId, project: ProjectRow) {
-  const existing = seededProjectsByOrg.get(org) ?? []
+export function seedProject(person: PersonId, org: OrgId, project: ProjectRow) {
+  const key = seedKey(person, org)
+  const existing = seededProjects.get(key) ?? []
   const next = [project, ...existing.filter((item) => item.id !== project.id)]
-  seededProjectsByOrg.set(org, next)
-  notifyInvalidation(`seed:projects:${org}`)
+  seededProjects.set(key, next)
+  notifyInvalidation(key)
 }
 
-export function mergeSeededProjects(org: OrgId, serverProjects: ReadonlyArray<ProjectRow> | undefined): ReadonlyArray<ProjectRow> | undefined {
-  const seeded = seededProjectsByOrg.get(org)
+export function mergeSeededProjects(person: PersonId, org: OrgId, serverProjects: ReadonlyArray<ProjectRow> | undefined): ReadonlyArray<ProjectRow> | undefined {
+  const key = seedKey(person, org)
+  const seeded = seededProjects.get(key)
   if (!seeded || seeded.length === 0) return serverProjects
   if (serverProjects === undefined) return seeded
   const missing = seeded.filter((entry) => !serverProjects.some((item) => item.id === entry.id))
   if (missing.length !== seeded.length) {
-    if (missing.length === 0) seededProjectsByOrg.delete(org)
-    else seededProjectsByOrg.set(org, missing)
+    if (missing.length === 0) seededProjects.delete(key)
+    else seededProjects.set(key, missing)
   }
   return missing.length === 0 ? serverProjects : [...missing, ...serverProjects]
 }
 
 export function clearSeededProjects() {
-  seededProjectsByOrg.clear()
+  seededProjects.clear()
 }
 
-export function forgetSeededProject(org: OrgId, project: string) {
-  const remaining = seededProjectsByOrg.get(org)?.filter((item) => item.id !== project)
-  if (remaining?.length) seededProjectsByOrg.set(org, remaining)
-  else seededProjectsByOrg.delete(org)
+export function forgetSeededProject(person: PersonId, org: OrgId, project: string) {
+  const key = seedKey(person, org)
+  const remaining = seededProjects.get(key)?.filter((item) => item.id !== project)
+  if (remaining?.length) seededProjects.set(key, remaining)
+  else seededProjects.delete(key)
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -210,7 +216,6 @@ export function normalizeListEnvelope(kind: ListRef["kind"], raw: unknown, seq: 
 }
 
 const matchesInvalidation = (list: ListRef, topic: string): boolean => {
-  if (topic === `seed:projects:${list.org}`) return list.kind === "projects"
   if (list.kind === "waiting" && topic.startsWith(`hosting:${list.org}/`)) return true
   if (topic.startsWith("list:")) {
     return topic.endsWith(`:${list.kind}`) && (topic.includes(`:${list.org}:`) || (list.kind === "waiting" && topic.includes(`:${list.person}:`)))
@@ -248,12 +253,7 @@ const listSseSub = (list: ListRef): string | undefined => {
 
 const emptyListState = (kind: ListRef["kind"]): Record<string, unknown> => ({ [kind]: [] })
 
-const applySeededProjects = (list: ListRef, frame: Frame): Frame => {
-  if (list.kind !== "projects" || !isRecord(frame.state) || !Array.isArray(frame.state.projects)) return frame
-  const merged = mergeSeededProjects(list.org, frame.state.projects as ReadonlyArray<ProjectRow>)
-  return { ...frame, state: { ...frame.state, projects: merged ?? frame.state.projects } }
-}
-
+const isProjectsFrame = Schema.is(ProjectsFrame)
 const isListPage = Schema.is(Schema.Struct({
   kind: Schema.String,
   org: Schema.String,
@@ -278,19 +278,20 @@ function rowKey(kind: ListRef["kind"], row: Record<string, unknown>) {
   }
 }
 
-async function readList(fetcher: typeof globalThis.fetch, url: string, list: ListRef, signal: AbortSignal) {
+async function readList(fetcher: typeof globalThis.fetch, url: string, list: ListRef, headers: Readonly<Record<string, string>>, signal: AbortSignal) {
   const rows = new Map<string, Record<string, unknown>>()
   let limit = list.kind === "activity" ? 50 : 200
   for (;;) {
     const pageUrl = `${url}&limit=${limit}&offset=${rows.size}`
-    const response = await fetcher(pageUrl, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json" }, signal })
+    const response = await fetcher(pageUrl, { method: "GET", credentials: "include", cache: "no-store", headers: { accept: "application/json", ...headers }, signal })
     const status = response.status
     if (status === 404 && rows.size) throw new Error("Missing continuation page")
     if (!response.ok) return { status, payload: undefined }
     const page: unknown = await response.json()
     if (!isListPage(page)) {
-      if (!rows.size && isRecord(page) && !("limit" in page || "offset" in page)) return { status, payload: page }
-      throw new Error("Incomplete list page")
+      if (rows.size || !isRecord(page) || "limit" in page || "offset" in page) throw new Error("Incomplete list page")
+      if (list.kind === "projects" && !isProjectsFrame(normalizeListEnvelope("projects", page, 0).state)) throw new Error("Invalid project list")
+      return { status, payload: page }
     }
     if (page.kind !== list.kind || page.org !== list.org || page.offset !== rows.size ||
         page.limit < 1 || page.limit > limit || (rows.size && page.limit !== limit) || page.items.length > page.limit ||
@@ -312,7 +313,9 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
 
   return Layer.succeed(Lists, {
     watch: (list: ListRef) =>
-      Stream.callback<Frame, { readonly kind: "Forbidden" }>((queue) => effect {
+      Stream.callback<Frame, ListFailure>((queue) => effect {
+        const actor = try streamActor()
+        const seed = actor.person && list.kind === "projects" ? seedKey(actor.person, list.org) : undefined
         let closed = false
         let seq = 0
         let lastFrame: Frame | undefined
@@ -322,18 +325,19 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
         const ready = () => !closed && pageAvailable()
         const unsubscribePage = try Effect.orDie(Effect.try(() => observePageResume(() => Queue.offerUnsafe(trigger, undefined))))
 
-        const refuse = effect {
+        const refuse = (status?: number) => effect {
           closed = true
-          if (list.kind === "projects") seededProjectsByOrg.delete(list.org)
+          if (seed) seededProjects.delete(seed)
+          if (status === 401) try actor.recheck
           try Queue.fail(queue, { kind: "Forbidden" as const })
         }
 
         const emit = (frame: Frame) => effect {
           lastFrame = frame
-          try Queue.offer(queue, applySeededProjects(list, frame))
+          try Queue.offer(queue, frame)
         }
 
-        const read = Effect.timeout(Effect.tryPromise((signal) => readList(fetcher, url, list, signal)), "15 seconds")
+        const read = Effect.timeout(Effect.tryPromise((signal) => readList(fetcher, url, list, actor.headers, signal)), "15 seconds")
 
         const load = effect {
           for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -345,7 +349,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
               continue
             }
             if (response.status === 401 || response.status === 403) {
-              try refuse
+              try refuse(response.status)
               return
             }
             if (response.status === 404 && list.kind === "threads") {
@@ -364,7 +368,11 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
             try emit(normalizeListEnvelope(list.kind, payload, seq))
             return
           }
-          if (!closed && (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting")) {
+          if (closed) return
+          if (list.kind === "projects" && lastFrame === undefined) {
+            closed = true
+            try Queue.fail(queue, { kind: "Unavailable" as const })
+          } else if (list.kind === "deleted" || list.kind === "activity" || list.kind === "waiting") {
             seq += 1
             try emit({ seq, state: { unavailable: true } })
           }
@@ -372,10 +380,10 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
 
         const unsub = subscribeInvalidation((topic) => {
           if (closed) return
-          if (topic === `seed:projects:${list.org}` && list.kind === "projects" && lastFrame !== undefined) {
-            Queue.offerUnsafe(queue, applySeededProjects(list, { ...lastFrame, seq: lastFrame.seq + 1 }))
+          if (topic === seed && lastFrame !== undefined) {
+            Queue.offerUnsafe(queue, { ...lastFrame, seq: lastFrame.seq + 1 })
           }
-          if (matchesInvalidation(list, topic)) Queue.offerUnsafe(trigger, undefined)
+          if (topic === seed || matchesInvalidation(list, topic)) Queue.offerUnsafe(trigger, undefined)
         })
 
         const sseSub = listSseSub(list)
@@ -390,7 +398,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 try: () => fetcher(sseUrl, {
                   method: "GET",
                   credentials: "include",
-                  headers: { accept: "text/event-stream" },
+                  headers: { accept: "text/event-stream", ...actor.headers },
                   signal: sseController?.signal,
                 }),
                 catch: () => "network" as const,
@@ -403,7 +411,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 continue
               }
               if (res.status === 401 || res.status === 403) {
-                try refuse
+                try refuse(res.status)
                 break
               }
               if (res.status === 204 || res.status === 400 || res.status === 404) break
@@ -426,7 +434,7 @@ export function makeHttpLists(options: HttpListsOptions = {}) {
                 buffer = blocks.pop() ?? ""
                 for (const block of blocks) {
                   if (block.includes("event: forbidden")) {
-                    try refuse
+                    try refuse()
                     stopped = true
                     break
                   }

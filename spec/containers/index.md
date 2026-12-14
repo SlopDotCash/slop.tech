@@ -86,6 +86,10 @@ pure def mayBuild(who: Role): bool = who == Owner or who == Admin or who == Deve
 
 ### A cold container is provisioned while its project is not stopped, and is ready once its cache is restored
 
+Boat accepts commands when its sandbox reports `ready`, `idle` or `running`.
+The editor, verifier and repository tools use those same states to start
+setup. A successful machine start alone never counts as a passed check.
+
 ```quint
 pure def canProvision(c: Container): bool = c.phase == Cold and not(c.stopped)
 pure def provision(c: Container): Container = { ...c, phase: Provisioning, snapshotUnused: 0 }

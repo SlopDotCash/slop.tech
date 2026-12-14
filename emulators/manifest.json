@@ -38,12 +38,12 @@
       ],
       "status": "verified",
       "contractHash": "bd692f7431bed206c6c39dc95bd4f919d1ca3a82ecab64aadb24145c69c7a5a9",
-      "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat).",
       "verifiedAt": "2026-12-06T11:42:26.278Z",
       "verifiedEndpoints": [
         "GET /api/v1/sandboxes"
       ],
-      "capturesDir": "emulators/captures/boat"
+      "capturesDir": "emulators/captures/boat",
+      "notes": "Boat.dev sandbox provisioning, exec, preview proxy, metering, and concurrency cap emulator (mounted at /boat)."
     },
     {
       "service": "clock",
@@ -56,7 +56,7 @@
         "packages/twins/src/twin.vibe"
       ],
       "status": "unverified",
-      "contractHash": "b3fdcf87d5b98a6c8ee764d82c8949161cb058ed6ce253b265e7172ec86df52b",
+      "contractHash": "d33ad3022b55d95ec91e5735f1f865fd1fbad35d5de14474fb1c6f8a9007c9a3",
       "notes": "Per-namespace deterministic virtual clock and shared /__control/* emulator runtime (mounted at /clock; health /clock/now)."
     },
     {
@@ -161,8 +161,7 @@
         "packages/twins/src/oauth.vibe"
       ],
       "status": "verified",
-      "contractHash": "a1894342f01ddc07bb19a706f7b91143df63b76607b83017af93ad25938152d5",
-      "notes": "OAuth 2.0 / OIDC emulator for Google, GitHub, and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth).",
+      "contractHash": "35953facbc58564dde1324d1c7df6ed4f3e25c00ed5f49ef7033527d65784d91",
       "verifiedAt": "2026-12-06T11:42:25.288Z",
       "verifiedEndpoints": [
         "GET /.well-known/openid-configuration",
@@ -171,7 +170,8 @@
         "GET /v1/userinfo",
         "POST /revoke"
       ],
-      "capturesDir": "emulators/captures/oauth"
+      "capturesDir": "emulators/captures/oauth",
+      "notes": "OAuth 2.0 / OIDC emulator for Google, GitHub, and Apple Sign-In with PKCE, JWKS, device flow, and token revocation (mounted at /oauth)."
     },
     {
       "service": "play",
@@ -210,12 +210,12 @@
       ],
       "status": "verified",
       "contractHash": "792a437022700290b2df7396b1b8cfac6e8d31e8e4c194cd2b8086b0dcfcc952",
-      "notes": "Railway GraphQL API emulator for container services, deployments, env vars, and domains (mounted at /railway).",
       "verifiedAt": "2026-12-06T11:42:25.836Z",
       "verifiedEndpoints": [
         "POST /graphql/v2"
       ],
-      "capturesDir": "emulators/captures/railway"
+      "capturesDir": "emulators/captures/railway",
+      "notes": "Railway GraphQL API emulator for container services, deployments, env vars, and domains (mounted at /railway)."
     },
     {
       "service": "runners",
@@ -240,7 +240,7 @@
         "packages/twins/src/stripe.vibe"
       ],
       "status": "unverified",
-      "contractHash": "5a07e9f0d8625ec3bd19977a22a73a7645fce7a981f261c54f1adf54788cce51",
+      "contractHash": "2969afdd299564b60685659f12f1e9fc7b582381c1881be7192ac64da33ef3d2",
       "notes": "Stripe Billing, tiered prices, Checkout Sessions, Subscription Schedules, PaymentIntents, SetupIntents, Refunds, Customer Portal, and HMAC-signed webhook emulator (mounted at /stripe)."
     },
     {
@@ -267,12 +267,12 @@
       ],
       "status": "verified",
       "contractHash": "4d174c266e2d4c2123997dc272f36f2eb958bb4e039f0ef2e0d7b55d2e947daf",
-      "notes": "Cloudflare Turnstile /0/siteverify emulator with deterministic pass/fail/expired/duplicate token semantics (mounted at /turnstile).",
       "verifiedAt": "2026-12-06T11:42:23.909Z",
       "verifiedEndpoints": [
         "POST /turnstile/v0/siteverify"
       ],
-      "capturesDir": "emulators/captures/turnstile"
+      "capturesDir": "emulators/captures/turnstile",
+      "notes": "Cloudflare Turnstile /0/siteverify emulator with deterministic pass/fail/expired/duplicate token semantics (mounted at /turnstile)."
     },
     {
       "service": "webpush",

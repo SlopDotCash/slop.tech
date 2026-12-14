@@ -10,7 +10,10 @@ export function TurnstileCheck({ siteKey, script, onProof }: { readonly siteKey:
     let widgets: TurnstileWidgets | undefined
     let widget: string | undefined
     let gone = false
-    onProof({ kind: "waiting" })
+    const report = (proof: Proof) => {
+      if (!gone) onProof(proof)
+    }
+    report({ kind: "waiting" })
     turnstileFrom(script).then((loaded) => {
       if (gone) return
       widgets = loaded
@@ -18,16 +21,14 @@ export function TurnstileCheck({ siteKey, script, onProof }: { readonly siteKey:
         sitekey: siteKey,
         theme: "auto",
         size: "flexible",
-        callback: (token) => onProof({ kind: "passed", token }),
+        callback: (token) => report({ kind: "passed", token }),
         "error-callback": () => {
-          onProof({ kind: "failed" })
+          report({ kind: "failed" })
           return true
         },
-        "expired-callback": () => onProof({ kind: "waiting" }),
+        "expired-callback": () => report({ kind: "waiting" }),
       })
-    }, () => {
-      if (!gone) onProof({ kind: "failed" })
-    })
+    }).catch(() => report({ kind: "failed" }))
     return () => {
       gone = true
       if (widgets !== undefined && widget !== undefined) widgets.remove(widget)

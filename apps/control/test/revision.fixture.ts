@@ -255,6 +255,7 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    sandboxState?: "provisioning" | "idle" | "running";
     typeError?: string;
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
     moveDraft?: boolean;
@@ -518,8 +519,7 @@ export function stubBoatRevision(
     observations.created += 1;
     const sandboxId = `bx_fixture_${observations.created}`;
     sandboxes.set(sandboxId, { settings: create, remainingSeconds: create.ttlSeconds });
-    const state = observations.created === 1 ? "provisioning" : "running";
-    return Response.json({ sandbox: { id: sandboxId, ...create, state } });
+    return Response.json({ sandbox: { id: sandboxId, ...create, state: observations.sandboxState ?? "ready" } });
   });
   return { observations, restore: () => fetch.mockRestore() };
 }

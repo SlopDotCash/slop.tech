@@ -124,17 +124,17 @@
     return `<section class="stack" aria-label="Plans"><div class="row wrap between">
       ${ui.seg("ui.pricingCadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
       <label>Monthly points <select class="input" data-model="ui.pricingPoints" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
-      <div class="pricing-plans"><div class="card"><strong>Trial</strong>
-        <div class="row base"><span class="huge">${ui.credits(500)}</span><span class="quiet">to try Slop</span></div>
-        <ul><li>Sign in for 30 days of trial access</li><li>No card. Generation and internal compute use trial points.</li></ul><div class="push">${start}</div></div>
+      <div class="pricing-plans"><div class="card"><strong>Free</strong>
+        <div class="row base wrap"><span class="huge">${Studio.freePromptLimit} prompts</span><span>+ ${Studio.freeBuildSeconds / Studio.hourSeconds} hours of machine builds</span></div>
+        <ul><li>One allowance for your first workspace. No card required.</li><li>${ui.credits(Studio.trialGrant)} for other usage and extra build time. Free ends after ${Studio.trialLength} days or when those points run out.</li><li>Automatic repairs and retries use the original prompt. Choose a paid plan for more prompts.</li></ul><div class="push">${start}</div></div>
       ${["Pro", "Business"].map((plan) => `<div class="card"><strong>${plan}</strong>
         <div class="row base wrap"><span class="huge">${fee(Studio.offerPrice({ plan, cadence, points }))}</span><span class="quiet">per workspace, ${cadence === "year" ? "paid annually" : "a month"}</span></div>
-        <ul><li>${points.toLocaleString()} points issued monthly${cadence === "year" ? ", 12 times per annual term" : ""}.</li><li>All builders included at no added cost.</li>
-          <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points last two billing cycles from issue."}</li>
+        <ul><li>${points.toLocaleString()} points deposited monthly${cadence === "year" ? ", 12 times per annual term" : ""}.</li><li>All builders included at no added cost.</li>
+          <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</li>
           ${plan === "Business" ? "<li>Monthly project spending reports and invoice exports.</li>" : ""}
           <li>50-point top-ups · ${plan === "Pro" ? "$15" : "$30"} · valid 12 months.</li>
           <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${start}</div></div>`).join("")}</div>
-      <p class="small quiet">Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
+      <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
     </section>`;
   };
 

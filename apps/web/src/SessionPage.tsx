@@ -3,18 +3,17 @@ import { Button } from "@repo/ui"
 import { Stream } from "effect"
 import { lazy, type ReactNode, Suspense, useReducer } from "react"
 import { firstOpenWorkspace } from "./frames.vibe"
-import { Icon } from "./Icon.tsx"
 import { Link } from "./Link.tsx"
 import { type Live, useLive } from "./live.ts"
 import { type Here, navigate } from "./location.ts"
-import { approvalTarget, isConsentRoute, projectReturn, requestedAgent, type Route, startHref, startReturn } from "./routes.ts"
+import { approvalTarget, awaited, isConsentRoute, projectReturn, requestedAgent, type Route, startHref, startReturn } from "./routes.ts"
 import { ApproveScreen } from "./screens/approve/ApproveScreen.tsx"
 import { Closed } from "./screens/public/Closed.tsx"
 import { deviceCode } from "./screens/public/code.ts"
 import { Consent } from "./screens/public/Consent.tsx"
 import { BadCode, Device, EnterCode } from "./screens/public/Device.tsx"
 import { Pricing } from "./screens/public/Pricing.tsx"
-import { NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
+import { Bare, NotFound, PageLoading, PublicLayout } from "./screens/public/PublicLayout.tsx"
 import { InviteBanner, type Mode, SignIn } from "./screens/public/SignIn.tsx"
 import { Start } from "./screens/public/Start.tsx"
 import { ReviewScreen, StopReviewEmails } from "./screens/review/ReviewScreen.tsx"
@@ -31,14 +30,20 @@ function WorkspaceHome({ runtime, viewer }: { readonly runtime: AppRuntime; read
   const choice = useLive(runtime, `home/${viewer.id}/${ids.join("/")}/${revision}`, () => Stream.fromEffect(firstOpenWorkspace(viewer.id, ids, "open")))
   if (choice.kind === "waiting") return <PageLoading />
   if (choice.kind === "failed" || choice.value.kind === "unavailable") {
-    return <Bare><h1>Could not check your organizations.</h1><Button onClick={retry}>Try again</Button><Link to="/account/closed">Organization recovery</Link></Bare>
+    return (
+      <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
+        <h1 role="alert" className="font-semibold text-destructive">Could not check your organizations.</h1>
+        <Button onClick={retry}>Try again</Button>
+        <Link to="/account/closed">Organization recovery</Link>
+      </div>
+    )
   }
   const org = choice.value.kind === "open" ? choice.value.org : undefined
   const home = org ? to.org(org) : ids.length ? "/account/closed" : "/start"
   return <><PageLoading /><Settle runtime={runtime} id={`home${home}`} facts={() => Stream.make({ home })} /></>
 }
 
-function SignInPage({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
+function SignInPage({ runtime, viewer, route, checking }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route; readonly checking: boolean }) {
   if (isConsentRoute(route)) return <Consent key={`${viewer?.id}/${route.query}`} runtime={runtime} viewer={viewer} query={route.query} />
   const codes = [...route.query.getAll("user_code"), ...route.query.getAll("code")]
   const back = route.query.get("back")
@@ -67,26 +72,7 @@ function SignInPage({ runtime, viewer, route }: { readonly runtime: AppRuntime; 
   const entered = () => {
     if (!invite && mode === "join") navigate("/start", { replace: true })
   }
-  return <SignIn runtime={runtime} mode={mode} invite={invite} returnTo={mode === "in" ? "/signin?mode=in" : undefined} onEntered={entered} />
-}
-
-function PublicPage({ runtime, viewer, route }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly route: Route }) {
-  if (route.place === "pricing") return <Pricing viewer={viewer} />
-  return <SignInPage runtime={runtime} viewer={viewer} route={route} />
-}
-
-function Bare({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="flex min-h-dvh flex-col bg-background pt-safe-top">
-      <header className="flex items-center px-4 py-3">
-        <Link to="/" aria-label="slop.tech" className="flex items-center gap-2 px-2 py-0.5 font-semibold tracking-tight text-foreground no-underline">
-          <Icon name="brand" className="size-5.5" />
-          <span>slop.tech</span>
-        </Link>
-      </header>
-      <main className="flex-1 px-4 pt-6 pb-16">{children}</main>
-    </div>
-  )
+  return <SignIn runtime={runtime} mode={mode} checking={checking} invite={invite} returnTo={mode === "in" ? "/signin?mode=in" : undefined} onEntered={entered} />
 }
 
 function WorkspaceUnavailable() {
@@ -118,7 +104,7 @@ function BarePage({ runtime, viewer, route, signIn }: { readonly runtime: AppRun
 
 function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly here: Here }) {
   const route = here.route
-  if (route === undefined) return <PublicLayout place="home" signinMode={null} viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
+  if (route === undefined) return <PublicLayout place="home" viewer={viewer}><NotFound viewer={viewer} /></PublicLayout>
   const signIn = <SignIn runtime={runtime} mode="in" returnTo={approvalTarget(route) ?? projectReturn(route)} onEntered={() => undefined} />
   if (route.shell === "bare") return <BarePage runtime={runtime} viewer={viewer} route={route} signIn={signIn} />
   if (route.place === "start" || (viewer?.orgs.length === 0 && (route.shell === "org" || route.shell === "project"))) {
@@ -132,7 +118,7 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
       </Bare>
     )
     return (
-      <PublicLayout place="start" signinMode={null} viewer={viewer}>
+      <PublicLayout place="start" viewer={viewer}>
         {viewer
           ? <Start key={viewer.id} runtime={runtime} viewer={viewer} destination={target} />
           : <SignIn key={startHref(target)} runtime={runtime} mode="join" returnTo={target} onEntered={() => undefined} />}
@@ -140,12 +126,12 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
     )
   }
   if (route.shell !== "public" && viewer) return (
-    <Suspense fallback={<Bare><PageLoading /></Bare>}>
+    <Suspense fallback={<Bare><PageLoading>{route.title}</PageLoading></Bare>}>
       <Workspace runtime={runtime} viewer={viewer} route={route} here={here} />
     </Suspense>
   )
-  const layout = (page: ReactNode) => <PublicLayout place={route.place} signinMode={route.query.get("mode")} viewer={viewer}>{page}</PublicLayout>
-  return layout(route.who === "person" ? signIn : <PublicPage runtime={runtime} viewer={viewer} route={route} />)
+  const layout = (page: ReactNode) => <PublicLayout place={route.place} viewer={viewer}>{page}</PublicLayout>
+  return layout(route.place === "pricing" ? <Pricing viewer={viewer} /> : signIn)
 }
 
 export default function SessionPage({ runtime, here, viewer, retry }: {
@@ -154,12 +140,29 @@ export default function SessionPage({ runtime, here, viewer, retry }: {
   readonly viewer: Live<Viewer | undefined, SignInRefused>
   readonly retry: () => void
 }) {
-  const place = here.route?.place
+  const { route } = here
+  const place = route?.place
+  const plainSignIn = route?.place === "signin" && awaited(route, here.hash)?.fact === "home" && !route.query.has("invite")
+  const workspace = plainSignIn && here.kept.person
+  if (route?.place === "signin" && (viewer.kind === "value" || (plainSignIn && !workspace))) {
+    const member = viewer.kind === "value" ? viewer.value : undefined
+    return (
+      <PublicLayout place={route.place} viewer={member} joining={!member && plainSignIn && modeOf(route) === "join"}>
+        <SignInPage runtime={runtime} route={route} viewer={member} checking={viewer.kind !== "value"} />
+        {viewer.kind === "failed" ? (
+          <div role="alert" className="mx-auto mt-4 flex max-w-sm items-center justify-between gap-4 text-sm">
+            {viewer.error?.reason ?? "Could not check your session."}
+            <Button onClick={retry}>Try again</Button>
+          </div>
+        ) : null}
+      </PublicLayout>
+    )
+  }
   if (place === "reviewStop") return <Bare><StopReviewEmails runtime={runtime} hash={here.hash} /></Bare>
   if (viewer.kind !== "value" && place !== "pricing" && place !== "review") {
     return (
       <Bare>
-        {viewer.kind === "waiting" ? <PageLoading>Checking your session…</PageLoading> : (
+        {viewer.kind === "waiting" ? <PageLoading>{workspace ? "Workspace" : route?.title}</PageLoading> : (
           <div className="flex flex-col items-center gap-4 p-8 text-center" role="alert">
             <h1 className="text-sm font-medium text-muted-foreground">{viewer.error?.reason ?? "Could not check your session."}</h1>
             <Button onClick={retry}>Try again</Button>

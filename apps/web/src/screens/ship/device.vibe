@@ -1,6 +1,6 @@
 // spec/builds/index.md, "Story: Try it on a device I don't own"
-import { type InstanceKey, NativeReceiptStatus, NativeTrack, Transport } from "@vc/kit"
-import { callTool } from "../../transport.vibe"
+import { type InstanceKey, NativeReceiptStatus, NativeTrack, type PersonId, Transport } from "@vc/kit"
+import { launchTool } from "../../transport.vibe"
 import { deviceTargets, type TargetId } from "./frames.ts"
 import type { ReleaseProject } from "./release.vibe"
 
@@ -90,7 +90,7 @@ export schema Target {
   }
 }
 
-export function watchDevice(project: ReleaseProject, key: TargetId) {
+export function watchDevice(person: PersonId, project: ReleaseProject, key: TargetId) {
   return Stream.unwrap(effect {
     const transport = try Transport
     const cell = { kind: "project" as const, ...project }
@@ -98,7 +98,7 @@ export function watchDevice(project: ReleaseProject, key: TargetId) {
     const builds = transport.watch(cell, "builds", key as InstanceKey)
     const frames = Stream.merge(builds, Stream.drop(Stream.ignore(transport.watch(cell, "hosting", "" as InstanceKey)), 1))
     return frames |> Stream.mapEffect(%, () => effect {
-      const reply = try Effect.retry(callTool("builds_readTarget", { ...project, key, target }), { times: 1 })
+      const reply = try Effect.retry(launchTool(person, "builds_readTarget", { ...project, key, target }), { times: 1 })
       const raw = reply.kind === "done" ? reply.value : undefined
       const result = Schema.decodeUnknownOption(DeviceReceipt)(raw)
       if (Option.isNone(result)) return undefined
@@ -106,6 +106,13 @@ export function watchDevice(project: ReleaseProject, key: TargetId) {
       if (metadata.org !== project.org || metadata.project !== project.project || metadata.key !== key) return undefined
       if (result.value.platform !== target || (state.device !== "NoDevice" && state.platform !== target)) return undefined
       const native = device === "browser" ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Target)(raw))
+      if (native) {
+        const { previewFile, storeFile } = native
+        if (native.metadata.platform && native.metadata.platform !== target) return undefined
+        if (previewFile && (previewFile.platform !== target || previewFile.appId !== (native.metadata.packageName ?? native.metadata.bundleId))) return undefined
+        if (storeFile && (!previewFile || storeFile.platform !== target || storeFile.appId !== previewFile.appId ||
+          storeFile.build !== previewFile.build || storeFile.revision !== previewFile.revision || storeFile.version !== previewFile.version)) return undefined
+      }
       return { ...result.value, native }
     })
   })

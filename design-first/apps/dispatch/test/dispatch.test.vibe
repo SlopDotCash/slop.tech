@@ -512,6 +512,7 @@ const checkedApp: App = {
   gone: false,
   plan: "Builder",
   planHeard: true,
+  planRevision: 1,
   puzzleOnly: [],
 }
 
@@ -1139,6 +1140,20 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const roomRecordedAt = () => Number(taken.rows(`SELECT at FROM app_rooms WHERE app = '${appKey(org, "prj_diner")}' AND part = 'published'`)[0]?.at)
     const dinerSql = sqls.get(`${appKey(org, "prj_diner")}#published`)
     const roomBefore = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value ?? "0")
+    try Effect.try(() => {
+      dinerSql?.exec("VACUUM")
+      dinerSql?.exec("PRAGMA max_page_count = 1")
+    })
+    const noInsert = try json(published, "POST", "/_slop/site/menu", maker, { data: photo })
+    const noUpdate = try json(published, "PUT", `/_slop/site/menu/${String(makerMenu.body.id)}`, maker, { data: photo })
+    const noCopy = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
+    const afterNoRoom = try json(published, "GET", "/_slop/site/menu")
+    try Effect.try(() => dinerSql?.exec("PRAGMA max_page_count = 4294967294"))
+    const roomAfter = try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value)
+    try same(
+      [errorOf(noInsert), errorOf(noUpdate), noCopy, recordsOf(afterNoRoom).map((record) => record.data), roomAfter],
+      [[507, "full"], [507, "full"], [303, "/_slop/data?done=copyFull"], [{ dish: "Old soup" }], roomBefore],
+    )
     try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(1_073_730_000)))
     const copyFull = try tidy(preview, previewMaker, [["do", "copy"], ["sure", "yes"]])
     const menuAfterFull = try json(published, "GET", "/_slop/site/menu")

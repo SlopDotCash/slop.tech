@@ -112,7 +112,7 @@ function Devices({ runtime, viewer }: { readonly runtime: AppRuntime; readonly v
   const others = live.value.filter((device) => !device.here)
   return (
     <ul aria-label="Devices" className={list}>
-      <Row label={viewer.email} note="You sign in with Google, Apple, a passkey or a link sent to this address." />
+      <Row label={viewer.email} note="You sign in with GitHub, Google, a passkey or a link sent to this address." />
       {live.value.map((device) => (
         <Row key={device.token} label={device.name} note={device.here ? "This device" : device.seen > 0 ? `Last used ${dayText(device.seen)}` : undefined}>
           {device.here ? null : <Button size="sm" variant="outline" aria-label={`Sign out on ${device.name}`} onClick={() => void out(attempt(runtime, signOutDevice(device.token)), `Signed out on ${device.name}`)}>Sign out</Button>}

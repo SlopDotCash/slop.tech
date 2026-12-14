@@ -1,4 +1,4 @@
-// spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "An invitation joins the team only while it waits for the person signed in, and otherwise says the team was deleted or the invitation is not for them"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/identity/index.md, "Story: Work as a team"
+// spec/web/index.md, "Story: Work with my teams"; spec/web/index.md, "An invitation lets the intended person join or tells them they already belong, the team is gone or the invitation is for someone else"; spec/web/index.md, "A deleted team leaves People and the account menu, and its invitation says it was deleted"; spec/identity/index.md, "Story: Work as a team"
 import { Button, Skeleton, useToast } from "@repo/ui"
 import { useState } from "react"
 import { inviteSeen } from "../../../gen/web.effect.vibe"
@@ -59,8 +59,11 @@ export function Invitation({ runtime, viewer, org, invitedAs }: { readonly runti
 }
 
 export function NotForYou({ runtime, viewer, invitedAs, then, doing }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly invitedAs: string | undefined; readonly then: string; readonly doing: string }) {
+  const { toast, clear } = useToast()
   const signOutFirst = async () => {
-    await runtime.runPromise(signOut())
+    const outcome = await attempt(runtime, signOut())
+    if (outcome.kind === "failed") return toast({ title: outcome.error?.reason ?? "Could not confirm sign-out. Try again.", variant: "danger" })
+    clear()
     navigate(then, { replace: true })
   }
   return (

@@ -133,7 +133,7 @@ const JOURNEYS = [
     w.at("sign up with the prompt kept");
     await w.route("signin");
     await w.see("Sign in to make it", "A booking page for my hair salon, Linden Lane");
-    await w.press("Continue with Google");
+    await w.press("Continue with GitHub");
     await w.see("Choose an account");
     await w.tap('[data-act="signin-as"][data-email="ada@example.com"]');
     w.at("the project opens on Design");
@@ -873,7 +873,9 @@ const JOURNEYS = [
     await w.wait(4);
     await w.see("124.66 points left", "0.3333333 points used");
     await w.account("Plan and billing");
-    await w.see("Builder", "37.5", "37.4", "$25");
+    await w.see("Builder", "Next renewal: 125 points", "124.66 points in your retained prior balance", "$25");
+    const settled = await w.page.evaluate(() => ({ units: VC.state.me.plan.units, held: VC.model.creditsHeld() }));
+    if (settled.units !== 74_800_000 || settled.held !== 0) throw new Error("High estimate did not settle at the provider cost and release the unused reservation");
   }],
 
   ["Stopped and failed builds keep actual charges and release reservations", "project/app", async (w) => {
@@ -1055,7 +1057,8 @@ for (const [i, [name, start, walk]] of JOURNEYS.entries()) {
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("popup", (p) => p.close().catch(() => {}));
-    await page.clock.install({ time: new Date("2026-12-02T09:00:00") });
+    await page.clock.install({ time: new Date("2026-12-02T08:59:00") });
+    await page.clock.pauseAt(new Date("2026-12-02T09:00:00"));
     await page.goto(`${page0}#${start}`);
     const w = walker(page);
     try {

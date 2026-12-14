@@ -29,7 +29,7 @@ export const routes = {
   "/examples/:project?": { place: "example", shell: "bare", who: "anyone", title: "Explore", watches: [] },
   "/pricing": { place: "pricing", shell: "public", who: "anyone", title: "Pricing", watches: [] },
   "/connect": { place: "connect", shell: "public", who: "anyone", title: "Use your agent", watches: [] },
-  "/start": { place: "start", shell: "public", who: "anyone", title: "Connect your agent", watches: [] },
+  "/start": { place: "start", shell: "public", who: "anyone", title: "Start a project", watches: [] },
   "/signin": { place: "signin", shell: "public", who: "anyone", title: "Sign in", watches: [] },
   "/signin/consent": { place: "signin", shell: "public", who: "anyone", title: "Connect an agent", watches: [] },
   "/r/:link": { place: "review", shell: "bare", who: "reviewer", title: "Review", watches: ["project › review"] },
@@ -129,6 +129,7 @@ export interface SectionLinks {
 }
 
 export interface AliasFacts {
+  readonly conversation?: { readonly from: string; readonly thread: ThreadId }
   readonly running?: ReadonlyArray<{ readonly thread: string; readonly minutes: number }>
   readonly sections?: ReadonlyArray<SectionLinks>
   readonly home?: string
@@ -252,6 +253,10 @@ export function awaited(route: Route | undefined, hash: string): Awaited | undef
 
 export function canonical(url: Address, facts: AliasFacts = {}): string | undefined {
   const route = match(url.pathname, url.search)
+  if (facts.conversation?.from === `${url.pathname}${url.search}${url.hash}` &&
+      (route?.place === "chat" || route?.place === "build") && !route.params.thread && !url.search && !url.hash) {
+    return href(route.pattern, { ...route.params, thread: facts.conversation.thread })
+  }
   if (route?.place === "example" || route?.place === "reviewStop") return undefined
   if (route?.place === "start" && route.query.has("org")) return undefined
   if (route?.place === "start" && facts.home && startReturn(route)?.offer) return facts.home

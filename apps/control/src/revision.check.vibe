@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
 import { BoatProvider, type BoatCommandResult } from "@vc/containers"
-import type { RevisionIssue } from "@vc/kit"
+import { downloadPinnedTool, type RevisionIssue } from "@vc/kit"
 import { RevisionBuildFailed, commandIssue, prepareWorkspace, restoreDependencies, revisionEnvironment, revisionSeconds } from "./revision.build.vibe"
 
 const CheckReport = Schema.fromJsonString(Schema.Struct({
@@ -49,7 +49,7 @@ const restoreCommand = [
   "mkdir /tmp/slop-verifier",
   "cd /tmp/slop-verifier",
   'printf \'{"private":true}\' > package.json',
-  'curl --fail --silent --show-error --location --proto =https --proto-redir =https "https://github.com/lalalune/vibestack/releases/download/v$release/vibestack-$release.tgz" -o vibestack.tgz',
+  `${downloadPinnedTool} --location "https://github.com/lalalune/vibestack/releases/download/v$release/vibestack-$release.tgz" -o vibestack.tgz`,
   'printf "%s  vibestack.tgz\\n" "$digest" | sha256sum --check --strict',
   "pnpm add --ignore-scripts ./vibestack.tgz playwright@1.65.0",
   "node node_modules/playwright/cli.js install-deps chromium",

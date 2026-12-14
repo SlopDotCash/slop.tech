@@ -51,6 +51,8 @@ import {
   siteOut,
   sitePageBytes,
   startSiteCopy,
+  storageFull,
+  transaction,
   useLink,
   visitorOf,
   type Done,
@@ -357,13 +359,13 @@ async function tidied(sql: Sql, request: Request, asked: StoreAsk, visitor: AppV
   const where: Readonly<Record<string, string>> = shelved === undefined ? {} : { shelf, collection: shelved.collection }
   switch (form.get("do") ?? "") {
     case "remove":
-      return shelved === undefined ? problem("bad_request") : doneAt(where, "removed", removeMany(sql, shelved, form.getAll("id").filter((id) => recordIdPattern.test(id))))
+      return shelved === undefined ? problem("bad_request") : doneAt(where, "removed", transaction(sql, () => removeMany(sql, shelved, form.getAll("id").filter((id) => recordIdPattern.test(id)))))
     case "clear":
       if (shelved === undefined) return problem("bad_request")
-      return form.get("sure") === "yes" ? doneAt(where, "cleared", clear(sql, shelved)) : doneAt(where, "notSure")
+      return form.get("sure") === "yes" ? doneAt(where, "cleared", transaction(sql, () => clear(sql, shelved))) : doneAt(where, "notSure")
     case "forget":
       if (form.get("sure") !== "yes") return doneAt({ people: "1" }, "notSure")
-      forget(sql, form.get("person") ?? "")
+      transaction(sql, () => forget(sql, form.get("person") ?? ""))
       return doneAt({ people: "1" }, "forgot")
     default:
       return problem("bad_request")
@@ -394,7 +396,10 @@ function withHeaders(answer: Response, change: (headers: Headers) => void): Resp
 export async function answerStore(sql: Sql, env: StoreEnv, request: Request, pruneAt: ScheduleExpiry = () => Promise.resolve()): Promise<Response> {
   const asked = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(StoreAsk))(request.headers.get(storeHeader) ?? ""))
   if (asked === undefined) return problem("bad_request")
-  const answer = await answerAsked(sql, env, request, asked, pruneAt)
+  const answer = await answerAsked(sql, env, request, asked, pruneAt).catch((error: unknown) => {
+    if (storageFull(error)) return problem("full")
+    throw error
+  })
   const room = changesTheRoom(asked, request.method.toUpperCase()) ? roomToRecord(sql, asked.now, asked.kind === "erase", asked.plan) : undefined
   return room === undefined ? answer : withHeaders(answer, (headers) => {
     headers.set(roomHeader, String(room.bytes))
@@ -470,7 +475,7 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
       return json({ signedOut: true }, 200, [cleared])
     case "leave":
       if (visitor.appUser === "") return problem("sign_in_needed")
-      forget(sql, visitor.appUser)
+      transaction(sql, () => forget(sql, visitor.appUser))
       return json({ deleted: true }, 200, [cleared])
     case "maker":
     case "puzzle":
@@ -495,11 +500,11 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
       const id = route.params.id ?? ""
       if (shelved === undefined || !recordIdPattern.test(id)) return problem("not_found")
       if (route.kind === "read") return answered(read(sql, shelved, visitor, id))
-      if (route.kind === "remove") return answered(remove(sql, shelved, visitor, id))
+      if (route.kind === "remove") return answered(transaction(sql, () => remove(sql, shelved, visitor, id)))
       const body = await bodyOf(request, RecordSent)
       if (body === "too_large") return problem("too_large")
       const data = body === undefined ? undefined : stored(body.data)
-      return data === undefined ? problem("bad_request") : answered(change(sql, shelved, visitor, id, data, { now: asked.now, plan: asked.plan }))
+      return data === undefined ? problem("bad_request") : answered(transaction(sql, () => change(sql, shelved, visitor, id, data, { now: asked.now, plan: asked.plan })))
     }
     case "add": {
       const shelved = shelvedOf(route.params)
@@ -507,7 +512,7 @@ async function answerAsked(sql: Sql, env: StoreEnv, request: Request, asked: Sto
       const body = await bodyOf(request, RecordSent)
       if (body === "too_large") return problem("too_large")
       const data = body === undefined ? undefined : stored(body.data)
-      return data === undefined ? problem("bad_request") : answered(add(sql, shelved, visitor, data, { now: asked.now, from: asked.from, plan: asked.plan }), 201)
+      return data === undefined ? problem("bad_request") : answered(transaction(sql, () => add(sql, shelved, visitor, data, { now: asked.now, from: asked.from, plan: asked.plan })), 201)
     }
     default: {
       const _exhaustive: never = route.kind
@@ -615,7 +620,9 @@ async function copySite(stores: AppStores, app: string, asked: StoreAsk, keepRoo
   const from = stores.at(appAddress(app, "preview"))
   const to = stores.at(appAddress(app, "published"))
   const kept = async (request: Request) => roomKept(await to.fetch(request), keepRoom, app, appAddress(app, "published"), asked.now)
-  const started = await decoded(await kept(storeRequest("/_slop/site-start", { ...asked, kind: "siteStart" })), SiteStarted)
+  const start = await kept(storeRequest("/_slop/site-start", { ...asked, kind: "siteStart" }))
+  if (start.status === 507) return doneAt({}, "copyFull")
+  const started = await decoded(start, SiteStarted)
   if (started === undefined) return problem("unavailable")
   let revision: number | undefined
   for (let after = 0; ;) {

@@ -760,12 +760,14 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try promise(() => storeReviewPublication(store.db, revoke))
     try promise(() => storeReviewPublication(store.db, { ...linked, seq: 3 }))
     try same((try promise(() => serveDomain(makeReq(first.url)))).status, 404)
-    const fresh = { ...linked, seq: 4, linkHash: "e".repeat(64) }
+    const fresh = { ...linked, seq: 4, linkHash: "e".repeat(64), passwordProtected: true }
     try promise(() => storeReviewPublication(store.db, fresh))
     try promise(() => storeReviewPublication(store.db, revoke))
     const second = try promise(() => lookupReviewPublication(store.db, ingress, { linkHash: fresh.linkHash }, now))
     if (!second) return try Effect.die("A delayed revocation cannot close a replacement share")
     try same((try promise(() => serveDomain(makeReq(second.url)))).status, 200)
+    try same((try promise(() => serveDomain(makeReq(second.url.replace(ingress, "tenant.slop.tech"))))).status, 404)
+    try same((try promise(() => serveDomain(makeReq(second.url.replace(/([a-f0-9]{32})[a-f0-9]{32}/, "$1" + "0".repeat(32)))))).status, 404)
     try same((try promise(() => serveDomain(makeReq(first.url)))).status, 404)
     try projectPolicy(5, false)
     try same((try promise(() => serveDomain(makeReq(url)))).status, 404)
@@ -790,6 +792,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const later = now + 3_600_001
     const after = (ticket: string) => dispatchWorker.fetch(makeReq(ticket), { ...env, ROUTES_DB: store.db, CLOCK_NOW: () => later })
     try same((try promise(() => after(url))).status, 404)
+    try same((try promise(() => after(second.url))).status, 404)
     try same((try promise(() => dispatchWorker.fetch(makeReq(url), { ...env, ROUTES_DB: undefined }))).status, 404)
     try same(calls.length, before)
     const renewed = try promise(() => issuePrivatePreview(store.db, ingress, target, later))

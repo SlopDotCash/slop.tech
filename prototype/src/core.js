@@ -273,7 +273,7 @@ const VC = (() => {
     usd: (cents, digits = 2) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`,
     money: (cents, opts = {}) => `<span class="money">${ui.usd(cents, opts.precise ? 4 : 2)}</span>`,
     credits: (cents, digits = 2) => `${cents < 0 ? "−" : ""}${(Math.abs(cents) / Studio.pointUnits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })} points`,
-    purchasedCredits: (cents) => Math.floor(cents * 1.5),
+    purchasedCredits: Studio.creditGrant,
     dollars: (cents) => `$${Math.round(cents / 100).toLocaleString("en-US")}`,
     cents: (cents) => (cents > 0 && cents < 1 ? "<$0.01" : ui.usd(cents)),
     plural: (n, word) => `${n} ${word}${n === 1 ? "" : /(x|s|ch)$/.test(word) ? "es" : "s"}`,
@@ -407,7 +407,7 @@ const VC = (() => {
     const order = state.failover.order.map((id) => (theirs(id) ? own.failover.order[k++] : id)).filter(Boolean);
     state.accounts = [...state.accounts.filter((a) => !theirs(a.id)), ...own.accounts];
     state.failover.order = [...order, ...own.failover.order.slice(k)];
-    state.ui.project = state.here;
+    Object.assign(state.ui, { project: state.here, workspaceOffer: null, workspaceCode: "", workspaceOrder: null });
   };
   const slop = { id: "slop", vendor: "slop", where: "slop", label: "Surplus Intelligence", windows: [] };
   const account = (id) => id === slop.id ? slop : state.accounts.find((a) => a.id === id) || state.accounts[0];
@@ -478,7 +478,7 @@ const VC = (() => {
     };
   };
 
-  const pausedWord = (b) => (b.trial && !b.card ? "trial credit used up" : "builds paused at the cap");
+  const pausedWord = (b) => (b.trial && !b.card ? "trial points used up" : "builds paused at the cap");
   /* The meter that is always in view: this month's spend against the cap. */
   const spend = () => {
     const b = state.billing;
@@ -490,7 +490,7 @@ const VC = (() => {
     return {
       when: empty ? unfundedLine() : b.trial ? `Trial, ${b.trial.daysLeft}d left` : `${b.month} usage`,
       label: empty ? `${ui.credits(b.spentCents)} spent. ${unfundedLine()}` : `${ui.credits(b.spentCents)} of ${ui.credits(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
-      bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", b.trial && !b.card ? "Trial credit used" : "Spend against the cap"),
+      bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", b.trial && !b.card ? "Trial points used" : "Spend against the cap"),
       paused,
       icon: b.stop ? `<span class="tone-fail" role="img" aria-label="${stopsIn(b)}" title="${stopsIn(b)}">${ui.icon("stop", 14)}</span>`
         : paused ? `<span class="tone-fail" role="img" aria-label="${why}" title="${why}">${ui.icon("pause", 14)}</span>` : "",
@@ -764,7 +764,7 @@ const VC = (() => {
 
   /* An address naming something that is not there goes to Projects and says what was not found. */
   const TARGETS = ["web", "ios", "android", "macos", "windows"];
-  const SEGS = { team: ["members", "activity"], prefs: ["notifications", "approvals", "sign-in", "appearance"], admin: ["organizations", "keys", "cleanup"], usage: [], agents: [], design: [], projects: [], closed: [] };
+  const SEGS = { team: ["members", "activity"], prefs: ["notifications", "approvals", "sign-in", "appearance"], admin: ["organizations", "keys", "logs", "cleanup"], usage: [], agents: [], design: [], projects: [], closed: [] };
   const missing = (r) => {
     const rec = state.ui.project && records(state.ui.project);
     if (!state.me.signedIn || !r.name) return null;
@@ -814,7 +814,7 @@ const VC = (() => {
   const on = (name, fn) => {
     actions[name] = (...args) => {
       if (HALTED.has(name) && state.org.suspended) return toast("Read only while suspended");
-      if (GENERATES.has(name) && !canGenerate(state)) return toast(generationMessage(state));
+      if (GENERATES.has(name) && !canGenerate(state) && !(name === "thread-retry" && generation(state) === "promptLimit")) return toast(generationMessage(state));
       return fn(...args);
     };
   };
@@ -850,7 +850,8 @@ const VC = (() => {
     prompt: "", promptTier: "Normal", promptAttachments: [], promptAttachmentError: "",
     newProject: VC_PROJECT_DRAFT(), chatDrafts: {},
     menu: null, rail: false, drawer: null, pending: null, dialog: null, dialogArg: null,
-    adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null,
+    adminOrg: null, adminFind: "", supportActivity: null, workspaceOrder: null, workspaceOffer: null, manageAccess: null, accessName: "", revoking: null,
+    workspaceCode: "", inviteCode: "", inviteMonths: "", invitePercent: "",
   });
   const signOut = (to = "signin?mode=in") => {
     clearViewer();
@@ -979,10 +980,16 @@ const VC = (() => {
         return `<div class="stack connect-panel"><div class="ways" role="radiogroup" aria-label="Computer">${online.map((b) => `<button type="button" role="radio" class="way" aria-checked="${b.id === pick}" data-act="set" data-path="ui.connect.${key}.bridge" data-value="${b.id}"><span class="way-radio" aria-hidden="true"></span><strong>${esc(b.name)}</strong>${ui.dot("ok", "online")}</button>`).join("")}</div>
           <div class="row end">${done(verb === "Connect" ? "Add" : verb, { bridge: pick })}</div></div>`;
       }
-      if (opts.printed) return `<div class="stack connect-panel"><span>Add <code>https://slop.tech/mcp</code> to ${esc(v.harness)} and approve access in your browser.</span><span>If you have the Slop CLI, sign in from your terminal.</span>${ui.cmd(s.connect.login)}
+      const native = c.vendor === "codex" || c.vendor === "claude";
+      const start = native ? `Open ${esc(v.harness)} with your ${c.vendor === "codex" ? "ChatGPT" : "Claude"} account` : `Configure ${esc(v.harness)}`;
+      const setup = `<strong>${start}</strong><p class="small quiet">Run this in your project folder. Approve Slop access in your browser.</p>
+        ${ui.cmd(`slop connect ${c.vendor} --url https://slop.tech${native ? " --open" : ""}`)}
+        <span>Or add <code>https://slop.tech/mcp</code> to ${esc(v.harness)}.</span>
+        <span>For the Slop CLI itself, sign in separately.</span>${ui.cmd(s.connect.login, "Copy login command")}`;
+      if (opts.printed) return `<div class="stack connect-panel">${setup}
         ${opts.done ? `<div class="row base">${ui.dot("ok", "done")}<span class="grow" style="min-width:0">${esc(opts.done)}</span></div>` : `<div class="row between wrap base"><span class="quiet">Your terminal shows a link and a code</span><span class="mono quiet">${esc(s.connect.link)} · ${esc(s.connect.code)}</span></div>`}</div>`;
       const link = `signin?device=1&back=${current()}&key=${key}`;
-      return `<div class="stack connect-panel"${opts.done ? "" : ` data-connect-wait="${key}"`}><span>Add <code>https://slop.tech/mcp</code> to ${esc(v.harness)} and approve access in your browser.</span><span>If you have the Slop CLI, sign in from your terminal.</span>${ui.cmd(s.connect.login)}
+      return `<div class="stack connect-panel"${opts.done ? "" : ` data-connect-wait="${key}"`}>${setup}
         <span class="quiet">Run this in your terminal. It shows a link and a code; <a href="#${link}" data-go="${link}">open the link</a> and confirm.</span>
         <div class="row base">${opts.done ? `${ui.dot("ok", "done")}<span class="grow" style="min-width:0">${esc(opts.done)}</span>` : `${ui.dot("run", "waiting")}<span class="grow" style="min-width:0">Waiting for your computer</span>`}</div></div>`;
     }
@@ -1193,6 +1200,15 @@ const VC = (() => {
 
   const builders = (s) => s.team.filter((m) => !m.pending && MAY.build.includes(m.role));
   const covered = (s, m) => !s.billing.planDeclined && (s.billing.workspace ? s.billing.workspace.active && builders(s).includes(m) : !!m.seat && !!s.billing.term?.receipts.some((r) => r.seats.includes(m.seat)));
+  const free = {
+    terms: `Free includes ${Studio.freePromptLimit} prompts and ${Studio.freeBuildSeconds / Studio.hourSeconds} hours of machine builds.`,
+    prompts: (s) => Math.max(0, Studio.freePromptLimit - (s.billing.trial?.promptsUsed || 0)),
+    seconds: (s) => Math.max(0, Studio.freeBuildSeconds - (s.billing.trial?.secondsUsed || 0)),
+    accept: (s) => {
+      const trial = s.billing.trial;
+      if (trial && !s.billing.term && free.prompts(s)) trial.promptsUsed = (trial.promptsUsed || 0) + 1;
+    },
+  };
   const generation = (s) => {
     if (s.ui.offline) return "offline";
     const me = builders(s).find((m) => m.email === s.me.email);
@@ -1201,13 +1217,14 @@ const VC = (() => {
     if ((s.billing.workspace && !s.billing.workspace.active) || planDeclined || (!term && !(trial?.daysLeft > 0 && wallet(s).trialLeft > 0))) return "subscriptionRequired";
     if (term && !covered(s, me)) return "approvalRequired";
     if (VC.stalled(s)) return "paused";
-    return term ? "included" : "trial";
+    return term ? "included" : free.prompts(s) ? "trial" : "promptLimit";
   };
   const eligible = (kind) => kind === "trial" || kind === "included";
   const canGenerate = (s) => eligible(generation(s));
   const generationCopy = {
     offline: "Reconnect to check generation access.",
-    trial: "Surplus generation uses your trial credits.",
+    trial: free.terms,
+    promptLimit: `All ${Studio.freePromptLimit} free prompts used. Choose a paid plan for new prompts.`,
     included: "Surplus generation uses your shared points.",
     approvalRequired: "Ask an Owner or Billing member to approve your builder seat.",
     subscriptionRequired: "A paid workspace subscription is required to generate apps.",
@@ -1273,6 +1290,15 @@ const VC = (() => {
   const charge = (cents, line = "Containers", secs = 0) => {
     const p = project();
     if (!p || (secs && p.capPaused)) return 0;
+    const trial = state.billing.trial;
+    if (secs > 0 && trial && !state.billing.term && line !== "Devices") {
+      const included = Math.min(secs, free.seconds(state));
+      trial.secondsUsed = (trial.secondsUsed || 0) + included;
+      p.freeBuildSeconds = (p.freeBuildSeconds || 0) + included;
+      cents *= (secs - included) / secs;
+      secs -= included;
+      if (!secs) return 0;
+    }
     const time = ((state.billing.liveSecs ||= {})[line] ||= {});
     time[p.id] = (time[p.id] || 0) + secs;
     p.fraction = (p.fraction || 0) + cents;
@@ -1291,6 +1317,7 @@ const VC = (() => {
 
   return {
     get state() { return state; },
+    free,
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, chooseWorkspace, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
     ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, memberships, keepHomeDraft, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,

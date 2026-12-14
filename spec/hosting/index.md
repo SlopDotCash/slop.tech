@@ -1233,8 +1233,10 @@ Check pending records automatically and periodically recheck active names.
 Only display Live when ownership, the certificate, the route and production
 are all active. Never serve another project's release on a name.
 
-For a new domain Slop is the registrant and pays Cloudflare. Show the exact
-name, term, initial price, renewal price and expiry of the offer before
+In the one-year pilot, Eliza Labs Inc registers the domain with Cloudflare
+and licenses it to the buyer under the
+[registration terms](../billing/index.md#a-domain-order-reserves-the-entire-price-from-paid-balance-and-settles-or-releases-once).
+Show the exact name, term, initial price, renewal price and expiry of the offer before
 requesting approval. Show the registration separately from monthly hosting.
 An authorized wallet holder confirms the purchase and the registration
 terms. Reserve the full amount from paid funds before submitting the order.
@@ -1242,6 +1244,11 @@ Capture it once after confirmation, release it on a definitive refusal and
 keep it reserved while a result is unknown. A retry must reconcile the
 original order before any further submission. A renewal requires its own
 funded approval. Removing the hosting link leaves the registration intact.
+An expired offer can be priced again for the same name without repeating
+the search. A new price needs fresh approval. Once a live purchase is
+confirmed for this project, suggest its name under Address. Linking still
+requires a separate acceptance of the monthly hosting price. A sandbox
+order never supplies a name for production.
 
 ### An Owner or an Admin adds a domain after accepting its monthly fee and serves it after ownership and certificate verification
 

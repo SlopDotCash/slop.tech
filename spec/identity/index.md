@@ -20,6 +20,37 @@ can retry after a failed start. A plain session check without credentials or
 an account selection returns signed out without waiting for the database.
 Its answer stays out of caches. If the service cannot verify a credential,
 show the retry option and keep the draft and attachments until it can.
+Opening the provider leaves the sign-in form waiting for that provider.
+The browser checks for a new session only on its return. If the redirect
+fails, the person can try again with the same draft. A declined provider
+request or expired email link returns to the same invitation, consent
+request, approval or project. Show how to retry and remove the provider's
+error fields before interpreting the destination.
+
+Sign in offers Sign up for a first visit. A person can type their email
+while the session is being checked. Only the selected sign-in method shows
+progress, and the others wait for it. Opening GitHub or Google hands off
+sign-in without claiming success or failure before the person comes back.
+If the email link opens another tab, the original tab can resume the session.
+
+An action in a signed-in workspace belongs to the person who opened it.
+If another tab signs in as someone else, reject the original action and
+refresh the session even when both people belong to the same organization.
+This includes opening source history, comparing versions and starting a
+GitHub connection. Never retry the action as the replacement user.
+Recheck the account when a window regains focus, even if it stayed visible.
+When someone approves or denies a terminal sign-in, the server must check
+that the decision comes from the person who reviewed the device code.
+Clients visiting a review link continue to use their own visitor permission.
+Pin each page of workspace results and each reconnected live feed to the
+account that opened it. Only that person can see their pending projects.
+
+Pages keep a heading for the destination while code loads or access is checked. Billing,
+Team, Settings, Publish and Staff load their own screens on first visit.
+A failed download offers a reload at the same destination. Moving
+between projects in one organization keeps its navigation and membership
+live. Show an empty project list only after it loads, and offer a retry if
+it cannot load.
 
 An agent on a computer signs in by a device code instead
 ([Handoff](../handoff/index.md#sign-in-from-a-terminal-shows-a-device-code-and-only-the-person-confirms-it)).
@@ -29,7 +60,13 @@ An agent on a computer signs in by a device code instead
 The doors are a passkey, GitHub, Google and an emailed link. The
 first sign-in by GitHub, Google or an emailed link makes the person's
 account and gives it a verified email: the address the emailed link was
-opened from, or the verified address GitHub or Google gives. A passkey
+opened from, or the verified address GitHub or Google gives. GitHub can
+confirm a private primary address. Before creating or linking an account
+or starting another provider session, check the verified address in the
+current callback. For an existing account it must match the account email
+ignoring case. A different or unverified address leaves the account and
+its organizations untouched. A legacy account without a verified address
+must verify with a fresh email link before a provider can sign in. A passkey
 never makes an account: it signs in only to an account that holds one, and a
 passkey no account holds is refused with "No account uses this passkey. Use
 GitHub, Google or email". Every later sign-in, by any door, opens that
@@ -169,7 +206,9 @@ pure val eval_witness_canForgetComputer = (("signIn", GitHub, Owner), ("pairComp
 Signing up with GitHub, Google or email gives no passkey. A person
 without one who reaches a step that needs their passkey is first offered
 "Add a passkey to approve this", the browser's own prompt; once it is added,
-the step goes on. They add it signed in. After the first passkey, the
+the step goes on. They add it while signed in with a verified email address.
+An older session without a verified email cannot start or finish adding a
+passkey. After the first passkey, the
 sign-in service requires proof from one of their existing passkeys within
 the last five minutes to add another. Adding a passkey changes nothing
 else and adds no entry to the record. A deleted account adds none.
@@ -307,7 +346,9 @@ The permission table is the role table in the
 is its rows. An Owner may do everything, and only an Owner closes or renames
 the organization. A Reviewer only comments. Someone who is not in the table, an invited person
 who has not accepted, a removed member or staff included, holds none of
-these permissions. The control plane confirms the founder and the verified
+these permissions. A browser session must have a verified address to
+manage the organization or act as staff, including when a staff account
+is identified by its person ID. The control plane confirms the founder and the verified
 roster as Staff. Staff also act as "Suspend an organization", "Answer a
 support question" and [Keys](../keys/index.md#story-issue-and-revoke-keys)'
 "Issue and revoke keys" say. A Developer builds, opens previews and asks for
@@ -1039,12 +1080,22 @@ pure val eval_witness_sometimesLastOwnerDeletedTheirAccount =
 
 ### Only staff suspend or reinstate an organization
 
+Only an active organization can be suspended or reinstated.
+Staff change access in the organization directory, separately from the
+read-only support view. Show the action only for a known suspension
+status. Confirm the organization by typing its current name and choosing
+the explicit action. The server checks the same-origin staff session,
+the current organization ID and name, and the active organization’s
+current suspension status before sending the matching command. A stale
+choice, missing identity or uncertain result calls for a fresh directory
+read. Never turn a repeat request into the opposite action.
+
 ```quint
-pure def canSuspend(o: Org, by: Role): bool = by == Staff and not(o.suspended)
+pure def canSuspend(o: Org, by: Role): bool = by == Staff and o.phase == Active and not(o.suspended)
 pure def suspend(o: Org, by: Role): Org =
   { ...o, suspended: true, sessions: 0, containers: 0, boxes: 0, recorded: o.recorded + 1 }
 
-pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.suspended
+pure def canReinstate(o: Org, by: Role): bool = by == Staff and o.phase == Active and o.suspended
 pure def reinstate(o: Org, by: Role): Org = { ...o, suspended: false, recorded: o.recorded + 1 }
 ```
 
@@ -1120,9 +1171,24 @@ pure val eval_witness_sometimesSuspended = ("suspend", Staff)
 > its question, so that I can help without changing anything, and its owners see
 > that I looked.
 
+Staff can page through the retained Activity of all current organizations
+in one log, newest first, and filter by organization, project, category or
+UTC time range. Keep events with the same timestamp in stable order across
+pages. Include support visits, access changes, discount actions and build
+outcomes. Record when a build fails or checks pass, even when a preview
+is still being prepared. A completed check refreshes the thread and
+project counts even when it leaves no further work queued. For a setup
+failure, name the step that stopped.
+Identify organizations and projects by their directory entries. In both
+logs and support views, hide a project title derived from the customer's
+opening message. Keep that title in the customer's workspace.
+Use fixed event labels. Omit message contents, commands, credentials, codes,
+member details and provider responses. Honor the same retention and purge
+boundaries as Activity. Check staff access again for every page.
+
 ### Staff open an organization only in a read-only support view, and every opening is recorded
 
-The summary shows the organization's plan, builders, machines awake, the
+The summary shows the organization's plan, builders, machine leases, the
 month's bill and its projects with their spend. The plan is the workspace
 entitlement in [Billing](../billing/). Builder requires an eligible paid
 term whose end is still in the future. Trial requires an eligible trial
@@ -1133,11 +1199,22 @@ The month's total is the sum of plan charges and usage paid from the
 prepaid wallet. Show both amounts when known. Trial credit, included
 usage and deposits are not payments toward that total.
 
-List up to 200 current projects in order of most recent update and tell
-staff when more projects exist. Working threads do not count as awake
-machines. Organization spend cannot establish spend by project.
-Show the last five Activity entries before this visit as times and
-general descriptions. Do not include personal identities, deployment
+List 200 current projects per page in order of most recent update.
+Staff can page through the full project list. The customer view reuses
+the workspace project cards and their setup, waiting, running and production
+status. It shows the workspace's remaining free allowance when applicable.
+It never obtains a customer's session or enables project actions. In the
+usage view, show active unexpired machine leases per project as a separate
+count from running threads and historical seconds. Include both metered
+machines and attached revision checks. A pending reservation, a revoked
+check or a closed machine waiting for settlement does not count. Show recorded prompts,
+model calls, tokens, machine seconds and credits from the project's own
+receipts. A repair or a retry does not count as another prompt. Working
+threads do not count as awake machines. Organization spend cannot
+establish spend by project. Show the last five Activity entries before
+this visit with access to older retained events, using times and
+general descriptions. Each page is a new audited read. Do not
+include personal identities, deployment
 details or free text from the record. No thread, PRD, secret, Billing
 or Team page opens from the summary. Opening
 it changes nothing in the organization but adding one entry to

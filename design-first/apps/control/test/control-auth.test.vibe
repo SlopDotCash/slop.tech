@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an account"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Leave or remove someone from a team"; spec/identity/index.md, "Story: Delete my account"; spec/billing/index.md, "Story: Choose a plan"; spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Answer a support question"; spec/identity/index.md, "Story: Delete a team"; spec/review/index.md, "Story: Share the design"; spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Watch each person's margin"; spec/hosting/index.md, "Story: Open the preview"
 import { assert, it } from "@effect/vitest"
+import { vi } from "vitest"
 import { Clock, PuzzleGiven, cellName, ids, ownerOfSpace, solvePuzzle, putBundle, recordRow, runBundle, spaceOf, type CellRef, type CellRuntime, type Command, type ContainerId, type Instant, type InstanceKey, type OrgId, type PersonId } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, sendHttp } from "@vc/harness"
 import { codeNotKept } from "@vc/hosting"
@@ -36,6 +37,7 @@ import {
   type QueueMessageLike,
 } from "../src/index.ts"
 import { Cells, firstFrame } from "../src/cells.vibe"
+import { d1Invitees, forgetPerson } from "../src/auth.vibe"
 import { areas } from "../src/areas.vibe"
 import { edgeViewer, welcome } from "../src/edge.auth.vibe"
 import { ListsService, listingMine, toOwnProjects } from "../src/lists.vibe"
@@ -299,12 +301,24 @@ function cookiePair(setCookies: ReadonlyArray<string>): string {
   return setCookies.map((c) => c.split(";")[0] ?? "").filter((c) => c !== "").join("; ")
 }
 
-it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, delivers magic-link mail via Cloudflare Email twin, keeps one sign-in link per address alive for 15 minutes, rate-limits per email, takes a stray review cookie or query beside a session as the person, makes no organization beside the teams identity keeps, wires social OAuth to the OAuth twin, lets Apple's sign-in post its return from Apple's own address, and authenticates real session cookies on control routes (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team")`, () => effect {
+schema SocialRedirect { url: string }
+schema SocialSession { user: { id: string; email: string; emailVerified: boolean }; session: { id: string } }
+
+it.live(`Sign in and stay signed in with verified GitHub, Google and one-time email links through Better Auth and D1 (spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"; spec/identity/index.md, "Story: Delete my account")`, () => effect {
   provide startTwins(["clock", "email", "turnstile", "oauth"]) {
     const { endpoints } = try Twins
     const clock = twinClock(endpoints.clock)
     const mem = memoryD1()
     const cells = try inCells(stubAreas, { policy: policiesFor("20"), dir: scratchDir() })
+    const clients = {
+      github: { client_id: "slop-github", client_secret: "twin-github-client-secret" },
+      google: { client_id: "vc-web", client_secret: "GOCSPX-twin-google-client-secret" },
+    }
+    const socialSecrets = {
+      GITHUB_CLIENT_ID: clients.github.client_id, GITHUB_CLIENT_SECRET: clients.github.client_secret,
+      GOOGLE_CLIENT_ID: clients.google.client_id, GOOGLE_CLIENT_SECRET: clients.google.client_secret,
+      APPLE_CLIENT_ID: appleClient, APPLE_CLIENT_SECRET: "retired-apple-client-secret",
+    }
     const auth = try makeAuth({
       database: mem.db as never,
       origin: base,
@@ -317,8 +331,7 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
         EMAIL_FROM: "slop.tech <auth@slop.test>",
         TURNSTILE_SECRET: "1x0000000000000000000000000000000AA",
         TURNSTILE_SITE_KEY: "1x00000000000000000000AA",
-        GOOGLE_CLIENT_ID: "vc-web",
-        GOOGLE_CLIENT_SECRET: "GOCSPX-twin-google-client-secret",
+        ...socialSecrets,
       },
       emailRateLimit: { windowMs: 10 * 60_000, max: 3 },
     })
@@ -354,12 +367,23 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
 
-    const inbox = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
-    const messages = (inbox.messages ?? []) as ReadonlyArray<{ readonly to: ReadonlyArray<string>; readonly links: ReadonlyArray<string> }>
-    const magicUrl = messages[0]?.links.find((l) => l.includes("/auth/magic-link/verify")) ?? ""
-    const verified = try promise(() => httpCall(handler, magicUrl, { method: "GET" }))
-    const cookie = cookiePair(verified.setCookies)
-    const sessionInfo = try promise(() => httpCall(handler, `${base}/auth/get-session`, { method: "GET", headers: { cookie } }))
+    const mailbox = async () => {
+      const inbox = await twinJson(`${endpoints.email}/__twin/messages`)
+      return Schema.decodeUnknownSync(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+        to: Schema.Array(Schema.String), links: Schema.Array(Schema.String),
+      })) }))(inbox).messages
+    }
+    const messages = try promise(mailbox)
+    const linkFor = (inbox: typeof messages, recipient: string) => {
+      const link = inbox.findLast((message) => message.to.some((address) => address.toLowerCase() === recipient))
+        ?.links.find((url) => url.includes("/auth/magic-link/verify"))
+      return link ?? assert.fail("Missing sign-in link")
+    }
+    const openLink = async (link: string) => cookiePair((await httpCall(handler, link)).setCookies)
+    const sessionFor = async (browser: string) => httpCall(handler, `${base}/auth/get-session`, { headers: { cookie: browser } })
+    const magicUrl = linkFor(messages, "ada@sloptech.test")
+    const cookie = try promise(() => openLink(magicUrl))
+    const sessionInfo = try promise(() => sessionFor(cookie))
     const userId = ((sessionInfo.body as { readonly user?: { readonly id?: string } })?.user?.id ?? "") as PersonId
 
     const calledWithSession = try promise(() => httpCall(handler, `${base}/api/v1/tools/notes_add`, {
@@ -386,32 +410,39 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       headers: { "content-type": "application/json", "cf-turnstile-response": "XXXX.DUMMY.TOKEN.XXXX", "cf-connecting-ip": "10.0.0.9" },
       body: JSON.stringify({ email: "ada@sloptech.test" }),
     }))
-    const tok2 = try mintTs()
-    const rate2 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok2, "cf-connecting-ip": "10.0.0.2" },
-      body: JSON.stringify({ email: "ada@sloptech.test" }),
-    }))
-    const tok3 = try mintTs()
-    const rate3 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok3, "cf-connecting-ip": "10.0.0.3" },
-      body: JSON.stringify({ email: "ada@sloptech.test" }),
-    }))
-    const linksTo = effect {
-      const kept = try promise(() => twinJson(`${endpoints.email}/__twin/messages`))
-      return ((kept.messages ?? []) as ReadonlyArray<{ readonly links: ReadonlyArray<string> }>).map((message) => message.links.find((l) => l.includes("/auth/magic-link/verify")) ?? "")
+    const sendLink = (email: string, device: number) => effect {
+      const token = try mintTs()
+      return try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-turnstile-response": token, "cf-connecting-ip": `10.0.0.${device}` },
+        body: JSON.stringify({ email }),
+      }))
     }
-    const [, earlierLink = "", newestLink = ""] = try linksTo
+    const rate2 = try sendLink("ada@sloptech.test", 2)
+    const earlierLink = linkFor(try promise(mailbox), "ada@sloptech.test")
+    try sendLink("nada@sloptech.test", 5)
+    const rate3 = try sendLink("ADA@SLOPTECH.TEST", 3)
+    const rate4 = try sendLink("ada@sloptech.test", 4)
     const linkLives = try promise(async () => (await mem.db.prepare("SELECT expiresAt, createdAt FROM verification WHERE identifier LIKE 'magic-link:%'").all<{ readonly expiresAt: string | number; readonly createdAt: string | number }>()).results.map((row) => Math.round((new Date(row.expiresAt).getTime() - new Date(row.createdAt).getTime()) / 60_000)))
-    const earlierOpened = cookiePair((try promise(() => httpCall(handler, earlierLink, { method: "GET" }))).setCookies)
-    const newestOpened = cookiePair((try promise(() => httpCall(handler, newestLink, { method: "GET" }))).setCookies)
-    const tok4 = try mintTs()
-    const rate4 = try promise(() => httpCall(handler, `${base}/auth/sign-in/magic-link`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-turnstile-response": tok4, "cf-connecting-ip": "10.0.0.4" },
-      body: JSON.stringify({ email: "ada@sloptech.test" }),
-    }))
+    try sendLink("later@sloptech.test", 6)
+    try promise(async () => {
+      const inbox = await mailbox()
+      const newestLink = linkFor(inbox, "ada@sloptech.test")
+      const opens = async (link: string) => (await openLink(link)) !== ""
+      const now = Date.now()
+      assert.isFalse(await opens(magicUrl))
+      assert.isFalse(await opens(earlierLink))
+      try {
+        vi.setSystemTime(now + 14 * 60_000)
+        assert.isTrue(await opens(linkFor(inbox, "nada@sloptech.test")))
+        assert.isTrue(await opens(newestLink))
+        assert.isFalse(await opens(newestLink))
+        vi.setSystemTime(now + 15 * 60_000)
+        assert.isFalse(await opens(linkFor(inbox, "later@sloptech.test")))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
 
     const authOrg = try promise(() => httpCall(handler, `${base}/auth/organization/create`, {
       method: "POST",
@@ -425,11 +456,110 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       body: "code=c1&state=s1",
     }))
 
-    const socialInit = try promise(() => httpCall(handler, `${base}/auth/sign-in/social`, {
+    const callbackURL = `${base}/projects/shared`
+    const social = (target: typeof handler, provider: string, ip = "10.0.0.5") => promise(() => httpCall(target, `${base}/auth/sign-in/social`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ provider: "google", callbackURL: `${base}/` }),
+      headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+      body: JSON.stringify({ provider, callbackURL }),
     }))
+    const retired = try social(handler, "apple")
+    const retiredGeneric = try promise(() => httpCall(handler, `${base}/auth/sign-in/oauth2`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ providerId: "apple", callbackURL }),
+    }))
+    const native = try makeAuth({ database: mem.db as never, origin: base, secret: authSecret, clock, secrets: socialSecrets })
+    const nativeStart = (provider: string) => social((req) => native.handler(req), provider, "10.0.0.8")
+    const retiredNative = try nativeStart("apple")
+    const control = (action: string, body: object) => promise(() => sendHttp("POST", `${endpoints.oauth.replace(/\/oauth\/?$/, "")}/__control/oauth/${action}`, { body }))
+    for (const [provider, client] of Object.entries(clients)) {
+      const callback = `${base}/auth/callback/${provider}`
+      const registration = try control("clients", { provider, ...client, redirect_uris: [callback] })
+      const { url } = try Schema.decodeUnknownEffect(SocialRedirect)((try nativeStart(provider)).body)
+      try Effect.try(() => {
+        assert.strictEqual(registration.status, 200)
+        const target = new URL(url)
+        assert.strictEqual(target.origin, provider === "github" ? "https://github.com" : "https://accounts.google.com")
+        assert.strictEqual(target.searchParams.get("redirect_uri"), callback)
+      })
+    }
+    const email = "invited@sloptech.test"
+    const invites = d1Invitees(mem.db)
+    const reserved = try promise(() => invites.personFor(email))
+    let device = 10
+    const login = (provider: keyof typeof clients, emailVerified = true, address = email) => effect {
+      const user = { email: address, emailVerified, privateEmail: true }
+      const queued = try control("script", { provider, user })
+      const start = try social(handler, provider, `10.0.0.${device++}`)
+      try Effect.try(() => assert.strictEqual(start.status, 200))
+      const { url } = try Schema.decodeUnknownEffect(SocialRedirect)(start.body)
+      const path = provider === "github" ? "github/login/oauth/authorize" : "google/o/oauth2/v2/auth"
+      try Effect.try(() => {
+        assert.strictEqual(queued.status, 200)
+        assert.isTrue(url.startsWith(`${endpoints.oauth}/${path}?`))
+      })
+      const authorized = try promise(() => sendHttp("GET", url))
+      const location = authorized.headers.location ?? ""
+      try Effect.try(() => assert.isTrue(location.startsWith(`${base}/auth/callback/${provider}?`)))
+      const complete = () => promise(async () => {
+        const returned = await httpCall(handler, location, { headers: { cookie: cookiePair(start.setCookies) } })
+        const browser = cookiePair(returned.setCookies)
+        const session = await sessionFor(browser)
+        return { to: returned.headers.location, session: session.body, browser }
+      })
+      return { complete, first: try complete() }
+    }
+    const unverified = try login("github", false)
+    const unverifiedGoogle = try login("google", false)
+    const stillReserved = try promise(() => invites.reserved(email))
+    const github = try login("github")
+    const signed = try Schema.decodeUnknownEffect(SocialSession)(github.first.session)
+    const replay = try github.complete()
+    const returning = try login("github")
+    const later = try Schema.decodeUnknownEffect(SocialSession)(returning.first.session)
+    const google = try login("google")
+    const linked = try Schema.decodeUnknownEffect(SocialSession)(google.first.session)
+    const claimed = try promise(() => invites.reserved(email))
+    for (const provider of ["google", "github"] as const) {
+      const unconfirmed = try login(provider, false)
+      const changed = try login(provider, true, "changed@sloptech.test")
+      const restored = try login(provider, true, email.toUpperCase())
+      const recovered = try Schema.decodeUnknownEffect(SocialSession)(restored.first.session)
+      try Effect.try(() => {
+        assert.deepStrictEqual([unconfirmed.first.session, changed.first.session], [null, null])
+        assert.deepStrictEqual(recovered.user, signed.user)
+      })
+    }
+    const adapter = try promise(async () => (await auth.$context).internalAdapter)
+    try promise(() => adapter.updateUser(signed.user.id, { emailVerified: false }))
+    const passkey = try promise(() => httpCall(handler, `${base}/auth/passkey/generate-register-options`, { headers: { cookie: github.first.browser } }))
+    const legacy = try login("github")
+    const kept = try promise(() => adapter.findUserById(signed.user.id))
+    try Effect.try(() => assert.deepStrictEqual([legacy.first.session, kept?.emailVerified, passkey.status], [null, false, 403]))
+
+    const accountFor = async (browser: string) => Schema.decodeUnknownSync(SocialSession)((await sessionFor(browser)).body).user
+    try sendLink(email, device++)
+    const recovery = linkFor(try promise(mailbox), email)
+    const recoveredCookie = try promise(() => openLink(recovery))
+    try promise(async () => assert.deepStrictEqual(await accountFor(recoveredCookie), signed.user))
+    try sendLink(email.toUpperCase(), device++)
+    const other = "other@sloptech.test"
+    try sendLink(other, device++)
+    const pending = try promise(mailbox)
+    const outstanding = linkFor(pending, email)
+    try Effect.try(() => assert.notStrictEqual(outstanding, recovery))
+    try promise(() => forgetPerson(auth, signed.user.id))
+    try promise(async () => {
+      assert.isNull((await sessionFor(recoveredCookie)).body)
+      assert.strictEqual(await openLink(outstanding), "")
+      const otherAccount = await accountFor(await openLink(linkFor(pending, other)))
+      assert.strictEqual(otherAccount.email, other)
+    })
+    try sendLink(email, device++)
+    const fresh = linkFor(try promise(mailbox), email)
+    try promise(async () => {
+      const account = await accountFor(await openLink(fresh))
+      assert.strictEqual(account.email, email)
+      assert.notStrictEqual(account.id, signed.user.id)
+    })
 
     try Effect.try(() => mem.close())
     try Effect.try(() => {
@@ -445,12 +575,18 @@ it.live(`Sign in and stay signed in: Better Auth over D1 enforces Turnstile, del
       assert.deepStrictEqual((calledWithSession.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value, { notes: ["signed in by real cookie"] })
       assert.strictEqual(tsReplay.status, 403)
       assert.deepStrictEqual([rate2.status, rate3.status, rate4.status], [200, 200, 429])
-      assert.deepStrictEqual([linkLives, earlierOpened === "", newestOpened === ""], [[15], true, false])
+      assert.deepStrictEqual(linkLives, [15, 15])
       assert.deepStrictEqual([strayReviewEvidence.status, (strayReviewEvidence.body as { readonly value?: { readonly notes: ReadonlyArray<string> } }).value], [200, { notes: ["signed in by real cookie", "still me"] }])
       assert.strictEqual(authOrg.status, 404)
-      assert.deepStrictEqual([appleReturns.status, appleReturns.headers.location], [302, `${base}/auth/callback/apple?code=c1&state=s1`])
-      const socialUrl = (socialInit.body as { readonly url?: string })?.url ?? ""
-      assert.ok(socialUrl.startsWith(`${endpoints.oauth}/google/o/oauth2/v2/auth`), `expected oauth twin url, got ${socialUrl}`)
+      assert.deepStrictEqual([appleReturns.status, appleReturns.headers.location], [403, undefined])
+      assert.deepStrictEqual([retired.status, retiredGeneric.status, retiredNative.status], [404, 404, 404])
+      assert.isFalse([retired, retiredGeneric, retiredNative].some((reply) => Object.hasOwn(reply.headers, "location")))
+      assert.deepStrictEqual([unverified.first.session, unverifiedGoogle.first.session, replay.session], [null, null, null])
+      assert.deepStrictEqual([stillReserved, claimed], [reserved, undefined])
+      assert.deepStrictEqual([github.first.to, returning.first.to, google.first.to], [callbackURL, callbackURL, callbackURL])
+      assert.deepStrictEqual(signed.user, { id: reserved, email, emailVerified: true })
+      assert.deepStrictEqual([later.user, linked.user], [signed.user, signed.user])
+      assert.notStrictEqual(later.session.id, signed.session.id)
     })
   }
 })
@@ -1069,6 +1205,8 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       return [answered.status, report.status]
     }
     const staffByListing = [try staffAsListed(` ${signedIn} ,boss@slop.test`), try staffAsListed("STEPUP@SLOPTECH.TEST"), try staffAsListed("boss@slop.test")]
+    try promise(async () => (await auth.$context).internalAdapter.updateUser(signedIn, { emailVerified: false }))
+    const unverifiedStaff = try staffAsListed(`${signedIn},stepup@sloptech.test`)
     const pinned = productionAuthBundle({ db: mem.db, clock, endpoints, secrets: { AUTH_SECRET: authSecret, VC_ORIGIN: base }, welcome: () => Promise.resolve() })
     const pinnedHandler = try serveLocal(stubAreas, { at: cells.at, settle: cells.settle(), clock, credentials: pinned.credentials, auth: pinned.auth })
     try promise(() => httpCall(pinnedHandler, "https://control.slop.workers.dev/auth/get-session", { headers: { cookie } }))
@@ -1092,6 +1230,7 @@ it.live(`Sign in and stay signed in: missing AUTH_SECRET/STAFF_SECRET fail close
       assert.strictEqual(staffFallbackDenied.status, 401)
       assert.strictEqual(badPersonClaims, undefined)
       assert.deepStrictEqual(staffByListing, [[400, 403], [400, 403], [403, 400]])
+      assert.deepStrictEqual(unverifiedStaff, [403, 400])
       assert.strictEqual(signOutHere.status, 200)
       assert.strictEqual(chunkedRes.status, 413)
       assert.strictEqual(chunkedRes.connection, "close")

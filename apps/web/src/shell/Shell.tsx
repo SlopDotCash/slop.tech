@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/billing/index.md, "Story: Never be surprised by a bill"; spec/identity/index.md, "Story: Remove someone completely"
-import { Alert, Button, cn, EmptyState, Spinner, Toaster, ToastProvider } from "@repo/ui"
+import { Alert, Button, cn, EmptyState, Toaster, ToastProvider } from "@repo/ui"
 import type { OrgId } from "@vc/kit"
 import { Stream } from "effect"
 import { type ReactNode, useId, useReducer, useState } from "react"
@@ -9,6 +9,8 @@ import { mergeSeededProjects } from "../lists.vibe"
 import { useLive } from "../live.ts"
 import { navigate } from "../location.ts"
 import type { Route } from "../routes.ts"
+import { ProjectDrafts } from "../screens/chat/ChatScreen.tsx"
+import { PageLoading } from "../screens/public/PublicLayout.tsx"
 import { Closed } from "../screens/public/Closed.tsx"
 import { refreshViewer, type Viewer } from "../session.vibe"
 import { YourAccount } from "./Account.tsx"
@@ -27,6 +29,7 @@ interface ShellProps {
   readonly route: Route
   readonly org: OrgId
   readonly href: string
+  readonly retry: () => void
   readonly children: ReactNode | ((where: Where) => ReactNode)
 }
 
@@ -43,7 +46,7 @@ const missingNoticeOf = (missing: string | null): string | undefined => {
 function MissingOrganization({ runtime, viewer, org }: Pick<ShellProps, "runtime" | "viewer" | "org">) {
   const [attempt, retry] = useReducer((prior: boolean) => !prior, false)
   const checked = useLive(runtime, `membership/${viewer.id}/${org}/${attempt}`, () => Stream.fromEffect(refreshViewer()))
-  if (checked.kind === "waiting") return <Spinner aria-label="Checking your organizations" />
+  if (checked.kind === "waiting") return <PageLoading>Your organizations</PageLoading>
   if (checked.kind === "failed") {
     return <EmptyState title="Could not check your organizations"><Button onClick={retry}>Try again</Button></EmptyState>
   }
@@ -58,7 +61,7 @@ function MissingOrganization({ runtime, viewer, org }: Pick<ShellProps, "runtime
   )
 }
 
-export function Shell({ runtime, viewer, route, org, href, children }: ShellProps) {
+export function Shell({ runtime, viewer, route, org, href, retry, children }: ShellProps) {
   const railId = useId()
   const [open, setOpen] = useState<Open>(undefined)
   const orgLive = useFrame(runtime, orgOf(org, viewer.id), "missing")
@@ -66,7 +69,7 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
   const inactive = orgFrame?.phase === "Deleted" || orgFrame?.phase === "Purged" || orgFrame?.suspended === true
   const canBuild = !inactive && may(orgFrame?.role, "build")
   const projectsLive = useFrame(runtime, canBuild ? projectsOf(org) : undefined)
-  const projects = canBuild ? mergeSeededProjects(org, valueOf(projectsLive)?.projects) : undefined
+  const projects = canBuild ? mergeSeededProjects(viewer.id, org, valueOf(projectsLive)?.projects) : undefined
   const wallet = valueOf(useFrame(runtime, !inactive && may(orgFrame?.role, "billing") ? meterOf(org) : undefined, "missing"))
   const meter = wallet?.made === false ? undefined : wallet
   const canReview = canBuild || (!inactive && may(orgFrame?.role, "caps"))
@@ -106,8 +109,10 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
     )
   }
   if (inactive) return <main className="px-4 py-8"><Closed runtime={runtime} viewer={viewer} closedOrg={org} /></main>
-  const broken = [orgLive, projectsLive].some((live) => live.kind === "failed")
-  const missing = projects !== undefined && route.params.project !== undefined && where.project === undefined
+  const needsProjects = canBuild && (route.place === "projects" || route.params.project !== undefined)
+  const broken = orgLive.kind === "failed" || (needsProjects && projectsLive.kind === "failed")
+  const pending = !orgFrame || (canBuild && route.place === "projects" && !projects)
+  const missing = projectsLive.kind === "value" && route.params.project !== undefined && where.project === undefined
   const blocked = studio && canBuild && !broken && !missing ? progress.blocked[route.place] : undefined
   const missingNotice = missingNoticeOf(route.query.get("missing"))
   const initialToasts = missingNotice ? [{ id: `missing-${route.query.get("missing")}`, title: missingNotice, variant: "warning" as const }] : []
@@ -130,22 +135,26 @@ export function Shell({ runtime, viewer, route, org, href, children }: ShellProp
           <TopBar where={where} progress={progress} railId={railId} meter={meter} waiting={waitingLive} openRunning={() => toggle("running")(true)} openBell={canReview ? () => toggle("bell")(true) : undefined} />
           <Banner meter={meter} billing={meter && walletActive(meter) && may(where.orgFrame?.role, "topUp") ? to.orgPlace(org, "billing") : undefined} />
           {blocked ? <p role="status" className="px-4 pt-5 text-center text-sm text-muted-foreground">{blocked}</p> : null}
-          <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
-            className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
-              route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
-            {!broken && missing ? (
-              <EmptyState title="Not found">
-                <Button
-                  variant="outline"
-                  onClick={() => navigate(`${to.org(org)}?missing=project`, { replace: true })}
-                >
-                  Your projects
-                </Button>
-              </EmptyState>
-            ) : broken ? (
-              <Alert variant="destructive">This page could not load. Reload to try again.</Alert>
-            ) : !orgFrame ? <Spinner aria-label="Loading organization" /> : typeof children === "function" ? children(where) : children}
-          </main>
+          <ProjectDrafts key={route.params.project}>
+            <main key={studio ? route.place + (route.params.section ?? "") : undefined} id="view" inert={Boolean(blocked)}
+              className={cn("min-h-0 flex-1 overflow-y-auto px-4 pt-5 md:pt-8",
+                route.place === "chat" ? "pb-4 md:pb-6" : "pb-12 md:pb-16", blocked && "opacity-50")}>
+              {!broken && missing ? (
+                <EmptyState title="Not found">
+                  <Button
+                    variant="outline"
+                    onClick={() => navigate(`${to.org(org)}?missing=project`, { replace: true })}
+                  >
+                    Your projects
+                  </Button>
+                </EmptyState>
+              ) : broken ? (
+                <EmptyState title={`Could not load ${route.title}`}>
+                  <Button onClick={retry}>Try again</Button>
+                </EmptyState>
+              ) : pending ? <PageLoading>{route.title}</PageLoading> : typeof children === "function" ? children(where) : children}
+            </main>
+          </ProjectDrafts>
           <TabBar where={where} progress={progress} />
         </div>
         {canBuild ? <RunningDrawer where={where} open={showing === "running"} onOpenChange={toggle("running")} /> : null}

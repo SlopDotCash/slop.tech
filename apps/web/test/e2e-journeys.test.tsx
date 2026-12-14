@@ -17,10 +17,10 @@ import { approvalServer, expired, pending as pendingApproval, policy, webRequest
 import { nativeTarget } from "./native-target.ts"
 import { waitForUi } from "./wait-for-ui.ts"
 import { App } from "../src/App.tsx"
-import { clearHomeDraft, loadHomeDraft, saveHomeDraft } from "../src/attachments.ts"
+import { clearHomeDraft, loadHomeDraft, restoreHomeDraft, saveHomeDraft } from "../src/attachments.ts"
 import { makeHttpLists } from "../src/lists.vibe"
 import { navigate } from "../src/location.ts"
-import { makeHttpSession, type OrgLink } from "../src/session.vibe"
+import { makeHttpSession, type OrgLink, type Provider } from "../src/session.vibe"
 import { makeHttpTransport, setConnectionState } from "../src/transport.vibe"
 
 await import("../src/Workspace.tsx")
@@ -178,6 +178,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   const decisions: Array<{ readonly path: string; readonly body: Record<string, unknown> }> = []
   const connections = [{ id: "grant-1", name: "Slop CLI", clientId: "terminal-1", scopes: ["openid", "mcp"], createdAt: new Date().toISOString() }]
   const signInReturns: Array<unknown> = []
+  const pendingSignIns = new Map<string, { callbackURL: string; errorCallbackURL: string }>()
   const resume = "R".repeat(32)
   let pendingConsent: string | undefined
   let invalidCallback = false
@@ -209,7 +210,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let customDomainsAvailable = false
   let hostname = ""
   let domainStatus: "pending" | "active" | "removing" = "pending"
-  let productionStopped = false
+  let productionStatus: "live" | "stopped" | undefined = "live"
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
@@ -534,9 +535,12 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         return writeJson(req, res, 200, { ok: true })
       }
       if (path === "/auth/sign-in/social") {
-        signInReturns.push((await readJsonBody(req)).callbackURL)
-        signedIn = true
-        return writeJson(req, res, 200, { ok: true })
+        const { provider, callbackURL, errorCallbackURL } = await readJsonBody(req)
+        if ((provider !== "google" && provider !== "github") || typeof callbackURL !== "string" || typeof errorCallbackURL !== "string") return writeJson(req, res, 400, { message: "Invalid sign-in" })
+        signInReturns.push(callbackURL)
+        const url = `https://oauth.example/${provider}/${ids.make("IdemKey")}`
+        pendingSignIns.set(url, { callbackURL, errorCallbackURL })
+        return writeJson(req, res, 200, { redirect: true, url })
       }
       if (path === "/auth/passkey/list-user-passkeys") {
         return writeJson(req, res, 200, hasPasskey ? [{ id: "pk-1" }] : [])
@@ -695,10 +699,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
         return writeJson(req, res, 200, { org: url.searchParams.get("org"), person: "mara", kind: "trial" })
       }
-      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs" || path === "/api/v1/staff/invites") {
         if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
         if (path === "/api/v1/staff/access") return writeJson(req, res, 200, { staff })
         if (!staff) return writeJson(req, res, 403, {})
+        if (path === "/api/v1/staff/invites") return writeJson(req, res, 200, { items: [] })
         const limit = Number(url.searchParams.get("limit"))
         const offset = Number(url.searchParams.get("offset"))
         return writeJson(req, res, 200, { kind: "orgs", limit, offset, items: directory.slice(offset, offset + limit) })
@@ -842,7 +847,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               : { plan: "Trial", planChargedCents: 0, cashSpentCents: 0 }),
             projectsTruncated: row.id === organizationId,
             projects: row.id === organizationId ? [
-              { id: domainProject, name: "Harbor Booking" },
+              { id: domainProject, name: "Harbor Booking", usage: { project: domainProject, prompts: 6, calls: 9, tokens: 400, charged: 125, seconds: 240 } },
               ...Array.from({ length: 199 }, (_, index) => ({ id: `project-${index + 2}`, name: `Project ${index + 2}` })),
             ] : [],
             activity: row.id === organizationId ? [
@@ -908,13 +913,14 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
-            release: { candidate: releaseCandidate, approval, production: { ...liveRelease, status: productionStopped ? "stopped" : "live" } },
+            release: { candidate: releaseCandidate, approval, production: productionStatus && { ...liveRelease, status: productionStatus } },
             app: {
               hostname: domainStatus === "removing" ? "" : hostname,
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
-              paused: false, stopped: productionStopped,
+              paused: false, stopped: productionStatus === "stopped",
             },
-            customDomainsAvailable: customDomainsAvailable && !productionStopped,
+            publication: customDomainsAvailable ? "platformAndCustom" : "platform",
+            customDomainsAvailable: customDomainsAvailable && productionStatus === "live",
             quotes: { domain: { resource: "DomainFee", quotedMonthlyCents: 137 } },
             customDomain: hostname ? {
               hostname, status: domainStatus,
@@ -1197,6 +1203,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     connections,
     invalidateCallback: () => { invalidCallback = true },
     signInReturns,
+    finishSignIn: (url: string, result: "allow" | "deny") => {
+      const back = pendingSignIns.get(url) ?? assert.fail("No sign-in waiting for this provider")
+      pendingSignIns.delete(url)
+      if (result === "deny") return `${back.errorCallbackURL}&error=access_denied&error_description=private_detail`
+      signedIn = true
+      return back.callbackURL
+    },
     joinedOrg,
     checkoutUrl,
     domainOrder: () => domainOrder,
@@ -1229,8 +1242,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     reissueOnApproval: () => { replaceOnAssertion = "request" },
     enableDomains: () => { customDomainsAvailable = true },
     verifyDomain: () => { domainStatus = "active" },
-    stopProduction: () => { productionStopped = true },
-    finishRemovalAndResume: () => { hostname = ""; productionStopped = false },
+    loseProductionRecord: () => { productionStatus = undefined },
+    stopProduction: () => { productionStatus = "stopped" },
+    finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
@@ -1298,12 +1312,30 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
     makeHttpLists({ baseUrl: srv.baseUrl }),
     options.membershipReady ? TestClock.layer() : Layer.empty,
   )
-  const runtime = ManagedRuntime.make(layer)
-  navigate(to, { replace: true })
   const host = document.createElement("div")
   document.body.append(host)
-  const root = createRoot(host)
-  act(() => root.render(<App runtime={runtime} />))
+  const mount = (path: string) => {
+    const runtime = ManagedRuntime.make(layer)
+    navigate(path, { replace: true })
+    const root = createRoot(host)
+    act(() => root.render(<App runtime={runtime} />))
+    return { runtime, root }
+  }
+  let page = mount(to)
+  const leave = async () => {
+    act(() => page.root.unmount())
+    await page.runtime.dispose()
+  }
+  const throughProvider = async (provider: Provider, result: "allow" | "deny" = "allow") => {
+    const before = redirects.length
+    await clickButton(provider)
+    await waitForUi(() => assert.lengthOf(redirects, before + 1))
+    const url = redirects.pop() ?? assert.fail("Missing sign-in redirect")
+    assert.strictEqual(new URL(url).pathname.split("/")[1], provider.toLowerCase())
+    await leave()
+    restoreHomeDraft()
+    page = mount(srv.finishSignIn(url, result))
+  }
 
   let closed = false
   const close = async () => {
@@ -1311,9 +1343,8 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
     closed = true
     window.removeEventListener("error", onWindowError)
     errorSpy.mockRestore()
-    act(() => root.unmount())
+    await leave()
     host.remove()
-    await runtime.dispose()
     await srv.stop()
     assert.deepStrictEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`)
     assert.deepStrictEqual(consoleErrors, [], `unexpected console errors: ${consoleErrors.join("; ")}`)
@@ -1324,7 +1355,7 @@ async function mountLoopback(to: string, options: LoopbackOptions = {}) {
   const shows = (words: string) => waitForUi(() => assert.include(text(), words), { timeout: 4000 })
   const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`
   const lands = (addr: string) => waitForUi(() => assert.strictEqual(here(), addr), { timeout: 4000 })
-  return { srv, redirects, stepUps, runtime, text, shows, here, lands, close }
+  return { srv, redirects, stepUps, get runtime() { return page.runtime }, throughProvider, text, shows, here, lands, close }
 }
 
 const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
@@ -1404,16 +1435,30 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     assert.isUndefined(initialApproval.ask)
     await owner.shows("Approve $25.00 with passkey")
     const firstAsk = owner.srv.checkoutAsk()
-    const quote = { ...original, quoteId: owner.srv.replaceQuote(), expiresAt: Date.now() + 300_000 }
+    await clickButton("Add invite code")
+    const invite = document.querySelector<HTMLInputElement>('[aria-label="Builder plan"] input') ?? assert.fail("Missing code field")
+    setInput(invite, " studio25 ")
+    await clickButton("Get Builder quote")
+    await waitForUi(() => assert.deepStrictEqual(owner.srv.toolCalls.filter(({ tool }) => tool === "billing_quotePlan").at(-1)?.input, {
+      org, revision: 10, code: "STUDIO25",
+    }))
+    await owner.shows("Waiting for the latest plan details")
+    const quote = {
+      ...original, quoteId: owner.srv.planQuote(), expiresAt: Date.now() + 300_000,
+      discount: { promotion: "promo_studio", percent: 25, months: 3 }, amount: 1875, renewalAmount: 1875,
+    }
     update({ ...plan, phase: "quoted", quote })
+    await owner.shows("25% off the first 3 months")
+    await owner.shows("$18.75/mo")
+    await owner.shows("$25.00/mo")
     await clickButton("Continue to plan approval")
-    await owner.shows("Approve $25.00 with passkey")
+    await owner.shows("Approve $18.75 with passkey")
     const approval = attempts()[1] ?? assert.fail("Missing replacement approval")
     assert.notStrictEqual(approval.idem, initialApproval.idem)
     assert.notStrictEqual(owner.srv.checkoutAsk(), firstAsk)
     assert.deepStrictEqual(approval.input, { org, revision: 10, ...quote })
     assert.isUndefined(approval.ask)
-    await clickButton("Approve $25.00 with passkey")
+    await clickButton("Approve $18.75 with passkey")
     await waitForUi(() => assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
     await owner.shows("Waiting for the latest plan details")
     assert.isEmpty(planControls())
@@ -1596,7 +1641,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     await waitForUi(() => assert.deepStrictEqual(calls("billing_approvePlan").slice(count), [first, { ...first, ask: page.srv.checkoutAsk() }]))
   }
   try {
-    await clickButton("GitHub")
+    await page.throughProvider("GitHub")
     await page.shows("Choose a workspace for Business")
     assert.deepStrictEqual(page.srv.signInReturns, [`/start?${requested}`])
     clickLink("Tidewater Studio")
@@ -1624,6 +1669,22 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     publish({ ...plan, phase: "quoted", quote: { ...expiredQuote, expiresAt: Date.now() - 1 } })
     await clickButton("Get a new quote")
     await waitForUi(() => assert.lengthOf(calls("billing_quotePlan"), 2))
+    publish({ ...plan, phase: "quoted", quote: quote(annual, "start", 25000, 3000, 0) })
+    await page.shows("Due now$250.00")
+    await clickButton("Add invite code")
+    const code = document.querySelector<HTMLInputElement>('[aria-label="Workspace subscription"] input') ?? assert.fail("Missing workspace invite field")
+    setInput(code, " founder25 ")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual, code: "FOUNDER25" }))
+    const discounted = { ...quote(annual, "start", 18750, 3000, 0), discount: { promotion: "promo_founder", percent: 25, months: 0 }, renewalAmount: 18750 }
+    publish({ ...plan, phase: "quoted", quote: discounted })
+    await page.shows("Due now$187.50")
+    await page.shows("25% off each term")
+    await page.shows("Points added now100.00 points")
+    await clickButton("Change invite code")
+    setInput(document.querySelector<HTMLInputElement>('[aria-label="Workspace subscription"] input') ?? assert.fail("Missing code to remove"), "")
+    await clickButton("Review workspace plan")
+    await waitForUi(() => assert.deepStrictEqual(calls("billing_quotePlan").at(-1)?.input, { org, revision: 20, offer: annual }))
     const original = quote(annual, "start", 25000, 3000, 0)
     publish({ ...plan, phase: "quoted", quote: original })
     await page.shows("Due now$250.00")
@@ -1848,6 +1909,7 @@ function publishCheckedReview(srv: Awaited<ReturnType<typeof startLoopbackServer
   const runKey = `refs/heads/thread/${threadId}:${sha}`
   const host = "tenant.slop.tech"
   const previewUrl = `https://${host}/_slop/preview/${"a".repeat(64)}/${sha}/`
+  srv.publish(`project:${org}/${project}/projects/${project}`, { name: title, phase: "Active", provisioned: 4, mirrored: false, running: 0, waiting: 0 })
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   for (const key of [runKey, `refs/heads/thread/${threadId}`]) {
     srv.publish(`project:${org}/${project}/checks/${key}`, { trigger: "Push", position: 10, result: "Passed" }, [{
@@ -1956,7 +2018,7 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("Google")
+  await direct.throughProvider("Google")
   await direct.shows("Slop CLI on MacBook Air")
   assert.deepStrictEqual(direct.srv.signInReturns, ["/signin?user_code=KQ7M2298", "/signin?user_code=KQ7M2298"])
   assert.deepStrictEqual(direct.srv.decisions, [])
@@ -1979,11 +2041,16 @@ it(`Journey 1 — First app from my agent: connect Claude, confirm device code o
   setInput(field, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("GitHub")
-  await consent.shows("Slop CLI on MacBook Air")
   const resume = `/signin/consent?resume=${"R".repeat(32)}`
+  await consent.throughProvider("GitHub", "deny")
   await consent.lands(resume)
-  assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume])
+  await consent.shows("request an email link for your original account")
+  assert.notInclude(consent.text(), "private_detail")
+  assert.deepStrictEqual(consent.srv.decisions, [])
+  await consent.throughProvider("GitHub")
+  await consent.shows("Slop CLI on MacBook Air")
+  await consent.lands(resume)
+  assert.deepStrictEqual(consent.srv.signInReturns, [resume, resume, resume])
   assert.deepStrictEqual(consent.srv.decisions, [])
   await clickButton("Deny")
   await waitForUi(() => assert.lengthOf(consent.redirects, 1))
@@ -2043,7 +2110,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const doors = [...document.querySelectorAll("main button")].map((button) => button.textContent?.trim())
   assert.includeMembers(doors, ["GitHub", "Google", "Email me a link"])
   assert.notInclude(doors, "Apple")
-  await page.shows("16.67 points for generation and infrastructure")
+  await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await page.shows("16.67 points for extra usage")
   await page.shows("No card")
 
   const emailField = document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field")
@@ -2265,7 +2333,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
       await clickButton("Start")
     } else {
       await launch.lands("/signin?mode=join")
-      await clickButton("Google")
+      await launch.throughProvider("Google")
       await launch.lands(resume)
       assert.deepStrictEqual(launch.srv.signInReturns, [resume])
       await launch.shows(prompt)
@@ -2408,7 +2476,7 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   await returning.shows("Check your email")
   assert.exists(document.querySelector(`main a[href="${destination}"]`))
   await clickButton("Back")
-  await clickButton("Google")
+  await returning.throughProvider("Google")
   await returning.shows("Start your first project")
   assert.deepStrictEqual(returning.srv.signInReturns, [destination, destination])
   await returning.lands(destination)
@@ -2810,7 +2878,7 @@ it(`Journey 7 — Out and about: Studio inbox, approval policy, workspace approv
     setInput(email, "mara@tidewater.example")
     await clickButton("Email me a link")
     await clickButton("Back")
-    await clickButton("GitHub")
+    await guest.throughProvider("GitHub")
     await guest.shows("Spending cap increase")
     assert.deepStrictEqual(guest.srv.signInReturns, [link, link])
     assert.strictEqual(guest.here(), link)
@@ -2974,7 +3042,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   ])
   clickLink("Get started")
   await pub.lands("/start?plan=Pro&points=100&cadence=month")
-  await clickButton("GitHub")
+  await pub.throughProvider("GitHub")
   await pub.shows("Name your organization")
   setInput(document.querySelector<HTMLInputElement>("#org-name") ?? assert.fail("Missing organization name"), "Riverside Studio")
   await clickButton("Continue")
@@ -3362,7 +3430,7 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   act(() => navigate(`${payerLink}?back=https%3A%2F%2Fother.example#ignore`))
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("GitHub")
+  await payer.throughProvider("GitHub")
   await payer.shows("140.00 points")
   assert.deepStrictEqual(payer.srv.signInReturns, ["/", payerLink, payerLink])
   assert.isNull(document.querySelector('[aria-label="Production"]'))
@@ -3511,7 +3579,7 @@ it(`Journey 10 — Leaving: GitHub sync, Export archive, Delete & Restore projec
   setInput(email, "mara@tidewater.example")
   await clickButton("Email me a link")
   await clickButton("Back")
-  await clickButton("Google")
+  await guest.throughProvider("Google")
   await guest.shows("Harbor Group")
   assert.deepStrictEqual(guest.srv.signInReturns, [invitation, invitation])
   assert.strictEqual(guest.here(), invitation)
@@ -3662,7 +3730,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.shows("noOverRefund")
   await clickButton("Update story")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
-  await page.lands("/tidewater/harbor/chat/t-rev")
+  await page.lands("/tidewater/harbor/chat/t-rev?section=deposits&story=s4")
   await page.close()
 }, journeyTimeout)
 
@@ -3673,7 +3741,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   const project = `/${org}/${reviewedProject}/ship/web`
   const pinned = `${project}?revision=${sha}&revisionId=repo%3Aharbor%2Frefs%2Fheads%2Fmain&version=13&requestSeq=17`
   const guest = await mountLoopback(pinned, { signedIn: false, checkoutOrg: org, workspaceApproval: true, publishRelease: true })
-  await clickButton("GitHub")
+  await guest.throughProvider("GitHub")
   await guest.shows("Review current release")
   assert.deepStrictEqual(guest.srv.signInReturns, [pinned])
   assert.notInclude(guest.text(), "Request production approval")
@@ -3805,7 +3873,7 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await page.shows(listing.description)
   assert.isNotNull(document.querySelector(`a[href="${listing.image}"]`))
   assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/chat/${threadId}"]`))
-  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/build/${threadId}"]`))
+  assert.isNotNull(document.querySelector(`a[href="/tidewater/harbor/build/${threadId}?revision=${sha}"]`))
   await page.shows("Domain linking is currently unavailable")
   assert.isNull(document.querySelector("#ship-domain"))
   await clickButton("Request production approval")
@@ -3863,6 +3931,12 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Live"))
   assert.notInclude(address(), "proof-token")
+  page.srv.loseProductionRecord()
+  await clickButton("Refresh")
+  await waitForUi(() => assert.include(address(), "Connection unconfirmed"))
+  assert.notInclude(address(), "Live")
+  await clickButton("Remove domain")
+  await clickButton("Cancel")
   page.srv.stopProduction()
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Production stopped"))
@@ -3924,7 +3998,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("No recent activity")
   const facts = () => Object.fromEntries([...document.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent]))
   assert.deepStrictEqual(facts(), {
-    "Workspace plan": "Trial", Builders: "1", "Machines awake": "Unavailable",
+    "Workspace plan": "Trial", Builders: "1",
     "Plan charges": "$0.00", "Usage paid from wallet": "$0.00", "Paid this month": "$0.00",
   })
   await page.shows("No projects")
@@ -3937,13 +4011,14 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("Support view · read-only for Tidewater Studio")
   await page.shows("Not suspended")
   assert.deepStrictEqual(facts(), {
-    "Workspace plan": "Builder", Builders: "2", "Machines awake": "Unavailable",
+    "Workspace plan": "Builder", Builders: "2",
     "Plan charges": "$50.00", "Usage paid from wallet": "$40.00", "Paid this month": "$90.00",
   })
   await page.shows("Showing the 200 most recently updated projects.")
-  await page.shows("Spend by project is unavailable.")
+  await page.shows("6 prompts · 9 model calls · 400 tokens · 4m 0s compute · 4.17 points")
   const projects = document.querySelectorAll('ul[aria-label="Projects"] li')
-  assert.deepStrictEqual([projects.length, projects[0]?.textContent, projects[199]?.textContent], [200, "Harbor Booking", "Project 200"])
+  assert.deepStrictEqual([projects.length, projects[0]?.firstChild?.textContent, projects[199]?.firstChild?.textContent], [200, "Harbor Booking", "Project 200"])
+  assert.include(projects[199]?.textContent ?? "", "No usage recorded")
   await page.shows("Slop staff reinstated the organization")
   await page.shows("Slop staff suspended the organization")
   await page.shows("Approved a request")
@@ -3952,12 +4027,9 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("$90.00")
   await clickButton("Close support view")
 
-  await clickButton("Keys")
-  await page.shows("Deal keys unavailable")
+  await clickButton("Discounts")
+  await page.shows("No active codes")
   assert.notInclude(page.text(), "New deal key")
-
-  await clickButton("Cleanup")
-  await page.shows("Provider inventory unavailable")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
 
   act(() => navigate("/tidewater/team"))

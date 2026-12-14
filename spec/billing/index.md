@@ -42,8 +42,8 @@ Business access.
 ### A wallet holds prepaid money, trial credit, the month's spend and its cap
 
 It also holds whether the organization has been made, whether the trial was
-granted and how many of its days are left, the usage left in the current
-plan, its builders and Billing members, the paid term and the points issued
+granted, the days remaining and the free prompts and build seconds used,
+the usage left in the current plan, its builders and Billing members, the paid term and the points issued
 against its invoices, what it charged to the card, whether the plan is due to
 be charged, whether the plan charge was
 declined, variable-price markup, machine payments and machine provider
@@ -68,7 +68,8 @@ pure def roleOf(by: Role): I::Role =
   else I::Staff
 type Wallet = {
   balance: int, made: bool, trialGranted: bool, trialCredit: int, trialDays: int, included: int, heldIncluded: int, builders: int, billers: int,
-  paidFor: int, paidThroughMs: int, subscriptionIssued: int, planCharged: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
+  freePromptsUsed: int, freeSecondsUsed: int,
+  paidFor: int, paidThroughMs: int, subscriptionIssued: int, planCharged: int, planDiscount: int, planDue: bool, planDeclined: bool, spent: int, cashSpent: int, markupSpent: int, cap: int, projectSpent: int, projectCap: int,
   machinePaid: int, machineProviderMilli: int, domainHold: int,
   buildsPaused: bool, projectPaused: bool, productionUp: bool, emptyHours: int, productionDeleted: bool,
   autoTopUp: bool, declinedTopUps: int, fee: Fee, feeCost: int, card: int, chargedCard: int, recorded: int,
@@ -84,7 +85,9 @@ up. What an empty wallet cannot pay is not owed later. A stage already
 running when its project pauses may finish
 ([containers](../containers/index.md#nothing-starts-for-a-stopped-project)):
 the seconds its container stays busy after the pause are counted on the
-container but charged nothing, here or later. Only calls on the user's key or subscription have no usage charge. Metered inference costs 2.5 times actual provider cost.
+container but charged nothing, here or later. Calls on the user's key
+or subscription and prompts reserved as free have no usage charge.
+Metered inference costs 2.5 credits per dollar of actual provider cost.
 While a domain order
 is pending, a charge can use only the room left under the organization's
 cap after reserving the price. A charge to that project also respects its
@@ -139,9 +142,9 @@ pure def lawCreditAndIncludedUsageGoFirst(w: Wallet, cost: int, meter: Meter, in
 
 ### A machine pays its quoted hourly rate once, taking only the funds available
 
-Each default machine reports seconds. The recipient adds only accepted
-seconds to that project's machine meter. Its price already includes markup, so the
-wallet pays whole cents directly, using the same funding order as builds.
+Each default machine reports seconds. Free build time is applied before
+adding billable seconds to that project's machine meter. Its price already includes markup, so the
+wallet pays in hundredths of a credit, using the same funding order as builds.
 If the wallet runs out or either spending cap is reached, the rest
 of that debit is forgiven. A default
 machine costs one thousandth of a cent per accepted second before markup.
@@ -157,11 +160,13 @@ pure def payQuotedUsage(due: int, providerMilli: int, w: Wallet): Wallet =
 pure def canChargeMachine(w: Wallet, carry: int, seconds: int): bool =
   carry >= 0 and carry < secondsPerCent and canCharge(w, seconds, Building, true)
 pure def chargeMachine(w: Wallet, carry: int, seconds: int): Wallet =
-  payQuotedUsage(machineDue(carry, seconds), seconds * defaultHourlyMillicents / hourSeconds, w)
+  val due = machineDue(carry, billableSeconds(w, seconds))
+  val paid = payQuotedUsage(due, seconds * defaultHourlyMillicents / hourSeconds, w)
+  { ...paid, freeSecondsUsed: w.freeSecondsUsed + coveredSeconds(w, seconds) }
 
 pure def lawMachineChargeMatchesQuote(w: Wallet, carry: int, seconds: int): bool =
   val after = chargeMachine(w, carry, seconds)
-  val paid = atMost(atMost(machineDue(carry, seconds), machineBudget(w)), funds(w))
+  val paid = atMost(atMost(machineDue(carry, billableSeconds(w, seconds)), machineBudget(w)), funds(w))
   canChargeMachine(w, carry, seconds) implies and {
     funds(w) - funds(after) == paid,
     after.spent - w.spent <= machineBudget(w),
@@ -184,6 +189,11 @@ receipts report cumulative seconds for one resource. Replaying a receipt or
 receiving an older reading adds nothing. Changes to its project, rate or
 model usage are refused. GitHub Actions never submits a wallet receipt.
 Each project carries fractional credit and provider cost between readings.
+All accepted seconds and model calls count toward provider cost. Only time
+beyond the remaining free allowance and generation without a free prompt
+reservation enter the charge or its fractional carry. Retries, repairs and
+recovered receipts keep the original free reservation even if a plan has
+since started.
 A paused or empty wallet records provider cost without debiting any funds. Unpayable usage stays forgiven after a refill. Provider costs remain
 visible when only part of the quote was payable. Billing shows the monthly
 totals separately from the latest 100 receipts. Each receipt retains its
@@ -202,16 +212,16 @@ retain the attempt for investigation and do not guess a charge.
 ```quint
 pure val dueValues = Set(0, 1, 144)
 pure val providerMilliValues = Set(0, 1, 80000)
-pure def canSettleUsage(w: Wallet, due: int, providerMilli: int, by: Role): bool =
-  w.made and by == Staff and due >= 0 and providerMilli >= 0
-pure def settleUsage(w: Wallet, due: int, providerMilli: int, by: Role): Wallet =
+pure def canSettleUsage(w: Wallet, due: int, providerMilli: int, seconds: int, by: Role): bool =
+  w.made and by == Staff and due >= 0 and providerMilli >= 0 and seconds >= 0
+pure def settleUsage(w: Wallet, due: int, providerMilli: int, seconds: int, by: Role): Wallet =
   if (w.projectPaused or w.buildsPaused or funds(w) <= 0)
     { ...w, machineProviderMilli: w.machineProviderMilli + providerMilli }
-  else payQuotedUsage(due, providerMilli, w)
-pure def lawSettlementStaysWithinBothCaps(w: Wallet, due: int, providerMilli: int, by: Role): bool =
-  val after = settleUsage(w, due, providerMilli, by)
+  else { ...payQuotedUsage(due, providerMilli, w), freeSecondsUsed: w.freeSecondsUsed + coveredSeconds(w, seconds) }
+pure def lawSettlementStaysWithinBothCaps(w: Wallet, due: int, providerMilli: int, seconds: int, by: Role): bool =
+  val after = settleUsage(w, due, providerMilli, seconds, by)
   val paid = after.spent - w.spent
-  canSettleUsage(w, due, providerMilli, by) implies and {
+  canSettleUsage(w, due, providerMilli, seconds, by) implies and {
     paid == funds(w) - funds(after),
     0 <= paid, paid <= machineBudget(w),
     paid <= due,
@@ -248,7 +258,8 @@ pure def lawDeviceChargeMatchesQuote(w: Wallet, browser: bool, carry: int, secon
 
 ### Inference on the user's own subscription or key is charged nothing
 
-Only OwnInference leaves the entire wallet unchanged. Surplus generation uses
+Only OwnInference leaves the entire wallet unchanged. A free prompt records
+its provider cost without a debit. Other Surplus generation uses
 MeteredInference and debits provider cost plus 150%, consuming trial credit,
 included credit and paid credit in that order and respecting both caps.
 Machine time and hosting remain separate.
@@ -378,8 +389,42 @@ Only an Owner or Billing member who confirms with a passkey can open
 Stripe's hosted payment-method page for this workspace. Opening the
 page leaves the local wallet, plan, payment method and grants unchanged.
 
+An Owner or Billing member can include a staff-issued code on the first
+quote. A discount of 1–100 percent applies for the approved number of
+calendar months from the first term or indefinitely. A checkout requires
+the same valid promotion, percentage and duration as the approval. An
+invalid code fails the quote. An active contract retains those terms
+even after the code is withdrawn from new sales. Each renewal must
+match the expected promotion and exact discounted amount, returning
+to the full fee when the offer expires. An invoice without an approved
+promotion must match the full fee. Time-limited codes apply to monthly
+subscriptions only. A workspace receives the full points of its offer
+on each verified invoice. An upgrade charges the full difference between
+the two prices after any applicable discount, and grants only the extra
+points. A fully discounted invoice must show zero due, zero paid and no
+payment intent. A revoked invitation with no matching checkout releases
+the quote for replacement. Initial quotes and positive prorations below
+50 cents cannot proceed. Only verified renewal receipts can post smaller
+positive amounts.
+
 Existing per-builder agreements keep the following legacy rules.
-The legacy plan costs $25 per builder per month. Owners, Admins and Developers
+The plan costs $25 per builder per month before any approved promotion.
+Included usage for a full month
+always reflects the full seat price. Only the actual charge is revenue.
+A verified fully discounted subscription invoice grants its seats with
+no payment intent and no money available for refund. Any other payment
+requires a real payment intent. A seat addition requires separate
+approval of the exact Stripe proration and renewal price. Credits for a
+partial term follow the actual prorated charge. Only a current 100%
+offer can cover a zero-dollar addition. Both the preview and paid invoice
+must confirm the same old and new seat counts, price, subscription and
+term on two zero-dollar proration lines. This adds no credit midterm.
+A missing line or unverified invoice never unlocks a seat. A seat reduction still removes the departed
+members from renewal. If that puts the next charge below the minimum,
+show the potential balance carry and keep the paid term intact. A deferred
+charge without a payment receipt needs review and cannot grant access.
+
+Owners, Admins and Developers
 are builders. Billing members, reviewers and pending invitations are free.
 Each paid builder adds 37.5 shared credits for generation and infrastructure. The workspace pays for the builders covered
 by its invoice. A membership change alone leaves the paid seats and
@@ -458,6 +503,11 @@ pure val buildersValues = Set(0, 1, 3)
 pure val billersValues = Set(0, 2)
 
 pure def planFee(builders: int): int = planPrice * planUnits(builders)
+pure def belowStripeMinimum(cents: int): bool = cents > 0 and cents < 50
+pure def discountedPlanFee(builders: int, percent: int): int =
+  if (percent == 0) planFee(builders) else planFee(builders) * (100 - percent) / 100
+pure def invoiceBase(previousBuilders: int, paidSeats: int, amount: int): int =
+  if (previousBuilders == 0) planFee(paidSeats) else amount
 pure def canChangeSeats(w: Wallet, builders: int, billers: int): bool =
   w.made and builders >= 0 and billers >= 0
 pure def changeSeats(w: Wallet, builders: int, billers: int): Wallet =
@@ -478,50 +528,62 @@ pure def releasePlanAttempt(w: Wallet, by: Role): Wallet = w
 pure def stepPlanApprovalAloneNeverGrantsAccess(before: Wallet, via: str, after: Wallet): bool =
   (via == "quotePlan" or via == "approvePlan" or via == "releasePlanAttempt" or via == "stopRenewal") implies after == before
 pure val reversedCreditValues = Set(0, 150, 3750)
-pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool =
-  by == Staff and w.made and not(w.dormantClosed) and w.subscriptionIssued == -1 and paidSeats > 0 and amount > 0 and
-    reversedCredit >= 0 and reversedCredit <= planCredit(amount) and
-    (if (w.paidFor == 0) termEnd > w.paidThroughMs and amount == planFee(paidSeats)
-     else termEnd == w.paidThroughMs and amount <= planFee(paidSeats))
-pure def payPlan(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): Wallet =
+pure val discountPercentValues = Set(0, 60, 100)
+pure def canPayPlan(w: Wallet, paidSeats: int, amount: int, discountPercent: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool =
+  by == Staff and w.made and not(w.dormantClosed) and w.subscriptionIssued == -1 and paidSeats > 0 and
+    0 <= amount and amount <= planFee(paidSeats) and 0 <= discountPercent and discountPercent <= 100 and
+    (belowStripeMinimum(amount) implies w.paidFor == 0 and w.paidThroughMs > 0) and
+    reversedCredit >= 0 and reversedCredit <= planCredit(invoiceBase(w.paidFor, paidSeats, amount)) and
+    (amount == 0 implies discountPercent == 100 and creditState == Spendable and reversedCredit == 0) and
+    (if (w.paidFor == 0) termEnd > w.paidThroughMs and amount == discountedPlanFee(paidSeats, discountPercent)
+     else termEnd == w.paidThroughMs and (if (amount == 0) discountPercent == 100 else discountPercent == 0))
+pure def payPlan(w: Wallet, paidSeats: int, amount: int, discountPercent: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): Wallet =
+  val base = invoiceBase(w.paidFor, paidSeats, amount)
+  val credit = planCredit(base) - reversedCredit
   reckoned(w.emptyHours, { ...w,
-    included: w.included + (if (creditState == Spendable) (planCredit(amount) - reversedCredit) else 0),
-    heldIncluded: w.heldIncluded + (if (creditState == Held) (planCredit(amount) - reversedCredit) else 0),
+    included: w.included + (if (creditState == Spendable) credit else 0),
+    heldIncluded: w.heldIncluded + (if (creditState == Held) credit else 0),
     paidFor: w.paidFor + paidSeats, paidThroughMs: termEnd, planCharged: w.planCharged + amount,
-    planDue: false, planDeclined: false })
-pure def lawTheFirstReceiptPostsItsCreditExactlyOnce(w: Wallet, paidSeats: int, amount: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool = {
-  val paid = payPlan(w, paidSeats, amount, termEnd, creditState, reversedCredit, by)
+    planDiscount: w.planDiscount + base - amount, planDue: false, planDeclined: false })
+pure def lawTheFirstReceiptPostsItsCreditExactlyOnce(w: Wallet, paidSeats: int, amount: int, discountPercent: int, termEnd: int, creditState: CreditState, reversedCredit: int, by: Role): bool = {
+  val paid = payPlan(w, paidSeats, amount, discountPercent, termEnd, creditState, reversedCredit, by)
   val available = paid.included - w.included
   val held = paid.heldIncluded - w.heldIncluded
-  canPayPlan(w, paidSeats, amount, termEnd, creditState, reversedCredit, by) implies
+  val credit = planCredit(invoiceBase(w.paidFor, paidSeats, amount)) - reversedCredit
+  canPayPlan(w, paidSeats, amount, discountPercent, termEnd, creditState, reversedCredit, by) implies
     paid.balance == w.balance and paid.trialCredit == w.trialCredit and paid.spent == w.spent and
     paid.planCharged == w.planCharged + amount and paid.paidFor == w.paidFor + paidSeats and
-    (w.paidFor == 0 and creditState == Spendable implies
-      amount == planPrice * paidSeats and available + reversedCredit == includedPerBuilder * paidSeats) and
-    (if (creditState == Spendable) available == (planCredit(amount) - reversedCredit) and held == 0
-     else if (creditState == Held) available == 0 and held == (planCredit(amount) - reversedCredit)
+    (w.paidFor > 0 and amount == 0 implies discountPercent == 100 and available == 0 and held == 0) and
+    (w.paidFor == 0 implies amount == discountedPlanFee(paidSeats, discountPercent) and
+      (discountPercent == 0 implies amount == planPrice * paidSeats) and
+      (creditState == Spendable implies available + reversedCredit == includedPerBuilder * paidSeats)) and
+    (if (creditState == Spendable) available == credit and held == 0
+     else if (creditState == Held) available == 0 and held == credit
      else available == 0 and held == 0)
 }
+pure def invoiceGross(before: Wallet, after: Wallet): int =
+  after.planCharged - before.planCharged + after.planDiscount - before.planDiscount
+pure val discountCentsValues = Set(0, 2500)
 pure val availableValues = Set(0, 100)
 pure val heldCreditValues = Set(0, 100)
 pure val issuedValues = Set(0, 200)
-pure def canReconcilePlan(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
-  by == Staff and w.made and not(w.dormantClosed) and amount >= 0 and termEnd > 0 and
+pure def canReconcilePlan(w: Wallet, amount: int, discountCents: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
+  by == Staff and w.made and not(w.dormantClosed) and amount >= 0 and discountCents >= 0 and termEnd > 0 and
   available >= 0 and heldCredit >= 0 and available + heldCredit <= issued and
-  (if (w.paidFor == 0) amount > 0 and termEnd > w.paidThroughMs
+  (if (w.paidFor == 0) amount + discountCents > 0 and termEnd > w.paidThroughMs
    else w.paidFor == 1 and w.subscriptionIssued >= 0 and termEnd == w.paidThroughMs)
-pure def reconcilePlan(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): Wallet =
+pure def reconcilePlan(w: Wallet, amount: int, discountCents: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): Wallet =
   reckoned(w.emptyHours, { ...w, paidFor: 1, paidThroughMs: termEnd, subscriptionIssued: issued,
-    included: available, heldIncluded: heldCredit, planCharged: w.planCharged + amount, planDue: false, planDeclined: false })
-pure def lawReconciliationUsesOnlyIssuedPoints(w: Wallet, amount: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
-  val paid = reconcilePlan(w, amount, termEnd, available, heldCredit, issued, by)
-  canReconcilePlan(w, amount, termEnd, available, heldCredit, issued, by) implies
+    included: available, heldIncluded: heldCredit, planCharged: w.planCharged + amount, planDiscount: w.planDiscount + discountCents, planDue: false, planDeclined: false })
+pure def lawReconciliationUsesOnlyIssuedPoints(w: Wallet, amount: int, discountCents: int, termEnd: int, available: int, heldCredit: int, issued: int, by: Role): bool =
+  val paid = reconcilePlan(w, amount, discountCents, termEnd, available, heldCredit, issued, by)
+  canReconcilePlan(w, amount, discountCents, termEnd, available, heldCredit, issued, by) implies
     by == Staff and paid.included == available and paid.heldIncluded == heldCredit and
     paid.included + paid.heldIncluded <= paid.subscriptionIssued and paid.subscriptionIssued == issued and
-    paid.planCharged == w.planCharged + amount and paid.paidThroughMs == termEnd and
+    paid.planCharged == w.planCharged + amount and paid.planDiscount == w.planDiscount + discountCents and paid.paidThroughMs == termEnd and
     paid.balance == w.balance and paid.trialCredit == w.trialCredit and paid.domainHold == w.domainHold and
     paid.spent == w.spent and paid.cashSpent == w.cashSpent and paid.projectSpent == w.projectSpent and
-    (amount == 0 implies w.paidFor == 1 and paid.paidThroughMs == w.paidThroughMs and paid.planCharged == w.planCharged)
+    (amount + discountCents == 0 implies w.paidFor == 1 and paid.paidThroughMs == w.paidThroughMs and paid.planCharged == w.planCharged)
 pure def canExpirePlan(w: Wallet, termEnd: int, by: Role): bool =
   by == Staff and w.paidFor > 0 and termEnd == w.paidThroughMs
 pure def expirePlan(w: Wallet, termEnd: int, by: Role): Wallet =
@@ -544,11 +606,11 @@ pure def stepOnlyUnspentInvoiceCreditCanReturn(before: Wallet, via: str, after: 
     (after.included + after.heldIncluded <= before.included + before.heldIncluded and
      after.paidThroughMs == before.paidThroughMs and after.paidFor == before.paidFor and
      after.balance == before.balance and after.trialCredit == before.trialCredit and
-     after.spent == before.spent and after.planCharged == before.planCharged)) and
+     after.spent == before.spent and after.planCharged == before.planCharged and after.planDiscount == before.planDiscount)) and
   (after.heldIncluded > before.heldIncluded implies (via == "adjustPlan" or
     (via == "reconcilePlan" and after.included + after.heldIncluded <= after.subscriptionIssued) or
     (via == "payPlan" and after.included == before.included and
-      after.heldIncluded - before.heldIncluded <= planCredit(after.planCharged - before.planCharged))))
+      after.heldIncluded - before.heldIncluded <= planCredit(invoiceGross(before, after)))))
 
 pure def alwaysIncludedUsageWithinWhatWasPaidFor(w: Wallet): bool =
   w.builders >= 0 and w.billers >= 0 and w.paidFor >= 0 and w.paidThroughMs >= 0 and
@@ -560,16 +622,18 @@ pure def stepThePlanIsPricedPerBuilder(before: Wallet, via: str, after: Wallet):
   (via == "payPlan" implies (after.balance == before.balance and after.paidFor > before.paidFor and
     after.included >= before.included and after.heldIncluded >= before.heldIncluded and
     (after.included == before.included or after.heldIncluded == before.heldIncluded) and
-    after.included + after.heldIncluded - before.included - before.heldIncluded <= planCredit(after.planCharged - before.planCharged) and
-    (if (before.paidFor == 0) after.planCharged - before.planCharged == planPrice * after.paidFor and
+    after.included + after.heldIncluded - before.included - before.heldIncluded <= planCredit(invoiceGross(before, after)) and
+    after.planDiscount >= before.planDiscount and after.planCharged >= before.planCharged and
+    (if (before.paidFor == 0) invoiceGross(before, after) == planPrice * after.paidFor and
        after.included + after.heldIncluded <= includedPerBuilder * after.paidFor and
        after.paidThroughMs > before.paidThroughMs
-     else after.paidThroughMs == before.paidThroughMs and after.planCharged > before.planCharged and
+     else after.paidThroughMs == before.paidThroughMs and after.planDiscount == before.planDiscount and
+       (after.planCharged == before.planCharged implies after.included == before.included and after.heldIncluded == before.heldIncluded) and
        after.planCharged - before.planCharged <= planPrice * (after.paidFor - before.paidFor)))) and
   (via == "reconcilePlan" implies
     (after.paidFor == 1 and after.subscriptionIssued >= after.included + after.heldIncluded and
      after.balance == before.balance and after.spent == before.spent and
-     (if (before.paidFor == 0) after.paidThroughMs > before.paidThroughMs and after.planCharged > before.planCharged
+     (if (before.paidFor == 0) after.paidThroughMs > before.paidThroughMs and invoiceGross(before, after) > 0
       else after.paidThroughMs == before.paidThroughMs and after.planCharged >= before.planCharged))) and
   (via == "archivePlan" implies (after.paidThroughMs >= before.paidThroughMs and after.paidFor == 0 and
     after == { ...before, paidThroughMs: after.paidThroughMs, planDue: true })) and
@@ -771,7 +835,7 @@ pure def stepADeclinedPlanPausesUntilPaid(before: Wallet, via: str, after: Walle
      after.spent == before.spent and after.productionUp == before.productionUp and
      after.chargedCard == before.chargedCard)) and
   ((after.planDeclined and not(before.planDeclined)) implies via == "declinePlan") and
-  ((before.planDeclined and not(after.planDeclined)) implies (via == "payPlan" or (via == "reconcilePlan" and after.planCharged > before.planCharged)))
+  ((before.planDeclined and not(after.planDeclined)) implies (via == "payPlan" or (via == "reconcilePlan" and invoiceGross(before, after) > 0)))
 
 pure def sometimesPausedByADeclinedPlan(w: Wallet): bool =
   w.planDeclined and w.buildsPaused and funds(w) > 0 and w.spent < w.cap
@@ -1140,7 +1204,7 @@ It never buys a plan or gives a new trial.
 ```quint
 pure def canNewMonth(w: Wallet): bool = w.made
 pure def newMonth(w: Wallet): Wallet =
-  reckoned(w.emptyHours, { ...w, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, projectSpent: 0, planCharged: 0,
+  reckoned(w.emptyHours, { ...w, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, projectSpent: 0, planCharged: 0, planDiscount: 0,
     fee: if (w.fee == Paid) Accepted else w.fee })
 pure def lawANewMonthResumesBuildsPausedAtACap(w: Wallet): bool =
   val fresh = newMonth(w)
@@ -1199,15 +1263,16 @@ pure def stepAlertsNeverGoQuietWithinAMonth(before: Wallet, via: str, after: Wal
 
 ## Story: Try before paying
 
-> As a new builder, I want $5 of usage for 30 days without giving a card, so
+> As a new builder, I want 10 prompts, two hours of machine builds and $5 of
+> additional usage for 30 days without giving a card, so
 > that I can see the product work before I pay for it.
 
 ### A new organization has nothing paid in, and gets $5 of trial credit for 30 days when it is made
 
 Visitors can draft a prompt locally. Sign-in is required before project
 creation or generation, including trial generation. A draft survives sign-in.
-Surplus generation and paid infrastructure both use trial credit first.
-Chat, product briefs and parallel agents check for a
+The Free plan includes 10 prompts and two hours of build time on machines.
+The original trial credit remains for other usage. Chat, product briefs and parallel agents check for a
 current trial or paid plan before generating, including on retries. Queued
 work carries the builder who requested it through each handoff. At execution
 the builder must still be an Owner, Admin or Developer in that organization.
@@ -1241,8 +1306,9 @@ pure def generationIncluded(w: Wallet): bool =
     ((w.paidThroughMs == 0 and w.trialGranted and w.trialDays > 0 and w.trialCredit > 0) or
      (w.paidFor > 0 and not(w.planDeclined) and not(w.planDue)))
 pure val initial: Wallet = {
+  freePromptsUsed: 0, freeSecondsUsed: 0,
   balance: 0, domainHold: 0, made: false, trialGranted: false, trialCredit: 0, trialDays: 0, included: 0, heldIncluded: 0, builders: 1, billers: 0, paidFor: 0, paidThroughMs: 0, subscriptionIssued: -1,
-  planCharged: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,
+  planCharged: 0, planDiscount: 0, planDue: false, planDeclined: false, spent: 0, cashSpent: 0, markupSpent: 0, machinePaid: 0, machineProviderMilli: 0, cap: startingCap, projectSpent: 0, projectCap: startingCap,
   buildsPaused: true, projectPaused: true, productionUp: true, emptyHours: 0, productionDeleted: false,
   autoTopUp: false, declinedTopUps: 0, fee: Unquoted, feeCost: 0, card: 0, chargedCard: 0, recorded: 0,
   dormantNoticeSent: false, dormantClosed: false
@@ -1254,6 +1320,47 @@ pure def makeOrganization(w: Wallet, hadTrial: bool): Wallet =
   else reckoned(w.emptyHours, { ...w, made: true, trialGranted: true, trialCredit: trialGrant,
     trialDays: trialLength, recorded: w.recorded + 1 })
 pure def alwaysUnmadeWalletIsAsItStarts(w: Wallet): bool = not(w.made) implies w == initial
+```
+
+### Free includes ten prompts and two hours of machine builds once
+
+The organization reserves each new instruction before provider dispatch.
+The original user turn identifies a prompt across automatic repair, retry and
+replayed jobs. A new prompt after the tenth requires a paid subscription.
+One allowance covers the workspace across projects. Compute for containers,
+Boat and internal runners draws from a single pool of 7,200 seconds. Only the
+excess enters normal metering. Browser and device sessions are separate.
+Billing shows the remaining allowance during the trial. A new month, top-up
+or additional organization never replenishes it.
+
+```quint
+pure val freePromptLimit = 10
+pure val freeBuildSeconds = 7200
+pure def freePlan(w: Wallet): bool =
+  w.paidThroughMs == 0 and w.trialGranted and w.trialDays > 0 and w.trialCredit > 0 and not(w.dormantClosed)
+pure def coveredSeconds(w: Wallet, seconds: int): int =
+  if (freePlan(w) and not(w.projectPaused) and not(w.buildsPaused) and seconds > 0)
+    atMost(seconds, freeBuildSeconds - w.freeSecondsUsed)
+  else 0
+pure def billableSeconds(w: Wallet, seconds: int): int = seconds - coveredSeconds(w, seconds)
+pure def canReservePrompt(w: Wallet, repeated: bool, by: Role): bool =
+  by == Staff and generationIncluded(w) and not(w.projectPaused) and not(w.buildsPaused) and
+  (not(freePlan(w)) or repeated or w.freePromptsUsed < freePromptLimit)
+pure def reservePrompt(w: Wallet, repeated: bool, by: Role): Wallet =
+  if (freePlan(w) and not(repeated)) { ...w, freePromptsUsed: w.freePromptsUsed + 1 } else w
+pure def lawFreePromptsOnlyCountNewInstructions(w: Wallet, repeated: bool, by: Role): bool =
+  canReservePrompt(w, repeated, by) implies
+    (if (repeated or not(freePlan(w))) reservePrompt(w, repeated, by) == w
+     else reservePrompt(w, repeated, by).freePromptsUsed == w.freePromptsUsed + 1 and
+       reservePrompt(w, repeated, by).freePromptsUsed <= freePromptLimit)
+pure def lawOnlyExcessSecondsAreBillable(w: Wallet, seconds: int): bool =
+  (seconds >= 0 and 0 <= w.freeSecondsUsed and w.freeSecondsUsed <= freeBuildSeconds) implies and {
+    coveredSeconds(w, seconds) + billableSeconds(w, seconds) == seconds,
+    0 <= billableSeconds(w, seconds), billableSeconds(w, seconds) <= seconds,
+    w.freeSecondsUsed + coveredSeconds(w, seconds) <= freeBuildSeconds,
+  }
+pure def sometimesUsedFreeTime(w: Wallet): bool = w.freeSecondsUsed > 0
+pure def sometimesUsedFreePrompt(w: Wallet): bool = w.freePromptsUsed > 0
 ```
 
 ### The trial stops when its credit reaches zero or on day 30, whichever comes first
@@ -1277,12 +1384,15 @@ It is granted only as the organization is made, and only once for it.
 
 ```quint
 pure def alwaysTrialWithinItsGrant(w: Wallet): bool =
+  0 <= w.freePromptsUsed and w.freePromptsUsed <= freePromptLimit and
+  0 <= w.freeSecondsUsed and w.freeSecondsUsed <= freeBuildSeconds and
   w.trialCredit <= trialGrant and 0 <= w.trialDays and w.trialDays <= trialLength and
   (not(w.trialGranted) implies w.trialDays == 0) and (w.trialGranted implies w.made)
 pure def stepTrialOnlyRunsDown(before: Wallet, via: str, after: Wallet): bool =
   if (via == "makeOrganization") not(before.made) and after.made and not(before.trialGranted)
   else after.made == before.made and after.trialGranted == before.trialGranted and
-    after.trialCredit <= before.trialCredit and after.trialDays <= before.trialDays
+    after.trialCredit <= before.trialCredit and after.trialDays <= before.trialDays and
+    after.freePromptsUsed >= before.freePromptsUsed and after.freeSecondsUsed >= before.freeSecondsUsed
 ```
 
 ### A person gets one trial: an organization made by someone who already had one gets no trial credit, and needs a card before anything runs
@@ -1362,7 +1472,7 @@ pure def canReadStaffMargin(w: Wallet, by: Role): bool = by == Staff and w.made
 pure def readStaffMargin(w: Wallet, by: Role): Wallet = w
 
 pure def alwaysCashSpentWithinSpent(w: Wallet): bool =
-  0 <= w.cashSpent and w.cashSpent <= w.spent and w.planCharged >= 0
+  0 <= w.cashSpent and w.cashSpent <= w.spent and w.planCharged >= 0 and w.planDiscount >= 0
 
 pure val aValues = Set({ revenue: 0, providerCost: 100 }, { revenue: 1500, providerCost: 400 }, { revenue: 2000, providerCost: 2000 })
 pure val bValues = aValues
@@ -1380,7 +1490,7 @@ pure val eval_witness_sometimesNegativeMarginOnTrial = (
   ("makeOrganization", false, Owner), ("charge", 100, Building, true, Owner)
 )
 pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
-  ("makeOrganization", true, Owner), ("payPlan", 1, 2500, 1, Spendable, 0, Staff)
+  ("makeOrganization", true, Owner), ("payPlan", 1, 2500, 0, 1, Spendable, 0, Staff)
 )
 ```
 
@@ -1388,7 +1498,7 @@ pure val eval_witness_sometimesPositiveMarginOnPaidPlan = (
 
 When [Identity](../identity/index.md) sends dormancy notice and later closes a
 dormant organization after the notice period, Billing refunds any remaining
-paid balance to the card on file and turns automatic top-up off, leaving trial
+paid balance against the original payments and turns automatic top-up off, leaving trial
 credit and included usage untouched, never before notice was sent.
 
 ```quint

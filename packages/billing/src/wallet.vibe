@@ -1,13 +1,14 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/prices.md, "A machine's hourly quote rounds up once and splitting a reading never changes the bill"; spec/billing/prices.md, "Device sessions pay by the second without rounding each reading"
+// spec/identity/index.md, "Staff open an organization only in a read-only support view, and every opening is recorded"
 import { CellStore, cellName, parseCellName, type CellRef, type InstanceKey, type LogPosition } from "@vc/kit"
-import { decodeState, type Event } from "../gen/billing.effect.vibe"
+import { billableSeconds, decodeState, type Event, type Wallet } from "../gen/billing.effect.vibe"
 import { defaultHourlyMillicents, deviceCarry, devicePeriod, machineCarry, migrateMachineCarry, milliPerCent, nativeMinuteCents, secondsPerCent } from "../gen/billing__prices.effect.vibe"
 
 export function decodeWallet(raw: unknown) {
   if (typeof raw !== "object" || raw === null) return decodeState(raw)
   const wallet = !("machinePaid" in raw) && !("machineProviderMilli" in raw)
     ? { ...raw, machinePaid: 0, machineProviderMilli: 0 } : raw
-  return decodeState({ domainHold: 0, heldIncluded: 0, subscriptionIssued: -1, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
+  return decodeState({ domainHold: 0, heldIncluded: 0, freePromptsUsed: 0, freeSecondsUsed: 0, planDiscount: 0, subscriptionIssued: -1, ...wallet, ...("paidThroughMs" in wallet ? {} : { paidThroughMs: 0, paidFor: 0, included: 0 }) })
 }
 
 export const MachineReading = Schema.Struct({
@@ -93,7 +94,7 @@ export effect function deviceCharge(reading: Schema.Schema.Type<typeof DeviceRea
   }
 }
 
-export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown) {
+export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, event: MeterEvent, detail: unknown, prior: Wallet, accepted: Wallet) {
   const origin = Schema.decodeUnknownOption(MachineSource)(detail)
   if (Option.isNone(origin)) throw { kind: "Rejected" as const, event: event.type }
   const source = parseCellName(origin.value.source)
@@ -101,10 +102,15 @@ export effect function recordMachineCharge(cell: CellRef, key: InstanceKey, even
   if (key !== "" || cell.kind !== "org" || source?.kind !== sender || source.org !== cell.org) {
     throw { kind: "Rejected" as const, event: event.type }
   }
-  const browser = event.type === "chargeDevice" ? event.browser : undefined
-  const carry = browser === undefined ? machineCarry(event.carry, event.seconds) : deviceCarry(browser, event.carry, event.seconds)
-  if (carry === event.carry && browser !== undefined) return
   const store = try CellStore
+  store.run(`insert into row (area, kind, id, body) values ('billing', 'machineUsage', ?, ?)
+    on conflict (area, kind, id) do update set body = json_object(
+      'seconds', json_extract(body, '$.seconds') + json_extract(excluded.body, '$.seconds'),
+      'charged', json_extract(body, '$.charged') + json_extract(excluded.body, '$.charged'))`,
+    source.project, JSON.stringify({ seconds: event.seconds, charged: accepted.spent - prior.spent }))
+  const browser = event.type === "chargeDevice" ? event.browser : undefined
+  const carry = browser === undefined ? machineCarry(event.carry, billableSeconds(prior, event.seconds)) : deviceCarry(browser, event.carry, event.seconds)
+  if (carry === event.carry && browser !== undefined) return
   store.run(`insert into row (area, kind, id, body) values ('billing', ?, ?, ?)
     on conflict (area, kind, id) do update set body = excluded.body`,
     meterRow(browser), source.project, String(carry))

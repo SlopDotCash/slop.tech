@@ -1,3 +1,4 @@
+// spec/agents/index.md, "Story: Bring my own subscriptions"; spec/agents/index.md, "Story: Keep working when a limit hits"
 import { generateSurplus, type Generation, type Endpoints, type SqlDriver } from "@vc/kit"
 
 export type HarnessVendor = "claude" | "codex" | "antigravity" | "grok" | "muse"
@@ -35,11 +36,45 @@ export function mayRunWay(vendor: HarnessVendor, way: RunWay): boolean {
   return vendorTermsMatrix[vendor].allowed[way]
 }
 
-export interface UsagePollResult {
-  readonly vendor: HarnessVendor
-  readonly usedPercent: number
-  readonly resetInMinutes: number
-  readonly ok: boolean
+export type UsagePollResult =
+  | { readonly vendor: HarnessVendor; readonly ok: true; readonly usedPercent: number; readonly resetInMinutes?: number }
+  | { readonly vendor: HarnessVendor; readonly ok: false }
+
+const isCodexUsage = Schema.is(Schema.Struct({
+  result: Schema.Struct({ rateLimits: Schema.Struct({ primary: Schema.Struct({
+    usedPercent: Schema.Number, resetsAt: Schema.optional(Schema.NullOr(Schema.Number)),
+  }) }) }),
+}))
+const isAntigravityUsage = Schema.is(Schema.Struct({
+  remaining_fraction: Schema.Number, reset_in_seconds: Schema.optional(Schema.NullOr(Schema.Number)),
+}))
+const isWindowUsage = Schema.is(Schema.Struct({
+  five_hour: Schema.Struct({ utilization: Schema.Number, resets_at: Schema.optional(Schema.NullOr(Schema.String)) }),
+}))
+
+function usageReading(vendor: HarnessVendor, value: unknown, now: number): UsagePollResult {
+  const unavailable = { vendor, ok: false } as const
+  let percent: number
+  let resetSeconds: number | undefined
+  if (vendor === "codex") {
+    if (!isCodexUsage(value)) return unavailable
+    const primary = value.result.rateLimits.primary
+    percent = primary.usedPercent
+    if (primary.resetsAt != null) resetSeconds = primary.resetsAt - now / 1000
+  } else if (vendor === "antigravity") {
+    if (!isAntigravityUsage(value)) return unavailable
+    percent = (1 - value.remaining_fraction) * 100
+    resetSeconds = value.reset_in_seconds ?? undefined
+  } else {
+    if (!isWindowUsage(value)) return unavailable
+    percent = value.five_hour.utilization
+    if (value.five_hour.resets_at != null) resetSeconds = (Date.parse(value.five_hour.resets_at) - now) / 1000
+  }
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) return unavailable
+  const reported = { vendor, ok: true, usedPercent: Math.round(percent) } as const
+  if (resetSeconds === undefined) return reported
+  if (!Number.isFinite(resetSeconds) || resetSeconds < 0) return unavailable
+  return { ...reported, resetInMinutes: Math.ceil(resetSeconds / 60) }
 }
 
 export interface CloudBoxHandle {
@@ -215,43 +250,19 @@ export function makeAgentsProviderLayer(secrets: Readonly<Record<string, string>
 
   return Layer.succeed(AgentsProvider, {
     pollUsage: (vendor) => effect {
-      if (endpoints.harness === "") return { vendor, usedPercent: 0, resetInMinutes: 60, ok: true }
-      const base = endpoints.harness.replace(/\/+$/, "")
-      if (vendor === "codex") {
-        const res = tryPromise(() =>
-          requestJson("POST", `${base}/codex/rpc`, {}, { jsonrpc: "2.0", id: 1, method: "account/rateLimits/read" }),
-        ) catch effect () => {
-          throw { retryable: true }
-        }
-        if (!res.ok && res.status >= 500) throw { retryable: true }
-        const result = asRec(res.json?.result)
-        const rateLimits = asRec(result?.rateLimits)
-        const usedPercent = typeof rateLimits?.usedPercent === "number" ? Math.round(rateLimits.usedPercent) : 0
-        const resetInMinutes = typeof rateLimits?.windowDurationMins === "number" ? Math.max(1, Math.round(rateLimits.windowDurationMins)) : 60
-        return { vendor, usedPercent, resetInMinutes, ok: res.ok }
-      }
-      if (vendor === "antigravity") {
-        const res = tryPromise(() => requestJson("GET", `${base}/antigravity/statusline`, {})) catch effect () => {
-          throw { retryable: true }
-        }
-        const remaining = typeof res.json?.remaining_fraction === "number" ? res.json.remaining_fraction : 1
-        const resetSecs = typeof res.json?.reset_in_seconds === "number" ? res.json.reset_in_seconds : 3600
-        return { vendor, usedPercent: Math.round((1 - remaining) * 100), resetInMinutes: Math.max(1, Math.ceil(resetSecs / 60)), ok: res.ok }
-      }
-      if (vendor === "muse") {
-        const res = tryPromise(() => requestJson("GET", `${base}/muse/usage`, {})) catch effect () => {
-          throw { retryable: true }
-        }
-        const five = asRec(res.json?.five_hour)
-        const usedPercent = typeof five?.utilization === "number" ? Math.round(five.utilization) : 0
-        return { vendor, usedPercent, resetInMinutes: 60, ok: res.ok }
-      }
-      const res = tryPromise(() => requestJson("GET", `${base}/claude/api/oauth/usage`, {})) catch effect () => {
+      const base = endpoints.harness.trim().replace(/\/+$/, "")
+      const unavailable = { vendor, ok: false } as const
+      if (!base || vendor === "grok") return unavailable
+      const path = {
+        codex: "codex/rpc", antigravity: "antigravity/statusline", muse: "muse/usage", claude: "claude/api/oauth/usage",
+      }[vendor]
+      const body = vendor === "codex" ? { jsonrpc: "2.0", id: 1, method: "account/rateLimits/read" } : undefined
+      const res = tryPromise(() => requestJson(body ? "POST" : "GET", `${base}/${path}`, {}, body)) catch effect () => {
         throw { retryable: true }
       }
-      const five = asRec(res.json?.five_hour)
-      const usedPercent = typeof five?.utilization === "number" ? Math.round(five.utilization) : 0
-      return { vendor, usedPercent, resetInMinutes: 60, ok: res.ok }
+      if (res.status >= 500 || res.status === 429) throw { retryable: true }
+      if (!res.ok) return unavailable
+      return usageReading(vendor, res.json, try Clock.currentTimeMillis)
     },
     provisionCloudBox: (personKey, org, project, key, ttlSeconds) => effect {
       if (!endpoints.boat || !boatKey) throw { retryable: false }

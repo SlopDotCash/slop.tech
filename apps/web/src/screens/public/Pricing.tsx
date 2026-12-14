@@ -1,6 +1,6 @@
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Story: Try before paying"
 import { Button, Checkbox, cn, Input, Label } from "@repo/ui"
-import { markupPercent, milliPerCent, offerPrice, pointUnits, type WorkspaceOffer, workspaceTiers } from "@vc/billing"
+import { freeBuildSeconds, freePromptLimit, hourSeconds, markupPercent, milliPerCent, offerPrice, pointUnits, type WorkspaceOffer, workspaceTiers } from "@vc/billing"
 import { type ReactNode, useState } from "react"
 import { Link } from "../../Link.tsx"
 import { points, usd } from "../../money.ts"
@@ -56,7 +56,9 @@ function Plans({ viewer, offer, change }: {
           <strong>Free trial</strong>
           <div className="flex items-baseline gap-2"><span className={big}>{usd(0, 0)}</span></div>
           <ul className="flex flex-col gap-2 text-sm">
-            <li>{points(trial.cents)} for generation and infrastructure.</li>
+            <li>{freePromptLimit} prompts and {freeBuildSeconds / hourSeconds} hours of machine builds for your first workspace.</li>
+            <li>Automatic repairs and retries use the original prompt.</li>
+            <li>{points(trial.cents)} for other usage and extra build time.</li>
             <li>Up to {trial.days} days while trial points remain.</li>
             <li>No card required. Paid work pauses at zero or your cap.</li>
           </ul>

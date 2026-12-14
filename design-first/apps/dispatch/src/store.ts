@@ -342,8 +342,10 @@ export function roomToRecord(sql: Sql, now: number, emptied: boolean, plan: Plan
   const kept = ready(sql) ? bytesKept(sql) : 0
   const full = roomFull(kept, plan)
   if (!emptied && (siteStaged(sql) || !roomRecordDue(bytes, metaNumber(sql, "roomRecorded"), now - metaNumber(sql, "roomRecordedAt"), full, metaNumber(sql, "roomRecordedFull") === 1))) return undefined
-  for (const [key, value] of [["roomRecorded", bytes], ["roomRecordedAt", now], ["roomRecordedFull", full ? 1 : 0]] as const) {
-    sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", key, String(value))
+  try {
+    sql.exec("INSERT INTO meta (key, value) VALUES ('roomRecorded', ?), ('roomRecordedAt', ?), ('roomRecordedFull', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(bytes), String(now), full ? "1" : "0")
+  } catch (error) {
+    if (!storageFull(error)) throw error
   }
   return { bytes, kept }
 }
@@ -641,7 +643,14 @@ export function startSiteCopy(sql: Sql, now: number): { readonly copy: string; r
   return { copy, expires }
 }
 
-function transaction<A>(sql: Sql, body: () => A): A {
+export function storageFull(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (
+    ("errcode" in error && error.errcode === 13) ||
+    ("message" in error && typeof error.message === "string" && /\bSQLITE_FULL\b/.test(error.message))
+  )
+}
+
+export function transaction<A>(sql: Sql, body: () => A): A {
   if (sql.transaction !== undefined) return sql.transaction(body)
   sql.exec("SAVEPOINT app_store")
   try {
@@ -649,14 +658,18 @@ function transaction<A>(sql: Sql, body: () => A): A {
     sql.exec("RELEASE app_store")
     return result
   } catch (error) {
-    sql.exec("ROLLBACK TO app_store")
-    sql.exec("RELEASE app_store")
+    try {
+      sql.exec("ROLLBACK TO app_store")
+      sql.exec("RELEASE app_store")
+    } catch (rollback) {
+      if (!storageFull(error) || !String(rollback).includes("no such savepoint: app_store")) throw rollback
+    }
     throw error
   }
 }
 
 export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number, plan: Plan): "copied" | "full" | "stale" {
-  return transaction(sql, () => {
+  const copy = (): "copied" | "full" | "stale" => {
     const active = sql.exec("SELECT revision FROM site_copy WHERE id = ? AND cursor = ? AND expires > ?", page.copy, page.after, now)[0]
     if (active === undefined || numberOf(active, "revision") !== metaNumber(sql, "siteRevision")) return "stale"
     for (const record of page.records) {
@@ -678,7 +691,14 @@ export function siteIn(sql: Sql, page: typeof SiteMoved.Type, now: number, plan:
     keepBytes(sql, "SiteShelf", "", delta)
     discardSiteCopy(sql)
     return "copied"
-  })
+  }
+  try {
+    return transaction(sql, copy)
+  } catch (error) {
+    if (!storageFull(error)) throw error
+    transaction(sql, () => discardSiteCopy(sql))
+    return "full"
+  }
 }
 
 const exportPage = 200

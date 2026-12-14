@@ -1,4 +1,4 @@
-// spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
+// spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"; spec/identity/index.md, "Story: Answer a support question"
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
 import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, ids, SourceRevisionSchema } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
@@ -21,11 +21,16 @@ export function activeBuildTables(db: D1DatabaseLike) {
     db.prepare(`CREATE TABLE IF NOT EXISTS control_editor_project (
       marker TEXT PRIMARY KEY REFERENCES control_active_build(marker) ON DELETE CASCADE, project TEXT NOT NULL
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS control_revision_project (
+      marker TEXT PRIMARY KEY REFERENCES control_active_build(marker) ON DELETE CASCADE, project TEXT NOT NULL
+    )`),
+    db.prepare("CREATE INDEX IF NOT EXISTS revision_project_leases ON control_revision_project(project, marker)"),
     db.prepare(`CREATE TABLE IF NOT EXISTS control_boat_meter (
       sandbox TEXT PRIMARY KEY, org TEXT NOT NULL, project TEXT NOT NULL, expires INTEGER NOT NULL,
       checked INTEGER NOT NULL DEFAULT 0, final INTEGER, owner TEXT UNIQUE, person TEXT
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS boat_meter_cleanup ON control_boat_meter(checked, expires)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS boat_meter_project ON control_boat_meter(org, project, expires) WHERE final IS NULL"),
     db.prepare(`CREATE TABLE IF NOT EXISTS control_editor_receipt (
       marker TEXT PRIMARY KEY REFERENCES control_active_build(marker) ON DELETE CASCADE,
       fingerprint TEXT NOT NULL, sha TEXT NOT NULL
@@ -289,8 +294,9 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
         : try query(() => reserve.first())
       if (!row) throw denied
       const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
-      if (kind === "editor" && request.project) {
-        const scope = try query(() => db.prepare(`INSERT INTO control_editor_project(marker, project) VALUES (?, ?)
+      if (request.project) {
+        const scopes = kind === "editor" ? "control_editor_project" : "control_revision_project"
+        const scope = try query(() => db.prepare(`INSERT INTO ${scopes}(marker, project) VALUES (?, ?)
           ON CONFLICT(marker) DO UPDATE SET project = excluded.project WHERE project = excluded.project RETURNING marker`)
           .bind(build.marker, request.project).first())
         if (!scope) throw denied

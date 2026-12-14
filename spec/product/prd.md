@@ -96,7 +96,7 @@ A project keeps the selected thread across five places in this order.
 | Chat | The conversation, its threads, each thread's changes and checks | `#chat` |
 | Plan | Full PRD with linked sections, user stories, service behavior, rules and their verification status | `#prd` |
 | Design | The checked prototype, a chat for changes, versions and client comments | `#design`, `#review` |
-| Build | The revision, change summary, test results, repairs and preview link | `#build` |
+| Build | Progress, test results, repairs, same-code retries and preview. Open history for revision details. | `#build` |
 | Publish | Release review, web hosting, domains, sharing metadata, stores and devices | `#ship` |
 
 Always in view: the **Meter** (this month's spend against the cap, in the
@@ -204,6 +204,12 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   Before the first chat, Plan is dimmed. Design and Build wait for a design,
   and Publish waits for a checked build. A dimmed tab still opens its section
   at half opacity with a hint. Its actions are unavailable until it is ready.
+  When the current preview is rebuilding or fails, a valid previous
+  preview keeps Design usable. If a checked preview fails or expires,
+  Design still lets the builder remove a mark and keep the draft. Build
+  still shows the checks and a way back to Chat. Only a current, live
+  preview can be merged from Build. Local merge waits for an active
+  project that explicitly reports it has no GitHub mirror.
 - `git clone` works for every member at any time. Git over HTTPS signs in
   with the person's VibeCloud account through the `vibecloud` CLI's git
   credential helper (device-code sign-in, as in
@@ -274,6 +280,9 @@ Spec: [chat](../chat/). Prototype: `#chat`.
   revision and identifies when the build has changed. After checks pass, local
   work integrates into develop automatically while the project is active,
   the starter has access and the revision is current and conflict-free.
+  Build names the scope before a release merge. It moves the full checked
+  version into main, including changes inherited from develop. The request
+  identifies that revision and fails if it has changed.
   A release merge to main and publishing remain separate operations.
 
 Stories: [Talk to one chat per project](../chat/index.md#story-talk-to-one-chat-per-project),
@@ -349,6 +358,7 @@ Spec: [review](../review/). Prototype: `#design`, `#review`.
   Edit with Chat opens that same thread and revision. Switching threads
   clears the previous thread’s section and story. A saved review link
   that no longer identifies one checked preview offers a fresh choice.
+  When there is no preview to choose, the link returns to project Chat.
   Opening the stale link never substitutes another version or shares it.
 - In Design, a builder can mark a spot in the checked preview while
   editing with Chat. The mark records the viewport and a position within
@@ -750,13 +760,16 @@ Spec: [identity](../identity/). Prototype: `#signin`, `#team`, `#prefs`.
 
 - On first sign-in, a skippable walkthrough introduces the workspace, each
   project stage, connecting a computer and finding earlier versions. Finishing
-  or dismissing the tour applies to that account across devices.
+  or dismissing the tour applies to that account across devices. If saving
+  fails, the workspace stays usable and offers a retry.
 - Sign in with a passkey, GitHub, Google or an emailed link. The
   first sign-in by GitHub, Google or an emailed link makes the
-  account; a passkey signs in only to an account that holds one. Signing up by GitHub,
-  Google or email adds no passkey; a person without one adds it when a
-  step asks for it, and the step goes on. An emailed link works once and
-  expires after 15 minutes. A deleted account is never signed in to again: a
+  account. Each provider sign-in confirms the same verified address, which
+  may be private on GitHub. A passkey signs in only to an account that holds one. Signing up by GitHub,
+  Google or email adds no passkey. A person with a verified address adds
+  one when a step asks for it, and the step goes on. An emailed link works once and
+  expires after 15 minutes. Requesting a replacement invalidates the
+  earlier link. A deleted account is never signed in to again: a
   sign-in by GitHub, Google or an emailed link whose identity belonged
   to a deleted account makes a new, empty account, and nothing of the deleted
   one carries over to it.
@@ -934,11 +947,14 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
 - **A failed plan charge** pauses builds and previews as at the cap until the
   plan is paid, and alerts the Owners and Billing members on their channels;
   production follows the wallet rules.
-- **Trial** provides 5 credits for 30 days, no card, granted when the person's
+- **Free** includes 10 prompts and two hours of build time on machines.
+  Retries for the same instruction do not consume another prompt. Replayed
+  machine receipts do not consume more time. Billing shows what remains.
+  The trial also provides 16.67 points (5 internal credits) for 30 days, no card, granted when the person's
   first organization is made (their email is verified at sign-up), once per
   person: a later organization the same person makes starts with no
   trial credit and needs a card before anything runs. It
-  covers machine time and generation together. Its containers reach only package
+  covers other eligible usage. Its containers reach only package
   registries, GitHub and the agent vendors. It stops at
   zero or at day 30.
 - **Monthly fees** that run whether or not anyone uses the app (a custom
@@ -980,12 +996,18 @@ Stories: [Know what everything costs](../billing/index.md#story-know-what-everyt
 
 Spec: [keys](../keys/). Prototype: `#usage`, `#signin`, `#pricing`, `#admin`.
 
-The walkthrough demonstrates the terms below with sample data. Hosted
-Slop charges the list price. Until Stripe quotes, invoices and the wallet
-agree on the savings, managed tools cannot issue, redeem, surrender or
-revoke keys. Billing keeps existing records visible to Owners and Billing
-members with a warning to confirm the price before payment. It never
-advertises an unverified discount.
+Staff issue subscription invite codes in Discounts for 1–100% off. Codes with
+a month limit apply to monthly plans. Lifetime codes also work on annual
+plans. Redeeming a code leaves the monthly allocation intact. An Owner or
+Billing member enters a code before the first quote. The quote shows the
+reduced charge, the duration, the regular price and the full included credit.
+Approval binds those terms. Stripe must confirm the code again at checkout.
+Revocation blocks new redemptions and preserves existing subscriptions.
+The wallet grants credit only after verifying the invoice, even at 100% off.
+
+The local deals below remain a separate design preview. Managed tools cannot
+issue or apply them. Billing shows any existing local record to Owners and
+Billing members with a warning to confirm the price before payment.
 
 - A **percent key** takes a percentage off the plan fee and off the markup.
   It leaves the provider charge and hourly rounding unchanged.
@@ -1034,19 +1056,19 @@ Story: [Clean up after me](../containers/index.md#story-clean-up-after-me).
 
 ### Staff console
 
-Prototype: `#admin`, with tabs Organizations, Keys and Cleanup.
+Prototype: `#admin`. Organizations, Discounts and Logs are the hosted views.
+Cleanup and local deal keys remain design previews.
 
 See each organization's revenue for the month against its provider cost,
-lowest margin first, and what cleanup stopped. Issue and revoke deal keys;
-suspend an organization. Suspending an organization stops its sessions,
+lowest margin first. Issue and revoke subscription invite codes. Confirm the
+organization before suspending or reinstating it. Suspension stops its sessions,
 containers and cloud boxes; production keeps serving and data is kept;
 members can still sign in, read and pay; nothing new starts until staff reinstate
 it. Open a read-only summary of an organization ("Open read-only" on its
 row) to answer a question; the visit is recorded in its Activity, where its Owners and Admins
 see it.
 
-The staff console currently supports the organization directory and
-audited support visits. The directory shows verified membership counts and
+The directory shows verified membership counts and
 current suspension status. It says “Status unavailable” when the state is
 unknown. Owners and Admins see one entry in Team › Activity for each
 suspension and reinstatement, including in the exported record. The
@@ -1054,13 +1076,18 @@ entry identifies Slop staff without disclosing an individual staff login.
 The support view shows the workspace plan separately from suspension.
 It does not establish whether any particular builder has access. The
 monthly total separates plan fees from usage paid out of the wallet.
-The view lists up to 200 current projects, most recently updated first,
-and says when more exist. The five most recent prior events show safe
-activity descriptions and times without member names or deployment details.
-Machine counts and spend by project still need a source. The console
-shows unavailable values until those measurements exist. Key changes,
-cleanup controls and suspension controls remain in the prototype
-walkthrough until the corresponding staff operations are connected.
+The view lists current projects in pages of 200, most recently updated first.
+View as customer shows the workspace project cards and remaining Free
+allowance without signing in as the customer. The usage view shows active
+machine leases, recorded prompt and model call counts, tokens, machine
+time and credit spend by project. When there are no readings,
+say so. Show the five most recent prior events first. Page through older
+retained activity from the same cutoff, with safe descriptions and times.
+Never disclose personal credentials, prompt contents or deployment details
+in these logs. A support visit never authorizes changes as the customer.
+Logs brings together retained activity from all workspaces and staff
+actions. Filter by workspace, project, date range or category. Page back
+from the last item so that new events do not shift older entries.
 
 Stories: [Issue and revoke keys](../keys/index.md#story-issue-and-revoke-keys),
 [Suspend an organization](../identity/index.md#story-suspend-an-organization),

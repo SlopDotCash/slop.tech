@@ -66,9 +66,9 @@ effect function workspace() {
     try Effect.try(() => assert.deepStrictEqual([accepted.kind, repeated.kind], ["done", "done"]))
     try env.settle()
   }
-  effect function quote(offer: WorkspaceOffer) {
+  effect function quote(offer: WorkspaceOffer, code?: string) {
     const { plan } = try read()
-    const requested = try command("billing_quotePlan", { org, revision: plan.revision, offer })
+    const requested = try command("billing_quotePlan", { org, revision: plan.revision, offer, ...(code ? { code } : {}) })
     const snapshot = try read()
     const priced = snapshot.plan.quote
     if (!priced) return try die(new Error(`Missing workspace quote in ${snapshot.plan.phase}`))
@@ -101,9 +101,9 @@ effect function workspace() {
     try Effect.try(() => assert.deepStrictEqual([result.status, result.accepted], [200, 1]))
     return try stripe.retrievePlanInvoice(id)
   }
-  effect function checkout(offer: WorkspaceOffer, cents: number) {
+  effect function checkout(offer: WorkspaceOffer, cents: number, code?: string) {
     const before = try read()
-    const priced = try quote(offer)
+    const priced = try quote(offer, code)
     try Effect.try(() => assert.deepStrictEqual([priced.amount, priced.credit, priced.change], [cents, offer.points * 30, "start"]))
     try acceptQuote(priced)
     const pending = try read()
@@ -145,14 +145,15 @@ effect function workspace() {
       body: { kind: "surplus", receipt: id, org, project: ids.make("ProjectId"), model: "gpt-6.2-sol", buyerCostMicro: 3_600_000, inputTokens: 1, outputTokens: 1 } })
     try Effect.try(() => assert.strictEqual(result.kind, "ack"))
   }
-  effect function dispute(body: Record<string, string>, type: string) {
+  effect function dispute(body: Record<string, string | null>, type: string) {
     const response = try promise(() => sendHttp("POST", `${base}/__control/dispute`, { body }))
     const result = try Schema.decodeUnknownEffect(Schema.Struct({ dispute: ObjectBody }))(response.json)
     const delivered = try deliver(type, result.dispute)
     try Effect.try(() => assert.deepStrictEqual([delivered.status, delivered.accepted], [200, 1]))
     return try Schema.decodeUnknownEffect(Reference)(result.dispute)
   }
-  effect function refund(paymentIntent: string, amount: number) {
+  effect function refund(paymentIntent: string | null, amount: number) {
+    if (!paymentIntent) return try die(new Error("Expected a paid invoice to refund"))
     try stripe.createRefund({ paymentIntent, amount, idempotencyKey: ids.make("IdemKey") })
     const intent = try get(`payment_intents/${paymentIntent}?expand[]=latest_charge`)
     const delivered = try deliver("charge.refunded", intent.latest_charge)
@@ -525,6 +526,46 @@ it.live('Workspace changes: late upgrades buy the full monthly difference once, 
     ], [true, april, 9000, 15000]))
   }
 })
+
+for (const percent of [60, 100]) {
+  it.live(`Workspace promotion at ${percent}%: charge the discounted difference, retain full points and renew at list price after expiry (spec/billing/index.md, "Story: Never be surprised by a bill")`, () => effect {
+    provide startTwins(["clock", "stripe"]) {
+      const h = try workspace()
+      const code = "LAUNCH" + percent
+      const cents = 25 * (100 - percent)
+      const issued = try h.stripe.manageInvites({ kind: "issue", code, percent, months: 2 }, ids.make("IdemKey"))
+      const promotion = issued.items[0]?.promotion
+      if (!promotion) return try die(new Error("No workspace promotion"))
+      try h.command("billing_quotePlan", { org: h.org, revision: 1, offer: annual, code })
+      const blocked = try h.read()
+      const first = try h.checkout(pro, cents, code)
+      try h.paidInvoice(first.invoice)
+      const active = try h.read()
+      try h.stripe.manageInvites({ kind: "revoke", promotion }, ids.make("IdemKey"))
+      try h.env.freezeClock(february - 60_000)
+      const upgrade = try h.quote({ ...pro, points: 200 })
+      try h.acceptQuote(upgrade)
+      const addition = (try h.stripe.listInvoices(first.customer)).find((row) => row.id !== first.invoice)
+      if (!addition) return try die(new Error("No discounted upgrade invoice"))
+      try h.paidInvoice(addition.id)
+      try h.env.crash(h.cell)
+      try h.paidInvoice(addition.id)
+      const changed = try h.read()
+      const renewal = try h.renew(first.subscription, february)
+      const renewed = try h.read()
+      const full = try h.renew(first.subscription, march)
+      const regular = try h.read()
+      try Effect.try(() => {
+        assert.deepStrictEqual([blocked.plan.phase, blocked.wallet.included], ["failed", 0])
+        assert.deepStrictEqual([first.paymentIntent === null, active.wallet.included, active.plan.renewalAmount], [percent === 100, 3000, cents])
+        assert.deepStrictEqual([upgrade.amount, upgrade.credit, upgrade.renewalAmount, upgrade.expiresAt], [cents, 3000, 2 * cents, february])
+        assert.deepStrictEqual([changed.wallet.included, changed.wallet.planCharged, changed.wallet.planDiscount], [6000, cents, 2500 - cents])
+        assert.deepStrictEqual([renewal.amount, renewed.wallet.included, renewed.plan.renewalAmount], [2 * cents, 12000, 5000])
+        assert.deepStrictEqual([full.amount, regular.wallet.included, regular.plan.discount], [5000, 12000, undefined])
+      })
+    }
+  })
+}
 
 it.live('Workspace failed renewal mints nothing, suspends old points, and restores only a verified successful payment once (spec/billing/index.md, "Story: Never be surprised by a bill")', () => effect {
   provide startTwins(["clock", "stripe"]) {

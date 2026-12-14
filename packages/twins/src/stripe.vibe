@@ -425,14 +425,14 @@ function stripeCatalog(w: StripeWorld) {
   }
 
   effect function createPromotionCode(input: Json) {
-    const couponId = text(input.coupon)
+    const couponId = text(input.coupon) ?? text((input.promotion as Json | undefined)?.coupon)
     if (couponId === undefined) return try w.invalid("Missing required param: coupon.", "coupon", "parameter_missing")
     const coupon = w.find(couponId, "coupon")
     if (coupon === undefined) return try w.missing("coupon", couponId, "coupon")
     const code = (text(input.code) ?? randomFrom("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 8)).toUpperCase()
     const duplicate = w.allOf("promotion_code").find((p) => String(p.code).toUpperCase() === code && p.active === true)
     if (duplicate !== undefined) return try w.invalid(`A promotion code with code ${code} already exists.`, "code", "resource_already_exists")
-    return try reply(w.keep({ id: w.idOf("promo"), object: "promotion_code", active: boolOf(input.active) ?? true, code, coupon, created: try w.now(), customer: text(input.customer) ?? null, expires_at: integer(input.expires_at) ?? null, livemode: false, max_redemptions: integer(input.max_redemptions) ?? null, metadata: metadata(input.metadata), times_redeemed: 0 }))
+    return try reply(w.keep({ id: w.idOf("promo"), object: "promotion_code", active: boolOf(input.active) ?? true, code, coupon, promotion: { type: "coupon", coupon: couponId }, created: try w.now(), customer: text(input.customer) ?? null, expires_at: integer(input.expires_at) ?? null, livemode: false, max_redemptions: integer(input.max_redemptions) ?? null, metadata: metadata(input.metadata), times_redeemed: 0 }))
   }
 
   effect function resolveDiscount(input: Json): { readonly coupon?: StripeObject; readonly promo?: StripeObject; readonly error?: HttpServerResponse.HttpServerResponse }!unknown {
@@ -537,7 +537,11 @@ function stripeSubscriptionInvoices(w: StripeWorld) {
     const start = subscription.current_period_start as number
     const end = subscription.current_period_end as number
     const fraction = (end - (at ?? start)) / (end - start)
-    const amount = Math.round((price.unit_amount as number) * quantity * fraction) * (credit ? -1 : 1)
+    const coupon = (subscription.discount as StripeObject | null)?.coupon as StripeObject | undefined
+    const subtotal = (price.unit_amount as number) * quantity
+    const base = at !== undefined && discountActiveForCycle(coupon, subscription.billing_cycle_count as number)
+      ? computeDiscount(subtotal, coupon, String(subscription.currency)).total : subtotal
+    const amount = Math.round(base * fraction) * (credit ? -1 : 1)
     return {
       id: w.idOf("il"), object: "line_item", amount, currency: price.currency, livemode: false,
       description: `${quantity} × ${String(price.nickname ?? price.id)}`, period: { start: at ?? start, end },
@@ -589,7 +593,7 @@ function stripeSubscriptionInvoices(w: StripeWorld) {
     const currency = String(subscription.currency)
     const subDiscount = subscription.discount as StripeObject | null
     const activeCoupon = subDiscount !== null && discountActiveForCycle(subDiscount.coupon as StripeObject, cycle) ? (subDiscount.coupon as StripeObject) : undefined
-    const computed = computeDiscount(subtotal, activeCoupon, currency)
+    const computed = computeDiscount(subtotal, adjustments ? undefined : activeCoupon, currency)
     const seq = w.invoiceCounter.next
     w.invoiceCounter.next += 1
     const id = w.idOf("in")
@@ -599,6 +603,7 @@ function stripeSubscriptionInvoices(w: StripeWorld) {
       discount: activeCoupon !== undefined ? subDiscount : null, hosted_invoice_url: `${base}/stripe/__twin/invoice/${id}`, lines: list(lines, "/v1/invoices/lines"), livemode: false,
       metadata: subscription.metadata, number: `INV-${String(seq).padStart(4, "0")}`, paid: false, payment_intent: null, period_start: subscription.current_period_start, period_end: subscription.current_period_end,
       status: "open", subscription: subscription.id, subtotal, total: computed.total,
+      total_discount_amounts: computed.amount ? [{ amount: computed.amount, discount: subDiscount?.id }] : [],
       parent: { type: "subscription_details", subscription_details: { subscription: subscription.id, metadata: subscription.metadata } },
       payments: list([], "/v1/invoice_payments"),
     })
@@ -1384,7 +1389,10 @@ effect function routeCatalogAndBilling(w: StripeWorld, catalog: StripeCatalog, s
     const codeFilter = text(input.code)?.toUpperCase()
     const activeFilter = boolOf(input.active)
     const couponFilter = text(input.coupon)
-    return try reply(list(w.allOf("promotion_code").filter((p) => (codeFilter === undefined || String(p.code).toUpperCase() === codeFilter) && (activeFilter === undefined || p.active === activeFilter) && (couponFilter === undefined || (p.coupon as StripeObject).id === couponFilter)), "/v1/promotion_codes"))
+    const matches = w.allOf("promotion_code").filter((p) => (codeFilter === undefined || String(p.code).toUpperCase() === codeFilter) && (activeFilter === undefined || p.active === activeFilter) && (couponFilter === undefined || (p.coupon as StripeObject).id === couponFilter))
+    const offset = input.starting_after ? matches.findIndex((promo) => promo.id === input.starting_after) + 1 : 0
+    const page = matches.slice(offset, offset + (integer(input.limit) ?? 10))
+    return try reply({ ...list(page, "/v1/promotion_codes"), has_more: offset + page.length < matches.length })
   }
   if (route === "GET promotion_codes/:id") {
     const promo = w.find(id, "promotion_code")

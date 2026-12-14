@@ -366,7 +366,7 @@ function ProjectStart({ runtime, viewer, destination }: StartProps) {
 
   if (setup) return <FirstOrganization runtime={runtime} viewer={viewer} kept={effectiveKept} agent={agent} onCreated={handleOrgCreated} />
   const choice = target.kind === "value" ? target.value : target
-  if (choice.kind === "waiting") return <PageLoading>Checking organizations…</PageLoading>
+  if (choice.kind === "waiting") return <PageLoading>Your organizations</PageLoading>
   if (choice.kind === "failed" || choice.kind === "unavailable") {
     return (
       <div className="mx-auto flex max-w-md flex-col gap-4 pt-8">
