@@ -1,13 +1,58 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"
 import { chat } from "@vc/chat"
+import { checksRunKey, leasedChecks } from "@vc/checks"
+import { discussionProject, discussionCreation } from "./discussion.fixture.ts"
 import { inCells, sendHttp } from "@vc/harness"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, ids } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, type InstanceKey } from "@vc/kit"
 import { Twins, startTwins } from "@vc/twins"
 import { releaseOwner } from "./revision.auth.vibe"
 
 module local {
-  import { execFile } from "node:child_process"
+  import { execFile, execFileSync, spawnSync } from "node:child_process"
   import { promisify } from "node:util"
+
+  import { randomUUID } from "node:crypto"
+  import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+  import { tmpdir } from "node:os"
+  import { join } from "node:path"
+  import { checksWorkflow } from "@vc/checks"
+  import { assetLimits, readCheckArtifact } from "../src/revision.platform.ts"
+
+  export async function checkedCommit(dir: string, sha: string, branch: string) {
+    const workflow = checksWorkflow.split("\n")
+    const start = workflow.indexOf("          node <<'SLOP_CHECK'")
+    const end = workflow.indexOf("          SLOP_CHECK")
+    if (start < 0 || end <= start) throw new Error("Missing workflow")
+    const request = randomUUID()
+    const scratch = mkdtempSync(join(tmpdir(), "attempt-"))
+    try {
+      const job = spawnSync(process.execPath, [], {
+        input: workflow.slice(start + 1, end).map(line => line.slice(10)).join("\n") + "\n",
+        cwd: dir, stdio: ["pipe", "ignore", "ignore"],
+        env: {
+          HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: scratch, RUNNER_TEMP: scratch, CI: "true",
+          GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", npm_config_manage_package_manager_versions: "false",
+          SLOP_REQUEST: request, SLOP_SHA: sha, SLOP_BRANCH: branch,
+        },
+      })
+      if (job.error || job.signal || job.status === null) throw new Error("Check interrupted")
+      const path = join(scratch, "result.bin")
+      if (statSync(path).size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4100) throw new Error("Oversized receipt")
+      return await readCheckArtifact(readFileSync(path), { request, sha, branch, conclusion: job.status === 0 ? "success" : "failure" })
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
+  }
+
+  export function submittedPlan(dir: string, sha: string, parent?: string, path?: string) {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim()
+    if (git("rev-parse", "FETCH_HEAD") !== sha) throw new Error("Wrong application revision")
+    if (parent && (git("show", "-s", "--format=%P", sha) !== parent || git("diff", "--name-only", parent, sha) !== path)) {
+      throw new Error("The repair did not change just the broken module")
+    }
+    if (!parent) git("checkout", "-q", "--detach", sha)
+    return git("show", sha + ":slop.project.json")
+  }
 
   export async function transfer(dir: string, remote: string, token: string, op: "push" | "fetch", ref: string) {
     const args = ["-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", `http.extraHeader=Authorization: Bearer ${token}`]
@@ -16,9 +61,9 @@ module local {
     await promisify(execFile)("git", [...args, ...command], { cwd: dir })
   }
 }
-import { transfer } from local
+import { checkedCommit, submittedPlan, transfer } from local
 
-export effect function applicationSession() {
+export effect function applicationSession(manual = false) {
   const { endpoints } = try Twins
   const org = ids.make("OrgId")
   const project = ids.make("ProjectId")
@@ -29,7 +74,7 @@ export effect function applicationSession() {
     CF_ACCOUNT_ID: accountId, ARTIFACTS_TOKEN: token, ARTIFACTS_NAMESPACE: "default",
     LLM_API_KEY: "sk-ant-twin", BOAT_API_KEY: "boat_twin_key", HARNESS_TOKEN: "twin-harness-token",
   }
-  const cells = try inCells([chat], { secrets })
+  const cells = try inCells(manual ? [chat, leasedChecks] : [chat], { secrets, schedule: manual ? "manual" : "eager" })
   const tools = cells.transport(releaseOwner(org, ids.make("PersonId")))
   const base = `${endpoints.artifacts}/client/v4/accounts/${accountId}/artifacts/namespaces/default`
   const headers = { authorization: `Bearer ${token}` }
@@ -45,7 +90,39 @@ export effect function applicationSession() {
     const answer = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies } }))
     if (answer.status !== 200) throw "Could not install the response script"
   }
-  return { endpoints, org, project, thread, accountId, token, tools, cells, remote: result.remote, access, script }
+  return { endpoints, org, project, thread, accountId, token, tools, cells, manual, remote: result.remote, access, script }
+}
+
+type Session = Effect.Success<ReturnType<typeof applicationSession>>
+
+export effect function checkApplication(dir: string, sha: string, branch: string) {
+  return try Effect.tryPromise(() => checkedCommit(dir, sha, branch))
+}
+
+effect function approvePlan(session: Session, requirements: string, apiChecks: typeof ApiChecks.Type) {
+  const { org, project, thread, tools, cells } = session
+  const address = { org, project, thread }
+  const start = try tools.tool("chat_startThread", { ...address, prompt: requirements }, ids.make("IdemKey"))
+  if (start.kind !== "done") throw "Could not start the plan"
+  try cells.deliverAll()
+  const approved = try tools.tool("chat_answer", {
+    ...address, approvePlan: true, expectedPlan: requirements, expectedChecks: apiChecks, answer: "Build it",
+  }, ids.make("IdemKey"))
+  if (approved.kind !== "done") throw "Could not approve the plan"
+  if (!session.manual) try cells.deliverAll()
+}
+
+effect function fetchApplication(session: Session, directory: string) {
+  const { org, project, thread, tools, access, remote } = session
+  const address = { org, project, thread }
+  const read = try tools.tool("chat_readThread", address, ids.make("IdemKey"))
+  const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
+    buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha, repairs: Schema.optional(Schema.Int) }),
+  }))(read.kind === "done" ? read.value : null)
+  const branch = `thread/${thread}`
+  const token = try access("read")
+  try Effect.tryPromise(() => transfer(directory, remote, token, "fetch", "refs/heads/" + branch))
+  return { ...snapshot.buildState, branch }
 }
 
 const Scenario = Schema.Struct({
@@ -57,7 +134,8 @@ const Scenario = Schema.Struct({
 export effect function replayApplication(directory: string, seed: string, data: unknown) {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const { requirements, apiChecks, resources, edits, check } = try Schema.decodeUnknownEffect(Scenario)(data)
-    const { org, project, thread, tools, cells, remote, access, script } = try applicationSession()
+    const session = try applicationSession()
+    const { remote, access, script } = session
     const write = try access("write")
     try Effect.tryPromise(() => transfer(directory, remote, write, "push", seed))
     const paths = [...new Set(edits.map(edit => edit.path))]
@@ -71,22 +149,75 @@ export effect function replayApplication(directory: string, seed: string, data: 
         { path: "server/check.mjs", content: check },
       ] } },
     ])
-    const address = { org, project, thread }
-    const start = try tools.tool("chat_startThread", { ...address, prompt: requirements }, ids.make("IdemKey"))
-    if (start.kind !== "done") throw "Could not start the plan"
-    try cells.deliverAll()
-    const approved = try tools.tool("chat_answer", {
-      ...address, approvePlan: true, expectedPlan: requirements, expectedChecks: apiChecks, answer: "Build it",
-    }, ids.make("IdemKey"))
-    if (approved.kind !== "done") throw "Could not approve the plan"
-    try cells.deliverAll()
-    const read = try tools.tool("chat_readThread", address, ids.make("IdemKey"))
-    const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
-      buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha }),
-    }))(read.kind === "done" ? read.value : null)
-    const branch = `thread/${thread}`
-    const token = try access("read")
-    try Effect.tryPromise(() => transfer(directory, remote, token, "fetch", "refs/heads/" + branch))
-    return { sha: snapshot.buildState.sha, branch, expectations: apiChecks.length }
+    try approvePlan(session, requirements, apiChecks)
+    const submission = try fetchApplication(session, directory)
+    return { ...submission, expectations: apiChecks.length }
+  }
+}
+
+const Lease = Schema.Struct({ ...SourceRevisionSchema.fields, container: Schema.String, runKey: Schema.String })
+
+effect function nextBuild(session: Session) {
+  const { cells, org, project, thread } = session
+  for (let i = 0; i < 200; i++) {
+    try cells.settle()
+    const [next] = cells.inFlight()
+    if (!next) continue
+    try cells.deliver(0)
+    if (next.body.kind !== "wire" || next.body.wire !== "checksBuildRevision") continue
+    const source = try Schema.decodeUnknownEffect(Lease)(next.body.msg)
+    const revision = try Schema.decodeUnknownEffect(SourceRevisionSchema)(source)
+    const key = checksRunKey(source.ref, source.sha)
+    if (next.to.kind !== "container" || next.to.container !== source.container || source.runKey !== key ||
+        source.ref !== "refs/heads/thread/" + thread || source.org !== org || source.project !== project) {
+      throw "Wrong application revision"
+    }
+    return { revision, from: next.to, key }
+  }
+  throw "Expected a submitted check"
+}
+const Plan = Schema.Struct({ requirements: Schema.String, apiChecks: ApiChecks })
+
+export effect function createApplication(directory: string, original: string) {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
+    const session = try applicationSession(true)
+    const { org, project, cells, script } = session
+    const { requirements, apiChecks, client } = discussionProject
+    const path = "src/feedLimit.ts"
+    const before = 'pageSize: number = "10"'
+    const screen = 'import { pageSize } from "./feedLimit.ts"\n' + client.replace('limit=10"', 'limit=" + pageSize')
+    const creation = try Effect.sync(() => discussionCreation(screen, { path, content: "export const " + before + "\n" }))
+    try script([
+      ...creation,
+      { kind: "tool_use", name: "write", input: {
+        files: [], edits: [{ path, before, after: "pageSize: number = 10" }], next: "Submit the correction.",
+      } },
+      { kind: "tool_use", name: "build", input: { summary: "Use a numeric page size.", files: [] } },
+    ])
+    try approvePlan(session, requirements, apiChecks)
+    const { revision, from, key } = try nextBuild(session)
+    const first = try fetchApplication(session, original)
+    if (first.sha !== revision.sha) throw "Wrong initial revision"
+    const plan = try Effect.sync(() => submittedPlan(original, first.sha))
+    const approved = try Schema.decodeUnknownEffect(Schema.fromJsonString(Plan))(plan)
+    if (!Schema.toEquivalence(Plan)(approved, { requirements, apiChecks })) throw "The approved plan changed"
+    const outcome = try checkApplication(original, first.sha, first.branch)
+    if (outcome.kind !== "failed" || outcome.seconds.length !== 5 || outcome.compiler?.code !== "TS2322" ||
+        outcome.compiler.file !== fingerprint([path])) throw "Expected the type error on the first revision"
+    const to = { kind: "project" as const, org, project }
+    const active = try cells.at(to)
+    try active.command({ kind: "signal", signal: {
+      id: revision.id, from, to, key,
+      cause: { cell: from, area: "containers", key: "" as InstanceKey, seq: 1 },
+      body: { kind: "wire", wire: "containersReportRevisionChecks", msg: { source: revision, outcome } },
+    } })
+    const repair = try nextBuild(session)
+    const fixed = try fetchApplication(session, directory)
+    if (fixed.repairs !== 1 || fixed.sha === first.sha || repair.revision.sha !== fixed.sha) throw "No automatic repair"
+    const next = try Effect.sync(() => submittedPlan(directory, fixed.sha, first.sha, path))
+    if (plan !== next) throw "Repair changed the plan"
+    return { ...fixed, apiChecks, expectations: apiChecks.length, failure: {
+      sha: first.sha, stage: "Types", compiler: outcome.compiler, seconds: outcome.seconds, failedSeconds: outcome.failedSeconds,
+    } }
   }
 }
