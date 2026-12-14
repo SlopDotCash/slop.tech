@@ -603,7 +603,7 @@ function stripeSubscriptionInvoices(w: StripeWorld) {
       discount: activeCoupon !== undefined ? subDiscount : null, hosted_invoice_url: `${base}/stripe/__twin/invoice/${id}`, lines: list(lines, "/v1/invoices/lines"), livemode: false,
       metadata: subscription.metadata, number: `INV-${String(seq).padStart(4, "0")}`, paid: false, payment_intent: null, period_start: subscription.current_period_start, period_end: subscription.current_period_end,
       status: "open", subscription: subscription.id, subtotal, total: computed.total,
-      total_discount_amounts: computed.amount ? [{ amount: computed.amount, discount: subDiscount?.id }] : [],
+      total_discount_amounts: activeCoupon ? [{ amount: computed.amount, discount: subDiscount?.id }] : [],
       parent: { type: "subscription_details", subscription_details: { subscription: subscription.id, metadata: subscription.metadata } },
       payments: list([], "/v1/invoice_payments"),
     })

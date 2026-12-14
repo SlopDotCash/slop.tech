@@ -672,7 +672,7 @@ effect function invoiceTerms(contract: PlanContract, request: PlanRequest, id: s
   const proration = addition ? prorationLines(lines, invoice.total) : undefined
   const debit = addition ? proration?.debit : lines[0]
   const credit = proration?.credit
-  const deducted = invoice.total_discount_amounts ?? []
+  const deducted = invoice.total_discount_amounts?.filter((row) => row.amount > 0) ?? []
   const discount = (addition ? invoice.total === 0 : deducted.length === 1) ? parent.metadata.discount : undefined
   if (deducted.length && (addition || !discount || !debit || deducted[0]?.amount !== debit.amount - invoice.total)) throw invalidPlan
   if (invoice.id !== id || !orgId || !attempt || !debit || lines.length !== (addition ? 2 : 1) ||
