@@ -1,6 +1,6 @@
 {
-  "source": "c3a10047fd01be7b179e684e4bd1d298bbbe2bbd",
-  "tree": "1eaa7e34b0c6725c6ce35ea90acbc81abcfaf7e2",
+  "source": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+  "tree": "7dd0ab6388a40b0e2847d754862d29b0442287f4",
   "plan": {
     "requirements": "## Community\n### Join with email\nMembers can sign in from the app and choose an account name. Keep sessions private. Use loopback delivery during isolated checks.\n### Publish and reply\nMembers can publish from Home. Other readers see live updates and can reply. A visitor cannot post. Thread replies survive a reload.\n### Browse markets\nA member can navigate from a thread to Markets and reload it.\n## Launch\nConnect real delivery, identity and PostgreSQL before publishing. Keep live trading and third-party integrations outside this disposable run.",
     "apiChecks": [

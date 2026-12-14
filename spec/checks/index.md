@@ -156,6 +156,12 @@ or version file, require the reviewed source digest for that layout.
 Use its own generator for the application's machines and its original
 Dafny installation command. Substituting a newer generator can change
 the types exported by existing models.
+When that workspace also owns the runner's tests, install its Quint
+evaluator first and run the complete root suite before the frozen check.
+The tests start their own package fixtures. Running those fixtures inside
+the check suppresses the receipts the tests verify. Leave the suite and
+its receipts intact. The frozen check must still verify its own inputs.
+Count the time under Tests and fail that stage if either run fails.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
 When the project includes contract tests, run them against disposable
