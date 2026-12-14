@@ -1,7 +1,8 @@
 // spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost"
 import { Effect } from "effect";
 import { expect, it } from "vitest";
-import { billingHost, senderOf, decodeAccount, initial } from "../src/billing.vibe";
+import type { Instant } from "@vc/kit";
+import { billingClock, billingHost, senderOf, decodeAccount, initial, accountView } from "../src/billing.vibe";
 import { driver } from "./drivers/billing.ts";
 
 it('grants paid dollars once and settles provider costs independently of work outcomes (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus"; spec/billing/prices.md, "Surplus charges 2.5 times actual buyer cost and infrastructure 1.80 times actual cost")', async () => {
@@ -70,26 +71,93 @@ it('converts old quarter balances at their paid face value exactly once (spec/bi
   const trial = await Effect.runPromise(decodeAccount({ ...legacy, used: 4, held: 0 }));
   expect(trial.granted).toBe(20_000_000);
   expect(trial.used).toBe(2_000_000);
+  const { lots: _lots, now: _now, portalPlan: _portal, ...cash } = initial;
+  const old = { ...cash, version: 2, granted: 95_000_000, used: 10_000_000, receipts: [{ payment: "legacy", paid: 2500, reversed: 0 }] };
+  const reopened = await Effect.runPromise(decodeAccount(old));
+  expect([accountView(reopened).credits, reopened.lots, reopened.receipts]).toEqual([42.5, [], old.receipts]);
+  expect(await Effect.runPromise(decodeAccount(reopened))).toEqual(reopened);
 });
 
-it('grants only paid top-ups and preserves purchased credits across trial renewal (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/index.md, "Story: Pay for a domain"; spec/billing/prices.md, "Paid dollars grant 1.5 credits and the trial does not receive a bonus")', async () => {
+it('locks paid top-ups until resubscription and keeps their expiry after reopening (spec/billing/index.md, "Story: Settle provider usage in credits"; spec/billing/index.md, "Story: Pay for a domain")', async () => {
   await driver.reset();
-  await driver.dispatch("wallet", { type: "newPeriod", now: 0, ends: 100 }, "Platform");
+  const made = Date.UTC(2028, 0, 31);
+  const ends = Date.UTC(2028, 1, 29);
+  const next = Date.UTC(2028, 2, 31);
+  const read = async () => accountView(await driver.observe("wallet"));
+  expect(await driver.dispatch("wallet", { type: "topUp", order: "free" }, "Person")).toBe("refused");
+  const plan = { type: "subscribed", eventId: "evt", customer: "cus", sub: "sub", plan: "Pro100", starts: made, ends, made } as const;
+  await driver.dispatch("wallet", plan, "Stripe");
   await driver.dispatch("wallet", { type: "topUp", order: "top_up" }, "Person");
-  expect((await driver.observe("wallet")).granted).toBe(20_000_000);
-  expect(await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_paid", order: "top_up", payment: "pi_top_up" }, "Person")).toBe("refused");
-  await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_paid", order: "top_up", payment: "pi_top_up" }, "Stripe");
-  expect((await driver.observe("wallet")).granted).toBe(95_000_000);
-  expect(await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_duplicate", order: "top_up", payment: "pi_top_up" }, "Stripe")).toBe("refused");
+  expect((await read()).account.orders.at(-1)?.amount).toBe(1500);
+  const paid = { type: "orderPaid", eventId: "evt_paid", order: "top_up", payment: "pi_top_up", made } as const;
+  expect(await driver.dispatch("wallet", paid, "Person")).toBe("refused");
+  expect(await driver.dispatch("wallet", paid, "Stripe")).toBe("accepted");
+  expect((await read()).credits).toBe(25);
+  expect(await driver.dispatch("wallet", { ...paid, eventId: "evt_duplicate" }, "Stripe")).toBe("refused");
+  await driver.dispatch("wallet", { type: "lapsed", eventId: "ended", sub: "sub", at: ends, ends: next }, "Stripe");
+  expect((await read()).credits).toBe(10);
   await driver.dispatch("wallet", { type: "authorizeUsage", operation: "trial", source: "project", kind: "SurplusChat", reserveUnits: 2_000_000 }, "Platform");
   await driver.dispatch("wallet", { type: "settleUsage", operation: "trial", source: "project", buyerMicro: 400_000, request: "receipt", final: true }, "Platform");
-  await driver.dispatch("wallet", { type: "newPeriod", now: 100, ends: 200 }, "Platform");
-  const account = await driver.observe("wallet");
-  expect(account.trialRemaining).toBe(20_000_000);
-  expect(account.granted - account.used - account.held).toBe(95_000_000);
+  await driver.dispatch("wallet", { type: "newPeriod", now: next, ends: Date.UTC(2028, 3, 30) }, "Platform");
+  expect((await read()).credits).toBe(10);
+  await driver.dispatch("wallet", { ...plan, eventId: "again", sub: "second", starts: next, ends: Date.UTC(2028, 3, 30), made: next }, "Stripe");
+  const resumed = await read();
+  expect([resumed.credits, resumed.account.lots[0]?.expires]).toEqual([25, Date.UTC(2029, 0, 31)]);
   await driver.dispatch("wallet", { type: "topUp", order: "late" }, "Person");
   await driver.dispatch("wallet", { type: "closeAccount" }, "Platform");
-  await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_late", order: "late", payment: "pi_late" }, "Stripe");
+  await driver.dispatch("wallet", { type: "orderPaid", eventId: "evt_late", order: "late", payment: "pi_late", made: next }, "Stripe");
   const closed = await driver.observe("wallet");
-  expect([closed.granted, closed.orders.at(-1)?.stage]).toEqual([account.granted, "Refunding"]);
+  expect([closed.granted, closed.orders.at(-1)?.stage]).toEqual([resumed.account.granted, "Refunding"]);
+});
+
+it('releases monthly on a leap-day boundary and reconciles an expired reservation against its original payment (spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses")', async () => {
+  await driver.reset();
+  const starts = Date.UTC(2028, 0, 31);
+  const ends = Date.UTC(2029, 0, 31);
+  const subscription = { sub: "sub", plan: "Business100Annual", starts, ends, made: starts } as const;
+  const read = async () => accountView(await driver.observe("wallet"));
+  const tick = async (now: number) => {
+    const { account } = await read();
+    const due = billingClock(account, account.now as Instant, now as Instant);
+    for (const event of due.events) await driver.dispatch("wallet", event, "Platform");
+    return { ...(await read()), next: due.next };
+  };
+  const invoice = { ...subscription, type: "creditInvoice", payment: "invoice", cents: 50000 } as const;
+  expect(await driver.dispatch("wallet", invoice, "Stripe")).toBe("accepted");
+  expect((await read()).credits).toBe(10);
+  await driver.dispatch("wallet", { ...subscription, type: "subscribed", eventId: "accepted", customer: "buyer" }, "Stripe");
+  expect(await driver.dispatch("wallet", invoice, "Stripe")).toBe("refused");
+  expect((await read()).credits).toBe(40);
+  const february = await tick(Date.UTC(2028, 1, 29));
+  expect([february.credits, february.next]).toEqual([70, Date.UTC(2028, 2, 31)]);
+  await driver.dispatch("wallet", { type: "adjustCredits", eventId: "half", payment: invoice.payment, cents: 25000 }, "Stripe");
+  expect((await read()).credits).toBe(40);
+  await driver.dispatch("wallet", { type: "adjustCredits", eventId: "restored", payment: invoice.payment, cents: 0 }, "Stripe");
+  expect((await tick(ends)).credits).toBe(370);
+  await driver.dispatch("wallet", { type: "authorizeUsage", operation: "reserved", source: "project", kind: "SurplusChat", reserveUnits: 40_000_000 }, "Platform");
+  expect((await tick(Date.UTC(2029, 1, 28))).credits).toBe(10);
+  await driver.dispatch("wallet", { type: "settleUsage", operation: "reserved", source: "project", buyerMicro: 400_000, request: "receipt", final: true }, "Platform");
+  const settled = await read();
+  expect([settled.credits, settled.account.used, settled.account.held]).toEqual([10, 2_000_000, 0]);
+});
+
+it('spends the earliest monthly points before a top-up, with an extra month of rollover (spec/billing/index.md, "Paid points roll over until their original expiry and lock when the plan lapses")', async () => {
+  await driver.reset();
+  const starts = Date.UTC(2028, 0, 31, 12);
+  const ends = Date.UTC(2028, 1, 29, 12);
+  const expires = Date.UTC(2028, 2, 31, 12);
+  const plan = { sub: "sub", plan: "Pro100", starts, ends, made: starts } as const;
+  await driver.dispatch("wallet", { ...plan, type: "subscribed", eventId: "started", customer: "buyer" }, "Stripe");
+  await driver.dispatch("wallet", { type: "topUp", order: "extra" }, "Person");
+  await driver.dispatch("wallet", { type: "orderPaid", eventId: "paid", payment: "pi", order: "extra", made: starts }, "Stripe");
+  await driver.dispatch("wallet", { type: "creditInvoice", ...plan, payment: "month1", cents: 2500 }, "Stripe");
+  await driver.dispatch("wallet", { type: "creditInvoice", ...plan, starts: ends, ends: expires, made: ends, payment: "month2", cents: 2500 }, "Stripe");
+  const request = { operation: "run", source: "project" };
+  await driver.dispatch("wallet", { type: "authorizeUsage", ...request, kind: "Compute", reserveUnits: 20_000_000 }, "Platform");
+  await driver.dispatch("wallet", { type: "settleUsage", ...request, buyerMicro: 5_000_000, request: "meter", final: true }, "Platform");
+  const before = await driver.observe("wallet");
+  expect([accountView(before).credits, before.lots.map((row) => [row.payment, row.drawn])]).toEqual([76, [["month1", 18_000_000], ["month2", 0], ["pi", 0]]]);
+  const due = billingClock(before, before.now as Instant, expires as Instant);
+  for (const event of due.events) await driver.dispatch("wallet", event, "Platform");
+  expect(accountView(await driver.observe("wallet")).credits).toBe(55);
 });

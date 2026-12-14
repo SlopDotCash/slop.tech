@@ -113,7 +113,7 @@
   const failure = (s, p, v) => `<section class="card stack loose ap-build" role="alert">
       ${stages(p, v)}
       ${p.build.why ? `<p>${esc(p.build.why)}</p>` : ""}
-      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used; unused credits released.</p>
+      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used; unused points released.</p>
       <div class="stack tight"><h2>Something went wrong.</h2><p class="quiet">Usage before the failure was charged${p.app ? ", and your preview and published app are as they were" : ""}. Our team has been told.</p></div>
       <div class="row">${ui.btn("Try again", "app-retry")}${ui.btn("Close", "app-dismiss", { kind: "ghost" })}</div>
     </section>`;
@@ -164,7 +164,7 @@
     const v = m.buildView(p);
     const top = v && v.state === "running" ? progress(s, p, v) : v && v.state === "failed" ? failure(s, p, v) : "";
     if (!p.app) return wrap(top ? top + technical(s, p) : intro(s, p, st));
-    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused credits released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
+    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused points released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
@@ -264,7 +264,7 @@
       const ok = canPay("create");
       return `<form class="stack loose" data-submit="app-start">
         ${nameField(v, bad)}
-        <p class="small quiet">It is built from your design and stories as they are now. The estimate is reserved before work starts. Generation, compute and repairs use credits as they run. Work stops at the estimate or an empty balance; unused credits are released.</p>
+        <p class="small quiet">It is built from your design and stories as they are now. The estimate is reserved before work starts. Generation, compute and repairs use points as they run. Work stops at the estimate or an empty balance; unused points are released.</p>
         ${ok ? "" : shortNote("create")}
         ${closeRow(ui.btn(cost("create"), null, { kind: "primary", submit: true, disabled: !!bad || !ok }))}
       </form>`;
@@ -311,7 +311,7 @@
   });
   VC.dialog("stop-build", {
     title: "Stop building?",
-    render: () => ui.confirm({ text: "Work already done uses credits. Stopping releases the unused estimate and keeps your existing preview. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
+    render: () => ui.confirm({ text: "Work already done uses points. Stopping releases the unused estimate and keeps your existing preview. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
   });
   VC.dialog("remove-domain", {
     title: "Stop using this domain?",
@@ -375,7 +375,7 @@
     if (!p) return;
     const build = m.stopBuild(p.id);
     VC.closeDialog();
-    VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused credits released.`);
+    VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused points released.`);
   });
   VC.on("app-notice-seen", () => { const p = VC.project(); if (p && p.notice) p.notice.seen = true; });
   VC.on("app-publish", () => {

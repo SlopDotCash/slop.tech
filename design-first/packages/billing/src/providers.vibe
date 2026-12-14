@@ -1,7 +1,7 @@
 // spec/billing/index.md, "Story: Choose a plan"; spec/billing/index.md, "Story: Keep published apps up after cancelling"; spec/billing/index.md, "Story: Pay for a domain"
 import { boatOf, boatCostMicro, stoppedBoatCost, findBoatMeter, buyerCost, nativeSettlement, surplusAttempt, settledCost, gatewayBase, type Endpoints, type ProviderInputsShape } from "@vc/kit"
 import type { Account } from "../gen/billing.effect.vibe"
-import { isPaid, plans, priceOf, type PaidPlan } from "../gen/billing__prices.effect.vibe"
+import { annualPlan, businessPlan, isPaid, plans, priceOf, tierOf, type PaidPlan, type Plan } from "../gen/billing__prices.effect.vibe"
 import { encodeForm } from "./crypto.ts"
 
 export error BillingProviderError {
@@ -100,7 +100,7 @@ export service BillingProviders {
   planPrice(plan: PaidPlan): string!BillingProviderError
   closeCheckout(session: string): boolean!BillingProviderError
   openCheckout(input: { readonly person: string; readonly price: string; readonly customer: string; readonly back: string; readonly idempotencyKey: string }): Checkout!BillingProviderError
-  openPortal(input: { readonly customer: string; readonly idempotencyKey: string }): string!BillingProviderError
+  openPortal(input: { readonly customer: string; readonly subscription: string; readonly plan: Plan; readonly idempotencyKey: string }): string!BillingProviderError
   customerEmail(customer: string): (string | undefined)!BillingProviderError
   sendEmail(mail: Mail): void!BillingProviderError
   cancelSubscription(subscription: string): void!BillingProviderError
@@ -138,13 +138,22 @@ export function lookupKeyOf(plan: PaidPlan): string {
   return `slop_${plan.toLowerCase()}`
 }
 
-const paidPlans: ReadonlyArray<PaidPlan> = plans.filter(isPaid)
-const portalSettings = "slop-plans-2"
+const knownPlans: ReadonlyArray<PaidPlan> = ["P20", "Builder", "P100", "P200", ...plans.filter(isPaid)]
 
-const planNames: Readonly<Record<PaidPlan, string>> = { Builder: "slop.tech Builder $25 a month", P20: "slop.tech $20 a month", P100: "slop.tech $100 a month", P200: "slop.tech $200 a month" }
+const planName = (plan: PaidPlan) => {
+  const points = tierOf(plan).points
+  const product = points === 0 ? plan : (businessPlan(plan) ? "Business" : "Pro") + " " + String(points)
+  return "slop.tech Design Studio " + product + (annualPlan(plan) ? " · yearly" : " · monthly")
+}
+
+const recurringPrice = Schema.Struct({
+  id: Schema.NonEmptyString, currency: Schema.Literal("usd"), active: Schema.Literal(true),
+  product: Schema.NonEmptyString, lookup_key: Schema.NonEmptyString, unit_amount: Schema.Int,
+  recurring: Schema.Struct({ interval: Schema.Literals(["month", "year"]), interval_count: Schema.Literal(1) }),
+})
 
 export function planOf(product: string | undefined): PaidPlan | undefined {
-  return product === lookupKeyOf("P20") ? "P20" : paidPlans.find((plan) => lookupKeyOf(plan) === product)
+  return knownPlans.find((plan) => lookupKeyOf(plan) === product)
 }
 
 interface Phase {
@@ -310,7 +319,7 @@ export function billingProvidersLayer(
       effect function ensureProduct(plan: PaidPlan) {
         const product = lookupKeyOf(plan)
         const existing = try found(`/v1/products/${encodeURIComponent(product)}`)
-        if (existing === undefined) try stripe("POST", "/v1/products", { id: product, name: planNames[plan] }, `product-${product}`)
+        if (existing === undefined) try stripe("POST", "/v1/products", { id: product, name: planName(plan) }, `product-${product}`)
         return product
       }
 
@@ -321,38 +330,40 @@ export function billingProvidersLayer(
 
       effect function planPrice(plan: PaidPlan) {
         const lookupKey = lookupKeyOf(plan)
-        const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string }> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
-        const existing = listed.data?.[0]?.id
-        if (existing !== undefined) return existing
-        const product = try ensureProduct(plan)
-        const made = try stripe<{ readonly id: string }>("POST", "/v1/prices", {
+        const listed = try stripe<{ readonly data?: ReadonlyArray<unknown> }>("GET", `/v1/prices?active=true&lookup_keys[]=${encodeURIComponent(lookupKey)}`)
+        const interval = annualPlan(plan) ? "year" : "month"
+        const price = listed.data?.[0] ?? (try stripe<unknown>("POST", "/v1/prices", {
           currency: "usd",
           unit_amount: priceOf(plan),
-          "recurring[interval]": "month",
+          "recurring[interval]": interval,
           lookup_key: lookupKey,
-          product,
-        }, `price-${lookupKey}`)
-        return made.id
+          product: try ensureProduct(plan),
+        }, `price-${lookupKey}`))
+        if (!Schema.is(recurringPrice)(price) || price.product !== lookupKey || price.lookup_key !== lookupKey ||
+            price.unit_amount !== priceOf(plan) || price.recurring.interval !== interval) throw incomplete("subscription price")
+        return price.id
       }
 
-      effect function portalConfiguration() {
+      effect function portalConfiguration(plan: Plan) {
+        const portalSettings = "slop-points-1-" + plan
         const listed = try stripe<{ readonly data?: ReadonlyArray<{ readonly id: string; readonly metadata?: { readonly slop?: string } }> }>("GET", "/v1/billing_portal/configurations?active=true&limit=100")
         const existing = listed.data?.find((each) => each.metadata?.slop === portalSettings)?.id
         if (existing !== undefined) return existing
         const products: Record<string, string> = {}
-        for (const [i, plan] of paidPlans.entries()) {
-          products[`features[subscription_update][products][${i}][prices][0]`] = try planPrice(plan)
-          products[`features[subscription_update][products][${i}][product]`] = lookupKeyOf(plan)
+        if (isPaid(plan)) {
+          products["features[subscription_update][enabled]"] = "true"
+          products["features[subscription_update][default_allowed_updates][0]"] = "price"
+          products["features[subscription_update][proration_behavior]"] = "always_invoice"
+          products["features[subscription_update][schedule_at_period_end][conditions][0][type]"] = "decreasing_item_amount"
+          products["features[subscription_update][schedule_at_period_end][conditions][1][type]"] = "shortening_interval"
+          products["features[subscription_update][products][0][prices][0]"] = try planPrice(plan)
+          products["features[subscription_update][products][0][product]"] = lookupKeyOf(plan)
         }
         const made = try stripe<{ readonly id: string }>("POST", "/v1/billing_portal/configurations", {
           "features[invoice_history][enabled]": "true",
           "features[payment_method_update][enabled]": "true",
           "features[subscription_cancel][enabled]": "true",
           "features[subscription_cancel][mode]": "at_period_end",
-          "features[subscription_update][enabled]": "true",
-          "features[subscription_update][default_allowed_updates][0]": "price",
-          "features[subscription_update][proration_behavior]": "always_invoice",
-          "features[subscription_update][schedule_at_period_end][conditions][0][type]": "decreasing_item_amount",
           ...products,
           "metadata[slop]": portalSettings,
         }, `portal-${portalSettings}`)
@@ -387,10 +398,12 @@ export function billingProvidersLayer(
           return { session: session.id, url: session.url }
         },
         effect openPortal(input) {
-          const configuration = try portalConfiguration()
+          const configuration = try portalConfiguration(input.plan)
           const session = try stripe<{ readonly url: string }>("POST", "/v1/billing_portal/sessions", {
             customer: input.customer,
             configuration,
+            "flow_data[type]": isPaid(input.plan) ? "subscription_update" : undefined,
+            "flow_data[subscription_update][subscription]": isPaid(input.plan) ? input.subscription : undefined,
             return_url: `${origin}/plan`,
           }, input.idempotencyKey)
           return session.url

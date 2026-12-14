@@ -5,13 +5,13 @@ import { to } from "../../routes.ts"
 import type { Viewer } from "../../session.vibe"
 
 const answers: ReadonlyArray<readonly [string, string]> = [
-  ["What are credits?", "One credit has $1 face value. Paid subscriptions and top-ups grant 1.5 credits per dollar. Surplus Normal and High charge 2.5 times actual provider cost; compute charges cost times 1.80. Failed and stopped attempts still pay for usage. Direct edits, Undo and sharing have no usage charge."],
-  ["What happens when credits run out?", "Paid work stops. Add credits from Billing. Purchased credits carry over. Everything you made stays readable, shareable and downloadable. A pending provider receipt must settle before more paid work."],
+  ["What are points?", "A point covers $0.30 of usage. Generation costs 2.5 times Surplus cost. Compute costs 1.8 times provider cost. Failed and stopped attempts still pay for usage. Direct edits, Undo and sharing are free."],
+  ["What happens when points run out?", "Paid work stops. Pro and Business subscribers can buy extra points in Billing. Your work stays readable, shareable and downloadable. Pending receipts must settle before more paid work."],
   ["How do I change one part of my design?", "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
   ["What is a story?", "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
   ["Can I get back something I changed?", "Yes. Undo at the top of a project takes back the last change. Version history, in the project's menu, lists every change and can bring any of them back."],
   ["How do I work with other people?", "In People, make a team and add people by email. Adding people is free, and a team has no seats."],
-  ["How do I cancel?", "In Plan and billing, press Cancel plan and confirm. Your plan runs to the end of the month you paid for, and nothing you made is deleted."],
+  ["How do I cancel?", "In Plan and billing, press Cancel plan and confirm. Your plan runs to the end of the period you paid for, and nothing you made is deleted."],
 ]
 
 export function Help({ viewer }: { readonly viewer: Viewer }) {

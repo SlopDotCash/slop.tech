@@ -1,9 +1,8 @@
 // spec/hosting/index.md, "Story: Publish and go back"; spec/billing/index.md, "Staff see what each app address keeps and what that costs a month, and are told what hosting cost is not measured"; spec/hosting/domains.md, "Story: Use a domain I own"
 import { Schema } from "effect";
-import type { Plan } from "../gen/billing__prices.ts";
+import { plans } from "../gen/billing__prices.ts";
 
-const planNamed = { Free: "Free", P20: "P20", Builder: "Builder", P100: "P100", P200: "P200" } as const satisfies { readonly [P in Plan]: P };
-export const PlanSchema = Schema.Literals(Object.values(planNamed));
+export const PlanSchema = Schema.Literals(["P20", "Builder", "P100", "P200", ...plans] as const);
 
 export interface RoomsDatabase {
   readonly exec: (sql: string) => Promise<unknown>;

@@ -64,10 +64,10 @@ export function GitHubSource({ place }: { readonly place: Place }) {
             <Button variant="outline" disabled={busy} onClick={() => void act("disconnect")}>Sync and return to internal</Button>
             <Button variant="outline" disabled={busy} onClick={() => void act("revoke")}>Revoke connection</Button>
           </div>
-          <p className="text-xs text-muted-foreground">Revoking keeps the last synchronized copy. Returning to Slop uses credits for future checks.</p>
+          <p className="text-xs text-muted-foreground">Revoking keeps the last synchronized copy. Returning to Slop uses points for future checks.</p>
           {view?.binding?.workflow ? (
             <>
-              <p className="text-sm">GitHub Actions runs {view.binding.workflow} on each synced main revision for zero Slop credits. GitHub usage charges may apply. Publishing requires separate approval.</p>
+              <p className="text-sm">GitHub Actions runs {view.binding.workflow} on each synced main revision for zero Slop points. GitHub usage charges may apply. Publishing requires separate approval.</p>
               <div className="flex gap-2">
                 <Button disabled={busy} onClick={() => void act("run")}>Run on GitHub</Button>
                 <Button variant="outline" disabled={busy} onClick={() => void act("actions")}>Refresh GitHub runs</Button>
@@ -81,7 +81,7 @@ export function GitHubSource({ place }: { readonly place: Place }) {
             </>
           ) : (
             <>
-              <p className="text-sm">Slop checks use credits. Sync the workflow to GitHub before switching to GitHub Actions.</p>
+              <p className="text-sm">Slop checks use points. Sync the workflow to GitHub before switching to GitHub Actions.</p>
               {chooseWorkflow}
               <Button disabled={busy || workflow.trim() === ""} onClick={() => void act("connect")}>Authorize GitHub Actions</Button>
             </>
@@ -92,7 +92,7 @@ export function GitHubSource({ place }: { readonly place: Place }) {
           {view.installUrl ? <a className="text-sm underline" href={view.installUrl} target="_blank" rel="noreferrer">Install or configure the Slop GitHub App</a> : null}
           {suspended ? (
             <>
-              <Alert variant="destructive">GitHub access was revoked. Reconnect or use the last synchronized copy and spend Slop credits on future checks.</Alert>
+              <Alert variant="destructive">GitHub access was revoked. Reconnect or use the last synchronized copy and spend Slop points on future checks.</Alert>
               <Button variant="outline" disabled={busy} onClick={() => void act("revoke")}>Return to Slop checks</Button>
             </>
           ) : null}
@@ -103,7 +103,7 @@ export function GitHubSource({ place }: { readonly place: Place }) {
               <Label htmlFor="github-repo">Repository</Label><Input id="github-repo" value={repo} placeholder="owner/repository" onChange={event => setRepo(event.target.value)} />
               <Label htmlFor="github-branch">Branch</Label><Input id="github-branch" value={branch} onChange={event => setBranch(event.target.value)} />
               {chooseWorkflow}
-              <p className="text-xs text-muted-foreground">Leave the workflow blank to use Slop credits for checks and choose a workflow later. The repository and branch are fixed after authorization.</p>
+              <p className="text-xs text-muted-foreground">Leave the workflow blank to use Slop points for checks and choose a workflow later. The repository and branch are fixed after authorization.</p>
             </>
           )}
           <Button disabled={busy || target.repo === ""} onClick={() => void act("connect")}>{view.binding ? "Reconnect GitHub" : "Authorize GitHub App"}</Button>
