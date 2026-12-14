@@ -1,4 +1,5 @@
 export * from "./kit.ts";
+export { AppAccessRequest, connectionLabel } from "./source-revision.ts";
 export { CurrentArea } from "./services.ts";
 export { ReviewComment, ReviewGrant, ReviewSource } from "./review.ts";
 export { changedViews, computerCredential, liveComputer, readCheckpoint, takeCheckpoint, type ComputerCredential } from "./checkpoint.vibe";

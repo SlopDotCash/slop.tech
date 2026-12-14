@@ -225,6 +225,18 @@ a deployment mode may have the same value in different environments.
 Require distinct resources for preview and production. Never send a
 grant to the model, browser, source repository or build machine.
 
+The operator can check the names and scopes from Build without running
+tenant code or deploying. Run `pnpm cli deploy --stage staging
+--check-connections request.json --json` in the deployment environment
+(use `production` for the live platform). The request conveys no authority.
+Read the account and namespace from the deployment, never the request.
+`APP_CONNECTIONS` is a JSON string inside `SLOP_CONTROL_CONFIG`.
+Validate the grants using the same rules as upload. Fail deployment on a
+malformed grant, duplicate scope or binding, or a private resource shared
+across scopes. Report missing names without values or provider identities.
+This checks the configuration only. It does not authorize a deployment,
+test provider availability or change a published application.
+
 An app can ask for its own signing keys by name in `generatedKeys`.
 Derive each with a separate HMAC purpose bound to the hosting account,
 namespace, organization, project, full branch and name. A rebuild uses

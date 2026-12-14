@@ -537,7 +537,16 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
-          if (issue === "serverBinding") try check(report.diagnostic.includes("WEATHER") && report.diagnostic.includes("PIPELINE"), "list all missing grants without credentials")
+          if (issue === "serverBinding") {
+            try check(report.diagnostic.includes("WEATHER") && report.diagnostic.includes("PIPELINE"), "list all missing grants without credentials")
+            const [frame] = try (runtime.watch("checks", key, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
+            const detail = frame?.rows?.[0] as ChecksDetailRow | undefined
+            try same(detail?.stages.find(stage => stage.status === "fail")?.access, {
+              org, project, ref: `refs/heads/thread/${thread}`, sha: (seq + 1).toString(16).padStart(40, "0"),
+              requirements: [{ kind: "secret_text", name: "WEATHER" }, { kind: "service", name: "PIPELINE" }],
+            })
+            try check(!JSON.stringify(frame).includes("private-token"), "never pass provider values through the setup request")
+          }
           try check(report.diagnostic.length <= 320 && !notice.message.includes("private-token"), "send only the recognized failure and safe guidance")
         }
         const startup = try fail(failures.length, undefined, 0, "checkout")

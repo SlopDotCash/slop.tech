@@ -50,7 +50,7 @@ export type {
   WorkerUploadInput,
   WorkerUploadResult,
 } from "./cloudflare.ts";
-export { currentConnections, prepareDatabase, retireRevision, RevisionUploadFailed, revisionUploadMs, uploadRevision } from "./revision.vibe";
+export { checkApplicationAccess, currentConnections, prepareDatabase, retireRevision, RevisionUploadFailed, revisionUploadMs, uploadRevision, validApplicationGrants } from "./revision.vibe";
 export type { BuiltRevision, RevisionTarget, UploadedRevision } from "./revision.vibe";
 export {
   createRailwayBackup,

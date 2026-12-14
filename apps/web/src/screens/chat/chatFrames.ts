@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 import type { PreviewPosition } from "../PreviewPicker.tsx"
-import { ApiChecks, checksRunKey, ids, ListingSchema, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { AppAccessRequest, ApiChecks, checksRunKey, ids, ListingSchema, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -33,6 +33,7 @@ export const AttachmentSchema = Schema.Struct({
 })
 
 export const CheckStageSchema = Schema.Struct({
+  access: Schema.optional(AppAccessRequest),
   name: Schema.String,
   label: Schema.optional(Schema.String),
   state: Schema.Literals(["ok", "run", "fail", "wait", "off"]),
@@ -410,6 +411,7 @@ const checkDetails = (log?: string) => log?.split("\n").filter((line) => !line.i
 
 const mapCheckRow = (row: CheckStageRow): CheckStage => ({
   name: row.name,
+  ...(row.access && { access: row.access }),
   ...(row.label !== undefined ? { label: row.label } : {}),
   state: row.state,
   ...(row.secs !== undefined ? { secs: row.secs } : {}),

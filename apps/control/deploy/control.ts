@@ -10,6 +10,7 @@ import { areas } from "../src/areas.vibe";
 import { productionControlWorker } from "../src/production.vibe";
 import { controlCrons } from "../src/scheduled.vibe";
 import { prebuild } from "./build.ts";
+export { validApplicationGrants } from "@vc/hosting";
 
 export interface ControlDeployOptions extends Pick<Cloudflare.Workers.WorkerProps, "domain" | "routes"> {
   readonly db?: D1.Database;

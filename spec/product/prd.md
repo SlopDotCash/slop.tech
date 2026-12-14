@@ -540,6 +540,11 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
 - Secrets are set by name, never shown again, and reach only the environment
   they were set for. Managed static sites currently support declaring
   names for preview and production only. They cannot consume secret values.
+  When a server needs provider access, Build shows the environment and
+  required names together. Download the setup request to give the Slop
+  operator. It contains no values and gives no permission. Keep it out
+  of the source repository. A configuration check can confirm that each
+  grant matches before deployment.
 - Logs, requests, errors and cost per resource on one page are
   [Later](#later).
 

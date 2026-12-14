@@ -1,5 +1,5 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
-import { AppBinding, AppService, type AppRequirements, type AppConnectionPin, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
+import { AppAccessRequest, AppBinding, AppService, type AppRequirements, type AppConnectionPin, SourceRevisionSchema, type RevisionAsset, type RevisionServer, type RevisionArtifactSchema, type RevisionServerIssue, type SourceRevision } from "@vc/kit"
 import { AppStorageUnavailable, appStorageToken, deleteDispatchWorker, inspectDispatchWorker, sha256Hex, signApplicationInput, uploadDispatchWorker, type DispatchConfig } from "./cloudflare.ts"
 
 export interface BuiltRevision {
@@ -44,29 +44,42 @@ const Grants = Schema.fromJsonString(Schema.Array(Schema.Struct({
   ref: SourceRevisionSchema.fields.ref, bindings: Schema.Array(Connection),
 })))
 
-function connectionsFor(config: DispatchConfig, revision: Scope) {
-  const grants = Schema.decodeUnknownOption(Grants)(config.connections ?? "[]", { onExcessProperty: "error" })
-  if (Option.isNone(grants)) return undefined
-  const scope = grants.value.filter(row => row.accountId === config.accountId && row.namespace === config.dispatchNamespace &&
-    row.org === revision.org && row.project === revision.project && row.ref === revision.ref)
-  const [grant] = scope
-  if (!grant || scope.length !== 1) return undefined
-  const bindings = new Map(grant.bindings.map(binding => [binding.name, binding]))
-  if (bindings.size !== grant.bindings.length) return undefined
-  for (const entry of grants.value) {
-    if (entry === grant || entry.accountId !== grant.accountId) continue
-    for (const other of entry.bindings) {
-      if (grant.bindings.some(binding =>
-        (other.type === "hyperdrive" && binding.type === "hyperdrive" && other.id === binding.id) ||
-        (other.type === "service" && binding.type === "service" && other.service === binding.service) ||
-        (other.type === "secret_text" && binding.type === "secret_text" && other.text === binding.text))) return undefined
-    }
-  }
-  return bindings
+type Scope = Pick<SourceRevision, "org" | "project" | "ref">
+type ConnectionConfig = Pick<DispatchConfig, "accountId" | "dispatchNamespace" | "connections" | "signingKey">
+type Need = (typeof AppRequirements.Type)[number]
+
+function grantKey(account: string, namespace: string, { org, project, ref }: Scope) {
+  return JSON.stringify([account, namespace, org, project, ref])
 }
 
-type Scope = Pick<SourceRevision, "org" | "project" | "ref">
-type Need = (typeof AppRequirements.Type)[number]
+function grantIndex(connections: string | undefined) {
+  const grants = Schema.decodeUnknownOption(Grants)(connections ?? "[]", { onExcessProperty: "error" })
+  if (Option.isNone(grants)) return undefined
+  const scopes = new Map<string, Map<string, typeof Connection.Type>>()
+  const owners = new Map<string, string>()
+  for (const grant of grants.value) {
+    const key = grantKey(grant.accountId, grant.namespace, grant)
+    const bindings = new Map(grant.bindings.map(binding => [binding.name, binding]))
+    if (scopes.has(key) || bindings.size !== grant.bindings.length) return undefined
+    scopes.set(key, bindings)
+    for (const binding of grant.bindings) {
+      const resources = binding.type === "send_email" ? binding.allowed_sender_addresses.map(address => address.toLowerCase())
+        : binding.type === "service" ? [binding.service]
+        : binding.type === "hyperdrive" ? [binding.id]
+        : binding.type === "secret_text" ? [binding.text] : []
+      for (const resource of resources) {
+        const id = JSON.stringify([grant.accountId, binding.type, resource])
+        if (owners.has(id) && owners.get(id) !== key) return undefined
+        owners.set(id, key)
+      }
+    }
+  }
+  return scopes
+}
+
+export function validApplicationGrants(connections: string) {
+  return grantIndex(connections) !== undefined
+}
 
 const issueOf = {
   hyperdrive: "serverPostgres", service: "serverService", send_email: "serverMail",
@@ -85,10 +98,12 @@ function needs(server?: RevisionServer) {
   return list
 }
 
-async function resolveConnections(config: DispatchConfig, revision: Scope, requirements: typeof AppRequirements.Type) {
+async function resolveConnections(config: ConnectionConfig, revision: Scope, requirements: typeof AppRequirements.Type) {
   const bindings: Array<Readonly<Record<string, unknown>>> = []
   if (!requirements.length) return { bindings }
-  const approved = connectionsFor(config, revision)
+  const grants = grantIndex(config.connections)
+  if (!grants) throw new RevisionUploadFailed({ retryable: false, issue: "serverBinding" })
+  const approved = grants.get(grantKey(config.accountId, config.dispatchNamespace, revision))
   const root = config.signingKey
   const scope = [config.accountId, config.dispatchNamespace, revision.org, revision.project, revision.ref]
   const missing: Need[] = []
@@ -109,6 +124,20 @@ async function resolveConnections(config: DispatchConfig, revision: Scope, requi
   if (!root) throw new RevisionUploadFailed({ retryable: false, issue: "serverBinding" })
   const stamp = await signApplicationInput(root, ["connections", ...scope, bindings])
   return { bindings, connections: { ref: revision.ref, requirements, stamp } }
+}
+
+export async function checkApplicationAccess(config: ConnectionConfig, request: string) {
+  const parsed = Schema.decodeUnknownOption(Schema.fromJsonString(AppAccessRequest))(request, { onExcessProperty: "error" })
+  if (Option.isNone(parsed)) return { kind: "invalid" as const }
+  const { requirements } = parsed.value
+  if (new Set(requirements.map(item => item.name)).size !== requirements.length) return { kind: "invalid" as const }
+  try {
+    await resolveConnections(config, parsed.value, requirements)
+    return { kind: "ready" as const }
+  } catch (error) {
+    if (error instanceof RevisionUploadFailed && error.missing) return { kind: "missing" as const, missing: error.missing }
+    return { kind: "invalid" as const }
+  }
 }
 
 export async function currentConnections(config: DispatchConfig, revision: Scope, pin?: typeof AppConnectionPin.Type) {

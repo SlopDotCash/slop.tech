@@ -3,7 +3,7 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
@@ -189,6 +189,7 @@ export schema ProjectCellFrame {
 }
 
 export schema CheckStageRow {
+  readonly access?: AppAccessRequest
   readonly name: string
   readonly label?: string
   readonly state: "ok" | "run" | "fail" | "wait" | "off"
@@ -565,6 +566,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
     const detailStages = Array.isArray(detailRec?.stages)
       ? detailRec.stages.filter(isRecord).map((stage) => ({
         name: str(stage.name, "Stage"),
+        access: Option.getOrUndefined(Schema.decodeUnknownOption(AppAccessRequest)(stage.access)),
         ...(typeof stage.label === "string" ? { label: stage.label } : {}),
         state: normalizeStageState(stage.status ?? stage.state),
         ...(typeof stage.secs === "number" ? { secs: stage.secs } : {}),

@@ -872,6 +872,21 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const latestBuild = await waitForUi(() => document.querySelector<HTMLAnchorElement>(`a[href="${buildPath}"]`) ?? assert.fail("No latest build"))
   act(() => latestBuild.click())
   await page.shows("Lockfile mismatch")
+  const access = {
+    org: srv.orgId, project: projectId, ref: `refs/heads/thread/${restored}`, sha: failed,
+    requirements: [{ kind: "secret_text", name: "AUTH_DIGEST_KEY" }, { kind: "service", name: "INDEX", entrypoint: "Index" }],
+  }
+  const needsAccess = (commit: string) => act(() => srv.publish(latest, {
+    trigger: "Push", result: "Failed", position: 9,
+  }, [{
+    kind: "checks_detail", thread: restored, sha: failed, runKey: runKey(failed, restored),
+    stages: [{ name: "Preview", status: "fail", access: { ...access, sha: commit, private: "private-token" } }],
+  }]))
+  needsAccess(failed)
+  const download = await waitForUi(() => document.querySelector<HTMLAnchorElement>('a[download="request.json"]') ?? assert.fail("Missing connection request"))
+  assert.deepStrictEqual(JSON.parse(decodeURIComponent(download.href.split(",")[1] ?? "")), access)
+  needsAccess(previous)
+  await waitForUi(() => assert.isNull(document.querySelector('a[download="request.json"]')))
   act(() => checked(next, { thread: threadId }, false, "Passed", restored))
   await page.shows("Waiting for branch checks")
   noPreview()
