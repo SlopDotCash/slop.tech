@@ -1,7 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/checks/index.md, "Story: Check every change"
-import { DiffView, EmptyState, Input, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui"
 import { Layer, ManagedRuntime } from "effect"
-import { type ComponentProps, useState } from "react"
+import type { ComponentProps } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
@@ -32,61 +31,14 @@ interface Run {
 
 const result = { ok: "Passed", fail: "Failed", run: "Running", off: "Cancelled" } as const
 
-interface ChangedFile {
-  readonly path: string
-  readonly patch: string
-  readonly additions: number
-  readonly deletions: number
-}
-
-export function inspect(run: Run | undefined, preview: ResolvedPreview, diffFiles: readonly ChangedFile[], mark?: (label: string) => void) {
+export function inspect(run: Run | undefined, preview: ResolvedPreview, previewVersion: string, mark?: (label: string) => void) {
   const checks = resolveChecks(run && {
     stages: run.stages.map(([name, state, secs, log]) => ({ name, label: name, state, secs, log })),
     result: result[run.state],
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, diffFiles, preview, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
-}
-
-function Changes({ files }: { files: readonly ChangedFile[] }) {
-  const [search, setSearch] = useState("")
-  const query = search.trim().toLowerCase()
-  const matches = query
-    ? files.filter((file) => file.path.toLowerCase().includes(query) || file.patch.toLowerCase().includes(query))
-    : files
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <Input type="search" aria-label="Search changed files" placeholder="Search paths or changes" value={search}
-        onChange={(event) => setSearch(event.target.value)} />
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground" role="status">
-        <span>{query ? `${matches.length} of ` : ""}{files.length} {files.length === 1 ? "file" : "files"} changed</span>
-        <span className="font-mono">+{matches.reduce((n, file) => n + file.additions, 0)} −{matches.reduce((n, file) => n + file.deletions, 0)}</span>
-      </div>
-      {matches.length ? matches.map((file) =>
-        <DiffView key={file.path} filename={file.path} diff={file.patch} showLineNumbers />
-      ) : <EmptyState title={query ? "No matching changes" : "No changes"} />}
-    </div>
-  )
-}
-
-function Inspector({ data: { checks, preview, diffFiles, onPoint } }: { data: ReturnType<typeof inspect> }) {
-  return (
-    <Tabs defaultValue="checks">
-      <TabsList aria-label="Build details">
-        <TabsTrigger value="checks">Checks</TabsTrigger>
-        <TabsTrigger value="preview">Preview</TabsTrigger>
-        <TabsTrigger value="changes">Changes</TabsTrigger>
-      </TabsList>
-      <TabsContent value="checks">
-        {checks.stages.length ? <CheckResults checks={checks} /> : <EmptyState title="No checks yet" />}
-      </TabsContent>
-      <TabsContent value="preview">
-        <DesignPreview preview={preview} previewVersion={preview.state === "Live" ? preview.sha : ""} onPoint={onPoint} />
-      </TabsContent>
-      <TabsContent value="changes"><Changes files={diffFiles} /></TabsContent>
-    </Tabs>
-  )
+  return { checks, preview, previewVersion, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 type GuestProps = ComponentProps<typeof Guest>
@@ -208,8 +160,13 @@ class Studio extends HTMLElement {
       )
     }
   }
-  set inspection(data: ReturnType<typeof inspect>) {
-    this.root?.render(<Inspector data={data} />)
+  set inspection({ checks, ...design }: ReturnType<typeof inspect>) {
+    this.root?.render(
+      <div className="flex min-w-0 flex-col gap-4">
+        <CheckResults checks={checks} />
+        {design.preview.state === "Live" ? <DesignPreview {...design} /> : null}
+      </div>,
+    )
   }
   disconnectedCallback() {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
