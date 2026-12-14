@@ -496,7 +496,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "explore" | "contradiction" | "source";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -764,6 +764,12 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
+        if (observations.failure === "contradiction") return respond({ success: true, exitCode: 1, stdout: JSON.stringify({ ok: true, results }) });
+        if (observations.failure === "explore") {
+          return respond({ success: true, exitCode: 1, stdout: JSON.stringify({
+            ok: false, results: [...results.slice(0, 6), { phase: "explore", ok: false, seconds: 16 }],
+          }) });
+        }
         if (observations.failure === "invalidReport") {
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: "TS2307" });
         }

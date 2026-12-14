@@ -116,7 +116,7 @@ export function revisionCommand(request: BoatRequest) {
     return {
       kind: "finished", duration: Math.max(1, Math.ceil(elapsed / 1000)),
       outcome: {
-        commandId: label, success: status.success, exitCode: status.exitCode,
+        commandId: label, success: status.success && status.exitCode === 0, exitCode: status.exitCode,
         stdout: status.stdout, stderr: status.stderr, timedOut: status.timedOut === true, egressBlocked: status.egressBlocked === true,
       },
     }

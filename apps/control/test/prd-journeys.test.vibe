@@ -2226,7 +2226,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2237,6 +2237,14 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
+              if (fault === "contradiction") {
+                try same([outcome.seconds.length, "issue" in outcome ? outcome.issue : undefined], [2, "invalidReport"])
+                continue
+              }
+              if (fault === "explore") {
+                try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 16, undefined])
+                continue
+              }
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
               if (fault !== "invalidReport") try same(outcome.seconds.length, 9)
             }
