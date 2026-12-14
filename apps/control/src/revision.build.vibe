@@ -49,10 +49,10 @@ export const revisionEnvironment = [
 const bootstrapCommand = [
   "set -eu",
   'slop_admin() { if test "$(id -u)" = 0; then "$@"; else sudo -n "$@"; fi; }',
-  'for tool in git curl tar gzip unzip sha256sum sha512sum; do',
+  'for tool in git curl tar gzip unzip openssl sha256sum sha512sum; do',
   '  if ! command -v "$tool" >/dev/null || ! test -s /etc/ssl/certs/ca-certificates.crt; then',
   "    slop_admin apt-get update -q",
-  "    slop_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git curl tar gzip unzip coreutils",
+  "    slop_admin env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git curl tar gzip unzip openssl coreutils",
   "    break",
   "  fi",
   "done",

@@ -183,6 +183,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   A missing outcome identifies the affected story in Chat. The agent
   repairs the implementation against the approved criteria. The app's
   generated request lifecycle and its tested product stories are separate.
+  A server build opens the compiled app on a fresh private hostname in
+  Chromium. It exercises the main action and checks what another reader
+  can see. Browser and API checks use the same disposable data. A broken
+  page or a failed backend action stops the build before publication.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the

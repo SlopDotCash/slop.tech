@@ -357,6 +357,10 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   serverSchedule: "The scheduled job could not run. Check the scheduled handler and the declared times.",
   serverMigration: "The database could not apply the migration. Check the order and SQL. Keep previously applied migrations unchanged.",
   serverJourney: "The backend check failed. Exercise the API in server/check.mjs and verify the result with a second request against a fresh database.",
+  serverBrowserSetup: "The build machine could not start Chromium. Retry the check on a fresh machine.",
+  serverBrowser: "The compiled homepage did not open. Check that the preview serves the app at / and that it renders visible content.",
+  serverClient: "A browser script failed. Check the compiled assets and client startup on the preview host.",
+  serverInteraction: "The browser could not complete the main action. Exercise the compiled app in server/check.mjs and verify the API call from the page.",
   serverPersistence: "The API returned success without saving anything. Write the change to the database or private storage, then read it back in server/check.mjs.",
   serverCheckMissing: "Add server/check.mjs to test a real action and verify its result through the API before publishing.",
   incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
@@ -388,7 +392,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   }
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
-    issue === "serverMigration" || issue === "serverSchedule"
+    issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
+    issue === "serverInteraction" || issue === "serverClient"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),

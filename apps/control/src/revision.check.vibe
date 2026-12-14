@@ -11,7 +11,7 @@ const CheckReport = Schema.fromJsonString(Schema.Struct({
 }))
 
 const tools = "/tmp/slop-verifier"
-const verifier = tools + "/node_modules/vibestack/dist/spec.js"
+const verifier = tools + "/spec.mjs"
 
 const setup = [
   [installApplicationTools(true), `node ${verifier} doctor --install`, "rm -rf -- .spec-cache"].join("\n"),

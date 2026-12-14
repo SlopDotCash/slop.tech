@@ -397,6 +397,10 @@ that would omit the declared server even if the client compiles.
 For uploaded files declare object storage by binding name only in
 `server/resources.json`. Restrict access in the backend. Exercise the
 real upload and read paths against isolated resources during checks.
+Exercise the main action through the compiled interface, reload and
+confirm the result. When the product has live updates, keep a second
+reader connected and check what that reader sees after the change.
+Use the preview's own origin for browser calls and server checks.
 For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
