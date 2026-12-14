@@ -162,12 +162,13 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
 
 describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
-    let fault: "links" | "home" | "prefix" | "health" | "revision" | "none" = "links";
+    let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "none" = "links";
     const revision = "ab".repeat(20);
     const shell = '<html><head><script type="module" src="/assets/studio.js"></script></head><body><div id="root"></div>';
     const server = await startServer(({ path, headers }, _req, res) => {
       if (path === "/api/v1/health") {
         res.setHeader("x-commit-sha", fault === "revision" ? revision.slice(0, 7) : revision);
+        if (fault === "malformed") return res.writeHead(200, { "content-type": "application/json" }).end("private upstream detail");
         return sendJson(res, 200, fault === "health" ? { ok: false, details: { ok: true } } : { ok: true });
       }
       if (path === "/") {
@@ -198,6 +199,13 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         expect.objectContaining({ url: server.url + "/examples/operator", status: 410 }),
         expect.objectContaining({ url: server.url + "/examples/cash", status: 200 }),
       ]));
+      const plain = await execCli(["deploy", "--verify", "--url", server.url]);
+      expect(plain.code).toBe(1);
+      for (const [path, status] of [["feed", "302"], ["operator", "410"], ["cash", "200"]]) {
+        expect(plain.err).toContain(`/examples/${path} (HTTP ${status}`);
+      }
+      expect(plain.err).not.toContain("/api/v1/health");
+      expect(plain.err).not.toContain("old.js");
       fault = "home";
       expect(await failures()).toContainEqual(expect.objectContaining({ url: server.url + "/" }));
       fault = "prefix";
@@ -209,6 +217,12 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(await failures()).toMatchObject([{ url: server.url + "/api/v1/health" }]);
       fault = "revision";
       expect(await failures()).toMatchObject([{ url: server.url + "/api/v1/health" }]);
+      expect((await verify()).out).not.toContain(revision.slice(0, 7));
+      fault = "malformed";
+      const invalid = await verify();
+      expect(invalid.code).toBe(1);
+      expect(invalid.out).toContain("/api/v1/health");
+      expect(invalid.out).not.toContain("private upstream detail");
       fault = "none";
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {
