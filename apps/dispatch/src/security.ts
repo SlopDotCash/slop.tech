@@ -119,13 +119,58 @@ export function sanitizeForwardRequest(request: Request, verifiedHost: string, e
 }
 
 /** @throws {never} */
-export function tenantRequest(request: Request, asset: string | undefined, server: boolean): Request {
+export function sessionRequestAllowed(request: Request, host: string): boolean {
+  const origin = "https://" + host
+  const from = request.headers.get("origin")
+  const site = request.headers.get("sec-fetch-site")
+  if (new URL(request.url).origin !== origin || (from !== null && from !== origin)) return false
+  if (request.method === "GET" || request.method === "HEAD") return true
+  return from === origin && (site === null || site === "same-origin")
+}
+
+type AppSession = NonNullable<RouteRecord["session"]>
+const sessionValue = /^[a-zA-Z0-9!#$%&'*+.^_`|~:/=-]{1,3800}$/
+
+/** @throws {never} */
+function appCookie(headers: Headers, session: AppSession) {
+  const matches = headers.get("cookie")?.split(";").map(pair => pair.trim()).filter(pair => pair.startsWith(session.browser + "="))
+  if (matches?.length !== 1) return
+  const token = matches[0].slice(session.browser.length + 1)
+  return sessionValue.test(token) ? session.app + "=" + token : undefined
+}
+
+/** @throws {never} */
+function sessionHeader(headers: Headers, session: AppSession) {
+  const cookies = headers.getSetCookie().filter(pair => pair.startsWith(session.app + "="))
+  if (cookies.length !== 1) return
+  const [pair, ...attributes] = cookies[0].split(";").map(value => value.trim())
+  const token = pair.slice(session.app.length + 1)
+  if ((token && !sessionValue.test(token)) || attributes.some(value => /^domain\s*=/i.test(value))) return
+  const age = attributes.find(value => /^max-age=-?\d{1,12}$/i.test(value))?.split("=")[1]
+  const expires = attributes.find(value => /^expires=/i.test(value))?.slice(8)
+  const expiry = expires ? Date.parse(expires) : NaN
+  const lifetime = !token ? "; Max-Age=0" : age ? "; Max-Age=" + age
+    : Number.isFinite(expiry) ? "; Expires=" + new Date(expiry).toUTCString() : ""
+  const sameSite = attributes.some(value => /^samesite=strict$/i.test(value)) ? "Strict" : "Lax"
+  return session.browser + "=" + token + "; Path=/; Secure; HttpOnly; SameSite=" + sameSite + lifetime
+}
+
+/** @throws {never} */
+export function tenantRequest(request: Request, asset: string | undefined, server: boolean, session?: AppSession): Request {
   const headers = new Headers()
   for (const name of server ? appHeaders : ["accept", "accept-language", "range"]) {
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
   const url = new URL(request.url)
+  if (session) {
+    const site = request.headers.get("sec-fetch-site")
+    if (!site || site === "same-origin" || site === "none") {
+      const cookie = appCookie(request.headers, session)
+      if (cookie) headers.set("cookie", cookie)
+    }
+    if (request.headers.get("origin") === url.origin) headers.set("origin", url.origin)
+  }
   if (asset !== undefined) {
     url.pathname = asset
     if (!server) url.search = ""
@@ -153,17 +198,18 @@ export function appPreflight(request: Request): Response {
 }
 
 /** @throws {never} */
-export function tenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = ""): Response {
+export function tenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = "", session?: AppSession): Response {
   if (!sha || response.headers.get("x-slop-revision") !== sha || response.status < 200 || (response.status >= 300 && response.status < 400)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } })
   }
   const origin = `https://${host}${mount}`
   const ancestor = !preview ? "'none'" : host === "tenant.slop.tech" ? "https://slop.tech" : "https://staging.slop.tech"
   const headers = new Headers({
-    "access-control-allow-origin": "*",
+    ...(session ? {} : { "access-control-allow-origin": "*" }),
     "cache-control": "no-store",
     "content-security-policy": [
-      "sandbox allow-scripts allow-forms", "default-src 'none'", "worker-src 'none'", `frame-ancestors ${ancestor}`, "form-action 'none'", "base-uri 'none'",
+      session ? "sandbox allow-scripts allow-forms allow-same-origin" : "sandbox allow-scripts allow-forms",
+      "default-src 'none'", "worker-src 'none'", `frame-ancestors ${ancestor}`, "form-action 'none'", "base-uri 'none'",
       `script-src ${origin} 'unsafe-inline'`, `style-src ${origin} 'unsafe-inline'`, `connect-src ${origin}`,
       `img-src ${origin} data: blob:`, `font-src ${origin} data:`, `media-src ${origin} blob:`,
     ].join("; "),
@@ -172,6 +218,10 @@ export function tenantResponse(response: Response, host: string, sha: string | u
     "x-slop-revision": sha,
   })
   if (preview) headers.set("x-robots-tag", "noindex, nofollow")
+  if (session) {
+    const cookie = sessionHeader(response.headers, session)
+    if (cookie) headers.set("set-cookie", cookie)
+  }
   for (const name of ["content-type", "content-encoding", "content-range", "accept-ranges", "etag", "retry-after"]) {
     const value = response.headers.get(name)
     if (value !== null) headers.set(name, value)

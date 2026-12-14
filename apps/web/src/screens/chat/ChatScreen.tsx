@@ -872,6 +872,7 @@ function CheckedBuild({ workspace, busy, context, runAction, retryChecks }: {
   const reviewingPlan = planReady(active)
   const problem = projectLive?.importError ?? failure
   const outstanding = remainingWork(active.buildState?.requirements)
+  const backend = !source && active.buildState?.apiChecks?.length
   const status = problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
@@ -907,6 +908,9 @@ function CheckedBuild({ workspace, busy, context, runAction, retryChecks }: {
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
         </div>
         {context}
+        {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={go("prd")}>
+          {backend} backend {backend === 1 ? "check" : "checks"} in Plan
+        </Link> : null}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {problem ? <Alert variant="destructive">{problem}</Alert> : null}
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}

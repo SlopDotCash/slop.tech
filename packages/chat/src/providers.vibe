@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/chat/index.md, "Passing checks automatically integrate the current thread into develop"
-import { advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, ids, generateSurplus, type Generation } from "@vc/kit"
+import { ApiChecks, advertisedCommit, ArtifactsRepoReply, ArtifactsTokenReply, ListingSchema, ReviewSource, SourceRevisionSchema, artifactsRepoName, boatAcceptsCommands, downloadPinnedTool, fingerprint, ids, generateSurplus, type Generation } from "@vc/kit"
 import type { ActiveBuilds, BuildOwner, BuildReservation, Endpoints, IdemKey, OrgId, ProjectId, SourceRecovery } from "@vc/kit"
 import { repositoryCommand } from "./repository.vibe"
 import { formatAttachmentPromptContext, stripDataUrlPrefix, type PromptAttachment } from "./attachments.ts"
@@ -38,6 +38,7 @@ interface EditorOperation {
 const StudioContext = Schema.Struct({
   format: Schema.Literal("slop.tech/1"),
   server: Schema.optional(Schema.Boolean),
+  apiChecks: Schema.optional(ApiChecks),
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   listing: Schema.optional(ListingSchema),
 })
@@ -60,6 +61,7 @@ type WorkspaceSeed =
   | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number }
 
 export interface WorkspaceExecInput extends Workspace {
+  readonly batched?: true
   readonly preferDevelop?: boolean
   readonly reviewSource?: typeof ReviewSource.Type
   readonly baseSha?: string | null
@@ -291,6 +293,7 @@ const editorBootstrap = [
 const gitSetup = [
   "set -eu",
   editorPath,
+  'export SLOP_INPUT="$PWD"',
   'work="$(mktemp -d)"',
   'trap \'rm -rf "$work"\' EXIT',
   'cd "$work"',
@@ -334,7 +337,14 @@ const inspectSource = `node --input-type=module -e '
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
-const { files, starter, previousEntry, readPaths, baseSha, context, query } = JSON.parse(fs.readFileSync(0, "utf8"));
+import { createHash } from "node:crypto";
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const { files, batched, starter, previousEntry, readPaths, baseSha, context, query } = payload.parts ? JSON.parse(payload.parts.map(digest => {
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("SLOP_INVALID_EDIT");
+  const data = fs.readFileSync(path.join(process.env.SLOP_INPUT, ".slop-part-" + digest));
+  if (createHash("sha256").update(data).digest("hex") !== digest) throw new Error("SLOP_INVALID_EDIT");
+  return JSON.parse(data)[0];
+}).join("")) : payload;
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 const tracked = new Map();
 for (const entry of git("ls-files", "--stage", "-z").split("\\0")) {
@@ -420,7 +430,7 @@ const writeFilesScript = ({ createOnly, preferDevelop, expectedSha, reviewSource
   `${inspectSource}
 if (baseSha !== undefined && (tracked.size ? git("rev-parse", "HEAD").trim() : null) !== baseSha) throw new Error("SLOP_BASE_CHANGED");
 const writes = new Map();
-if (files.length >= 100 || Buffer.byteLength(JSON.stringify(files)) > 192 * 1024 ||
+if (files.length > (batched ? 1024 : 99) || Buffer.byteLength(JSON.stringify(files)) > (batched ? 4 * 1024 : 192) * 1024 ||
     files.some(file => Buffer.byteLength(file.content) > 128 * 1024)) throw new Error("SLOP_CAPACITY");
 if (!tracked.size && !files.some(file => file.path === "src/App.tsx")) reject();
 if (!tracked.size) {
@@ -699,16 +709,40 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     )
   }
 
+  effect function transfer(input: WorkspaceExecInput, endpoint: string, authorized: boolean!!) {
+    const data = JSON.stringify({ files: input.files, batched: input.batched, starter,
+      previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context })
+    if (new TextEncoder().encode(data).length <= 192 * 1024) return data
+    const parts: string[] = []
+    for (let start = 0; start < data.length; start += 48 * 1024) {
+      if (!(try authorized)) return undefined
+      const piece = [data.slice(start, start + 48 * 1024)]
+      const digest = fingerprint(piece)
+      const reply = editorRequest(postJson(endpoint, boatHeaders, {
+        command: `umask 077; cat > .slop-part-${digest}`,
+        timeoutSeconds: 10,
+        stdin: JSON.stringify(piece),
+      })) catch () => undefined
+      const sent = finishedCommand(reply)
+      if (!sent?.success || sent.exitCode !== 0) return undefined
+      parts.push(digest)
+    }
+    return JSON.stringify({ parts })
+  }
+
   effect function execute(editor: Editor, input: Publication, repo: { readonly name: string; readonly remote: string }): WorkspaceExecResult!!HttpClient.HttpClient {
     const authorized = authorization(editor, input)
     const endpoint = startEditor(editor, authorized) catch () => undefined
     if (!endpoint) return noEditor
     const sandbox = editor.sandbox.id
     if (!(try authorized)) return blocked
+    const writing = "files" in input
+    const stdin = writing ? try transfer(input, endpoint, authorized) : undefined
+    if (writing && !stdin) return { pushed: false, message: "Could not transfer all project files. The branch is unchanged. Retry to resume." }
+    if (!(try authorized)) return blocked
     const token = mintToken(repo.name, "write") catch () => undefined
     if (!token) return missingRepo
     if (!(try authorized)) return blocked
-    const writing = "files" in input
     const recovering = "recovery" in input
     const rebasing = "operation" in input && input.operation === "rebase"
     const rechecking = "operation" in input && input.operation === "recheck"
@@ -716,7 +750,7 @@ export function makeChatProviders(secrets: Readonly<Record<string, string>>, end
     const execRaw = Effect.timeout(postJson(endpoint, boatHeaders, {
       command: recovering ? [editorPath, repositoryCommand].join("\n") : writing ? writeFilesScript(input) : rechecking ? recheckScript : rebasing ? rebaseScript : mergeScript(target),
       timeoutSeconds: 120,
-      ...(writing ? { stdin: JSON.stringify({ files: input.files, starter, previousEntry: input.previousEntry, readPaths: input.readPaths, baseSha: input.baseSha, context: input.context }) } : rebasing ? { stdin: "{}" } : {}),
+      ...(writing ? { stdin } : rebasing ? { stdin: "{}" } : {}),
       env: {
         SLOP_REPO_URL: repo.remote,
         SLOP_REPO_AUTH: token,

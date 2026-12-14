@@ -150,8 +150,15 @@ export function makeLeasedRevisionWork(
           }
         }
         try requester
-        const artifact = try (uploadRevision(dispatch, bundle.success)
-          |> Effect.mapError(%, (error) => ({ retryable: error.retryable, setupFailure: "upload" as const })))
+        const uploaded = try Effect.result(uploadRevision(dispatch, bundle.success))
+        if (Result.isFailure(uploaded)) {
+          if (!uploaded.failure.issue) throw { retryable: uploaded.failure.retryable, setupFailure: "upload" as const }
+          try syncMirror(revision, { state: "failure" }, requester)
+          return { source: revision, outcome: {
+            kind: "failed" as const, seconds: checks.seconds, failedSeconds: try elapsedSeconds(started), issue: uploaded.failure.issue,
+          } }
+        }
+        const artifact = uploaded.success
         try requester
         if (revision.ref === "refs/heads/main" && isBucket(storage)) {
           const saved = try Effect.tryPromise({

@@ -177,6 +177,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   section text, then approve the plan to begin building. Design changes
   carry the current requirements into the next revision. A draft never counts
   as proof. The Build view reads the results for the exact submitted revision.
+  For a backend plan, Build links the number of expected API outcomes to
+  Plan. A missing outcome identifies the affected story in Chat. The agent
+  repairs the implementation against the approved criteria. The app's
+  generated request lifecycle and its tested product stories are separate.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the
@@ -495,6 +499,10 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   `server/resources.json` with `{"buckets":["UPLOADS"]}`. Each name
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
+- Builds exercise database setup and the project's API before preview.
+  Existing PostgreSQL, mail, Worker and secret bindings need a grant for
+  the project and environment. Scheduled handlers run on the live release.
+  A failed migration keeps the previous release active.
 - Publish reviews the checked revision on main. The preview and release
   have separate checks. The person can inspect the page title, search
   description and social image and request a change in Chat. A follow-up

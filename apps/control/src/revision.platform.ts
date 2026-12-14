@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import type { RevisionAsset, RevisionServer } from "@vc/hosting";
+import { AppResources, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { fetchWithoutRedirect } from "./fetch.platform.ts";
@@ -15,13 +15,11 @@ export const assetLimits = {
   pathLength: 256,
 };
 export const assetPath = /^\/(?:(?!_worker\.js(?:\/|$))(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*\/)*[A-Za-z0-9_@-][A-Za-z0-9_.@-]*|\.well-known\/agent-skills\/(?:index\.json|[a-z0-9-]+\/SKILL\.md))$/;
-const BindingName = Schema.String.check(Schema.isPattern(/^(?!ASSETS$)[A-Z][A-Z0-9_]{0,62}$/))
 const Index = Schema.fromJsonString(Schema.Struct({
   sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   server: Schema.optionalKey(Schema.Struct({
     mode: Schema.Literals(["api", "worker"]),
-    database: BindingName,
-    buckets: Schema.Array(BindingName).check(Schema.isMaxLength(4)),
+    ...AppResources.fields,
     size: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: assetLimits.serverBytes })),
     sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   })),
@@ -34,6 +32,23 @@ const Index = Schema.fromJsonString(Schema.Struct({
 type Manifest = { readonly assets: RevisionAsset[]; readonly server?: RevisionServer };
 
 export class InvalidManifest extends Error {}
+
+function callable(value: unknown): value is (input: unknown) => unknown {
+  return typeof value === "function";
+}
+
+export function tenantInvoker(dispatcher: unknown) {
+  if (!dispatcher || typeof dispatcher !== "object" || !("get" in dispatcher) || !callable(dispatcher.get)) return undefined;
+  const get = dispatcher.get.bind(dispatcher);
+  return async (script: string, headers: Record<string, string>) => {
+    const worker = get(script);
+    if (!worker || typeof worker !== "object" || !("fetch" in worker) || !callable(worker.fetch)) throw new Error("Missing application handler");
+    const reply: unknown = await worker.fetch(new Request("https://app.invalid/", { method: "POST", headers, redirect: "manual" }));
+    if (!(reply instanceof Response)) throw new Error("Missing application response");
+    await reply.body?.cancel();
+    return reply.status;
+  };
+}
 
 /** @throws {never} */
 export function applicationResourceName() {
@@ -78,9 +93,15 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (chunk.length > 0 || !(await reader.read()).done) throw new InvalidManifest("Unexpected trailing data");
     if (!server || !code) return { assets };
     if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
-    const { mode, database, buckets } = server;
-    if (new Set([database, ...buckets]).size !== buckets.length + 1) throw new InvalidManifest("Duplicate application binding");
-    return { assets, server: { code, mode, database, buckets } };
+    const { database, buckets, postgres, services, secrets, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
+    const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []), ...(origins ?? [])].filter(Boolean);
+    if (new Set(names).size !== names.length || new Set(schedules).size !== (schedules?.length ?? 0) ||
+        Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
+    return { assets, server: {
+      code, mode, database, buckets, ...(postgres && { postgres }), ...(services && { services }),
+      ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
+      ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),
+    } };
   } finally {
     await reader.cancel().catch(() => undefined);
   }

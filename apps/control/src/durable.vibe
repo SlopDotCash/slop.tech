@@ -28,12 +28,13 @@ import { ListsService, persistentListsStore, organizationListHosts, projectAfter
 import { boatPlans, generationAdmission, policiesFor, projectAdmission, usageAdmission, usageSink } from "./policies.vibe"
 import { membershipCeiling } from "./organization.auth.vibe"
 import { serverRegistrar } from "./registration.vibe"
-import { SmokeTarget, customerDomains, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
+import { SmokeTarget, customerDomains, runApplicationSchedules, tenantPublication, trackedDispatch } from "./revision.publish.vibe"
+import { tenantInvoker } from "./revision.platform.ts"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "./revision.policy.vibe"
 import { githubActions } from "./github-actions.vibe"
 import { actionsAccess, isMergeQueue, MergeQueue, mirrorForChecks } from "./source.vibe"
 import { makeLeasedRevisionWork } from "./revision-work.vibe"
-import { dispatchQueue, dispatchScheduled, type QueueMessageLike } from "./scheduled.vibe"
+import { dispatchQueue, dispatchScheduled, usageCron, type QueueMessageLike } from "./scheduled.vibe"
 import { AuthService, edge } from "./worker.vibe"
 
 export interface CellShape {
@@ -118,6 +119,7 @@ const controlSecretNames: ReadonlyArray<string> = [
   "ARTIFACTS_NAMESPACE",
   "ARTIFACTS_TOKEN",
   "SNAPSHOT_BINDINGS",
+  "APP_CONNECTIONS",
   "PUSH_BODY_LIMIT",
   "RUNNERS_URL",
   "DEVICES_URL",
@@ -410,7 +412,10 @@ function cellLayers(areas: ReadonlyArray<AreaModule<string>>, reach: Reach) {
       ? customerDomains(routes, { apiUrl: "https://api.cloudflare.com", accountId, zoneId, token: hostnameToken, dispatchNamespace })
       : undefined
     const dispatch = publicationTarget && accountId && token && dispatchNamespace
-      ? { apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", r2ApiUrl: endpoints.r2 || undefined, accountId, dispatchNamespace, token }
+      ? {
+          apiUrl: endpoints.cloudflare || "https://api.cloudflare.com", r2ApiUrl: endpoints.r2 || undefined, accountId, dispatchNamespace, token,
+          connections: secrets.APP_CONNECTIONS, invoke: try sure(() => tenantInvoker(env?.DISPATCHER)),
+        }
       : undefined
     if (git && isD1Like(routes) && publicationTarget && dispatch) {
       const target = trackedDispatch(routes, dispatch)
@@ -547,9 +552,14 @@ export function controlWorker(
         if (!Cloudflare.Workers.isWorkerEvent(event)) return
         if (event.type === "scheduled") {
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
+          const invoke = tenantInvoker(workerEnv?.DISPATCHER)
+          const applications = controller.cron === usageCron && routes && invoke
+            ? Effect.tryPromise(() => runApplicationSchedules(routes, invoke, controller.scheduledTime)).pipe(
+                Effect.catch(() => Effect.logWarning("The application scheduler could not complete its sweep.")))
+            : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.asVoid(dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus)),
+              Effect.all([applications, dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus)], { discard: true }),
               Cells,
               cells,
             ),

@@ -4,7 +4,7 @@ import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, grace
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
-import { d1RouteStore, issuePrivatePreview, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
+import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
@@ -37,7 +37,7 @@ import { generationAdmission, policiesFor, projectAdmission, usageSink, workspac
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
 import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
-import { customerDomains, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
+import { customerDomains, runApplicationSchedules, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
@@ -53,6 +53,15 @@ module node {
   import type { WorkerFetchHandler } from "@vc/harness"
 
   /** @throws {never} */
+  export function publishedInvoker(prefix: string, namespace: string): (script: string, headers: Record<string, string>) => Promise<number> {
+    return async (script: string, headers: Record<string, string>) => {
+      const result = await fetch(`${prefix}/${script}/`, { method: "POST", headers: { ...headers, "x-vibestack-namespace": namespace } })
+      await result.body?.cancel()
+      return result.status
+    }
+  }
+
+  /** @throws {never} */
   export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string): (address: string, init?: RequestInit) => Promise<Response> {
     return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
       ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
@@ -62,6 +71,11 @@ module node {
           const target = new URL(request.url)
           const headers = new Headers(request.headers)
           headers.set("x-vibestack-namespace", namespace)
+          headers.set("x-vibestack-app-origin", target.origin)
+          if (headers.get("origin") === target.origin) {
+            headers.delete("origin")
+            headers.set("x-vibestack-same-origin", "1")
+          }
           const response = await fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
             headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined,
           })
@@ -213,7 +227,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedRoute, sha256Of, signEmailWebhook } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedInvoker, publishedRoute, sha256Of, signEmailWebhook } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -576,17 +590,18 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }))
     try same(created.status, 200)
     const { result } = try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Struct({ remote: Schema.String }) }))(created.json)
-    const { requirements, schema, server, client, resources, check: journey } = discussionProject
+    const { requirements, schema, server, client, resources, migration, check: journey } = discussionProject
     const backend = { path: "server/index.mjs", content: server }
     const replies = [
-      { kind: "tool_use", name: "plan", input: { server: true, requirements } },
+      { kind: "tool_use", name: "plan", input: { server: true, requirements, apiChecks: discussionProject.apiChecks } },
       { kind: "tool_use", name: "build", input: { server: false, summary: "Added a screen.", requirements, files: [
         { path: "src/App.tsx", content: "export default function App() { return <main>Discussion</main> }" },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [
         backend, { path: "server/schema.mjs", content: schema }, { path: "server/resources.json", content: resources },
+        { path: "server/migrations/0001_jobs.sql", content: migration },
       ], next: "Wire the UI and check approvals." } },
-      { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements, files: [
+      { kind: "tool_use", name: "build", input: { summary: "Readers can follow writers and submit work.", requirements: "Publish only.", apiChecks: discussionProject.apiChecks.slice(0, 1), files: [
         { path: "server/check.mjs", content: journey }, { path: "src/App.tsx", content: client },
       ] } },
       { kind: "tool_use", name: "inspect", input: { paths: ["server/index.mjs", "server/schema.mjs"] } },
@@ -618,7 +633,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       const sha = snapshot.buildState.sha
       if (!sha) return try Effect.die(snapshot.buildState.error ?? "No checked-in app")
       try same(snapshot.buildState.diffFiles?.map(row => row.path).sort(), edit ? [backend.path] :
-        ["server/check.mjs", "server/index.mjs", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
+        ["server/check.mjs", "server/index.mjs", "server/migrations/0001_jobs.sql", "server/resources.json", "server/schema.mjs", "src/App.tsx"])
       const credentials = try promise(() => sendHttp("POST", repos.replace(/\/repos$/, "/tokens"), {
         headers: { authorization: `Bearer ${token}` }, body: { repo: artifactsRepoName({ org, project }), scope: "read", ttl: 300 },
       }))
@@ -630,15 +645,24 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }
     const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
     const db = registry.db
-    const dispatch = { apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps" }
+    const prefix = `${endpoints.cloudflare}/__control/serve/${accountId}/hosted-apps`
+    const invoke = publishedInvoker(prefix, namespace)
+    const connections = JSON.stringify([branch, "refs/heads/main"].map(ref => ({
+      accountId, namespace: "hosted-apps", org, project, ref, bindings: [{ name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") }],
+    })))
+    const dispatch = { apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps", invoke, connections }
     const tracked = trackedDispatch(db, dispatch)
     const ingress = "tenant.slop.tech"
     const publication = tenantPublication(db, "production", dispatch)
-    const serve = publishedRoute(db, "production", ingress, `${endpoints.cloudflare}/__control/serve/${accountId}/hosted-apps`, namespace)
+    const serve = publishedRoute(db, "production", ingress, prefix, namespace)
     try promise(() => storeProductionPolicy(db, org, 1, null, false, true))
     try promise(() => storeProjectPolicy(db, org, project, 1, true))
     try promise(() => ensureDispatchNamespace(dispatch))
     const first = try submit(false)
+    const refused = try Effect.result(uploadRevision({ ...tracked, connections: "[]" }, {
+      revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
+    }))
+    try same(Result.isFailure(refused) ? refused.failure.issue : "uploaded", "serverSecret")
     effect function upload(input: typeof first, ref: string, version: number) {
       const source = { org, project, sha: input.sha, ref, id: pushId({ org, project }, ref, input.sha) }
       const artifact = try uploadRevision(tracked, { revision: source, ...input.bundle })
@@ -661,7 +685,21 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => publishInBrowser(url, serve))
     const main = try upload(first, "refs/heads/main", 1)
     try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
+    const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
+    try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
     const live = try publication.activate(main, 1, false)
+    const minute = Math.ceil(Date.now() / 120_000) * 120_000
+    const tick = (at: number) => promise(() => runApplicationSchedules(db, invoke, at))
+    const ticks = (base: string) => promise(async () => (await serve(base + "api/ticks", {
+      headers: { "x-slop-cron": "*/2 * * * *", "x-slop-time": "0", "x-slop-prepare": "1" },
+    })).json())
+    try same(try ticks(live + "/"), [])
+    try tick(minute)
+    try tick(minute)
+    try tick(minute + 60_000)
+    try same(try ticks(live + "/"), [{ minute, cron: "*/2 * * * *" }])
+    try same(try ticks(url), [])
+    try check(!!(try promise(() => db.prepare("SELECT bookmark FROM dispatch_restore_point WHERE script=?").bind(main.artifact.scriptName).first())), "The prior database can be recovered")
     const posts = () => promise(async () => (await serve(live + "/api/posts?limit=2")).json())
     try same(try posts(), [])
     const membership = (response: Response) => promise(async () => Schema.decodeUnknownSync(Schema.Struct({
@@ -677,6 +715,25 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same((try evidence(live + "/", testMember.token)).status, 401)
     try same((try evidence(live + "/", member.token)).status, 404)
     try same((try evidence(live + "/", member.token, "Private receipt")).status, 204)
+    const domain = "discussion.example.org"
+    const origin = "https://" + domain
+    try promise(() => ensureDomainAliases(db))
+    const claim = () => promise(() => db.prepare(`INSERT OR REPLACE INTO dispatch_domain_alias
+      (hostname, org_id, project_id, claim_id, custom_hostname_id, status, valid_until) VALUES (?,?,?,?,?,'active',?)`)
+      .bind(domain, org, project, ids.make("IdemKey"), "verified", Date.now() + 300_000).run())
+    try claim()
+    const session = try promise(() => serve(origin + "/api/join", { method: "POST", headers: { origin } }))
+    try same(session.status, 200)
+    const cookie = session.headers.get("set-cookie")?.split(";")[0]
+    if (!cookie) return try Effect.die("No app session")
+    const who = () => promise(async () => (await serve(origin + "/api/me", { headers: { cookie: cookie + "; vc_session=secret" } })).status)
+    try same(try who(), 200)
+    try same((try promise(() => serve(origin + "/api/me", { method: "DELETE", headers: { cookie, origin: "null" } }))).status, 403)
+    try same((try promise(() => serve(live + "/api/me", { headers: { cookie } }))).status, 401)
+    try same(try who(), 200)
+    try claim()
+    try same(try who(), 401)
+    try promise(() => publishInBrowser(origin + "/", serve, true))
     try promise(() => publishInBrowser(live + "/", serve))
     const second = try submit(true)
     const changed = try upload(second, "refs/heads/main", 2)
@@ -686,7 +743,18 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try posts(), ["First post"])
     try same(try publication.activate(main, 3, true), live)
     try same(try posts(), ["First post"])
+    const previous = first.bundle.server
+    if (!previous) return try Effect.die("Expected a server")
+    const modified = new TextDecoder().decode(previous.code).replace("0001_jobs.sql", "0001_changed.sql")
+    const invalid = try upload({ sha: sha256Of(modified).slice(0, 40), bundle: {
+      assets: first.bundle.assets, server: { ...previous, code: new TextEncoder().encode(modified) },
+    } }, "refs/heads/main", 4)
+    try check(Result.isFailure(try Effect.result(publication.activate(invalid, 4, false))), "Migrations cannot rewrite history")
+    try same(try posts(), ["First post"])
+    try same((try promise(() => serve(live + "/api/ticks"))).headers.get("x-slop-revision"), first.sha)
     try promise(() => storeProjectPolicy(db, org, project, 2, false))
+    try tick(minute + 120_000)
+    try same(try promise(() => db.prepare("SELECT minute FROM dispatch_tick").bind().first()), { minute: minute / 60_000 })
     try same((try promise(() => serve(live + "/api/join", { method: "POST" }))).status, 404)
   }
 }, 180_000)
@@ -747,6 +815,15 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             try check(Result.isFailure(rejected) && rejected.failure.stage === "artifact" && !rejected.failure.retryable, "an invalid artifact must not be served")
           }
           try same(observations.disposed, 7)
+          observations.artifact = web.postgres
+          const postgres = try buildRevision(config, pinned, checkout)
+          try same([postgres.server?.database, postgres.server?.postgres], [null, "HYPERDRIVE"])
+          observations.serverFailure = web.diagnostic
+          const diagnostic = try Effect.result(buildRevision(config, pinned, checkout))
+          if (Result.isSuccess(diagnostic)) return try Effect.die("A failed API journey cannot be published")
+          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", { request: 2, method: "GET", status: 200 }])
+          try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
+          try same(observations.disposed, 9)
         },
         Effect.sync(() => restore()),
       )

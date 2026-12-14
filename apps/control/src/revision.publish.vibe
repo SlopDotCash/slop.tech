@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
-import { d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
-import { checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget } from "@vc/hosting"
-import { CellStore, ids } from "@vc/kit"
+import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
+import { appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
+import { AppSchedule, CellStore, ids } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
@@ -16,6 +16,19 @@ async function ensureScripts(db: D1DatabaseLike) {
     PRIMARY KEY (account_id, namespace, script)
   )`).bind().run()
   await db.prepare("CREATE INDEX IF NOT EXISTS dispatch_script_owner ON dispatch_script(org_id, project_id, unverified, checked_at)").bind().run()
+}
+
+async function ensureJobHistory(db: D1DatabaseLike) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_tick (
+    route_key TEXT NOT NULL, cron TEXT NOT NULL, minute INTEGER NOT NULL, script TEXT NOT NULL,
+    status INTEGER, PRIMARY KEY(route_key, cron)
+  )`).bind().run()
+  await db.prepare("CREATE INDEX IF NOT EXISTS dispatch_tick_script ON dispatch_tick(script)").bind().run()
+}
+
+async function ensureRecovery(db: D1DatabaseLike) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_restore_point (
+    script TEXT PRIMARY KEY, bookmark TEXT NOT NULL, created_at INTEGER NOT NULL)`).bind().run()
 }
 
 const sameScript = "org_id = ? AND project_id = ? AND account_id = ? AND namespace = ? AND script = ? AND claim = ?"
@@ -113,6 +126,8 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
           const off = await db.prepare("SELECT 1 FROM dispatch_project_policy WHERE org_id = ? AND project_id = ? AND active = 0 AND seq > ?").bind(org, project, input).first()
           if (!off) throw new Error("Waiting for project deactivation")
           await ensureScripts(db)
+          await ensureJobHistory(db)
+          await ensureRecovery(db)
           const page = await db.prepare(`SELECT * FROM dispatch_script WHERE org_id = ? AND project_id = ? AND unverified = 0
             ORDER BY checked_at, script LIMIT ?`).bind(org, project, scriptPage).all()
           if (!page.success) throw new Error("Could not read Worker reservations")
@@ -125,6 +140,11 @@ export function purgeTenantScripts(db: D1DatabaseLike, dispatch?: DispatchConfig
               ? "pending" : !verifiedArtifact(sha, script) ? "unverified"
               : await retireRevision(dispatch, { org, project, sha }, script, claim, etag).catch(() => "pending")
             pending ||= status === "pending"
+            if (status === "removed") {
+              const jobs = await db.prepare("DELETE FROM dispatch_tick WHERE script = ?").bind(script).run()
+              const points = await db.prepare("DELETE FROM dispatch_restore_point WHERE script = ?").bind(script).run()
+              if (!jobs.success || !points.success) throw new Error("Could not retire application history")
+            }
             const written = status === "removed"
               ? await db.prepare(`DELETE FROM dispatch_script WHERE ${sameScript}`).bind(...target).run()
               : await db.prepare(`UPDATE dispatch_script SET checked_at = ?, unverified = ? WHERE ${sameScript}`)
@@ -265,6 +285,81 @@ function smokeRevision(target: SmokeTargetConfig, source: SourceRevision): boole
     source.sha === target.sha && source.ref === "refs/heads/main"
 }
 
+async function prepareProduction(db: D1DatabaseLike, dispatch: DispatchConfig, candidate: PublicationCandidate, routeKey: string, generation: number) {
+  const { source, artifact } = candidate
+  const current = await db.prepare(`SELECT s.resource_id FROM dispatch_storage s
+    JOIN dispatch_script w ON w.org_id = s.org_id AND w.project_id = s.project_id
+      AND w.account_id = s.account_id AND w.namespace = s.namespace
+    JOIN dispatch_project_policy q ON q.org_id = w.org_id AND q.project_id = w.project_id
+    JOIN dispatch_org_policy p ON p.org_id = w.org_id
+    WHERE s.org_id = ? AND s.project_id = ? AND s.account_id = ? AND s.namespace = ? AND s.scope = 'refs/heads/main' AND s.binding = ''
+      AND w.script = ? AND w.sha = ? AND w.etag = ? AND w.unverified = 0
+      AND q.active = 1 AND p.seq > 0 AND (p.stop_at IS NULL OR p.stop_at > ?)
+      AND (SELECT MAX(generation) FROM dispatch_release_intent WHERE route_key = ?) = ?`)
+    .bind(source.org, source.project, dispatch.accountId, dispatch.dispatchNamespace, artifact.scriptName, source.sha, artifact.etag,
+      Date.now(), routeKey, generation).first()
+  const { resource_id } = Schema.decodeUnknownSync(Schema.Struct({ resource_id: Schema.NonEmptyString }))(current)
+  await ensureRecovery(db)
+  const recorded = await db.prepare("SELECT 1 FROM dispatch_restore_point WHERE script = ?").bind(artifact.scriptName).first()
+  if (!recorded) {
+    const bookmark = await appBookmark(dispatch, resource_id)
+    const saved = await db.prepare("INSERT OR IGNORE INTO dispatch_restore_point (script, bookmark, created_at) VALUES (?, ?, ?)")
+      .bind(artifact.scriptName, bookmark, Date.now()).run()
+    if (!saved.success) throw new Error("Could not record a recovery point")
+  }
+  await prepareDatabase(dispatch, artifact.scriptName)
+}
+
+const Due = Schema.Array(Schema.Struct({
+  route_key: Schema.NonEmptyString, cron: AppSchedule, script: Schema.NonEmptyString,
+}))
+
+const scheduledReleases = `FROM dispatch_routes r
+  JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
+  JOIN dispatch_project_policy q ON q.org_id = p.org_id AND q.project_id = json_extract(r.payload, '$.projectId')
+  JOIN json_each(r.payload, '$.schedules') c
+  WHERE p.seq > 0 AND p.paused = 0 AND (p.stop_at IS NULL OR (typeof(p.stop_at) = 'integer' AND p.stop_at > ?))
+    AND q.active = 1 AND q.seq > 0 AND json_extract(r.payload,'$.status') = 'active'
+    AND json_extract(r.payload,'$.env') = 'production'`
+
+export async function runApplicationSchedules(db: D1DatabaseLike, invoke: NonNullable<DispatchConfig["invoke"]>, now: number) {
+  const minute = Math.floor(now / 60_000)
+  const at = minute * 60_000
+  const exists = await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_routes'").bind().first()
+  if (!exists) return
+  await ensureJobHistory(db)
+  const due = await db.prepare(`WITH jobs AS (
+    SELECT r.route_key, json_extract(r.payload, '$.scriptName') AS script, c.value AS cron,
+      substr(c.value, 1, instr(c.value, ' ') - 1) AS m,
+      substr(c.value, instr(c.value, ' ') + 1, length(c.value) - instr(c.value, ' ') - 6) AS h
+    ${scheduledReleases})
+    SELECT j.route_key, j.script, j.cron FROM jobs j LEFT JOIN dispatch_tick t ON t.route_key = j.route_key AND t.cron = j.cron
+    WHERE (t.minute IS NULL OR t.minute < ?) AND (j.h = '*' OR j.h = ?)
+      AND (j.m = '*' OR j.m = ? OR (j.m LIKE '*/%' AND ? % CAST(substr(j.m, 3) AS INTEGER) = 0))
+    ORDER BY t.minute, j.route_key, j.cron`)
+    .bind(at, minute, String(Math.floor(minute / 60) % 24), String(minute % 60), minute % 60).all()
+  if (!due.success) throw new Error("Could not load application schedules")
+  const jobs = Schema.decodeUnknownSync(Due)(due.results)
+  for (let i = 0; i < jobs.length; i += 4) {
+    await Promise.all(jobs.slice(i, i + 4).map(async ({ route_key, script, cron }) => {
+      const route = await lookupTenant(db, { route: route_key }, at)
+      if (route?.status !== "active" || route.env !== "production" || route.scriptName !== script || !script.endsWith("-live") ||
+          !route.schedules?.includes(cron) || !verifiedArtifact(route.revisionSha, script, "production")) return
+      const claim = await db.prepare(`INSERT INTO dispatch_tick (route_key, cron, minute, script)
+        SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${scheduledReleases}
+          AND r.route_key = ? AND json_extract(r.payload,'$.scriptName') = ? AND c.value = ?)
+        ON CONFLICT(route_key, cron) DO UPDATE SET minute = excluded.minute, script = excluded.script, status = NULL
+        WHERE dispatch_tick.minute < excluded.minute RETURNING minute`)
+        .bind(route_key, cron, minute, script, at, route_key, script, cron).first()
+      if (!claim) return
+      const status = await invoke(script, { "x-slop-cron": cron, "x-slop-time": String(at) }).catch(() => 502)
+      const saved = await db.prepare("UPDATE dispatch_tick SET status = ? WHERE route_key = ? AND cron = ? AND minute = ? AND script = ?")
+        .bind(status, route_key, cron, minute, script).run()
+      if (!saved.success) throw new Error("Could not record application job")
+    }))
+  }
+}
+
 export function tenantPublication(
   database: D1DatabaseLike,
   target: "production" | { readonly stage: "staging"; readonly smoke?: SmokeTargetConfig } | undefined,
@@ -272,6 +367,15 @@ export function tenantPublication(
 ): PublicationWork {
   const ingress = target === "production" ? "tenant.slop.tech" : "tenant-stage.slop.tech"
   return {
+    jobFailures: script => Effect.tryPromise({
+      try: async () => {
+        await ensureJobHistory(database)
+        const row = await database.prepare("SELECT COUNT(*) AS failed FROM dispatch_tick WHERE script = ? AND status IS NOT NULL AND status != 204")
+          .bind(script).first()
+        return Schema.decodeUnknownSync(Schema.Struct({ failed: Schema.Int }))(row).failed
+      },
+      catch: () => ({ retryable: true }),
+    }),
     registerPreview: (preview) => Effect.tryPromise({
       try: () => registerPrivatePreview(database, ingress, preview, Date.now()),
       catch: () => ({ retryable: true }),
@@ -292,10 +396,11 @@ export function tenantPublication(
       const route = smoke && smokeRevision(smoke, source)
         ? { kind: "custom" as const, hostname: smoke.hostname }
         : { kind: "production" as const, orgSlug, projectSlug }
-      if (rollback) {
+      if (rollback || candidate.artifact.storage) {
         if (!dispatch) throw { retryable: false }
         const exists = try Effect.tryPromise({
-          try: () => verifyDispatchWorker(dispatch, candidate.artifact),
+          try: async () => await currentConnections(dispatch, source, candidate.artifact.connections) &&
+            await verifyDispatchWorker(dispatch, candidate.artifact),
           catch: () => ({ retryable: true }),
         })
         if (!exists) throw { retryable: false }
@@ -307,11 +412,17 @@ export function tenantPublication(
             id: generation === candidate.version && !rollback ? source.id : JSON.stringify([source.id, generation]), sha: source.sha, generation, route,
           }
           await routes.reserve(intent)
+          if (!rollback && candidate.artifact.migrations && dispatch) {
+            const key = route.kind === "production" ? productionRouteKey(orgSlug, projectSlug) : customDomainKey(route.hostname)
+            await prepareProduction(database, dispatch, candidate, key, generation)
+          }
           return await routes.activate(intent, {
             orgId: org,
             projectId: project,
             scriptName: candidate.artifact.scriptName,
             revisionSha: source.sha,
+            ...(candidate.artifact.schedules ? { schedules: candidate.artifact.schedules } : {}),
+            ...(candidate.artifact.sessionCookie ? { sessionCookie: candidate.artifact.sessionCookie } : {}),
             ...(route.kind === "custom" ? { customHostname: route.hostname } : {}),
             env: "production",
             status: "active",

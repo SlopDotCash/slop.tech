@@ -2,7 +2,7 @@
 import { BoatProvider, makeBoatProviderLayer, type BoatCommandResult } from "@vc/containers"
 import { boatAcceptsCommands, downloadPinnedTool, RevisionServerIssue, ServerProbe, type Endpoints, type SourceRevision } from "@vc/kit"
 import type { BuiltRevision } from "@vc/hosting"
-import { applicationPackSource } from "@vc/checks"
+import { applicationPackSource, applicationToolSource } from "@vc/checks"
 import { downloadManifest, InvalidManifest } from "./revision.platform.ts"
 
 export interface BuildRepository {
@@ -86,6 +86,16 @@ const checkoutCommand = [
   'test "$(git rev-parse HEAD)" = "$SLOP_SHA"',
 ].join("\n")
 
+export function installApplicationTools(verify: boolean): string {
+  return `rm -rf -- /tmp/slop-verifier && mkdir /tmp/slop-verifier
+node <<'SLOP_TOOLS'
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+${applicationToolSource}
+await installApplicationTools("/tmp/slop-verifier", ${verify});
+SLOP_TOOLS`
+}
+
 export const restoreDependencies = [
   "if test -f .gitmodules; then",
   "  urls=$(git config --file .gitmodules --get-regexp '^submodule\\..*\\.url$')",
@@ -117,7 +127,7 @@ const webBuildCommand = [
 ].join("\n")
 
 export function packCommand(outputPath: string, tools = "/tmp/slop-verifier"): string {
-  return `node --input-type=module <<'SLOP_PACK'
+  return `node <<'SLOP_PACK'
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 ${applicationPackSource}
@@ -135,7 +145,7 @@ function buildCommand(restored: boolean): string {
     "set -eu",
     revisionEnvironment,
     restored ? unchanged : [
-      "(mkdir /tmp/slop-verifier && cd /tmp/slop-verifier && printf '{\"private\":true}' > package.json && pnpm add --ignore-scripts esbuild@0.28.2 miniflare@5.20261113.0-beta)",
+      installApplicationTools(false),
       restoreDependencies, "pnpm --if-present run gen", prepareWorkspace,
     ].join("\n"),
     webBuildCommand,

@@ -254,6 +254,13 @@ export default Alchemy.Stack(
     const controlStorage = yield* retainStateful(Cloudflare.R2.Bucket("ControlStorage", {}));
     const controlQueue = yield* Cloudflare.Queues.Queue("ControlQueue", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
     const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
+    const dispatchNamespace = ctx.dev
+      ? undefined
+      : yield* retainStateful(
+          Cloudflare.WorkersForPlatforms.DispatchNamespace("Tenants", {
+            name: dispatchNamespaceName,
+          }),
+        );
     const controlWorker = yield* control(assets, {
       db: controlDb,
       ...controlRouting,
@@ -266,6 +273,7 @@ export default Alchemy.Stack(
         STORAGE: controlStorage,
         CONTROL_QUEUE: controlQueue,
         DISPATCH_ROUTES_DB: dispatchRoutesDb,
+        ...(dispatchNamespace ? { DISPATCHER: dispatchNamespace } : {}),
       },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
     yield* Cloudflare.Queues.Consumer("ControlQueueConsumer", {
@@ -275,13 +283,6 @@ export default Alchemy.Stack(
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const dispatchRoutes = yield* retainStateful(Cloudflare.KV.Namespace("DispatchRoutes", {}));
-    const dispatchNamespace = ctx.dev
-      ? undefined
-      : yield* retainStateful(
-          Cloudflare.WorkersForPlatforms.DispatchNamespace("Tenants", {
-            name: dispatchNamespaceName,
-          }),
-        );
     const dispatchUsage = yield* Cloudflare.AnalyticsEngine.Dataset("DispatchUsage", {
       dataset: `vibecloud_dispatch_${stageTarget.stage.replaceAll("-", "_")}`,
     });

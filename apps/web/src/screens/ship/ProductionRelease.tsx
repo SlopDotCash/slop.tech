@@ -141,6 +141,12 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
           {canBuild ? <Button asChild size="sm" variant="outline"><Link to={to.chat(project.org, project.project)}>Open project chat</Link></Button> : null}
         </div>
       ) : <span className="text-lg font-medium">{loading ? "Loading production" : release === undefined ? "Production publishing is unavailable" : "Not live yet"}</span>}
+      {production?.failedJobs ? (
+        <Alert variant="warn">
+          {production.failedJobs === 1 ? "A background job failed" : `${production.failedJobs} background jobs failed`} on v{production.version}.
+          {canBuild ? <> <Link to={to.chat(project.org, project.project)}>Review in chat</Link></> : null}
+        </Alert>
+      ) : null}
       {unavailable && !resolving && !loading ? (
         <p role="status" className="text-sm text-muted-foreground">
           {unmerged ? <>This thread hasn’t reached main. <Link to={to.spine(project.org, project.project, "build", selected)}>Review build</Link></>
@@ -155,7 +161,9 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
           </div>
           <span className="break-all font-mono text-xs text-muted-foreground">{candidate.sha}</span>
           {candidate.storage ? <p className="text-sm text-muted-foreground">
-            The app and API ship together. Preview {candidate.storage === "databaseAndFiles" ? "records and files stay" : "data stays"} separate from production.
+            The app and API ship together. Preview {candidate.storage.endsWith("AndFiles") ? "records and files stay" : "data stays"} separate from production.
+            {candidate.migrations ? " We’ll save a recovery point before updating the database." : ""}
+            {candidate.schedules ? " Background jobs start once this version is live." : ""}
           </p> : null}
           {combined ? <p className="text-sm text-muted-foreground">This version includes a merge on main. The plan and sharing details describe the original chat.</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">

@@ -10,7 +10,11 @@ export interface CloudflareConfig {
   readonly namespace?: string;
 }
 
-export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & { readonly r2ApiUrl?: string };
+export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & {
+  readonly r2ApiUrl?: string;
+  readonly connections?: string;
+  readonly invoke?: (script: string, headers: Record<string, string>) => Promise<number>;
+};
 
 export interface WorkerModule {
   readonly name: string;
@@ -182,6 +186,14 @@ export async function retireAppDatabase(config: DispatchConfig, name: string, id
     method: "DELETE", headers: cfHeaders(config), redirect: "error",
   });
   if (response.status !== 404) await parseEnvelope<unknown>(response, "delete app database");
+}
+
+export async function appBookmark(config: DispatchConfig, database: string): Promise<string> {
+  const response = await fetch(`${databases(config)}/${encodeURIComponent(database)}/time_travel/bookmark`, {
+    headers: cfHeaders(config), redirect: "error",
+  });
+  const record = await parseEnvelope<unknown>(response, "record recovery point");
+  return Schema.decodeUnknownSync(Schema.Struct({ bookmark: Schema.NonEmptyString }))(record).bookmark;
 }
 
 const TenantBucket = Schema.Struct({ name: Schema.NonEmptyString, creation_date: Schema.NonEmptyString });

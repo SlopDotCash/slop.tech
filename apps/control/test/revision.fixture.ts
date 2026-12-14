@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +15,19 @@ import { build } from "esbuild";
 
 export const discussionProject = {
   requirements: "Members publish a post, follow each other and reply. Contributors upload private evidence. Only the owner can approve a submitted bounty.",
-  resources: JSON.stringify({ buckets: ["EVIDENCE"] }),
+  apiChecks: [
+    { story: "Publish a post", method: "POST", path: "/api/posts", status: 200 },
+    { story: "Reject anonymous posts", method: "POST", path: "/api/posts", status: 401 },
+    { story: "Follow another member", method: "POST", path: "/api/follow", status: 200 },
+    { story: "Read the feed", method: "GET", path: "/api/feed", status: 200 },
+    { story: "Attach evidence", method: "PUT", path: "/api/evidence", status: 204 },
+    { story: "Keep evidence private", method: "GET", path: "/api/evidence", status: 404 },
+    { story: "Submit work", method: "POST", path: "/api/submit", status: 200 },
+    { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
+    { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
+  ],
+  resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], sessionCookie: "__Host-discussion" }),
+  migration: "CREATE TABLE jobs (minute INTEGER PRIMARY KEY, cron TEXT NOT NULL);",
   client: `import { useState } from "react"
     export default function App() {
       const [posts, update] = useState<string[]>([])
@@ -37,25 +49,37 @@ export const discussionProject = {
     "CREATE TABLE IF NOT EXISTS bounty (id INTEGER PRIMARY KEY, owner INTEGER, contributor INTEGER, approved INTEGER NOT NULL DEFAULT 0)"
   ]`,
   server: `import { schema } from "./schema.mjs"
-    export default { async fetch(request,{DB, EVIDENCE}) {
+    export default {
+      async scheduled({ scheduledTime, cron }, { DB }, ctx) {
+        ctx.waitUntil(DB.prepare("INSERT INTO jobs VALUES (?,?)").bind(scheduledTime,cron).run())
+      },
+      async fetch(request,{DB, EVIDENCE, APP_KEY}) {
       const url = new URL(request.url)
-      if (request.headers.has("cookie") || request.headers.has("authorization") || request.headers.has("referer") ||
+      if (!APP_KEY) return new Response(null,{status:503})
+      const cookie = request.headers.get("cookie")
+      if ((cookie && !/^__Host-discussion=[a-f0-9-]+$/.test(cookie)) || request.headers.has("authorization") || request.headers.has("referer") ||
           url.pathname.includes("_slop") || request.headers.has("x-vc-session")) return new Response(null,{status:400})
       const path = url.pathname.slice(5)
+      if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
       await DB.batch(schema.map(sql => DB.prepare(sql)))
       const sql = (text,...values) => DB.prepare(text).bind(...values)
       if (path === "join" && request.method === "POST") {
         const token = crypto.randomUUID()
         const member = await sql("INSERT INTO members(token) VALUES (?) RETURNING id", token).first()
-        return Response.json({ token, id: member.id }, { headers: { "Set-Cookie": "app=private" } })
+        return Response.json({ token, id: member.id }, { headers: { "Set-Cookie": "__Host-discussion=" + token + "; HttpOnly; Secure; Path=/" } })
       }
       if (path === "posts" && request.method === "GET") {
         const limit = Number(url.searchParams.get("limit"))
         return Response.json((await sql("SELECT text FROM posts ORDER BY id LIMIT ?", limit).all()).results.map(p => p.text))
       }
-      const member = await sql("SELECT id FROM members WHERE token=?",request.headers.get("x-app-token") ?? "").first()
+      const member = await sql("SELECT id FROM members WHERE token=?",request.headers.get("x-app-token") ?? cookie?.split("=")[1] ?? "").first()
       if (!member) return new Response(null,{status:401})
       const actor = member.id
+      if (path === "me" && request.method === "GET") return Response.json(actor)
+      if (path === "me" && request.method === "DELETE") {
+        await sql("DELETE FROM members WHERE id=?", actor).run()
+        return new Response(null, { status: 204, headers: { "Set-Cookie": "__Host-discussion=; Max-Age=0; HttpOnly; Secure; Path=/" } })
+      }
       if (path === "evidence") {
         const key = "private/" + actor
         if (request.method === "PUT") {
@@ -86,9 +110,17 @@ export const discussionProject = {
     } }`,
   check: `import assert from "node:assert/strict"
     export default async function check(request) {
+      assert.deepEqual(await (await request("/api/ticks")).json(), [])
       const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })
       const writer = await (await post("join")).json()
       const reader = await (await post("join")).json()
+      const browser = request.session()
+      const registration = await browser("/api/join", {method:"POST"})
+      assert.equal(registration.headers.get("set-cookie"), null)
+      assert.equal(await (await browser("/api/me")).json(), (await registration.json()).id)
+      assert.equal((await request.session()("/api/me")).status,401)
+      assert.equal((await browser("/api/me",{method:"DELETE"})).status,204)
+      assert.equal((await browser("/api/me")).status,401)
       const entry = await (await post("posts",writer.token,{ text: "Hello" })).json()
       assert.equal((await post("posts",null,{ text: "Spoof" })).status, 401)
       await post("follow", reader.token, { author: writer.id })
@@ -116,6 +148,9 @@ export async function packageCommit(remote: string, branch: string, sha: string,
       "fetch", "--no-tags", "--depth=1", remote, branch]);
     await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
     assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
+    const plan = JSON.parse(readFileSync(join(cwd, "slop.project.json"), "utf8"));
+    assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
+    assert.equal(plan.requirements, discussionProject.requirements);
     mkdirSync(join(cwd, "dist"));
     writeFileSync(join(cwd, "dist/index.html"), '<main id="root"></main><script type="module" src="./app.js"></script>');
     await build({
@@ -132,7 +167,7 @@ export async function packageCommit(remote: string, branch: string, sha: string,
   }
 }
 
-export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>) {
+export async function publishInBrowser(url: string, request: (address: string, init?: RequestInit) => Promise<Response>, ownDomain = false) {
   const browser = await chromium.launch();
   try {
     const open = async () => {
@@ -140,13 +175,32 @@ export async function publishInBrowser(url: string, request: (address: string, i
       await page.route("**/*", async route => {
         const input = route.request();
         if (!input.url().startsWith(url)) return route.abort();
-        const response = await request(input.url(), { method: input.method(), headers: input.headers(), body: input.postData() });
+        const response = await request(input.url(), { method: input.method(), headers: await input.allHeaders(), body: input.postData() });
         await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() });
       });
-      await page.goto(url);
+      const response = await page.goto(url);
+      assert.strictEqual(response?.status(), 200, "The application loads on its published host");
+      if (ownDomain) assert.ok(response?.headers()["content-security-policy"]?.includes("allow-same-origin"));
       return page;
     };
     const author = await open();
+    if (ownDomain) {
+      const registration = await author.evaluate(async () => {
+        const reply = await fetch("./api/join", { method: "POST" });
+        if (!reply.ok) throw new Error("Join failed with HTTP " + reply.status);
+        return reply.json();
+      });
+      const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Int }))(registration);
+      await author.reload();
+      const cookie = (await author.context().cookies()).find(item => item.name.startsWith("__Host-app-"));
+      assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Lax");
+      assert.strictEqual(await author.evaluate(async () => (await fetch("./api/me")).json()), id);
+      const outsider = await open();
+      assert.strictEqual(await outsider.evaluate(async () => (await fetch("./api/me")).status), 401);
+      assert.strictEqual(await author.evaluate(async () => (await fetch("./api/me", { method: "DELETE" })).status), 204);
+      assert.strictEqual((await author.context().cookies()).some(item => item.name.startsWith("__Host-app-")), false);
+      return;
+    }
     await author.getByRole("button", { name: "Publish" }).click();
     await author.getByText("First post").waitFor();
     const reader = await open();
@@ -200,7 +254,56 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
       }`);
     execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
-    return { sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")) };
+    const failed = (check: string) => {
+      writeFileSync(join(cwd, "server/check.mjs"), check);
+      const result = spawnSync("sh", ["-ec", pack("failed.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /SLOP_SERVER:serverJourney/);
+      return result.stderr;
+    };
+    failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
+    failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
+    const requirements = join(cwd, "slop.project.json");
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+      { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
+    ] }));
+    const missing = failed(`export default async request => {
+      await request("/api/posts",{ method:"POST", body:"Published" })
+      await request("/api/posts")
+      await request("/api/posts/7",{ method:"PATCH" })
+    }`);
+    assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    rmSync(requirements);
+    const diagnostic = failed(`import { strict as assert } from "node:assert";
+      export default async request => {
+        await request("/api/posts", {method:"POST",body:"private text"})
+        assert.equal((await request("/api/posts?token=private")).status, 401)
+      }`);
+    writeFileSync(join(cwd, "server/resources.json"), JSON.stringify({ postgres: "HYPERDRIVE" }));
+    writeFileSync(join(dist, "_worker.js"), `import pg from ${JSON.stringify(realpathSync(new URL(import.meta.resolve("pg"))))};
+      export default { async fetch(request, env) {
+        const client = new pg.Client({ connectionString: env.HYPERDRIVE.connectionString });
+        await client.connect();
+        try {
+          if (request.method === "POST") {
+            await client.query("CREATE TABLE posts (body TEXT NOT NULL)");
+            await client.query("INSERT INTO posts VALUES ($1)", [await request.text()]);
+            return Response.json({saved:true}, { status:201 });
+          }
+          return Response.json((await client.query("SELECT * FROM posts")).rows);
+        } finally { await client.end() }
+      } }`);
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict";
+      export default async request => {
+        assert.equal((await request("/api/posts", {method:"POST", body:"A post"})).status, 201);
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"A post"}]);
+      }`);
+    execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
+    return {
+      sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
+      postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic,
+    };
   } finally {
     rmSync(cwd, { force: true, recursive: true });
   }
@@ -412,6 +515,7 @@ export function stubBoatRevision(
     created: number;
     tokens: unknown[];
     failNextCommand: boolean;
+    serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: string;
     failure?: "network" | "transport" | "timeout" | "invalidReport" | "source";
@@ -656,6 +760,9 @@ export function stubBoatRevision(
           return Response.json({ success: false, exitCode: 1, stdout: JSON.stringify({ ok: false, results }), stderr: stderr + "\nTS2307" });
         }
         return Response.json({ success: ok, exitCode: ok ? 0 : 1, stdout: JSON.stringify({ ok, results }), stderr });
+      }
+      if (command.command.includes("SLOP_PACK") && observations.serverFailure) {
+        return Response.json({ success: false, exitCode: 65, stderr: observations.serverFailure });
       }
       if (command.command.includes("SLOP_PACK") && observations.failure) {
         if (observations.failure === "transport") return Response.json({ error: "refused" }, { status: 403 });

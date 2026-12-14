@@ -2,6 +2,16 @@
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 
+export const ApiChecks = Schema.Array(Schema.Struct({
+  story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
+  method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+  path: Schema.String.check(Schema.isPattern(/^\/api(?:\/(?::[A-Za-z]\w*|[A-Za-z0-9_-][A-Za-z0-9_.-]*))*$/), Schema.isMaxLength(180)),
+  status: Schema.Union([
+    Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })),
+    Schema.Int.check(Schema.isBetween({ minimum: 400, maximum: 499 })),
+  ]),
+})).check(Schema.isMinLength(1), Schema.isMaxLength(128))
+
 export const ListingSchema = Schema.Struct({
   title: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   description: Schema.NonEmptyString.check(Schema.isMaxLength(320)),
@@ -77,18 +87,60 @@ export const RevisionSetupFailure = Schema.Literals([
 ])
 export type RevisionSetupFailure = typeof RevisionSetupFailure.Type
 
+export const AppSchedule = Schema.String.check(Schema.isPattern(/^(?:\*|\*\/[1-9]|\*\/[1-5][0-9]|[0-9]|[1-5][0-9]) (?:\*|[0-9]|1[0-9]|2[0-3]) \* \* \*$/))
+export const AppBinding = Schema.String.check(Schema.isPattern(/^(?!ASSETS$)[A-Z][A-Z0-9_]{0,62}$/))
+export const AppCookie = Schema.String.check(Schema.isPattern(/^__Host-[a-zA-Z][a-zA-Z0-9_-]{0,55}$/), Schema.isPattern(/^__Host-(?!(?:vc|vibecloud)[_-])/i))
+export const AppService = Schema.Struct({
+  name: AppBinding,
+  entrypoint: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_]{0,62}$/))),
+})
+export const AppResources = Schema.Struct({
+  database: Schema.NullOr(AppBinding),
+  buckets: Schema.Array(AppBinding).check(Schema.isMaxLength(4)),
+  postgres: Schema.optionalKey(AppBinding),
+  services: Schema.optionalKey(Schema.Array(AppService).check(Schema.isMaxLength(16))),
+  secrets: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(32))),
+  email: Schema.optionalKey(AppBinding),
+  schedules: Schema.optionalKey(Schema.Array(AppSchedule).check(Schema.isMaxLength(8))),
+  origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
+  readOnly: Schema.optionalKey(Schema.Literal(true)),
+  sessionCookie: Schema.optionalKey(AppCookie),
+  migrations: Schema.optionalKey(Schema.Literal(true)),
+})
+
+export interface RevisionAsset {
+  readonly path: string
+  readonly content: Uint8Array
+}
+
+export type RevisionServer = typeof AppResources.Type & {
+  readonly code: Uint8Array
+  readonly mode: "api" | "worker"
+}
+
 export const RevisionArtifactSchema = Schema.Struct({
   scriptName: Schema.NonEmptyString,
   etag: Schema.NonEmptyString,
-  storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles"])),
+  storage: Schema.optionalKey(Schema.Literals(["database", "databaseAndFiles", "postgres", "postgresAndFiles"])),
+  connections: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  schedules: AppResources.fields.schedules,
+  sessionCookie: AppResources.fields.sessionCookie,
+  migrations: AppResources.fields.migrations,
 })
 
-export const RevisionServerIssue = Schema.Literals(["serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverCheckMissing"])
-export const ServerProbe = Schema.Struct({
+export const RevisionServerIssue = Schema.Literals([
+  "serverEntry", "serverBinding", "serverPostgres", "serverJourney", "serverCheckMissing",
+  "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
+])
+export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
-})
+}), Schema.Struct({
+  expectation: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })),
+  method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+  status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
+})])
 const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "incompatibleTypes", "unproved", "staleSpec",

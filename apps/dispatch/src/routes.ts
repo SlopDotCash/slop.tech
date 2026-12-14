@@ -1,4 +1,4 @@
-import { ids, threadNumberOf } from "@vc/kit"
+import { AppCookie, ids, RevisionArtifactSchema, threadNumberOf } from "@vc/kit"
 import { Schema } from "effect"
 import { PREVIEW_TTL_MS } from "./security.ts"
 
@@ -16,6 +16,9 @@ export interface RouteRecord {
   readonly projectId: string
   readonly scriptName: string
   readonly revisionSha?: string
+  readonly schedules?: readonly string[]
+  readonly sessionCookie?: string
+  readonly session?: { readonly app: string; readonly browser: string }
   readonly env: RouteEnv
   readonly status: RouteStatus
   readonly threadId?: string
@@ -116,6 +119,9 @@ function isRouteStatus(value: unknown): value is RouteStatus {
 }
 
 /** @throws {never} */
+const isSchedules = Schema.is(RevisionArtifactSchema.fields.schedules)
+const isAppCookie = Schema.is(AppCookie)
+
 export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   let obj: unknown = raw
   if (typeof raw === "string") {
@@ -131,6 +137,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
   if (typeof rec.projectId !== "string" || rec.projectId === "") return undefined
   if (typeof rec.scriptName !== "string" || rec.scriptName === "") return undefined
   if (!isRouteEnv(rec.env) || !isRouteStatus(rec.status)) return undefined
+  if (rec.schedules !== undefined && !isSchedules(rec.schedules)) return undefined
+  if (rec.sessionCookie !== undefined && !isAppCookie(rec.sessionCookie)) return undefined
   const limitsRaw = typeof rec.limits === "object" && rec.limits !== null && !Array.isArray(rec.limits)
     ? (rec.limits as Record<string, unknown>)
     : undefined
@@ -144,6 +152,8 @@ export function decodeRouteRecord(raw: unknown): RouteRecord | undefined {
     orgId: rec.orgId,
     projectId: rec.projectId,
     scriptName: rec.scriptName,
+    ...(rec.schedules ? { schedules: rec.schedules } : {}),
+    ...(rec.sessionCookie ? { sessionCookie: rec.sessionCookie } : {}),
     ...(typeof rec.revisionSha === "string" ? { revisionSha: rec.revisionSha } : {}),
     env: rec.env,
     status: rec.status,
@@ -233,7 +243,7 @@ const projectAllowed = (payload: string, suffix = "Id") => `EXISTS (SELECT 1 FRO
 export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: string } | { readonly route: string }, now: number) {
   const alias = "domain" in key
   const match = await db.prepare(
-    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id" : ""}
+    `SELECT ${productionAllowed} AS allowed, r.payload${alias ? ", a.org_id, a.project_id, a.claim_id" : ""}
      FROM dispatch_routes r
      LEFT JOIN dispatch_org_policy p ON p.org_id = json_extract(r.payload, '$.orgId')
      ${alias ? `JOIN dispatch_domain_alias a ON r.route_key = 'prod:' || replace(lower(a.org_id), '_', '-') || '--' || replace(lower(a.project_id), '_', '-')
@@ -241,11 +251,15 @@ export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: s
        AND length(trim(a.claim_id)) > 0 AND length(trim(a.custom_hostname_id)) > 0
        AND typeof(a.valid_until) = 'integer' AND a.valid_until > ?` : "WHERE r.route_key = ?"}
        AND ${projectAllowed("r.payload")}`,
-  ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
+  ).bind(now, ...(alias ? [key.domain, now] : [key.route])).first<{ readonly org_id?: unknown; readonly project_id?: unknown; readonly claim_id?: unknown; readonly payload: unknown; readonly allowed: unknown }>()
   if (!match) return undefined
   const route = decodeRouteRecord(match.payload)
   if (!route || (alias && (route.orgId !== match.org_id || route.projectId !== match.project_id))) return undefined
-  return match.allowed === 1 || route.status !== "active" ? route : { ...route, status: "stopped" as const }
+  if (match.allowed !== 1 && route.status === "active") return { ...route, status: "stopped" as const }
+  if (!alias || !route.sessionCookie || typeof match.claim_id !== "string") return route
+  const scope = JSON.stringify([key.domain, route.orgId, route.projectId, match.claim_id, route.sessionCookie])
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope))
+  return { ...route, session: { app: route.sessionCookie, browser: "__Host-app-" + hex(new Uint8Array(digest)) } }
 }
 
 const grantWindow = 30 * 60_000

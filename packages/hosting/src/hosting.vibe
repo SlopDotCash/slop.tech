@@ -299,7 +299,7 @@ const hostingLens = (work?: PublicationWork): Lens<App, App, HostingDetail> => (
       })
     }
     const previews = [...byThread.values()].sort((a, b) => a.thread - b.thread)
-    const release = try readRelease(key, app)
+    const release = try readRelease(key, app, work)
     if (previews.length === 0 && release === undefined) return []
     const row: HostingDetailRow = {
       kind: "hosting_detail",
@@ -1288,7 +1288,7 @@ const hostingTools = (domains: DomainService | "standalone" | undefined, work?: 
         effect {
           const key = (input.key ?? "") as InstanceKey
           const app = try readHostingState(key)
-          const release = try withReleaseStore(readRelease(key, app), Effect.succeed(undefined))
+          const release = try withReleaseStore(readRelease(key, app, work), Effect.succeed(undefined))
           const inventory = input.inventory && key === "" && acting.role === "Owner" ? try hostedResources() : undefined
           const receipt = try withReleaseStore(domainFor(key), Effect.succeed(undefined))
           return {

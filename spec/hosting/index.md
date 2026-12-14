@@ -202,6 +202,24 @@ The Build result identifies a checked backend. Publish shows which
 storage the app uses and explains that preview data stays separate.
 Keep that information with each release, including after a rollback.
 
+An application may use an existing PostgreSQL connection, a Worker
+service, a mail sender or server secrets. The project supplies binding
+names and any required service entrypoint. The platform resolves them
+only within the same account, namespace, organization, project and
+branch. A repository cannot choose a provider resource by identifier.
+Never create a paid service as a side effect of a build. Block a missing
+connection and identify its kind. Recheck the approved connections and
+the exact uploaded script before activation, including a rollback.
+
+The optional `APP_CONNECTIONS` entry in the encrypted control configuration
+is an array of grants. Each grant names `accountId`, `namespace`, `org`,
+`project`, `ref` and `bindings`. A binding has a `name` and a Cloudflare
+`type`. Use `hyperdrive` with `id`, `service` with `service` and any
+`entrypoint`, `send_email` with `allowed_sender_addresses` and
+`allowed_destination_addresses`, or `secret_text` with `text`.
+Require distinct resources for preview and production. Never send a
+grant to the model, browser, source repository or build machine.
+
 ```quint
 pure def alwaysEachThreadKeepsItsPreview(a: App): bool =
   ((a.passed.length() > 0) iff (a.threads.length() > 0 or checkedOf(0, a) > 0)) and
@@ -338,6 +356,35 @@ query, body and application credentials, only after resolving the same
 grant and lifecycle policy as the page. Strip the mount, preview grant
 and platform credentials. Static sites remain read-only. A browser in
 the sandbox can send JSON to the mounted API without Slop cookies.
+
+Use an application token in the shared preview and on managed subdomains.
+Never forward a platform cookie or accept a browser's opaque origin as
+proof of identity. An app can declare one `__Host-` session cookie for its
+verified customer domain. Only there, allow same-origin requests with
+the app's own session. Require that exact origin for browser writes.
+Scope the browser cookie to the host, project and current domain claim.
+Keep it secure, HTTP-only and inaccessible to sibling sites. Preserve
+logout and expiry. A new claim cannot use the previous claim's sessions.
+An app can declare names for public URL bindings. Derive each URL from
+the validated host, never from source configuration or a forwarded header.
+
+Numbered SQLite migrations belong to the private Worker. Apply them
+to an empty database during verification, then to the selected preview
+or approved production database. Take a recovery bookmark before changing
+production. Record each migration and its digest atomically with its SQL.
+Refuse to replace a recorded migration. A code rollback never reapplies
+or undoes an earlier migration. A failed preparation keeps the old route.
+
+Scheduled work belongs to the live release. Deliver the original schedule
+and minute only to the current active production Worker. Reserve each
+scheduled minute once for the project and schedule. Skip paused, suspended,
+deleted and unapproved applications and every preview. A public request
+cannot invoke the platform's database preparation or scheduler.
+For each schedule keep the latest delivery time, release and outcome.
+Publish shows when a background job fails, including a failure in work
+the handler deferred. A failure of one job cannot prevent delivery to
+the next application. Remove the delivery records and recovery bookmarks
+when the application is purged.
 
 Before uploading a checked Worker, reserve its exact name in the dispatch
 account and namespace for the active project. A Worker carries independent

@@ -9,6 +9,8 @@ const Revision = Schema.Struct({
   revisionId: SourceRevisionSchema.fields.id,
   sha: SourceRevisionSchema.fields.sha,
   storage: RevisionArtifactSchema.fields.storage,
+  schedules: RevisionArtifactSchema.fields.schedules,
+  migrations: RevisionArtifactSchema.fields.migrations,
 })
 const Candidate = Schema.Struct({ ...Revision.fields, branch: Schema.Literal(0), version: Schema.Int })
 const Approval = Schema.Union([
@@ -25,6 +27,7 @@ const Production = Schema.Struct({
   version: Schema.Int,
   url: Schema.String,
   status: Schema.Literals(["live", "stopped"]),
+  failedJobs: Schema.optional(Schema.Int),
 })
 const Archived = Schema.Struct({ ...Revision.fields, version: Schema.Int })
 schema Release {

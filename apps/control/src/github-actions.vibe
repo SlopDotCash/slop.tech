@@ -194,7 +194,14 @@ export function githubActions(dispatch: RevisionTarget, storage: unknown, author
       catch: () => invalid,
     })
     try authorize(source, binding, source.owner, false)
-    const artifact = try uploadRevision(dispatch, { revision: source, ...bundle })
+    const uploaded = try Effect.result(uploadRevision(dispatch, { revision: source, ...bundle }))
+    if (Result.isFailure(uploaded)) {
+      if (!uploaded.failure.issue) throw uploaded.failure
+      return { source, evidence, outcome: {
+        kind: "failed" as const, seconds: seconds.slice(0, 9), failedSeconds: seconds[9]!, issue: uploaded.failure.issue,
+      } }
+    }
+    const artifact = uploaded.success
     if (branch === "main") {
       if (!isBucket(storage)) throw invalid
       const saved = try Effect.tryPromise({

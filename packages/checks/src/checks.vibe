@@ -350,6 +350,11 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   serverEntry: "The backend did not build. Check the Worker entry point, its imports and the server build output.",
   serverBinding: "This backend needs additional services. Review the bindings in its deployment configuration before publishing.",
   serverPostgres: "This backend requires a PostgreSQL connection. Connect it before publishing or migrate the application to the managed SQLite database.",
+  serverSecret: "A required server secret is missing. Ask an owner to connect it for this environment. Keep the value out of chat.",
+  serverMail: "Email is not connected for this environment. Ask an owner to approve the sender and recipients.",
+  serverService: "A Worker service or its required entrypoint is not connected for this environment. Check the project’s approved services.",
+  serverSchedule: "The scheduled job could not run. Check the scheduled handler and the declared times.",
+  serverMigration: "The database could not apply the migration. Check the order and SQL. Keep previously applied migrations unchanged.",
   serverJourney: "The backend check failed. Exercise the API in server/check.mjs and verify the result with a second request against a fresh database.",
   serverCheckMissing: "Add server/check.mjs to test a real action and verify its result through the API before publishing.",
   incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
@@ -379,10 +384,13 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     return { diagnostic: setupGuidance[setupFailure], setupFailure, repairable: false }
   }
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
-    issue === "serverEntry" || issue === "serverJourney" || issue === "serverCheckMissing"
+    issue === "serverEntry" || issue === "serverJourney" || issue === "serverCheckMissing" ||
+    issue === "serverMigration" || issue === "serverSchedule"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   return {
-    diagnostic: probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
+    ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
+    diagnostic: probe && "expectation" in probe ? `Backend check ${probe.expectation} in the plan never reached the expected result (${probe.method}, HTTP ${probe.status}). Check the route and the scenario in server/check.mjs.`
+      : probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
       : issue ? issueGuidance[issue] : started
       ? stageGuidance[stage]
       : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again.",
@@ -429,7 +437,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         cached: false,
         secs: outcome.seconds[i],
         ...(stageName === "Preview" && outcome.kind === "passed" && outcome.artifact.storage
-          ? { backend: true, log: outcome.artifact.storage === "databaseAndFiles"
+          ? { backend: true, log: outcome.artifact.storage.endsWith("AndFiles")
             ? "The API check passed with an isolated database and file storage."
             : "The API check passed with an isolated database." } : {}),
       }
@@ -441,6 +449,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
         ...(stages[failedStage] ?? {}),
         cached: false,
         secs: outcome.failedSeconds,
+        ...("issue" in outcome && outcome.issue?.startsWith("server") ? { backend: true } : {}),
         log: guidance.diagnostic,
         setupFailure: guidance.setupFailure,
       }
@@ -925,7 +934,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly repairable?: boolean; readonly setupFailure?: RevisionSetupFailure }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly expectation?: number; readonly repairable?: boolean; readonly setupFailure?: RevisionSetupFailure }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
       if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined

@@ -89,7 +89,10 @@ pure val fair_arrive = "weak"
 
 The report belongs to one accepted push. Download pinned tools over HTTPS,
 retry a transient transfer failure at most twice within the command deadline,
-and verify the archive digest before unpacking. Restoring dependencies and
+and verify the archive digest before unpacking. Hosted checks and the
+GitHub workflow use the same verifier for a project's pinned dependency or
+vendored Vibestack version. An unsupported version stops verification.
+Restoring dependencies and
 verifying the project happen on that commit. Public GitHub submodules are checked out
 at the commit recorded in the parent repository without its credentials.
 When the workspace includes Eliza and declares its generation step, that
@@ -99,10 +102,29 @@ commit. Check the bundled server against disposable resources and exercise
 its HTTP journey. A missing Worker, an unmet binding or a failed server
 journey must stop the release. Report the kind of failure so the agent can
 repair source errors without retrying a missing provider indefinitely.
-For a failed API check, report the request number, method and status.
+For each approved backend story check, observe a response to its expected
+method and path with its expected status. A named path parameter matches
+one segment. Never count an HTML page, a different method, or an unobserved
+request. If a check is missing, identify it by its number in the plan and
+report the expected method and status. For a failed API call, report the
+request number, method and status. Build links the expected backend
+checks to Plan. Chat uses the submitted plan to identify the story
+affected by a missing observation.
 Never copy a URL, credentials, request body or a stack trace from the app
-into the chat. If an API check changes data, test the result with another
-request on the same disposable database.
+into the chat. Require a successful write followed by a separate read
+on the same disposable database. An explicitly read-only API must
+demonstrate two successful reads and refuse writes in the runtime.
+Run probes with the same restricted headers and response visibility as
+the deployed app. Test separately signed-in users with isolated sessions.
+Read Worker requirements from the project and its deployment manifest.
+Build compatible Node modules for the Worker runtime. Use disposable
+PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
+requested schedules where present. Use isolated test values for credentials.
+A check may supply local settings for its own declared secret bindings,
+for example to route test delivery to an offline email inbox. Discard
+those settings with the test database. Never package them with the app.
+Do not count an HTML fallback as a working API. Check for provider grants
+after running the isolated tests and before publishing.
 Keep private modules outside both the public site and the native package.
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent

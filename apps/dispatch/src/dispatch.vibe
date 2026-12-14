@@ -23,6 +23,7 @@ import {
   sanitizeForwardRequest,
   appMethods,
   appPreflight,
+  sessionRequestAllowed,
   tenantRequest,
   tenantResponse,
 } from "./security.ts"
@@ -79,13 +80,17 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
       (server ? method !== "OPTIONS" && !appMethods.includes(method) : method !== "GET" && method !== "HEAD"))) {
     return refusalResponse(request, { status: 405, code: "method_not_allowed", title: "Method Not Allowed", detail: "This deployment does not support that method." })
   }
+  const session = server && parsed.mode === "tenant" && parsed.kind === "custom" ? route.session : undefined
+  if (session && !sessionRequestAllowed(request, parsed.host)) {
+    return refusalResponse(request, { status: 403, code: "origin_forbidden", title: "Forbidden", detail: "Open this app on its own domain." })
+  }
   if (server && method === "OPTIONS") return appPreflight(request)
   const forwarded = isolated
-    ? tenantRequest(request, asset, server)
+    ? tenantRequest(request, asset, server, session)
     : sanitizeForwardRequest(request, parsed.host, route.env, parsed.mode === "exact")
   const result = (effect {
     const upstream = try tryPromise(() => invokeUserWorker(env, route, forwarded))
-    const response = isolated ? tenantResponse(upstream, parsed.host, route.revisionSha, method, parsed.mode === "private", "mount" in parsed ? parsed.mount : "") : upstream
+    const response = isolated ? tenantResponse(upstream, parsed.host, route.revisionSha, method, parsed.mode === "private", "mount" in parsed ? parsed.mount : "", session) : upstream
     return { response, failed: false as const, logMessage: undefined as string | undefined }
   }) catch (error) => {
     const failure = classifyDispatchFailure(error)

@@ -712,13 +712,15 @@ effect function exportOptions(cell: Project, input: typeof Selection.Type, viewe
   const managed = snapshot?.resources ?? []
   const stores = published ? [published.production, ...(published.history ?? [])].map(release => release.storage) : []
   const primary = managed.find(item => item.key === "")
-  if (stores.some(Boolean) && !primary?.sqlite) throw "The production database snapshot is unavailable. Export source instead."
-  if (stores.includes("databaseAndFiles") && !primary?.files) throw "The application file snapshot is unavailable. Export source instead."
+  const postgres = stores.some(store => store === "postgres" || store === "postgresAndFiles")
+  if (stores.some(store => store === "database" || store === "databaseAndFiles") && !primary?.sqlite) throw "The production database snapshot is unavailable. Export source instead."
+  if (postgres && !primary?.postgres) throw "The production PostgreSQL snapshot is unavailable. Export source instead."
+  if (stores.some(store => store?.endsWith("AndFiles")) && !primary?.files) throw "The application file snapshot is unavailable. Export source instead."
   if (new Set(managed.map((item) => item.key)).size !== managed.length || new Set(managed.map((item) => item.id)).size !== managed.length ||
       managed.some((item) => !resources.some((resource) => resource.key === item.key))) throw "The registered data sources no longer match the project."
   for (const resource of resources) {
     const bound = managed.find((item) => item.key === resource.key)
-    if ((resource.engine === "Postgres") !== !!bound?.postgres || (resource.engine === "Sqlite" && resource.database > 0 && !bound?.sqlite)) {
+    if ((resource.engine === "Postgres" || (resource.key === "" && postgres)) !== !!bound?.postgres || (resource.engine === "Sqlite" && resource.database > 0 && !bound?.sqlite)) {
       throw "The " + resource.engine + " snapshot is unavailable. Export source instead."
     }
     if ((resource.service !== "NoService") !== !!bound?.service) throw "The service's Dockerfile is unavailable. Export source instead."
