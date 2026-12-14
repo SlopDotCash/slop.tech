@@ -30,8 +30,10 @@ import { assetLimits, readCheckArtifact } from "./src/revision.platform.ts"
 const [path, expected] = process.argv.slice(1)
 if (statSync(path).size > assetLimits.siteBytes + assetLimits.serverBytes + assetLimits.indexBytes + 4100) throw new Error("Oversized receipt")
 const checked = await readCheckArtifact(readFileSync(path), JSON.parse(expected))
-if (checked.kind === "failed") process.stdout.write(JSON.stringify(checked))
-else {
+if (checked.kind === "failed") {
+  const { orderedStages } = await import("@vc/checks")
+  process.stdout.write(JSON.stringify({ ...checked, stage: orderedStages[checked.seconds.length] }))
+} else {
   const { assets, server } = checked.bundle
   const digest = body => createHash("sha256").update(body).digest("hex")
   process.stdout.write(JSON.stringify({
@@ -52,7 +54,10 @@ const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const names = Schema.Array(Schema.NonEmptyString);
 const seconds = Schema.Array(Schema.Int);
 const Receipt = Schema.fromJsonString(Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("failed"), seconds, failedSeconds: Schema.Int, issue: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({
+    kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
+    issue: Schema.optionalKey(Schema.NonEmptyString), probe: Schema.optionalKey(Schema.Unknown),
+  }),
   Schema.Struct({
     kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,
     worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
@@ -79,6 +84,7 @@ function verify(context: CliContext, input: string, scenario: "feed" | "cash" | 
   const repo = realpathSync(resolve(context.cwd, input));
   const source = selected?.source ?? Schema.decodeUnknownSync(commit)(execute(repo, "git", ["rev-parse", "--verify", "HEAD^{commit}"]));
   git("init", "-q", "-b", "main");
+  if (scenario) step(`Reading the recorded ${scenario} commit ${source}`);
   git("fetch", "-q", "--no-tags", "--no-recurse-submodules", "--depth=1", "--", repo, source);
   const original = git("rev-parse", "FETCH_HEAD^{tree}");
   if (git("rev-parse", "FETCH_HEAD") !== source) throw new Error("Unexpected checkout");
@@ -116,7 +122,10 @@ function verify(context: CliContext, input: string, scenario: "feed" | "cash" | 
     source, original, sha, tree, workflow: createHash("sha256").update(workflow.join("\n")).digest("hex"),
     ...(scenario ? { scenario, model: "scripted", expectations } : {}), scope: "isolated", ...checked,
   };
-  if (checked.kind === "failed") return { ok: false, message: `Application check stopped at stage ${String(checked.seconds.length + 1)}.`, data };
+  if (checked.kind === "failed") {
+    const reason = checked.issue ? ` (${checked.issue})` : "";
+    return { ok: false, message: `Application check stopped at ${checked.stage}${reason}.`, data };
+  }
   if (scenario && !checked.worker) return { ok: false, message: "The import did not produce a Worker.", data };
   return { ok: true, data, lines: [
     `Verified ${sha} with ${String(checked.assets)} public files${checked.worker ? " and a private Worker" : ""}.`,

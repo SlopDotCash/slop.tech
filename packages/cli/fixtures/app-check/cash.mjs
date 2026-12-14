@@ -6,7 +6,7 @@ export default async function check(request, { page }) {
   const session = request.session()
   const challenge = "/api/v1/points/wallet-sign-in/challenge"
   const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ address: "0x" + "42".repeat(20) }) }
-  const first = await page.evaluate(async ([url, options]) => (await fetch(url, options)).json(), [challenge, init])
+  const first = await page.evaluate(async ([url, options]) => (await globalThis.fetch(url, options)).json(), [challenge, init])
   await page.getByText("Maintainer", { exact: true }).first().click()
   await page.reload()
   await page.getByText("Contributor", { exact: true }).first().waitFor()

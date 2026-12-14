@@ -1,5 +1,6 @@
 // spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"
 import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { snapshotHost } from "../src/commands/snapshots.ts";
 import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
@@ -161,6 +162,28 @@ function makeTempSqliteCell(dir: string, filename: string, cellName: string, opt
 }
 
 describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
+  it('app-check: refuse a different history without using local edits (spec/checks/index.md, "The leased container reports results for the revision it actually checked")', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "private-app-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+      git("init", "-q", "-b", "main");
+      fs.writeFileSync(path.join(dir, "package.json"), "{}");
+      git("add", "package.json");
+      git("-c", "user.name=Test", "-c", "user.email=test@slop.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "unrelated");
+      fs.writeFileSync(path.join(dir, "package.json"), "uncommitted-token");
+      const status = () => [git("rev-parse", "HEAD"), git("status", "--porcelain"), git("diff")];
+      const before = status();
+      const result = await execCli(["app-check", "--json", "--case", "feed", "--directory", dir]);
+      expect(result.code).toBe(1);
+      expect(result.json).toMatchObject({ ok: false, data: { stage: expect.stringMatching(/[0-9a-f]{40}/) } });
+      expect(result.out + result.err).not.toContain(dir);
+      expect(result.out + result.err).not.toContain("uncommitted-token");
+      expect(status()).toEqual(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('deploy: verify all public example links against the live Studio release (spec/projects/index.md, "Story: Start a project from a prompt")', async () => {
     let fault: "links" | "home" | "prefix" | "health" | "revision" | "malformed" | "none" = "links";
     const revision = "ab".repeat(20);
