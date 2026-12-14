@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"; spec/billing/index.md, "Story: Know what everything costs"
 import { offerPrice } from "@vc/billing"
-import { type ComponentProps, type ComponentType, useState } from "react"
+import { type ComponentProps, type ComponentType, useCallback, useState } from "react"
 import links from "../../../links.json" with { type: "json" }
 import { Icon } from "../../Icon.tsx"
 import { Link } from "../../Link.tsx"
@@ -19,25 +19,38 @@ const sites = [
   ["AlphaPhone", links.alpha, "alpha"],
 ] as const
 
-function startWhenVisible(video: HTMLVideoElement | null) {
+function startWhenVisible(video: HTMLVideoElement | null, motion: MediaQueryList | undefined, requested: boolean) {
   if (!video) return
   video.muted = true
-  if (typeof IntersectionObserver === "undefined") {
-    void video.play().catch(() => undefined)
-    return
-  }
-  const visibility = new IntersectionObserver(([entry]) => {
-    if (entry.isIntersecting) void video.play().catch(() => undefined)
+  let manual = requested && motion?.matches === true
+  let visible = typeof IntersectionObserver === "undefined"
+  const sync = () => {
+    if (visible && (!motion?.matches || (manual && !video.ended))) void video.play().catch(() => undefined)
     else video.pause()
+  }
+  const change = () => {
+    manual = false
+    sync()
+  }
+  const visibility = visible ? undefined : new IntersectionObserver((entries) => {
+    visible = video.isConnected && entries.at(-1)?.isIntersecting === true
+    sync()
   }, { threshold: 0.25 })
-  visibility.observe(video)
-  return () => visibility.disconnect()
+  motion?.addEventListener("change", change)
+  if (visibility) visibility.observe(video)
+  else sync()
+  return () => {
+    motion?.removeEventListener("change", change)
+    visibility?.disconnect()
+    video.pause()
+  }
 }
 
 function Walkthrough() {
   const [step, setStep] = useState(0)
-  const [reduced] = useState(() => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches)
+  const [motion] = useState(() => typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : undefined)
   const [requests, setRequests] = useState(0)
+  const playback = useCallback((video: HTMLVideoElement | null) => startWhenVisible(video, motion, requests > 0), [motion, requests])
   const stage = spine[step][1]
   const src = "/showcase/" + stage.toLowerCase()
   return (
@@ -60,7 +73,7 @@ function Walkthrough() {
         </div>
       </div>
       <video
-        ref={reduced && !requests ? undefined : startWhenVisible}
+        ref={playback}
         key={src + requests}
         aria-label={stage + " in Slop Studio"}
         src={src + ".mp4"}
@@ -69,7 +82,7 @@ function Walkthrough() {
         muted
         preload="none"
         disablePictureInPicture
-        onEnded={() => { if (!reduced) setStep((step + 1) % spine.length) }}
+        onEnded={() => { if (!motion?.matches) setStep((step + 1) % spine.length) }}
         className="pointer-events-none aspect-[8/5] w-full rounded-xl border border-border bg-card object-cover shadow-lg"
       />
     </section>
