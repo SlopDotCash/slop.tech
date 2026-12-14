@@ -17,7 +17,8 @@ module issuer {
       if (!response.ok) throw new Error("The local Actions issuer refused this request")
       return response.text()
     }
-    return { keys, issue }
+    const redirected: typeof globalThis.fetch = async () => globalThis.Response.redirect(endpoint + "/.well-known/jwks", 307)
+    return { keys, issue, redirected }
   }
 }
 import { actions } from issuer
@@ -25,7 +26,7 @@ import { actions } from issuer
 it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and costs no Slop credits" — authenticate only the approved Actions run before releasing signing authority`, () => effect {
   provide startTwins(["githubusercontent"]) {
     const { endpoints } = try Twins
-    const { issue, keys } = try Effect.try(() => actions(endpoints.githubusercontent))
+    const { issue, keys, redirected } = try Effect.try(() => actions(endpoints.githubusercontent))
     const identity = {
       audience: "https://slop.tech/native/approve", repository: "publisher/studio", repositoryId: 74, runId: 25,
       workflowSha: "b".repeat(40), environment: "Release:prod",
@@ -40,8 +41,7 @@ it.live(`spec/builds/index.md, "GitHub native execution keeps its authority and 
     }
     const verify = (patch: object, header?: object) => Effect.tryPromise(async () => verifyNativeWorkflow(await issue({ ...claims, ...patch }, header), identity, keys))
     assert.isTrue(try verify({}))
-    assert.isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims), identity,
-      async () => Response.redirect(endpoints.githubusercontent + "/.well-known/jwks", 307))))
+    assert.isFalse(try Effect.tryPromise(async () => verifyNativeWorkflow(await issue(claims), identity, redirected)))
     assert.isTrue(try verify({ sub: "repo:Publisher/Studio:environment:Release%3Aprod" }))
     for (const changed of [
       { iss: "https://example.invalid" }, { aud: "another approval" }, { sub: "repo:Publisher/Studio:ref:refs/heads/main" },
