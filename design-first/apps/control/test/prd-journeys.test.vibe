@@ -6,7 +6,7 @@ import { fullTwinLayer, inStack, onMain, openDatabase, pushBranch, scratchDir, s
 import { Twins, r2TwinKeys, r2TwinSecrets } from "@vc/twins"
 import { BoatProvider, makeBoatProviderLayer } from "@vc/containers"
 import type { Goal } from "@vc/swarm"
-import { billingClock, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
+import { billingClock, lookupKeyOf, signStripePayload, stripeApiVersion, type Account } from "@vc/billing"
 import type { BuildView } from "@vc/builds"
 import type { Conversation, Turn } from "@vc/chat"
 import type { DocumentView, Download } from "@vc/design"
@@ -1371,7 +1371,7 @@ interface AccountView {
 effect function reopenLegacyAccount(env: FullStack, person: PersonId) {
   const cell = { kind: "person", person } as const
   const db = openDatabase(dbPathFor(env.dir, cell))
-  db.run("update machine set state = json_remove(state, '$.reminder.failed', '$.heardAt', '$.freeFrom', '$.back', '$.owed', '$.told') where area = 'billing'")
+  db.run("update machine set state = json_remove(state, '$.reminder.failed', '$.heardAt', '$.failedAt', '$.planAt', '$.reportedPlan', '$.freeFrom', '$.back', '$.owed', '$.told') where area = 'billing'")
   db.close()
   try env.stack.cells.crash(cell)
 }
@@ -1492,7 +1492,10 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try env.signUp(other)
       const otherStart = Math.floor(env.stack.clockNow() / 1000)
       const otherSub = { id: "sub_other", customer: "cus_other", status: "active", metadata: { person: other }, items: { data: [{ current_period_start: otherStart, current_period_end: otherStart + 30 * 86400, price: { product: "slop_p20" } }] } }
+      try fromStripe("evt_other_updated_first", "customer.subscription.updated", { ...otherSub, cancel_at_period_end: true })
       try fromStripe("evt_other_created", "customer.subscription.created", otherSub)
+      const firstUpdate = try valueOf<AccountView>(env, `session:${other}`, "billing_readAccount", { person: other })
+      try same([firstUpdate.account.plan, firstUpdate.account.ending], ["P20", true])
       try fromStripe("evt_other_deleted", "customer.subscription.deleted", { ...otherSub, status: "canceled", ended_at: otherStart })
 
       const spent = try account()
@@ -1503,8 +1506,19 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try fromStripe("evt_upgrade_failed", "invoice.payment_failed", { billing_reason: "subscription_update", parent: { subscription_details: { subscription: renewed.account.subscription, metadata: { person: owner } } }, lines: { data: [] } })
       const upgradeFailed = try account()
 
-      const failing = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", { method: "POST", raw: `customer=${renewed.account.customer}`, headers: stripeKey })
-      try env.stack.fetchTwin("stripe", `/v1/subscriptions/${renewed.account.subscription}`, { method: "POST", raw: `default_payment_method=${failing.json.id}`, headers: stripeKey })
+      effect function declineRenewal(subscription: Account) {
+        const failing = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/payment_methods/pm_card_chargeCustomerFail/attach", { method: "POST", raw: `customer=${subscription.customer}`, headers: stripeKey })
+        try env.stack.fetchTwin("stripe", `/v1/subscriptions/${subscription.subscription}`, { method: "POST", raw: `default_payment_method=${failing.json.id}`, headers: stripeKey })
+      }
+      effect function retryPayment(customer: string) {
+        const invoices = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", `/v1/invoices?customer=${customer}&status=open`, { headers: stripeKey })
+        try same(invoices.json.data.length, 1)
+        const payment = try env.stack.fetchTwin("stripe", `/v1/invoices/${invoices.json.data[0]?.id ?? ""}/pay`, { method: "POST", raw: "payment_method=pm_card_visa", headers: stripeKey })
+        try expectStatus(payment, 200, "j11 pay the outstanding invoice")
+        try env.stack.cells.settle()
+        try env.stack.deliverAll()
+      }
+      try declineRenewal(renewed.account)
       try env.stack.advanceClock(31 * dayMs)
       try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: {} })
       try env.stack.cells.settle()
@@ -1513,10 +1527,13 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try env.stack.fetchTwin("stripe", "/v1/products", { method: "POST", raw: "id=slop_pro800&name=slop.tech%20%24200%20a%20month", headers: stripeKey })
       const largest = try env.stack.fetchTwin<{ readonly id: string }>("stripe", "/v1/prices", { method: "POST", raw: "currency=usd&unit_amount=20000&recurring[interval]=month&lookup_key=slop_pro800&product=slop_pro800", headers: stripeKey })
       const lastLarge = try sent("High")
-      effect function forPlan(plan: "Pro400" | "Pro800") {
-        try expectStatus(try env.apiTool("billing_openPortal", `session:${owner}`, { person: owner, plan }), 200, "j11 openPortal")
+      try retryPayment(failed.account.customer)
+      const recovered = try account()
+      try same([recovered.account.pastDue, recovered.account.plan, recovered.credits], [false, "Pro100", 69.9])
+      effect function forPlan(plan: Parameters<typeof lookupKeyOf>[0], person = owner) {
+        try expectStatus(try env.apiTool("billing_openPortal", `session:${person}`, { person, plan }), 200, "j11 openPortal")
         try env.stack.cells.settle()
-        return (try account()).account.portal
+        return (try valueOf<AccountView>(env, `session:${person}`, "billing_readAccount", { person })).account.portal
       }
       const portal = try forPlan("Pro800")
       const upgraded = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
@@ -1527,11 +1544,16 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       if (paidPlan?.plan !== "Pro800" || !(paidPlan.planRevision > 0)) return try die(new Error("The app did not receive the paid plan"))
       const delayed = wireSignal({ kind: "person", person: owner }, projRef, "" as InstanceKey, "billingPlanHosting",
         { plan: paidPlan.plan }, paidPlan.planRevision)
-      const smallerPortal = try forPlan("Pro400")
-      const smaller = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", "/v1/prices?lookup_keys[]=slop_pro400&active=true", { headers: stripeKey })
-      const downgraded = try env.stack.http.post(smallerPortal, undefined, { raw: `action=switch&price=${smaller.json.data[0]?.id ?? ""}`, headers: form })
-      try env.stack.cells.settle()
-      try env.stack.deliverAll()
+      effect function switchTo(plan: Parameters<typeof lookupKeyOf>[0], person: PersonId) {
+        const session = try forPlan(plan, person)
+        const prices = try env.stack.fetchTwin<{ readonly data: ReadonlyArray<{ readonly id: string }> }>("stripe", `/v1/prices?lookup_keys[]=${lookupKeyOf(plan)}&active=true`, { headers: stripeKey })
+        const result = try env.stack.http.post(session, undefined, { raw: `action=switch&price=${prices.json.data[0]?.id ?? ""}`, headers: form })
+        try expectStatus(result, 303, `j11 switch to ${plan}`)
+        try env.stack.cells.settle()
+        try env.stack.deliverAll()
+        return result
+      }
+      const downgraded = try switchTo("Pro400", owner)
       const moving = try account()
       const keptPlan = try env.stack.http.post(portal, undefined, { raw: `action=switch&price=${largest.json.id}`, headers: form })
       try env.stack.cells.settle()
@@ -1597,8 +1619,8 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       try same([checkoutUrl !== replaced, upgradeFailed.account.pastDue], [true, false])
       try same([spent.credits, renewed.account.plan, renewed.account.period, renewed.credits, renewed.account.periodEnds > spent.account.periodEnds], [39.9, "Pro100", spent.account.period + 1, 69.9, true])
       try same([failed.account.plan, failed.account.pastDue, failed.account.period, failed.credits], ["Pro100", true, renewed.account.period, 40])
-      try same([lastLarge, larger.account.plan, larger.account.next, larger.credits], [["Applied", "NoReason", 39.9], "Pro800", "Pro800", 39.9])
-      try same([downgraded.status, moving.account.plan, moving.account.next, moving.credits, keptPlan.status, kept.account.plan, kept.account.next], [303, "Pro800", "Pro400", 39.9, 303, "Pro800", "Pro800"])
+      try same([lastLarge, larger.account.plan, larger.account.next, larger.credits], [["Applied", "NoReason", 39.9], "Pro800", "Pro800", 69.9])
+      try same([downgraded.status, moving.account.plan, moving.account.next, moving.credits, keptPlan.status, kept.account.plan, kept.account.next], [303, "Pro800", "Pro400", 69.9, 303, "Pro800", "Pro800"])
       try same([ending.account.plan, ending.account.ending, cancelledTwice], ["Pro800", true, 409])
       try same([stale.account.plan, stale.account.next, stale.account.ending], ["Pro800", "Pro800", true])
       try same([lapsed.account.plan, lapsed.account.subscription, lapsed.account.lapsedAt >= 0, lapsed.account.appsPaused, lapsed.account.ended.length], ["Free", "", true, false, 3])
@@ -1645,6 +1667,9 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
       const bought = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
       const untouched = try valueOf<AccountView>(env, `session:${neighbor}`, "billing_readAccount", { person: neighbor })
       try same([bought.credits, bought.account.plan, untouched.credits], [55, "Business100Annual", 40])
+      try switchTo("Business1200", buyer)
+      const scheduled = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([scheduled.account.plan, scheduled.account.next, scheduled.credits], ["Business100Annual", "Business1200", bought.credits])
       const payment = bought.account.orders.find((item) => item.id === order)?.payment
       try check(!!payment, "top-up must record its payment")
       const refunded = try env.stack.fetchTwin("stripe", "/v1/refunds", { method: "POST", raw: `payment_intent=${payment}&amount=500`, headers: stripeKey })
@@ -1661,10 +1686,33 @@ it.live(`Choose a plan (spec/billing/index.md, "Story: Choose a plan"): retain t
         lines: { data: [{ amount: -100, pricing: { price_details: { product: "slop_pro100" } } },
           { amount: 100_000, period: { start, end }, pricing: { price_details: { product: "slop_pro400annual" } } }] },
       }
-      try fromStripe("evt_year", "invoice.paid", changedInterval)
-      try fromStripe("evt_year_duplicate", "invoice.payment_succeeded", changedInterval)
+      try switchTo("Pro400Annual", neighbor)
+      try env.stack.advanceClock(1000)
+      try switchTo("Pro400", neighbor)
+      try fromStripe("evt_year", "invoice.paid", changedInterval, start)
+      try fromStripe("evt_year_duplicate", "invoice.payment_succeeded", changedInterval, start)
       const yearly = try valueOf<AccountView>(env, `session:${neighbor}`, "billing_readAccount", { person: neighbor })
       try same([yearly.account.plan, yearly.account.periodStarts, yearly.account.periodEnds, yearly.credits], ["Pro400Annual", start * 1000, end * 1000, untouched.credits + 120])
+      try same(yearly.account.next, "Pro400")
+      try declineRenewal(scheduled.account)
+      try env.stack.advanceClock(scheduled.account.periodEnds - env.stack.clockNow())
+      try env.stack.fetchTwin("stripe", "/__twin/advance-billing-cycle", { method: "POST", body: { subscription: scheduled.account.subscription } })
+      try env.stack.cells.settle()
+      try env.stack.deliverAll()
+      const overdue = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([overdue.account.plan, overdue.account.next, overdue.account.pastDue], ["Business100Annual", "Business1200", true])
+      try retryPayment(scheduled.account.customer)
+      const switched = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same(switched.account.pastDue, false)
+      try same(switched.credits - overdue.credits, 360)
+      try same([switched.account.plan, switched.account.next, switched.account.periodStarts], ["Business1200", "Business1200", scheduled.account.periodEnds])
+      try fromStripe("evt_late_failure", "invoice.payment_failed", {
+        billing_reason: "subscription_cycle",
+        parent: { subscription_details: { subscription: switched.account.subscription, metadata: { person: buyer } } },
+        lines: { data: [{ period: { start: switched.account.periodStarts / 1000, end: switched.account.periodEnds / 1000 } }] },
+      })
+      const settled = try valueOf<AccountView>(env, `session:${buyer}`, "billing_readAccount", { person: buyer })
+      try same([settled.account.pastDue, settled.credits], [false, switched.credits])
       try env.stack.close()
     }
   },

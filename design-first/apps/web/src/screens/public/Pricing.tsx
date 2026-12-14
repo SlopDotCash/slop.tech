@@ -17,7 +17,7 @@ import { ids, type ProjectId } from "@vc/kit"
 import type { Viewer } from "../../session.vibe"
 import { LoadFailed } from "../../shell/Notices.tsx"
 import { CancelPlan } from "../account/Billing.tsx"
-import { count, priceText, periodText } from "../account/words.ts"
+import { count, offerText, priceText, periodText } from "../account/words.ts"
 import { roomSaid, sizeHints } from "../project/words.ts"
 
 const gives = (plan: Plan) => plan === "Free"
@@ -79,12 +79,12 @@ function PlanButton({ runtime, viewer, account, plan, choice, back }: { readonly
   }
 }
 
-function Chosen({ runtime, viewer, plan }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly plan: PaidPlan }) {
-  const { busy, go } = useStripe(runtime, viewer, plan, "Checkout", "")
+function Chosen({ runtime, viewer, plan, choice }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly plan: PaidPlan; readonly choice: "Checkout" | "Portal" }) {
+  const { busy, go } = useStripe(runtime, viewer, plan, choice, "")
   return (
     <Alert role="status">
       <div className="flex flex-wrap items-center gap-3">
-        <span className="grow">You chose {priceText(plan)} {periodText(plan)}. Pay for it on Stripe's page.</span>
+        <span className="grow">{offerText(plan)}</span>
         <Button size="sm" loading={busy} disabled={busy} onClick={() => void go()}>Continue to Stripe</Button>
       </div>
     </Alert>
@@ -100,12 +100,10 @@ function BackTo({ runtime, viewer, project }: { readonly runtime: AppRuntime; re
 function YourPlans({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
   const live = useLive(runtime, `account/${viewer.id}`, () => accountOf(viewer.id))
   const account = live.kind === "value" ? live.value.account : undefined
-  const notice = live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your plan" />
-    : chosen !== undefined && choiceFor(viewer, account, chosen) === "Checkout" ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} />
-    : undefined
+  const notice = live.kind === "failed" ? <LoadFailed why={live.error} retry={live.retry} subject="Your plan" /> : undefined
   const project = from === undefined ? undefined : ids.parse("ProjectId", from)
   const back = project === undefined ? undefined : <BackTo runtime={runtime} viewer={viewer} project={project} />
-  return <Plans key={account?.plan} runtime={runtime} viewer={viewer} account={account} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
+  return <Plans key={chosen ?? account?.plan} runtime={runtime} viewer={viewer} account={account} chosen={chosen} notice={notice} back={back} returnTo={project === undefined ? "" : to.tab(project, "design")} />
 }
 
 export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly chosen: PaidPlan | undefined; readonly from: string | undefined }) {
@@ -115,10 +113,12 @@ export function Pricing({ runtime, viewer, chosen, from }: { readonly runtime: A
 const choiceFor = (viewer: Viewer | undefined, account: Account | undefined, plan: Plan): PlanChoice =>
   viewer === undefined ? "SignInFirst" : account === undefined ? "NoChoice" : choiceOn(account, true, plan)
 
-function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
-  const [yearly, setYearly] = useState(() => annualPlan(account?.plan ?? "Free"))
-  const [points, setPoints] = useState(() => tierOf(account?.plan ?? "Free").points || 100)
+function Plans({ runtime, viewer, account, chosen, notice, back, returnTo }: { readonly runtime: AppRuntime; readonly viewer: Viewer | undefined; readonly account: Account | undefined; readonly chosen?: PaidPlan; readonly notice: ReactNode; readonly back: ReactNode; readonly returnTo: string }) {
+  const initial = tierOf(chosen ?? account?.plan ?? "Free")
+  const [yearly, setYearly] = useState(initial.annual)
+  const [points, setPoints] = useState(initial.points || 100)
   const shown = plans.filter((p) => p === "Free" || (annualPlan(p) === yearly && tierOf(p).points === points))
+  const pending = chosen && shown.includes(chosen) ? choiceFor(viewer, account, chosen) : undefined
   const levels = plans.filter((p) => p !== "Free" && !annualPlan(p) && !businessPlan(p))
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-10">
@@ -126,6 +126,7 @@ function Plans({ runtime, viewer, account, notice, back, returnTo }: { readonly 
         {back}
         <h1 className="text-3xl font-semibold tracking-tight">Pricing</h1>
         {notice}
+        {viewer && chosen && (pending === "Checkout" || pending === "Portal") ? <Chosen runtime={runtime} viewer={viewer} plan={chosen} choice={pending} /> : null}
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-2 text-sm font-medium">Monthly points

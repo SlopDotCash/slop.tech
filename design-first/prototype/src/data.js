@@ -128,14 +128,17 @@ VC.model = (() => {
     const end = periodEnd();
     const start = me().plan.startsAt || addMonths(end, -1);
     const fraction = from.price ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 1;
-    const schedule = from.price > 0 && ((to.cadence || "month") !== (from.cadence || "month") || to.price < from.price || to.credits < from.credits);
-    const change = schedule ? "schedule" : !from.price ? ((me().plan.frozenUnits || pointLots().length) ? "resume" : "start") : "upgrade";
-    const cents = schedule ? 0 : Math.round((from.price ? Math.max(0, to.price - from.price) * fraction : to.price) * 100);
+    const sameInterval = (from.cadence || "month") === (to.cadence || "month");
+    const schedule = to.price < from.price || (sameInterval ? to.credits < from.credits : from.cadence === "year");
+    const prorate = !schedule && from.price > 0 && sameInterval;
+    const resume = !from.price && (me().plan.frozenUnits || pointLots().length);
+    const change = schedule ? "schedule" : prorate ? "upgrade" : resume ? "resume" : "start";
+    const cents = schedule ? 0 : Math.round((prorate ? (to.price - from.price) * fraction : to.price) * 100);
     const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
     const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
     const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
-    const units = schedule ? 0 : Math.round(from.price ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
-    const futureUnits = !schedule && from.cadence === "year" ? extra : 0;
+    const units = schedule ? 0 : Math.round(prorate ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
+    const futureUnits = prorate && from.cadence === "year" ? extra : 0;
     return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
   const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
@@ -150,29 +153,31 @@ VC.model = (() => {
     const to = PLANS.find((x) => x.id === id);
     if (!to || quote.id !== id || quote.from !== plan.id || id === plan.id) return plan;
     if (quote.change === "schedule") { plan.next = id; return plan; }
-    const wasPaid = paid();
+    const prorate = quote.change === "upgrade";
     const endsAt = periodEnd();
-    Object.assign(plan, { id, next: null, day: wasPaid ? plan.day : new Date(billingNow()).getDate() });
-    if (!wasPaid) {
+    Object.assign(plan, { id, next: null, day: prorate ? plan.day : new Date(quote.startsAt).getDate() });
+    if (!prorate) {
       plan.units += plan.frozenUnits || 0;
       plan.frozenUnits = 0;
-      releasePlan(to, billingNow(), quote.units);
+      releasePlan(to, quote.startsAt, quote.units);
     } else {
       plan.endsAt ||= endsAt;
       const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
       for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
       (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
     }
-    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
+    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: prorate ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
   };
-  const nextCycle = () => {
+  const renewPlan = (failed = false) => {
     const plan = me().plan;
-    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
-    const end = periodEnd();
-    plan.now = Math.min(end, future?.releasesAt || Infinity);
-    if (plan.now < end) return;
     const next = PLANS.find((p) => p.id === (plan.next || plan.id));
+    plan.now = periodEnd();
+    plan.payFailed = failed && next.price > 0;
+    if (plan.payFailed) {
+      plan.endsAt = plan.now;
+      return;
+    }
     if (!next.price) {
       plan.frozenUnits = (plan.frozenUnits || 0) + (paid() ? plan.units : 0);
       plan.units = PLANS[0].credits * CREDIT_UNITS;
@@ -183,8 +188,20 @@ VC.model = (() => {
       plan.receipts.unshift({ when: new Date(plan.now).toLocaleDateString("en-GB"), cents: next.price * 100, what: "Workspace plan renewal" });
     }
   };
+  const nextCycle = () => {
+    const plan = me().plan;
+    if (plan.payFailed) return false;
+    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
+    if (future && future.releasesAt < periodEnd()) plan.now = future.releasesAt;
+    else renewPlan();
+    return true;
+  };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
-  const cancelPlan = () => { me().plan.next = "free"; };
+  const cancelPlan = () => {
+    const plan = me().plan;
+    plan.next = "free";
+    if (plan.payFailed) renewPlan();
+  };
   const keepPlan = () => { me().plan.next = null; };
   const advanced = () => !!(S().signedIn && me().prefs.advanced);
   const setAdvanced = (on) => { me().prefs.advanced = !!on; };
@@ -193,7 +210,12 @@ VC.model = (() => {
   const CARDS = ["Visa ending 4242", "Mastercard ending 4444"];
   const freePlan = () => ({ id: "free", units: PLANS[0].credits * 2000000, day: new Date().getDate(), next: null, receipts: [], card: CARDS[0], payFailed: false });
   const newPerson = (name, email) => ({ id: `u-${slug(email)}`, name, email, plan: freePlan(), prefs: { advanced: false }, passkey: false, domains: [], suspended: null });
-  const swapCard = () => { const plan = me().plan; Object.assign(plan, { card: CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length], payFailed: false }); return plan.card; };
+  const swapCard = () => {
+    const plan = me().plan;
+    plan.card = CARDS[(CARDS.indexOf(plan.card) + 1) % CARDS.length];
+    if (plan.payFailed) renewPlan();
+    return plan.card;
+  };
   const suspend = (id, why) => { person(id).suspended = { why }; };
   const reinstate = (id) => { person(id).suspended = null; };
   const signIn = (email) => {
@@ -1346,7 +1368,7 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, renewPlan, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,

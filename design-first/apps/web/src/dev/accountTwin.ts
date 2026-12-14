@@ -130,7 +130,8 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       later(() => {
         const current = accountOf(who.id)
         const made = now()
-        if (canChanged(current, eventId, current.subscription, current.plan, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, current.plan, true, made, "Stripe"))
+        const pair = { plan: current.plan, nextPlan: current.plan }
+        if (canChanged(current, eventId, current.subscription, pair, true, made, "Stripe")) setAccount(who.id, changed(current, eventId, current.subscription, pair, true, made, "Stripe"))
       })
       return { value: viewOf(a), seq: next() }
     }
@@ -159,7 +160,11 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
       const customer = `cus_${id.slice(-12)}`
       const starts = now()
       const ends = afterMonths(starts, annualPlan(a.asked) ? 12 : 1)
-      if (canSubscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe")) setAccount(id, creditInvoice(subscribed(a, eventId, sub, customer, a.asked, starts, ends, starts, "Stripe"), `invoice_${eventId}`, sub, a.asked, priceOf(a.asked), starts, ends, starts, "Stripe"))
+      const pair = { plan: a.asked, nextPlan: a.asked }
+      if (canSubscribed(a, eventId, sub, customer, pair, false, starts, ends, starts, "Stripe")) {
+        const active = subscribed(a, eventId, sub, customer, pair, false, starts, ends, starts, "Stripe")
+        setAccount(id, creditInvoice(active, `invoice_${eventId}`, sub, a.asked, priceOf(a.asked), starts, ends, starts, "Stripe"))
+      }
       return `${a.back === "" ? "/plan" : a.back}?checkout=done`
     }
     const held = Object.keys(kept.accounts).find((each) => kept.accounts[each]?.portal === url)
@@ -167,7 +172,9 @@ export function makeBillingTwin(kept: AccountKept, { now, next, save, tell }: Tw
     if (held !== undefined && b !== undefined && picked !== undefined) {
       const eventId = `evt_${ids.make("IdemKey").slice(-12)}`
       const made = now()
-      if (canChanged(b, eventId, b.subscription, picked, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, picked, false, made, "Stripe"))
+      const scheduled = (annualPlan(b.plan) && !annualPlan(picked)) || priceOf(picked) < priceOf(b.plan)
+      const pair = { plan: scheduled ? b.plan : picked, nextPlan: picked }
+      if (canChanged(b, eventId, b.subscription, pair, false, made, "Stripe")) setAccount(held, changed(b, eventId, b.subscription, pair, false, made, "Stripe"))
     }
     return url.startsWith("http://slop.localhost/__stripe/portal/") ? "/plan" : url
   }

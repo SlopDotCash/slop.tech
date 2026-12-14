@@ -21,6 +21,7 @@ import {
   sessionMs,
   sessionWorks,
   siteCopyFits,
+  userChangeFits,
   userFits,
   usersChangeFit,
   usersFit,
@@ -502,7 +503,7 @@ export function change(sql: Sql, shelved: Shelved, visitor: AppVisitor, id: stri
   const owner = textOf(found.value, "owner")
   if (!changeFits(size, was, bytesKept(sql), at.plan)) return { ok: false, refused: size > recordBytes ? "too_large" : "full" }
   if (!visitor.appMaker && heldToTheUserShare(shelved.shelf) && !neverGrows(size, was)) {
-    if (!userFits(size, userKept(sql, owner) - was, at.plan)) return { ok: false, refused: "user_full" }
+    if (!userChangeFits(size, was, userKept(sql, owner), at.plan)) return { ok: false, refused: "user_full" }
     if (!usersChangeFit(size, was, usersKept(sql), at.plan)) return { ok: false, refused: "full" }
   }
   if (shelved.shelf === "InboxShelf" && !inboxChangeFits(size, was, inboxKept(sql), bytesKept(sql), at.plan)) return { ok: false, refused: "inbox_full" }
