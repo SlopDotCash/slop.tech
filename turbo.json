@@ -72,15 +72,23 @@
       ]
     },
     "@vc/web#test": {
-      "dependsOn": ["gen", "//#runtime", "^build"],
-      "passThroughEnv": ["VITEST_MAX_WORKERS"],
+      "dependsOn": [
+        "gen",
+        "//#runtime",
+        "^build"
+      ],
+      "passThroughEnv": [
+        "VITEST_MAX_WORKERS"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.cache/toolchain.json",
         "$TURBO_ROOT$/packages/*/src/*.{ts,vibe}",
         "$TURBO_ROOT$/apps/control/src/**/*.{ts,vibe}"
       ],
-      "outputs": [".cache/test-result-*.json"]
+      "outputs": [
+        ".cache/test-result-*.json"
+      ]
     },
     "test:browser": {
       "dependsOn": [
@@ -173,7 +181,9 @@
       "cache": false
     },
     "//#runtime": {
-      "dependsOn": ["//#gen"],
+      "dependsOn": [
+        "//#gen"
+      ],
       "inputs": [
         "vibestack.json",
         "package.json",
@@ -182,7 +192,9 @@
         ".cache/toolchain-runtime.json",
         {
           "mode": "dependencyOutputs",
-          "from": ["//#gen"],
+          "from": [
+            "//#gen"
+          ],
           "globs": [
             "gen/**/*.{ts,vibe,json}",
             "apps/*/gen/**/*.{ts,vibe,json}",
@@ -378,11 +390,37 @@
         ".cache/tsbuildinfo/**"
       ]
     },
+    "@vc/dispatch#typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#runtime",
+        "^build",
+        "@vc/kit#typecheck"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    },
+    "@vc/cache-gateway#typecheck": {
+      "dependsOn": [
+        "gen",
+        "//#runtime",
+        "^build",
+        "@vc/kit#typecheck"
+      ],
+      "outputs": [
+        ".vibe/declarations/**",
+        ".cache/tsbuildinfo/**"
+      ]
+    },
     "@vc/control#typecheck": {
       "dependsOn": [
         "gen",
         "//#runtime",
-        "^build"
+        "^build",
+        "@vc/kit#typecheck",
+        "@vc/hosting#typecheck"
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
