@@ -12,7 +12,7 @@ import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { applicationSession } from "./application.vibe"
+import { applicationSession, grantStorage, publicationFixture, publishedRoute } from "./application.vibe"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
@@ -44,7 +44,7 @@ import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts
 import { openEvents, sendTo, sseEvents } from "./http.ts"
 import { releaseOwner } from "./revision.auth.vibe"
 import { githubActions } from "../src/github-actions.vibe"
-import { encodeManifest, tenantInvoker } from "../src/revision.platform.ts"
+import { encodeManifest } from "../src/revision.platform.ts"
 import { discussionCreation, discussionProject } from "./discussion.fixture.ts"
 import { checksInstallation, gitWorkspace, githubApp, localFetch, packageCommit, packWorkspace, publishInBrowser, snapshotBindings, stubBoatRevision } from "./revision.fixture.ts"
 import { readManifest } from "../src/revision.platform.ts"
@@ -52,7 +52,6 @@ import { stubCredentials } from "./stub.vibe"
 
 module node {
   import { createHash, createHmac } from "node:crypto"
-  import dispatchWorker, { type D1DatabaseLike } from "@vc/dispatch"
   import type { WorkerFetchHandler } from "@vc/harness"
 
   /** @throws {never} */
@@ -63,35 +62,6 @@ module node {
       request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true })
     }) }) }
     return { dispatcher, started: started.promise }
-  }
-
-  /** @throws {never} */
-  export function publishedDispatcher(prefix: string, namespace: string) {
-    return { get: (script: string) => ({
-      fetch: async (request: Request) => {
-        const target = new URL(request.url)
-        const headers = new Headers(request.headers)
-        headers.set("x-vibestack-namespace", namespace)
-        headers.set("x-vibestack-app-origin", target.origin)
-        if (headers.get("origin") === target.origin) {
-          headers.delete("origin")
-          headers.set("x-vibestack-same-origin", "1")
-        }
-        const response = await fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
-          headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
-        })
-        return new Response(response.body === null ? null : await response.arrayBuffer(), response)
-      },
-    }) }
-  }
-
-  /** @throws {never} */
-  export function publishedRoute(routes: D1DatabaseLike, stage: string, ingress: string, prefix: string, namespace: string): (address: string, init?: RequestInit) => Promise<Response> {
-    return async (address, init) => dispatchWorker.fetch(new Request(address, init), {
-      ROUTES_DB: routes, DISPATCH_INGRESS_HOST: ingress,
-      ...(stage === "production" ? { STATIC_PRODUCTION_DOMAIN: "slop.tech" } : {}),
-      DISPATCHER: publishedDispatcher(prefix, namespace),
-    })
   }
 
   /** @throws {never} */
@@ -249,7 +219,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, publishedDispatcher, publishedRoute, sha256Of, signEmailWebhook, stalledDispatcher } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, sha256Of, signEmailWebhook, stalledDispatcher } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -592,17 +562,9 @@ effect function openFullStack(tag: string, registry?: ReturnType<typeof memoryD1
 const revisionTwinLayer = startTwins(["boat"])
 const leasedRevisionTwins = startTwins(["clock", "cloudflare", "devices", "artifacts", "r2", "runners", "email"])
 
-effect function grantStorage(endpoint: string, dispatch: { namespace: string; accountId: string; storageToken: string }) {
-  const response = try Effect.tryPromise(() => sendHttp("POST", `${endpoint}/__control/tokens`, {
-    namespace: dispatch.namespace, body: { token: dispatch.storageToken, accounts: [dispatch.accountId] },
-  }))
-  try same(response.status, 200)
-}
-
 it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely" — a hosted discussion and bounty app isolates preview data and keeps posts across server edits`, () => effect {
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness", "cloudflare", "r2"]) {
-    const { endpoints, org, project, thread, accountId, token, cells, tools, remote, access: authorize, script } = try applicationSession()
-    const namespace = ids.make("RunId")
+    const { org, project, thread, cells, tools, remote, access: authorize, script } = try applicationSession()
     const { requirements } = discussionProject
     const creation = try Effect.sync(() => discussionCreation())
     const replies = [
@@ -654,30 +616,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }
     const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
     const db = registry.db
-    const prefix = `${endpoints.cloudflare}/__control/serve/${accountId}/hosted-apps`
-    const dispatcher = publishedDispatcher(prefix, namespace)
-    const invoke = try Effect.try(() => tenantInvoker(dispatcher))
-    if (!invoke) return try Effect.die("Missing tenant invoker")
-    const grants = [branch, "refs/heads/main"].map(ref => ({
-      accountId, namespace: "hosted-apps", org, project, ref, bindings: [
-        { name: "APP_KEY", type: "secret_text", text: ids.make("IdemKey") },
-        { name: "RUN_MODE", type: "plain_text", text: "discussion" },
-      ],
-    }))
-    const connections = JSON.stringify(grants)
-    const dispatch = {
-      apiUrl: endpoints.cloudflare, r2ApiUrl: endpoints.r2, accountId, namespace, token, dispatchNamespace: "hosted-apps",
-      storageToken: ids.make("IdemKey"), invoke, connections, signingKey: ids.make("IdemKey"),
-    }
-    try grantStorage(endpoints.cloudflare, dispatch)
-    try grantStorage(endpoints.r2, dispatch)
-    const tracked = trackedDispatch(db, dispatch)
-    const ingress = "tenant.slop.tech"
-    const publication = tenantPublication(db, "production", dispatch)
-    const serve = publishedRoute(db, "production", ingress, prefix, namespace)
-    try promise(() => storeProductionPolicy(db, org, 1, null, false, true))
-    try promise(() => storeProjectPolicy(db, org, project, 1, true))
-    try promise(() => ensureDispatchNamespace(dispatch))
+    const { dispatch, tracked, publication, grants, ingress, serve, dispatcher } = try publicationFixture(db, org, project, thread)
     const first = try submit("create")
     const refused = try Effect.result(uploadRevision({ ...tracked, connections: "[]" }, {
       revision: { org, project, sha: first.sha, ref: branch, id: pushId({ org, project }, branch, first.sha) }, ...first.bundle,
