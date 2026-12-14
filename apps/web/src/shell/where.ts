@@ -20,6 +20,11 @@ export interface Where {
   readonly project: ProjectRow | undefined
 }
 
+export function workspaceName({ viewer, org, orgFrame }: Where) {
+  const name = viewer.orgs.find((entry) => entry.id === org)?.name.trim()
+  return name && name !== org ? name : orgFrame?.name.trim() || org
+}
+
 export const studioThread = ({ route }: Where) => route.params.thread ?? route.query.get("thread") ?? undefined
 
 // spec/review/index.md, "Story: Share a prototype with a client"; spec/hosting/index.md, "Story: Ship to production safely"

@@ -273,7 +273,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     "org:tidewater/identity/mara": { name: "Tidewater Studio", role, ...active },
     ...(options.anotherWorkspace ? { [`org:${joinedOrg.id}/identity/mara`]: joinedIdentity } : {}),
     ...(options.checkoutOrg === undefined ? {} : {
-      [`org:${options.checkoutOrg}/identity/mara`]: { name: "Tidewater Studio", role, ...active },
+      [`org:${options.checkoutOrg}/identity/mara`]: { watched: role, ...active },
       [`org:${options.checkoutOrg}/billing/`]: wallet,
       [`project:${options.checkoutOrg}/${domainProject}/projects/${domainProject}`]: {
         phase: "Active", name: "", provisioned: 4, mirrored: false, running: 0, waiting: 0,
@@ -1805,6 +1805,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     act(() => page.srv.publish(channel, base, [{ ...upgraded, nextOffer: monthly }, reports], page.srv.position()))
     await page.shows("Scheduled: Pro · 100 points/month at $25.00/month")
     await clickButton("Turn off renewal")
+    await page.shows("Turn off renewal for Tidewater Studio?")
     await page.shows("This stops the $25.00 monthly Pro workspace renewal")
     await clickButton("Keep renewal on")
     const reviewRenewal = async (action: "Keep current plan" | "Restore renewal") => {
