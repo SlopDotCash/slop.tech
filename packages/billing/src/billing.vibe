@@ -380,7 +380,7 @@ const billingTools = bindTools(
         if ((acting.role !== "Owner" && acting.role !== "Billing") || acting.principal.kind !== "person" || !acting.principal.passkey) {
           throw { kind: "NotPermitted" as const, needs: "Passkey" }
         }
-        return { kind: "managePlan" as const, org: i.org, approvedAt: acting.principal.passkey.at }
+        return { kind: "managePlan" as const, org: i.org, attempt: ids.make("IdemKey"), approvedAt: acting.principal.passkey.at }
       },
     },
     topUp: {
