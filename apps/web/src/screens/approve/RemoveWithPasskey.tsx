@@ -10,7 +10,7 @@ import { href } from "../../routes.ts"
 import { attempt } from "../../run.ts"
 import { hasPasskey, refreshViewer, registerPasskey, signOut, verifyStepUp } from "../../session.vibe"
 import { to, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { releaseAsk } from "../ship/release.vibe"
 
 const deleted = Schema.is(Schema.Struct({ phase: Schema.Literal("Deleted") }))
@@ -71,13 +71,13 @@ export function RemoveWithPasskey({ where, name, active, target }: {
         return
       }
     }
-    const result = await attempt(where.runtime, callTool(close ? "identity_closeOrganization" : "projects_remove", input, action.idem,
+    const result = await attempt(where.runtime, launchTool(where.viewer.id, close ? "identity_closeOrganization" : "projects_remove", input, action.idem,
       action.kind === "assert" ? { kind: "approved", ask: action.ask } : { kind: "inline" }))
     if (result.kind === "ok") {
       const reply = result.value
       if (action.kind === "assert" && reply.kind === "done" && deleted(reply.value)) {
         if (close) return afterClosure(stillHere)
-        forgetSeededProject(where.org, target.project)
+        forgetSeededProject(where.viewer.id, where.org, target.project)
         if (!stillHere()) return
         navigate(to.org(where.org), { replace: true })
         toast({ title: `Moved ${name} to Deleted`, variant: "success" })

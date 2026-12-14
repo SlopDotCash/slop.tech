@@ -74,13 +74,22 @@ function activeRun(): Run {
   return current;
 }
 
-function toolFor(run: Run, key: string, event: Event): { readonly tool: string; readonly input: unknown } | undefined {
+async function toolFor(run: Run, key: string, event: Event): Promise<{ readonly tool: string; readonly input: unknown } | undefined> {
   const base = { org: run.org, project: run.project, section: key };
   switch (event.type) {
     case "editPrd": return { tool: "prd_editPrd", input: base };
     case "editSpec": return { tool: "prd_editSpec", input: { ...base, id: event.id } };
     case "sendToAgent": return { tool: "prd_sendToAgent", input: { ...base, id: event.id } };
-    case "catchUpPrd": return { tool: "prd_catchUpPrd", input: { ...base, id: event.id } };
+    case "catchUpPrd": {
+      const current = await readState(run, key);
+      return {
+        tool: "prd_catchUpPrd",
+        input: {
+          ...base, id: event.id, expectedVersion: current.prdVersion, expectedSpecVersion: current.versions[event.id]?.specVersion ?? 0,
+          body: `Section ${key} describes story ${event.id} at revision ${current.prdVersion + 1}.`,
+        },
+      };
+    }
     case "writeStory": return { tool: "prd_writeStory", input: { ...base, id: event.id } };
     case "removeStory": return { tool: "prd_removeStory", input: { ...base, id: event.id } };
     case "removeSection": return { tool: "prd_removeSection", input: base };
@@ -105,7 +114,7 @@ async function readState(run: Run, key: string): Promise<Section> {
 }
 
 async function dispatchEvent(run: Run, key: string, event: Event): Promise<"accepted" | "refused"> {
-  const mapped = toolFor(run, key, event);
+  const mapped = await toolFor(run, key, event);
   if (mapped !== undefined) {
     run.seq += 1;
     const reply = await Effect.runPromise(

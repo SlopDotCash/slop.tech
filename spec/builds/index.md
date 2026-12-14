@@ -528,6 +528,11 @@ AAB, Mac App Store package, MSIX or snap with its own recorded digest.
 The first release to testers and promotion to the public each need a
 separate approval, even when the files are identical.
 
+If the project, target, file, version or destination changes while a
+passkey is open, review the current package again. Keep a failed device
+lookup separate from a failed build. Rechecking availability cannot
+start a billable session or submit an app.
+
 ```quint
 pure def releaseTracks(target: Platform): Set[ReleaseTrack] =
   if (target == Ios) Set(AppStore, TestFlightExternal)

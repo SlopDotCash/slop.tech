@@ -328,6 +328,8 @@
       <div class="row between top wrap"><div class="stack tight"><span class="small quiet">Trial credit</span><span class="huge" data-tick="trial-left">${ui.credits(VC.wallet(s).trialLeft)}</span></div>
         ${VC.may("topUp") ? ui.btn("Add a card", "builder-quote", { kind: "primary" }) : ""}</div>
       <div class="stack">
+        <div class="row between small"><span>Free prompts left</span><span class="num">${VC.free.prompts(s)} of 10</span></div>
+        <div class="row between small"><span>Free build time left</span><span class="num" data-tick="free-seconds">${ui.dur(VC.free.seconds(s))}</span></div>
         <div class="stack tight">${ui.meter(bl.spentCents, bl.trial.creditCents, tone(bl.spentCents / bl.trial.creditCents), "Trial credit used")}<span class="row between small"><span class="quiet">Used</span><span class="num">${ui.credits(bl.spentCents)} <span class="quiet">of ${ui.credits(bl.trial.creditCents)}</span></span></span></div>
         <div class="stack tight">${ui.meter(30 - days, 30, days <= 3 ? "warn" : "", "Trial days used")}<span class="row between small"><span class="quiet">Days</span><span class="num">${30 - days} <span class="quiet">of 30</span></span></span></div>
       </div>
@@ -429,23 +431,30 @@
   });
 
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
+  const belowMinimum = (amount) => amount > 0 && amount < 50;
   const terms = (s) => {
     const b = s.billing;
     const plan = s.plans.find((p) => p.id === "builder");
     const roster = VC.builders(s).map((m) => ({ name: m.name, seat: m.seat, covered: VC.covered(s, m) }));
     const seats = roster.filter((m) => !m.covered).map((m) => m.seat);
     const price = plan.price * 100;
-    const amount = seats.length * price / (b.term ? 2 : 1);
+    const full = seats.length * price / (b.term ? 2 : 1);
+    const code = !b.term && (b.checkout?.quote.discount?.code || s.ui.builderCode || "").trim().toUpperCase();
+    const invite = code && s.builderCodes?.find((item) => item.code === code);
+    const amount = invite ? Math.round(full * (100 - invite.percent) / 100) : full;
     const end = b.term?.end ?? `${MONTHS[(MONTHS.indexOf(b.month) + 1) % 12]} ${b.day}`;
     return {
       org: s.org.slug, revision: b.rosterRevision || 0, roster, seats, price, included: plan.includedCents,
-      end, prorated: !!b.term, amount, credit: ui.purchasedCredits(amount),
+      end, prorated: !!b.term, amount, credit: ui.purchasedCredits(full),
+      ...(invite ? { discount: { code, percent: invite.percent, months: invite.months } } : {}),
     };
   };
   const members = (q, quoted) => q.roster.map((m) => `<div class="row small"><span class="grow clip">${esc(m.name)}</span><span class="quiet">${m.covered ? "Active" : quoted ? "After payment" : "No paid seat"}</span></div>`).join("");
   const builderCard = (s) => {
     const q = terms(s);
     const renewing = q.roster.length - q.seats.length;
+    const percent = s.billing.term?.discount?.months === 1 ? 0 : s.billing.term?.discount?.percent || 0;
+    const renewal = Math.round(renewing * q.price * (100 - percent) / 100);
     const checkout = s.billing.checkout;
     const review = q.prorated ? "Review prorated price" : "Get Builder quote";
     const action = checkout ? ui.btn("Open Stripe Checkout", "builder-resume", { kind: "primary" }) : ui.btn(review, "builder-quote", { kind: "primary" });
@@ -453,7 +462,9 @@
       <h2>Builder plan</h2>
       <p class="small">${usd(q.price)} per builder each month adds ${ui.credits(q.included)} for generation, internal compute and hosting.</p>
       ${members(q, !!checkout)}
-      ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewing * q.price)}/mo</strong></div>`}
+      ${!q.prorated && !checkout && canPay(s) ? `<label class="field">Invite code (optional)<input class="input" id="builder-code" data-model="ui.builderCode" value="${esc(s.ui.builderCode || "")}"></label>` : ""}
+      ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : renewing ? `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewal)}/mo</strong></div>` : ""}
+      ${belowMinimum(renewal) ? '<p role="status" class="tone-warn">Your renewal is below the $0.50 minimum. Contact support before your paid term ends.</p>' : ""}
       ${q.prorated && !s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${ui.credits(VC.wallet(s).included)} shared credit this term</p>` : ""}
       ${checkout ? '<p role="status">Waiting for Stripe to confirm payment. Paid access hasn’t changed.</p>' : ""}
       ${s.billing.planDeclined ? "<p>Generation and included credit resume when Stripe confirms payment.</p>" : !q.roster.length ? "<p>A workspace needs a builder to start a plan.</p>" : checkout || q.seats.length ? canPay(s) ? `<div>${action}</div>` : '<p class="quiet small">An Owner or Billing member can approve payment in an active workspace.</p>' : ""}
@@ -461,10 +472,12 @@
   };
   const details = (q) => `<div class="stack tight">
     ${members(q, true)}
+    ${q.discount ? `<div class="row"><span class="grow">Builder discount</span><strong>${q.discount.percent}% off · ${q.discount.months ? ui.plural(q.discount.months, "month") : "Unlimited"}</strong></div>` : ""}
     <div class="row"><span class="grow">${q.prorated ? "Prorated charge" : "First month"} · ${q.seats.length} new</span><strong>${usd(q.amount)}</strong></div>
     <div class="row"><span class="grow">Shared credit added</span><strong>${ui.credits(q.credit)}</strong></div>
     ${q.prorated ? `<p class="quiet small">This example adds seats halfway through the term. It keeps the ${esc(q.end)} renewal date.</p>` : ""}
-    <div class="row"><span class="grow">Renewal after payment · ${q.roster.length}</span><strong>${usd(q.roster.length * q.price)}/mo</strong></div>
+    ${q.discount?.months > 1 ? `<div class="row"><span class="grow">Discounted renewal · ${q.roster.length}</span><strong>${usd(q.amount)}/mo</strong></div>` : ""}
+    <div class="row"><span class="grow">${q.discount?.months ? "After discount ends" : "Renewal after payment"} · ${q.roster.length}</span><strong>${usd(q.discount?.months === 0 ? q.amount : q.roster.length * q.price)}/mo</strong></div>
     <div class="row"><span class="grow">Shared credit at renewal</span><strong>${ui.credits(q.roster.length * q.included)}</strong></div>
   </div>`;
   const matches = (s, order) => canPay(s) && !s.billing.planDeclined && order && JSON.stringify(order.quote) === JSON.stringify(terms(s));
@@ -477,6 +490,8 @@
     if (!canPay(s) || s.billing.planDeclined) return;
     if (s.billing.checkout) { s.ui.dialog = "builder-checkout"; return; }
     const quote = terms(s);
+    if (belowMinimum(quote.amount)) return VC.toast("Check the code and builder count. The discounted total must be $0 or at least $0.50.");
+    if (!quote.prorated && s.ui.builderCode?.trim() && !quote.discount) return VC.toast("Couldn’t apply this code. Check it or remove it for the regular price.");
     if (!quote.seats.length) return;
     s.ui.builderOrder = { id: crypto.randomUUID(), quote, actor: s.me.email, expires: Date.now() + 300000 };
     s.ui.dialog = "builder-price";
@@ -548,6 +563,11 @@
     const alreadyPaid = VC.wallet(s).past;
     b.checkout = null;
     b.term ??= { end: q.end, receipts: [] };
+    if (q.discount) {
+      b.term.discount = q.discount;
+      s.builderCodes.find((item) => item.code === q.discount.code).redeemed++;
+      s.ui.builderCode = "";
+    }
     b.term.alreadyPaid = alreadyPaid;
     b.term.receipts.push({ id: order.id, seats: q.seats, amount: q.amount, credit: q.credit });
     b.card ??= "Card ending 4242";

@@ -133,7 +133,7 @@ export async function createProjectAndThread(
   }
   await attempt(runtime, finishLaunch(key))
   if (draftOwner() !== request.person) return changed
-  seedProject(request.org, { id: project, name: cleanName, ...(importRepo ? { settingUp: 0 } : {}), running: threadStarted ? 1 : 0, waiting: 0 })
+  seedProject(request.person, request.org, { id: project, name: cleanName, ...(importRepo ? { settingUp: 0 } : {}), running: threadStarted ? 1 : 0, waiting: 0 })
   return { ok: true, id: project, name: cleanName, threadStarted, ...(threadError === undefined ? {} : { threadError }) }
 }
 

@@ -1,25 +1,36 @@
 // spec/identity/index.md, "Story: Work as a team"; spec/handoff/index.md, "Story: Connect the agent I already use"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/review/index.md, "Story: Share a prototype with a client"; spec/approvals/index.md, "Story: Step up for anything risky"
 import type { OrgId, ProjectId } from "@vc/kit"
+import { Button, EmptyState } from "@repo/ui"
+import { type FunctionComponent, lazy, Suspense, useReducer } from "react"
 import type { Here } from "./location.ts"
 import { awaited, type Route, shipWeb } from "./routes.ts"
-import { NotFound } from "./screens/public/PublicLayout.tsx"
+import { Bare, NotFound, PageLoading } from "./screens/public/PublicLayout.tsx"
 import type { Viewer } from "./session.vibe"
 import { Settle } from "./Settle.tsx"
 import { type AppRuntime, runningFacts, sectionFacts } from "./shell/watches.ts"
 import type { Where } from "./shell/where.ts"
 import { AccountScreen } from "./screens/account/AccountScreen.tsx"
 import { AgentsScreen } from "./screens/agents/AgentsScreen.tsx"
-import { BillingScreen } from "./screens/billing/BillingScreen.tsx"
-import { ChatScreen, ProjectDrafts } from "./screens/chat/ChatScreen.tsx"
+import { ChatScreen } from "./screens/chat/ChatScreen.tsx"
 import { DesignScreen } from "./screens/design/DesignScreen.tsx"
 import { PrdScreen } from "./screens/prd/PrdScreen.tsx"
 import { ProjectsScreen } from "./screens/projects/ProjectsScreen.tsx"
-import { DomainRegistration } from "./screens/ship/DomainRegistration.tsx"
-import { SettingsScreen } from "./screens/settings/SettingsScreen.tsx"
-import { ShipScreen } from "./screens/ship/ShipScreen.tsx"
-import { StaffScreen } from "./screens/staff/StaffScreen.tsx"
-import { TeamScreen } from "./screens/team/TeamScreen.tsx"
 import { PersonShell, Shell } from "./shell/Shell.tsx"
+
+function Unavailable() {
+  return <EmptyState title="Could not open this page"><Button onClick={() => window.location.reload()}>Reload page</Button></EmptyState>
+}
+
+function screen<Props extends object>(load: () => Promise<FunctionComponent<Props>>) {
+  return lazy<FunctionComponent<Props>>(async () => ({ default: await load().catch(() => Unavailable) }))
+}
+
+const BillingScreen = screen(async () => (await import("./screens/billing/BillingScreen.tsx")).BillingScreen)
+const DomainRegistration = screen(async () => (await import("./screens/ship/DomainRegistration.tsx")).DomainRegistration)
+const SettingsScreen = screen(async () => (await import("./screens/settings/SettingsScreen.tsx")).SettingsScreen)
+const ShipScreen = screen(async () => (await import("./screens/ship/ShipScreen.tsx")).ShipScreen)
+const StaffScreen = screen(async () => (await import("./screens/staff/StaffScreen.tsx")).StaffScreen)
+const TeamScreen = screen(async () => (await import("./screens/team/TeamScreen.tsx")).TeamScreen)
 
 const orgFor = (route: Route, viewer: Viewer): OrgId | undefined =>
   route.params.org === undefined
@@ -58,28 +69,33 @@ function PersonScreen({ runtime, viewer, route }: { readonly runtime: AppRuntime
 }
 
 export default function Workspace({ runtime, viewer, route, here }: { readonly runtime: AppRuntime; readonly viewer: Viewer; readonly route: Route; readonly here: Here }) {
-  if (route.place === "staff") return <StaffScreen key={viewer.id} self={{ runtime, viewer, route }} />
+  const [revision, retry] = useReducer((previous: number) => previous + 1, 0)
+  if (route.place === "staff") return (
+    <Suspense fallback={<Bare><PageLoading>{route.title}</PageLoading></Bare>}>
+      <StaffScreen key={viewer.id} self={{ runtime, viewer, route }} />
+    </Suspense>
+  )
   const org = orgFor(route, viewer)
   if (org === undefined || route.shell === "person") {
     return <PersonShell runtime={runtime} viewer={viewer} route={route}><PersonScreen runtime={runtime} viewer={viewer} route={route} /></PersonShell>
   }
   const waits = awaited(route, here.hash)
   return (
-    <ProjectDrafts key={`${viewer.id}/${org}/${route.params.project ?? ""}`}>
-      <Shell key={org} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
-        {(where) => (
-          <>
-            {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
-              <Settle
-                runtime={runtime}
-                id={`${waits.fact}/${waits.org}/${waits.project}`}
-                facts={() => (waits.fact === "running" ? runningFacts : sectionFacts)(waits.org as OrgId, waits.project as ProjectId)}
-              />
-            ) : null}
+    <Shell key={`${viewer.id}/${org}/${revision}`} retry={retry} runtime={runtime} viewer={viewer} route={route} org={org} href={here.href}>
+      {(where) => (
+        <>
+          {where.orgFrame?.role !== "Billing" && waits !== undefined && waits.fact !== "home" ? (
+            <Settle
+              runtime={runtime}
+              id={`${waits.fact}/${waits.org}/${waits.project}`}
+              facts={() => (waits.fact === "running" ? runningFacts : sectionFacts)(waits.org as OrgId, waits.project as ProjectId)}
+            />
+          ) : null}
+          <Suspense fallback={<PageLoading>{route.title}</PageLoading>}>
             <ScreenOf where={where} />
-          </>
-        )}
-      </Shell>
-    </ProjectDrafts>
+          </Suspense>
+        </>
+      )}
+    </Shell>
   )
 }

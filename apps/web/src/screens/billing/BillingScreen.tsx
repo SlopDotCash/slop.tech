@@ -25,7 +25,8 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { ticksPerHundredth, type InvoiceSummary, type UsageReceipt, InviteCode, minimumTopUp, planFee, planPrice, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { FreeAllowance } from "./FreeAllowance.tsx"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema } from "effect"
 import { useState } from "react"
@@ -39,7 +40,7 @@ import { browserRedirect } from "../../shell/browser.ts"
 import { may, walletActive } from "../../shell/may.ts"
 import { meterOf, useFrame, valueOf } from "../../shell/watches.ts"
 import type { Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 
 interface PaymentRequest<Action> {
   readonly action: Action
@@ -108,7 +109,7 @@ function ChangeCap({ where, capCents }: { readonly where: Where; readonly capCen
       return
     }
     setBusy(true)
-    const outcome = await attempt(where.runtime, callTool("billing_changeCap", { org: where.org, cap }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_changeCap", { org: where.org, cap }))
     setBusy(false)
     const saved = outcome.kind === "ok" && outcome.value.kind === "done" ? capOf(outcome.value.value) : undefined
     if (saved?._tag !== "Some" || saved.value.cap !== cap) {
@@ -257,6 +258,8 @@ function RecentUsage({ receipts, projects }: { readonly receipts: ReadonlyArray<
                 <TableCell className="text-right tabular-nums">{receiptAmount.format(row.creditTicks / ticksPerHundredth / 100)} credits</TableCell>
                 <TableCell className="text-right tabular-nums">
                   {credits(row.charged)}
+                  {row.includedPrompt ? <div className="text-xs text-muted-foreground">Free prompt</div> : null}
+                  {row.includedSeconds ? <div className="text-xs text-muted-foreground">{row.includedSeconds.toLocaleString()}s free</div> : null}
                   {row.charged < row.quoted ? <div className="text-xs text-muted-foreground">{credits(row.quoted - row.charged)} covered by Slop</div> : null}
                 </TableCell>
               </TableRow>
@@ -345,7 +348,7 @@ function usePaymentApproval<Action extends PaymentAction>(where: Where, action: 
   const reset = () => setPayment({ kind: "draft" })
   const send = async (request: PaymentRequest<Action>, ask?: AskId) => {
     const { tool, ...fields } = request.action
-    const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, ...fields }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, ...fields }, request.idem, ask === undefined ? { kind: "inline" } : { kind: "approved", ask }))
     const reply = outcome.kind === "ok" ? outcome.value : undefined
     if (reply?.kind === "refused" && reply.why.kind === "NotAnInput") {
       reset()
@@ -507,7 +510,9 @@ function ApprovePlan({ where, revision, quote, onApproved, onSubmitting, refresh
   return (
     <div className="flex flex-col items-start gap-2">
       <p className="text-sm">
-        {quote.periodEnd === 0 ? "Complete the subscription in Stripe after approval." : `Approval charges ${usd(quote.amount)} to the subscription card.`}
+        {quote.periodEnd === 0 ? "Complete the subscription in Stripe after approval."
+          : quote.amount === 0 ? "Approval adds these seats after Stripe confirms the $0.00 invoice."
+          : `Approval charges ${usd(quote.amount)} to the subscription card.`}
         {" "}Quote expires {new Date(quote.expiresAt).toLocaleTimeString()}.
       </p>
       <Button disabled={busy} loading={busy} onClick={(event) => void approve(event.currentTarget)}>
@@ -522,7 +527,8 @@ const renewalReceipt = Schema.decodeUnknownOption(Schema.Struct({
   periodEnd: StopRenewalInput.fields.periodEnd, renewing: StopRenewalInput.fields.renewing,
 }))
 
-function StopRenewal({ where, renewal, onSubmitted }: {
+function StopRenewal({ where, renewal, amount, onSubmitted }: {
+  readonly amount: number
   readonly where: Where
   readonly renewal: Renewal
   readonly onSubmitted: (confirmed: boolean) => void
@@ -547,7 +553,7 @@ function StopRenewal({ where, renewal, onSubmitted }: {
       <DialogContent>
         <DialogTitle>Turn off renewal for {where.orgFrame?.name ?? "this workspace"}?</DialogTitle>
         <p className="text-sm">
-          This stops the {usd(planFee(renewing))} monthly renewal for {renewing} {renewing === 1 ? "builder" : "builders"}.
+          This stops the {usd(amount)} renewal for {renewing} {renewing === 1 ? "builder" : "builders"}.
           {" "}Paid access and remaining included credit last until {new Date(periodEnd).toLocaleString()}.
         </p>
         <CardFooter className="flex-wrap">
@@ -578,7 +584,12 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
   const { toast } = useToast()
   const [request, setRequest] = useState<"requesting" | "uncertain" | "stopping" | { readonly quoteId: string; readonly approved: boolean; readonly sequence: number }>()
   const [submitting, setSubmitting] = useState<string>()
+  const [code, setCode] = useState("")
+  const [editing, setEditing] = useState(false)
   const { phase, seats, revision, renewing, quote, paidThrough } = plan
+  const renewalAmount = plan.renewalAmount ?? planFee(renewing)
+  const firstTerm = !renewing && !paidThrough
+  const invalidCode = firstTerm && !!code && !Schema.is(InviteCode)(code)
   const eligible = seats.filter((seat) => !seat.exclusion).length
   const additional = eligible - renewing
   const settled = phase === "ready" || phase === "failed" || phase === "quoted"
@@ -588,12 +599,13 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     (request && !replaced && additional > 0 && phase !== "failed" && phase !== "review" && phase !== "ending" &&
     (request.quoteId !== quote?.quoteId || (request.approved && phase === "quoted")))
   const getQuote = async () => {
-    if (!canPay || waiting) return
+    if (!canPay || waiting || invalidCode) return
     setRequest("requesting")
-    const outcome = await attempt(where.runtime, callTool("billing_quotePlan", { org: where.org, revision }))
+    const outcome = await attempt(where.runtime, launchTool(where.viewer.id, "billing_quotePlan", { org: where.org, revision, ...(firstTerm && code ? { code } : {}) }))
     const reply = outcome.kind === "ok" && outcome.value.kind === "done" ? outcome.value : undefined
     const receipt = reply && quoteReceipt(reply.value)
     if (reply && receipt?._tag === "Some") {
+      setEditing(false)
       setRequest({ quoteId: receipt.value.quoteId, approved: false, sequence: reply.seq })
       return
     }
@@ -602,12 +614,13 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     toast({ title: replyFailureMessage(outcome, fallback) ?? fallback, variant: "danger" })
   }
 
-  const terms = !waiting && quote && quote.builders === eligible && quote.added === additional &&
+  const terms = !waiting && !editing && quote && quote.builders === eligible && quote.added === additional &&
     (phase === "quoted" || phase === "checkout" || phase === "pending" || phase === "starting") ? quote : undefined
   const checkout = phase === "checkout" && terms ? stripeCheckoutUrl(plan) : undefined
   const renewalDue = declined && phase === "pending" && !quote && !paidThrough
   const payment = phase === "pending" && (declined ? renewalDue : terms) ? stripePaymentUrl(plan.paymentUrl, "https://invoice.stripe.com") : undefined
-  const canRequest = canPay && additional > 0 && (phase === "ready" || phase === "failed")
+  const canRequest = canPay && additional > 0 && (phase === "ready" || phase === "failed" || (phase === "quoted" && editing))
+  const discount = terms?.discount ?? plan.discount
   const status = request === "uncertain" ? "Could not confirm the plan change. Refresh to check the plan."
     : waiting ? "Waiting for the latest plan details…"
     : phase === "quoting" ? "Getting the price from Stripe…"
@@ -619,9 +632,11 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
     : phase === "updating" ? "Updating the renewal with Stripe…"
     : phase === "ending" && plan.endingAt ? `Renewal is off. Paid access and remaining included credit last until ${new Date(plan.endingAt).toLocaleString()}. You can restart after the term ends and Stripe confirms cancellation.`
     : phase === "review" ? "This subscription needs a support review. Check with support before paying again."
+    : plan.belowMinimum ? "Your renewal is below $0.50. Stripe may carry the balance to your next invoice. Contact support before your term ends."
+    : phase === "failed" && firstTerm && code ? "Check the code and builder count. The discounted total must be $0 or at least $0.50."
     : phase === "failed" ? "The plan change failed. Check your billing details and try again."
     : phase === "checkout" && !checkout ? "Stripe Checkout is unavailable. Refresh to check the subscription."
-    : phase === "quoted" && !terms ? "Waiting for a complete quote…"
+    : phase === "quoted" && !terms && !editing ? "Waiting for a complete quote…"
     : !canPay && additional > 0 ? "An Owner or Billing member can approve this change."
     : undefined
 
@@ -651,24 +666,34 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
           ))}
         </ul>
         <dl className="grid grid-cols-[1fr_auto] content-start gap-2 text-sm tabular-nums">
-          <dt>{renewalDue ? "Renewal due" : "Currently renewing"} · {renewing}</dt><dd className="text-right">{usd(planFee(renewing))}{renewalDue ? "" : "/mo"}</dd>
+          {renewing ? <><dt>{renewalDue ? "Renewal due" : "Currently renewing"} · {renewing}</dt><dd className="text-right">{usd(renewalAmount)}{renewalDue ? "" : "/mo"}</dd></> : null}
+          {discount ? <><dt>Builder discount</dt><dd className="text-right">{discount.percent}% off {discount.months === 0 ? "every month" : discount.months === 1 ? "the first month" : `the first ${discount.months} months`}</dd></> : null}
           {paidThrough ? <><dt>Paid through</dt><dd className="text-right">{new Date(paidThrough).toLocaleDateString()}</dd></> : null}
           {terms ? <>
             <dt>{terms.periodEnd ? "Prorated charge" : "First month"} · {terms.added} new</dt>
             <dd className="text-right font-semibold">{usd(terms.amount)}</dd>
             <dt>Shared credit added</dt><dd className="text-right">{credits(terms.credit)}</dd>
             {terms.periodEnd && !paidThrough ? <><dt>Current term ends</dt><dd className="text-right">{new Date(terms.periodEnd).toLocaleDateString()}</dd></> : null}
-            <dt>Renewal after payment · {terms.builders}</dt><dd className="text-right">{usd(planFee(terms.builders))}/mo</dd>
+            <dt>Renewal after payment · {terms.builders}</dt><dd className="text-right">{usd(terms.renewalAmount ?? planFee(terms.builders))}/mo</dd>
+            {discount && discount.months > 0 ? <><dt>After discount ends</dt><dd className="text-right">{usd(planFee(terms.builders))}/mo</dd></> : null}
             <dt>Shared credit at renewal</dt><dd className="text-right">{credits(purchasedCredits(planFee(terms.builders)))}</dd>
           </> : null}
         </dl>
       </div>
       {status ? <p role="status" className="text-sm">{status}</p> : null}
       {waiting ? null : canRequest ? (
-        <Button className="self-start" onClick={() => void getQuote()}>{renewing > 0 ? "Review prorated price" : "Get Builder quote"}</Button>
+        <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => { event.preventDefault(); void getQuote() }}>
+          {firstTerm ? <label className="grid gap-1 text-sm">Invite code (optional)
+            <Input value={code} maxLength={32} pattern="[A-Z0-9]{3,32}" title="3–32 letters or digits" onChange={(event) => setCode(event.target.value.trim().toUpperCase())} />
+          </label> : null}
+          <Button type="submit">{renewing > 0 ? "Review prorated price" : "Get Builder quote"}</Button>
+        </form>
       ) : canPay && phase === "quoted" && terms ? (
-        <ApprovePlan key={JSON.stringify(terms)} where={where} revision={revision} quote={terms} onSubmitting={(busy) => setSubmitting(busy ? terms.quoteId : undefined)}
-          onApproved={(matches, sequence) => setRequest(matches ? { quoteId: terms.quoteId, approved: true, sequence } : "uncertain")} refresh={() => void getQuote()} />
+        <>
+          <ApprovePlan key={JSON.stringify(terms)} where={where} revision={revision} quote={terms} onSubmitting={(busy) => setSubmitting(busy ? terms.quoteId : undefined)}
+            onApproved={(matches, sequence) => setRequest(matches ? { quoteId: terms.quoteId, approved: true, sequence } : "uncertain")} refresh={() => firstTerm && terms.discount && !code ? setEditing(true) : void getQuote()} />
+          {firstTerm ? <Button variant="ghost" className="self-start" disabled={!!submitting} onClick={() => setEditing(true)}>{terms.discount ? "Change invite code" : "Add invite code"}</Button> : null}
+        </>
       ) : canPay && checkout ? (
         <Button className="self-start" onClick={() => browserRedirect(checkout)}>Open Stripe Checkout</Button>
       ) : canPay && payment ? (
@@ -677,7 +702,7 @@ function BuilderPlan({ where, plan, canPay, declined, sequence }: {
         </Button>
       ) : null}
       {canPay && !waiting && !submitting && settled && renewing > 0 && paidThrough ? (
-        <StopRenewal key={phase} where={where} renewal={{ revision, periodEnd: paidThrough, renewing }}
+        <StopRenewal key={phase} where={where} amount={renewalAmount} renewal={{ revision, periodEnd: paidThrough, renewing }}
           onSubmitted={(matches) => setRequest(matches ? "stopping" : "uncertain")} />
       ) : null}
     </Card>
@@ -783,6 +808,7 @@ export function BillingScreen({ where }: { readonly where: Where }) {
             {walletCents !== undefined && meter.trialCreditCents !== undefined && meter.includedCents !== undefined ? <>
               <dt>Total credits remaining</dt><dd className="text-right" aria-label="Total credits remaining">{credits(walletCents + meter.trialCreditCents + meter.includedCents)}</dd>
             </> : null}
+            <FreeAllowance freePromptsUsed={meter.freePromptsUsed} freeSecondsUsed={meter.freeSecondsUsed} />
             {meter.trialCreditCents === undefined ? null : <>
               <dt>Trial credit remaining{meter.trialDaysLeft === undefined ? "" : ` · ${meter.trialDaysLeft}d left`}</dt>
               <dd className="text-right">{credits(meter.trialCreditCents)}</dd>

@@ -334,8 +334,9 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       </div>
       ${own && own.state === "wait" ? `<dl class="well ship-dns" aria-label="DNS record to add"><dt class="quiet">Type</dt><dd>CNAME</dd><dt class="quiet">Name</dt><dd class="clip">${esc(own.name)}</dd><dt class="quiet">Value</dt><dd class="row"><span class="clip grow">${ORIGIN}</span><button type="button" class="btn ghost icon sm" data-act="copy" data-text="${ORIGIN}" aria-label="Copy value">${ui.icon("copy", 14)}</button></dd></dl>` : ""}
       ${!own && approver() && held() ? `<div class="row wrap small"><span class="quiet grow">Custom domain · ${esc(VC.pauseWord(s, VC.project()))}</span>${VC.raiseAction(s, VC.project(), { size: "sm" })}</div>` : ""}
-      ${!own && approver() && !held() && !stoppedLive(s) ? `<form class="field" data-submit="ship-domain-fee"><label class="field-label" for="ship-domain">Custom domain</label><span class="row"><input class="input mono grow" id="ship-domain" data-model="ui.shipDomain" data-model-live value="${esc(s.ui.shipDomain)}" placeholder="www.example.com" autocomplete="off" spellcheck="false">
-        ${draft ? `<button type="submit" class="btn">Add for ${ui.usd(fee)} a month</button>` : ""}</span></form>` : ""}
+      ${!own && approver() && !held() && !stoppedLive(s) ? production(s) ? `<form class="field" data-submit="ship-domain-fee"><label class="field-label" for="ship-domain">Link a domain you own</label><span class="row wrap"><input class="input mono grow" id="ship-domain" data-model="ui.shipDomain" data-model-live value="${esc(s.ui.shipDomain)}" placeholder="www.example.com" autocomplete="off" spellcheck="false">
+        ${draft ? `<button type="submit" class="btn">Add for ${ui.usd(fee)} a month</button>` : ""}</span>
+        <span class="small quiet">Hosting starts when the domain goes live. Registration and renewal are separate.</span></form>` : '<p class="small quiet">Publish this project to production before linking a domain.</p>' : ""}
     </section>`;
   };
 
@@ -642,19 +643,20 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 
   VC.on("ship-domain-fee", () => {
     const s = VC.state;
+    if (!approver() || !production(s) || customOf(s)) return;
     if (held() || stoppedLive(s)) { VC.toast(`${held() ? VC.pauseWord(VC.state, VC.project()) : "Production stopped"}. Nothing new starts`); return; }
     const name = s.ui.shipDomain.trim().toLowerCase();
-    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) { VC.toast("Type a name like www.example.com"); return; }
+    if (name.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(name)) { VC.toast("Type a name like www.example.com"); return; }
     if (s.projects.some((p) => p.id !== s.here && (VC.records(p.id)?.ship?.domains || []).some((d) => d.name === name))) { VC.toast(`${name} is already used by another app`); return; }
     Object.assign(s.ui, { dialog: "ship-fee", dialogArg: "domain" });
   });
   VC.on("ship-domain-add", (el) => {
     const s = VC.state;
+    if (!approver() || !production(s) || customOf(s)) return;
     if (held() || stoppedLive(s)) { VC.toast(`${held() ? VC.pauseWord(VC.state, VC.project()) : "Production stopped"}. Nothing new starts`); return; }
     const name = s.ui.shipDomain.trim().toLowerCase();
     if (VC.ask("spend", "ship-domain-add", el.dataset, { title: `Add ${name} to ${VC.project().name}`, detail: `${ui.usd(domainCents(s))} a month`, cents: domainCents(s), verb: "Add" })) return;
     s.ship.domains.push({ name, state: "wait" });
-    s.billing.fixed.push({ what: `Custom domain, ${name}`, project: VC.project().id, cents: domainCents(s), line: "Custom domains" });
     s.audit.unshift({ icon: "link", what: `Added the domain ${name} to ${VC.project().name}`, by: s.me.name, channel: "web", ...VC.activityStamp() });
     s.ui.shipDomain = "";
     s.ui.dialog = null;
@@ -662,19 +664,22 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   });
   VC.on("ship-domain-check", (el) => {
     const d = VC.state.ship.domains.find((x) => x.name === el.dataset.name);
+    if (!d || d.state !== "wait" || !production(VC.state) || stoppedLive(VC.state)) return;
     if (!d.checkedAt) { d.checkedAt = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); return; }
     d.state = "ok";
+    VC.state.billing.fixed.push({ what: `Custom domain, ${d.name}`, project: VC.project().id, cents: domainCents(), line: "Custom domains" });
     VC.project().url = d.name;
     if (production(VC.state)) production(VC.state).url = d.name;
     VC.toast(`${d.name} is live`);
   });
   VC.dialog("ship-domain-remove", {
     get title() { return `Remove ${VC.state.ui.dialogArg}`; },
-    render: (s) => ui.consequence({ text: "The app stops answering at this name.", button: "Remove", act: "ship-domain-remove", data: { name: s.ui.dialogArg } }),
+    render: (s) => ui.consequence({ text: "The app stops answering at this name. Your registration stays with your registrar.", button: "Remove", act: "ship-domain-remove", data: { name: s.ui.dialogArg } }),
   });
   VC.on("ship-domain-remove", (el) => {
     const s = VC.state;
     s.ship.domains = s.ship.domains.filter((d) => d.name !== el.dataset.name);
+    s.billing.fixed = s.billing.fixed.filter((item) => item.project !== s.here || item.what !== `Custom domain, ${el.dataset.name}`);
     const addr = addressOf(s);
     VC.project().url = addr;
     if (production(s)) production(s).url = addr;
@@ -808,11 +813,14 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     VC.toast(`Build ${n} started`);
   });
   const the = (track) => (track === "App Store" ? "the App Store" : track === "Closed testing" ? "closed testing" : track);
+  const canRelease = (s, b) => b && VC.may("build") && !held() && !b.live && !b.released &&
+    buildsOf(s, b.target).find((x) => x.state === "ok") === b &&
+    !buildsOf(s, b.target).some((x) => x.state === "wait" || x.state === "run" || x.review);
   VC.dialog("ship-submit", {
     get title() { const b = VC.state.builds.find((x) => x.id === VC.state.ui.dialogArg); return b ? `Submit build ${b.n}` : "Submit"; },
     render: (s) => {
       const b = s.builds.find((x) => x.id === s.ui.dialogArg);
-      if (!b) return "";
+      if (!canRelease(s, b)) return "<p role='alert'>This build changed. Review the current build before submitting.</p>";
       const m = STORE[b.target];
       if (!m.tracks.includes(s.ui.shipTrack)) s.ui.shipTrack = m.tracks[0];
       return `<div class="stack loose"><div class="stack tight"><span class="field-label">Goes live on</span>${ui.seg("ui.shipTrack", m.tracks.map((x) => [x, x]), { label: "Track" })}</div>
@@ -867,6 +875,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("ship-submit", (el) => {
     const s = VC.state;
     const b = s.builds.find((x) => x.id === el.dataset.id);
+    if (!canRelease(s, b)) return VC.toast("Review the current build before submitting.");
     const m = STORE[b.target];
     const track = s.ui.shipTrack && m.tracks.includes(s.ui.shipTrack) ? s.ui.shipTrack : m.tracks[0];
     if (VC.ask("stores", "ship-submit", el.dataset, { title: `Submit ${VC.project().name} build ${b.n} to ${the(track)}`, detail: b.step })) return;
@@ -883,6 +892,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.on("ship-release", (el) => {
     const s = VC.state;
     const b = s.builds.find((x) => x.id === el.dataset.id);
+    if (!canRelease(s, b)) return VC.toast("Review the current build before publishing.");
     const t = ensure(s, b.target);
     if (VC.ask("desktop", "ship-release", el.dataset, { title: `Release ${VC.project().name} ${t.name} build ${b.n} as the public download`, detail: download(s, b) })) return;
     s.builds.filter((x) => x.target === b.target).forEach((x) => { x.released = x === b; });
@@ -951,7 +961,11 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       if (p.end === "fail") { r.state = "fail"; r.stages.slice(i + 1).forEach((x) => { x[1] = "off"; }); }
       else if (r.stages[i + 1]) r.stages[i + 1][1] = "run";
       else r.state = "ok";
-      if (r.state !== "run") free(s, r);
+      if (r.state !== "run") {
+        const failed = r.state === "fail";
+        s.audit.unshift({ icon: "runs", eventKind: failed ? "build_failed" : "build_previewing", what: failed ? "Build failed" : "Checks passed", project: s.here, channel: "system", by: "Slop", ...VC.activityStamp() });
+        free(s, r);
+      }
       redraw = true;
     });
     s.devices.forEach((d) => {

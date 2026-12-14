@@ -104,6 +104,26 @@ export type AgentClient = "claude-code" | "codex" | "antigravity" | "grok-build"
 
 export interface Passkey { readonly ask: AskId; readonly at: Instant }
 
+// spec/identity/index.md, "Story: Answer a support question"
+export const StaffLogCategory = Schema.Literals(["support", "access", "discount", "project", "chat", "approval", "build", "publish", "other"])
+const logTime = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8_640_000_000_000_000 }))
+const logPosition = { at: logTime, position: Schema.Int.check(Schema.isGreaterThan(0)) }
+const logCursor = Schema.optional(Schema.Struct(logPosition))
+const logScope = {
+  org: Schema.optional(Schema.String.check(Schema.makeFilter((value) => minting.parse("OrgId", value) !== undefined))),
+  project: Schema.optional(Schema.String.check(Schema.makeFilter((value) => minting.parse("ProjectId", value) !== undefined))),
+}
+export const StaffLogQuery = Schema.Struct({
+  ...logScope, category: Schema.optional(StaffLogCategory), from: Schema.optional(logTime), through: Schema.optional(logTime), before: logCursor,
+}).check(Schema.makeFilter(({ from, through }) => from === undefined || through === undefined || from <= through))
+export const StaffLogPage = Schema.Struct({
+  items: Schema.Array(Schema.Struct({
+    ...logPosition, ...logScope, category: StaffLogCategory, summary: Schema.NonEmptyString,
+    name: Schema.optional(Schema.NonEmptyString), projectName: Schema.optional(Schema.NonEmptyString),
+  })).check(Schema.isMaxLength(50)),
+  before: logCursor,
+})
+
 // spec/identity/index.md, "Every membership change, rename and staff action is recorded once, and only an Owner or an Admin reads the record"
 export const suspensionActivity = {
   identity_suspend: { actor: "Slop staff", summary: "Slop staff suspended the organization" },
@@ -415,6 +435,7 @@ export type UsageReading = {
   | { readonly kind: "boat" | "runner"; readonly seconds: number; readonly platform?: string }
   | {
     readonly kind: "surplus"
+    readonly operation?: string
     readonly model: SurplusAttempt["model"]
     readonly buyerCostMicro: number
     readonly inputTokens: number
@@ -440,7 +461,7 @@ export const SurplusEntry = Schema.Struct({
 })
 export type SurplusEntry = typeof SurplusEntry.Type
 export interface SurplusJournal {
-  readonly begin: (attempt: SurplusAttempt) => BuildEffect<void>
+  readonly begin: (attempt: SurplusAttempt, turn?: string) => BuildEffect<void>
   readonly record: (entry: SurplusEntry) => BuildEffect<void>
   readonly finish: (key: string, outcome: "settled" | "declined") => BuildEffect<void>
 }

@@ -72,7 +72,7 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const frames = try Fiber.join(plan)
     try same(frames[1]?.rows, [{
       kind: "section", id: section, title: "Checkout", body, version: editedPrd.state.prdVersion,
-      stories: [1, 2].map((id) => ({ spec: section, story: String(id), title: `Story ${id}`, drift: "prd", rules: [] })),
+      stories: [1, 2].map((id) => ({ spec: section, story: String(id), title: `Story ${id}`, drift: "prd", specVersion: 1, rules: [] })),
     }])
     try cells.crash(projectCell)
     const stale = transport.tool("prd_editPrd", { ...base, expectedVersion, body: "Overwrite from a stale tab" }, ids.make("IdemKey")) catch (why) => why
@@ -92,12 +92,15 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     try done<SectionSnapshot>(try transport.tool("prd_sendToAgent", { ...base, id: 2, thread: second, person: ids.make("PersonId") }, ids.make("IdemKey")), "send second story")
     try same(handoffs(), [{ thread: second, section, storyId: 2, version, person, prompt: `Update story 2 for “Checkout” to match this PRD section.\n\n${body}` }])
     try cells.deliverAll()
+    const rt = try cells.at(projectCell)
+    const links = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const linked = try Schema.decodeUnknownEffect(Schema.Struct({ stories: Schema.Array(Schema.Struct({ story: Schema.String, thread: Schema.String })) }))(links[0]?.rows?.[0])
+    try same(linked.stories, [{ story: "1", thread }, { story: "2", thread: second }])
 
     const llmLog = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const recorded = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(llmLog.json)
     try same(recorded.messages, [])
 
-    const rt = try cells.at(projectCell)
     try rt.command({ kind: "signal", signal: wireSignal({ ...threadCell, thread: ids.make("ThreadId") }, projectCell, key, "chatMergePrd", { section, id: 1, version }, 1) })
     const unrelated = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after unrelated merge")
     try same(unrelated.standings[0]?.standing, "PrdAhead")
@@ -112,12 +115,19 @@ it.live(`Edit the PRD and keep the specs in step: drift badges, single Chat hand
     const editedSpec = try done<SectionSnapshot>(try transport.tool("prd_editSpec", { ...base, id: 1 }, ids.make("IdemKey")), "editSpec")
     try same(editedSpec.standings[0]?.standing, "SpecAhead")
 
-    const caughtUp = try done<SectionSnapshot>(try transport.tool("prd_catchUpPrd", { ...base, id: 1 }, ids.make("IdemKey")), "catchUpPrd")
+    const sync = { ...base, id: 1, expectedVersion: editedSpec.state.prdVersion, expectedSpecVersion: editedSpec.standings[0]?.specVersion }
+    const revised = "A buyer can review and change the order before paying."
+    const staleStory = transport.tool("prd_catchUpPrd", { ...sync, expectedSpecVersion: 1, body: revised }, ids.make("IdemKey")) catch (error) => error
+    try same(staleStory.kind, "NotAnInput")
+    const unreviewed = transport.tool("prd_catchUpPrd", { ...sync, body }, ids.make("IdemKey")) catch (error) => error
+    try same(unreviewed.kind, "NotAnInput")
+    const caughtUp = try done<SectionSnapshot>(try transport.tool("prd_catchUpPrd", { ...sync, body: revised }, ids.make("IdemKey")), "catchUpPrd")
     try same(caughtUp.standings[0]?.standing, "InStep")
 
     const reused = transport.tool("prd_sendToAgent", { ...base, id: 2, thread: second }, ids.make("IdemKey")) catch (error) => error
     try same(reused.kind, "NotAnInput")
     const afterReuse = try done<SectionSnapshot>(try transport.tool("prd_readPrd", base, ids.make("IdemKey")), "read after refused duplicate thread")
+    try same(afterReuse.body, revised)
     try same(afterReuse.standings[1]?.readAt, version)
     try done(try transport.tool("prd_removeSection", base, ids.make("IdemKey")), "removeSection")
     const removed = try (rt.watch("prd", "" as InstanceKey, acting) |> Stream.take(%, 1) |> Stream.runCollect(%))

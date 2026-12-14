@@ -141,9 +141,9 @@
           <strong>Slop generation</strong>
           ${ui.generation(s)}
           <p class="quiet small">There’s no charge per model call.</p>
-          <strong>Authorized agents</strong>
+          <div class="row wrap"><strong class="grow">Authorized agents</strong>${ui.btn("Connect agent", null, { go: "connect", size: "sm" })}</div>
           ${s.ui.disconnectedAgent ? '<p class="quiet">No authorized agents</p>' : `<div class="card stack"><span>Slop CLI on MacBook</span><span class="quiet small">Example client slop-cli-demo · Approved Dec 8, 2026 · openid, profile, email, mcp</span><div>${ui.btn("Disconnect", "disconnect-agent")}</div></div>`}
-          <p class="quiet small">Access applies across your workspaces. Disconnecting leaves your local files and vendor login in place.</p>
+          <p class="quiet small">Access applies across your workspaces. Check subscription usage in your agent. Disconnecting leaves your local files and vendor login in place.</p>
         </section>
         <h2>Vendor accounts preview</h2>
         <p class="quiet small">These controls illustrate vendor connections and account switching. They don’t change how Slop generates apps.</p>

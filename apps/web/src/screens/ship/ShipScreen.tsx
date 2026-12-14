@@ -8,7 +8,7 @@ import { may } from "../../shell/may.ts"
 import { useFrame, valueOf } from "../../shell/watches.ts"
 import { href } from "../../routes.ts"
 import { studioFocus, studioThread, type Where } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 import { isTarget, shipOf, type ShipAct, targets, type TargetId } from "./frames.ts"
 import { DeviceSessions } from "./NativeTarget.tsx"
 import { PwaTarget, WebTarget } from "./WebTarget.tsx"
@@ -30,7 +30,7 @@ export function ShipScreen({ where }: { readonly where: Where }) {
     busy,
     run: async (tool, input, message) => {
       setBusy(true)
-      const outcome = await attempt(where.runtime, callTool(tool, { org: where.org, project: projectId, ...input }))
+      const outcome = await attempt(where.runtime, launchTool(where.viewer.id, tool, { org: where.org, project: projectId, ...input }))
       setBusy(false)
       if (outcome.kind === "failed" || outcome.value.kind === "refused") {
         const needsPasskey = outcome.kind === "ok" && outcome.value.kind === "refused" && outcome.value.why.kind === "NeedsBrowser"

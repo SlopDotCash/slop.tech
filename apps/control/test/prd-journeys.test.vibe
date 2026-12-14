@@ -33,7 +33,7 @@ import type { ReviewLinkBinding, ReviewLinks, StaffAccessRecord, StaffAudit } fr
 import { memoryPermitStore } from "../src/git.vibe"
 import { dispatchLocalQueue, serveLocal, type Local } from "../src/local.vibe"
 import { firstFrame, type Cells } from "../src/cells.vibe"
-import { generationAdmission, policiesFor, projectAdmission, usageSink } from "../src/policies.vibe"
+import { generationAdmission, policiesFor, projectAdmission, usageSink, workspaceAccess } from "../src/policies.vibe"
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
 import { githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
 import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
@@ -557,6 +557,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
       try ensuring(
         effect {
           const config = { endpoints: { ...endpoints, boat }, apiKey: "boat_fixture" }
+          observations.sandboxState = "provisioning"
           const built = try buildRevision(config, revision, checkout)
           try same(
             { sha: built.revision.sha, html: new TextDecoder().decode(built.assets[0]?.content) },
@@ -569,6 +570,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try check(fetchCommit?.command.includes("rev-parse HEAD") === true, "checkout confirms actual HEAD")
           try check(build?.command.includes("pnpm build") === true, "the local project build produces dist")
           try same(build?.env, undefined)
+          observations.sandboxState = "running"
           observations.sha = "b".repeat(40)
           const wrongRevision = try Effect.result(buildRevision(config, revision, checkout))
           try check(Result.isFailure(wrongRevision), "a different Git revision must not be uploaded")
@@ -760,9 +762,9 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/containers/inde
           try same(run, { result: "Failed", position: 0, billed: 0, opened: true })
           const detail = try Schema.decodeUnknownEffect(Schema.Struct({
             runKey: Schema.String, sha: Schema.String, checkLog: Schema.NonEmptyString,
-            stages: Schema.Array(Schema.Struct({ status: Schema.String, secs: Schema.optional(Schema.Number) })),
+            stages: Schema.Array(Schema.Struct({ status: Schema.String, secs: Schema.optional(Schema.Number), setupFailure: Schema.optional(Schema.String) })),
           }))(frames[0]?.rows?.[0])
-          try same([detail.runKey, detail.sha, detail.stages[0]], [key, sha, { status: "fail", secs: 0 }])
+          try same([detail.runKey, detail.sha, detail.stages[0]], [key, sha, { status: "fail", secs: 0, setupFailure: status === 402 ? "capacity" : "provision" }])
           try check(detail.stages.slice(1).every((stage) => stage.status === "wait"), "no checks can run after a refused start")
         }
         const balances = try (wallet.watch("billing", "" as InstanceKey, owner) |> Stream.take(%, 1) |> Stream.runCollect(%))
@@ -876,6 +878,7 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
       const repository = { accountId, name: artifactsRepoName({ org, project }) }
       let commandsAtRevocation = 0
       const { observations, restore } = try Effect.try(() => stubBoatRevision(sha, repository))
+      observations.sandboxState = "idle"
       observations.duringCheck = async (commandsSent) => {
         commandsAtRevocation = commandsSent
         await db.batch(["billing", "developer"].map((role) => db.prepare("UPDATE member SET role = ? WHERE organizationId = ? AND userId = ?")
@@ -1080,8 +1083,8 @@ effect function shareCheckedPreview(
   const outsider = { authorization: `Bearer session:${ids.make("PersonId")}` }
   try same((try submit("share", target, outsider)).status, 403)
   try same((try submit("share", { ...target, sha: "d".repeat(40) }, builder)).status, 409)
-  const share = (revision: string = sha) => effect {
-    const response = try submit("share", { ...target, sha: revision }, builder)
+  const share = (revision: string = sha, password?: string) => effect {
+    const response = try submit("share", { ...target, sha: revision, password }, builder)
     try expectStatus(response, 200, "share checked preview")
     const parsed = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({ link: Schema.NonEmptyString }) })))(response.text)
     return parsed.value.link
@@ -1123,10 +1126,12 @@ effect function shareCheckedPreview(
   const cookie = receipt.split(";")[0] ?? ""
   const feedback = Schema.fromJsonString(Schema.Struct({ value: Schema.Struct({
     project: Schema.String, versions: Schema.Array(Schema.Struct({ n: Schema.Int, url: Schema.String })),
+    reviewerKey: Schema.optional(Schema.String),
     comments: Schema.Array(Schema.Struct({ by: Schema.String, text: Schema.String, x: Schema.Number, y: Schema.Number, replies: Schema.Array(Schema.Unknown) })),
     me: Schema.optional(Schema.Struct({ name: Schema.String, subscribed: Schema.Boolean, verdict: Schema.optional(Schema.String) })),
   }) }))
   const { value } = try Schema.decodeUnknownEffect(feedback)(opened.text)
+  try same(value.reviewerKey, undefined)
   const current = value.versions[0]
   if (!current) return try Effect.die("Client should see the checked build")
   const serve = (address: string) => Effect.tryPromise(() => request(address))
@@ -1198,6 +1203,48 @@ effect function shareCheckedPreview(
   try same([(try submit("openLink", { link })).status, (try submit("openLink", { link: renewed })).status, (try serve(current.url)).status], [404, 200, 404])
   try same((try submit("stopSharing", { org, project, link }, builder)).status, 409)
   try same((try submit("stopSharing", { org, project, link: renewed }, builder)).status, 200)
+  const password = "spring tide river walk"
+  try same((try submit("share", { ...target, password: "short" }, builder)).status, 400)
+  const locked = try share(sha, password)
+  const protectedLink = { link: locked }
+  try same(try status(locked), { ...available, link: locked })
+  try same((try submit("setExpiry", { org, project, ...protectedLink }, builder)).status, 200)
+  for (const credentials of [protectedLink, { ...protectedLink, password: "not the right password" }]) {
+    const refused = try submit("openLink", credentials, { cookie })
+    try same(try Effect.try(() => JSON.parse(refused.text) as unknown), { kind: "done", seq: 0, value: { passwordRequired: true } })
+    try same(refused.headers["set-cookie"], undefined)
+  }
+  const missing = try submit("comment", { ...post, ...protectedLink }, { cookie })
+  try same(missing.status, 403)
+  try same(try Effect.try(() => JSON.parse(missing.text) as unknown), { kind: "refused", why: { kind: "Rejected", event: "review" } })
+  const unlocked = try submit("openLink", { ...protectedLink, password }, { cookie })
+  const readProtected = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+    value: Schema.Struct({ grant: Schema.NonEmptyString, reviewerKey: Schema.String.check(Schema.isPattern(/^visitor:[a-f0-9]{64}$/)) }),
+  })))
+  const unlockedReview = try readProtected(unlocked.text)
+  const protectedUrl = (try Schema.decodeUnknownEffect(feedback)(unlocked.text)).value.versions[0]?.url
+  if (!protectedUrl) return try Effect.die("The password must open the checked review")
+  try check(!unlocked.text.includes(password) && !protectedUrl.includes(locked), "Only the file grant reaches the preview")
+  const proof = { ...protectedLink, grant: unlockedReview.value.grant }
+  try same((try serve(protectedUrl)).status, 200)
+  for (const visitor of [second, ""]) {
+    const expired = try submit("reply", { ...proof, comment: 1, text: "Right" }, { cookie: visitor })
+    try same(expired.status, 403)
+    try same(try Effect.try(() => JSON.parse(expired.text) as unknown), { kind: "refused", why: { kind: "Rejected", event: "reviewGrantExpired" } })
+    try same(expired.headers["set-cookie"], undefined)
+  }
+  const otherUnlock = try submit("openLink", { ...protectedLink, password }, { cookie: second })
+  try check((try readProtected(otherUnlock.text)).value.reviewerKey !== unlockedReview.value.reviewerKey, "Separate drafts across visitors")
+  const repeatedUnlock = try submit("openLink", { ...protectedLink, password }, { cookie })
+  try same((try readProtected(repeatedUnlock.text)).value.reviewerKey, unlockedReview.value.reviewerKey)
+  try same((try submit("clearExpiry", { org, project, ...protectedLink }, builder)).status, 200)
+  try same((try submit("stopEmail", protectedLink, { cookie })).status, 403)
+  const protectedStop = try submit("stopEmail", proof, { cookie })
+  try same(protectedStop.status, 200)
+  try same((try readProtected(protectedStop.text)).value.reviewerKey, unlockedReview.value.reviewerKey)
+  try same((try submit("addEmail", { ...proof, email: "new@client.example" }, { cookie })).status, 200)
+  try same((try submit("stopSharing", { org, project, ...protectedLink }, builder)).status, 200)
+  try same([(try submit("openLink", proof, { cookie })).status, (try serve(protectedUrl)).status], [404, 404])
   return (replacement: string) => effect {
     const updated = try share(replacement)
     try same(try status(updated), { ...available, link: updated, sha: replacement, version: current.n + 1 })
@@ -1461,6 +1508,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
           const failedKey = checksRunKey("refs/heads/main", failedSha)
           const failed = try (projectCell.watch("checks", failedKey, releaseOwner(org, person)) |> Stream.take(%, 1) |> Stream.runCollect(%))
           try same(Schema.decodeUnknownSync(Schema.Struct({ result: Schema.String }))(failed[0]?.state), { result: "Failed" })
+          const setupFailure = try Schema.decodeUnknownEffect(Schema.Struct({ stages: Schema.Array(Schema.Struct({ setupFailure: Schema.optional(Schema.String) })) }))(failed[0]?.rows?.[0])
+          try same(setupFailure.stages[0]?.setupFailure, "bootstrap")
           const release = { org, project, branch: 0, revisionId: id, sha }
           const refused = try Effect.result(session.tool("hosting_requestApproval", { ...release, sha: failedSha }, ids.make("IdemKey")))
           try check(Result.isFailure(refused), "approval must match the exact checked commit")
@@ -2079,7 +2128,7 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
   },
 )
 
-it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Internal usage receipts debit only the new work once")`, () => effect {
+it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/index.md, "Free includes ten prompts and two hours of machine builds once")`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -2115,7 +2164,7 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
     let removeDuringSettlement = false
     const usage = usageSink((ref, event) => effect {
       const reply = try command(ref, event)
-      if (removeDuringSettlement) {
+      if (removeDuringSettlement && event.kind === "outside" && event.type === "billing.internal_usage") {
         removeDuringSettlement = false
         assert.strictEqual((try member("Removed", 2)).kind, "ack")
       }
@@ -2158,7 +2207,7 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
       const last = "List the editions on each book page."
       try setCap(1)
       try promise(() => sendHttp("POST", endpoints.llm + "/__twin/script", {
-        body: { replies: [answer, privateReply, last].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
+        body: { replies: [answer, privateReply, ...Array.from({ length: 8 }, () => last)].map((text) => ({ kind: "text", text, usage: { inputTokens: 0, outputTokens: 4000 } })) },
       }))
       const result = try start("How should the catalogue be organized?")
       try same(result, { phase: "waiting", last: answer })
@@ -2169,7 +2218,11 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
       try sweep
       assert.isNull(try pending())
       const statement = try read(organization, "billing", "" as InstanceKey, acting)
-      try same(statement?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1])
+      try same(statement?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => [row.includedPrompt, row.charged]), [[true, 0]])
+      try usage({
+        kind: "surplus", org, project, receipt: "before-trial", model: "gpt-6.3-astra",
+        buyerCostMicro: 4000, inputTokens: 2000, outputTokens: 0,
+      })
       try same((try start("Suggest another layout")).phase, "failed")
       const attempts = () => effect {
         const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
@@ -2185,14 +2238,29 @@ it.live(`Deliver a paid Plan at the limit and stop the next request (spec/chat/i
       try same(try attempts(), 2)
       try usage({
         kind: "surplus", org, project, receipt: "prior-batch", model: "gpt-6.3-astra",
-        buyerCostMicro: 1_988_000, inputTokens: 994_000, outputTokens: 0,
+        buyerCostMicro: 1_992_000, inputTokens: 996_000, outputTokens: 0,
       })
+      for (let i = 3; i < 10; i++) try same((try start("How do I group edition " + i + "?")).phase, "waiting")
+      const build = { kind: "boat" as const, org, project, receipt: "last-build", seconds: 7200 }
+      try usage(build)
+      try usage(build)
+      try cells.crash(organization)
       const final = try start("Where should the editions go?")
       try same(final, { phase: "waiting", last })
       try same((try start("Generate more")).phase, "failed")
-      try same(try attempts(), 3)
+      try same(try attempts(), 10)
+      const atLimit = try read(organization, "billing", "" as InstanceKey, acting)
+      try Schema.decodeUnknownEffect(Schema.Struct({ freePromptsUsed: Schema.Literal(10), freeSecondsUsed: Schema.Literal(7200), trialCredit: Schema.Literal(1), spent: Schema.Literal(499) }))(atLimit?.state)
+      try same(try workspaceAccess({ read }, org, "newPrompt", person), { kind: "promptLimit" })
+      try same(try workspaceAccess({ read }, org, "generation", person), { kind: "trial" })
+      try usage({
+        kind: "surplus", org, project, receipt: "final-batch", model: "gpt-6.3-astra",
+        buyerCostMicro: 4000, inputTokens: 2000, outputTokens: 0,
+      })
+      try same((try start("After credit runs out")).phase, "failed")
+      try same(try attempts(), 10)
       const closed = try read(organization, "billing", "" as InstanceKey, acting)
-      try same(closed?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1, 497, 1, 1])
+      try same(closed?.rows?.filter(Schema.is(UsageReceiptSchema)).map((row) => row.charged), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 498, 0, 1, 0])
       try Schema.decodeUnknownEffect(Schema.Struct({ trialCredit: Schema.Literal(0), spent: Schema.Literal(500) }))(closed?.state)
     }, Effect.ensuring(cells.close(), Effect.sync(() => mem.close())))
   }
@@ -2631,11 +2699,21 @@ it.live(`Journey 4: In-place PRD edit — drift detection, write story, send to 
       const chat = Schema.Array(Schema.Struct({ turns: Schema.Array(Schema.Struct({ role: Schema.String, text: Schema.String })) }))
       const messages = try Schema.decodeUnknownEffect(chat)(chatRows)
       try check(messages.some((row) => row.turns.some((turn) => turn.role === "user" && turn.text.includes(body))), "the PRD handoff starts chat with the saved version")
-      try expectStatus(try env.apiTool("prd_editSpec", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 editSpec")
-      try expectStatus(try env.apiTool("prd_catchUpPrd", `session:${owner}`, { org, project, section: "checkout", id: 1 }), 200, "j4 catchUpPrd")
+      const spec = try env.apiTool("prd_editSpec", `session:${owner}`, { org, project, section: "checkout", id: 1 })
+      try expectStatus(spec, 200, "j4 editSpec")
+      const reviewed = try Schema.decodeUnknownEffect(Schema.Struct({
+        state: Schema.Struct({ prdVersion: Schema.Int }),
+        standings: Schema.Array(Schema.Struct({ specVersion: Schema.Int })),
+      }))(spec.json.value)
+      try expectStatus(try env.apiTool("prd_catchUpPrd", `session:${owner}`, {
+        org, project, section: "checkout", id: 1, confirmWording: true,
+        expectedVersion: reviewed.state.prdVersion, expectedSpecVersion: reviewed.standings[0]?.specVersion,
+      }), 200, "j4 catchUpPrd")
 
       const synced = try env.apiTool("prd_readPrd", `session:${owner}`, { org, project, section: "checkout" })
       try expectStatus(synced, 200, "j4 readPrd synced")
+      const confirmed = try Schema.decodeUnknownEffect(Schema.Struct({ body: Schema.String, standings: Schema.Array(Schema.Struct({ standing: Schema.String })) }))(synced.json.value)
+      try check(confirmed.body === body && confirmed.standings[0]?.standing === "InStep", "confirmation keeps the reviewed wording and updates the story reference")
       try env.stack.close()
     }
   },
@@ -4361,7 +4439,7 @@ it.live(`Start a project from a prompt: import a public GitHub repository and ch
   },
 )
 
-it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there")`, () => effect {
+it.live(`Self-service GitHub source through Control and SQLite preserves real Git refs and fences old writers (spec/projects/index.md, "Story: Keep my work mine"; spec/projects/index.md, "A builder turns the mirror to their own GitHub on and off, and a mirrored project is reviewed there"; spec/identity/index.md, "Story: Sign in and stay signed in")`, () => effect {
   const org = ids.make("OrgId")
   const project = ids.make("ProjectId")
   const owner = ids.make("PersonId")
@@ -4421,7 +4499,11 @@ it.live(`Self-service GitHub source through Control and SQLite preserves real Gi
     try same(oldToken.status, 200)
     const old = try decode(Schema.Struct({ token: Schema.String, remote: Schema.String }), oldToken)
     try check(old.remote.startsWith("https://slop.tech/git/") && old.token.startsWith("slopgit."), "Write credentials stay at Slop")
-    const start = try request("/api/v1/github/connect", { org, project, repo: "tidewater/exit-app" })
+    const mirror = { org, project, repo: "tidewater/exit-app" }
+    const changedAccount = { ...headers, "x-slop-person": ids.make("PersonId") }
+    try same((try request("/api/v1/github/connect", mirror, changedAccount)).status, 401)
+    try same((try request("/api/v1/git/history", { org, project, kind: "history" }, changedAccount)).status, 401)
+    const start = try request("/api/v1/github/connect", mirror, { ...headers, "x-slop-person": owner })
     try same(start.status, 200)
     const link = try decode(Schema.Struct({ href: Schema.String }), start)
     try check(link.href.startsWith(endpoints.github + "/apps/"), "Only the trusted configured emulator origin is used")

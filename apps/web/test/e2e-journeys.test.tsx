@@ -205,7 +205,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
   let customDomainsAvailable = false
   let hostname = ""
   let domainStatus: "pending" | "active" | "removing" = "pending"
-  let productionStopped = false
+  let productionStatus: "live" | "stopped" | undefined = "live"
   let liveRelease = { revisionId: "previous-main-push", sha: "a".repeat(40), version: 12, url: "https://harbor.slop.example", status: "live" }
   let seq = 1
   const watchers = new Map<ServerResponse, Set<string>>()
@@ -694,10 +694,11 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
         if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
         return writeJson(req, res, 200, { org: url.searchParams.get("org"), person: "mara", kind: "trial" })
       }
-      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs") {
+      if (path === "/api/v1/staff/access" || path === "/api/v1/lists/orgs" || path === "/api/v1/staff/invites") {
         if (!signedIn || req.headers["x-slop-person"] !== "mara") return writeJson(req, res, 403, {})
         if (path === "/api/v1/staff/access") return writeJson(req, res, 200, { staff })
         if (!staff) return writeJson(req, res, 403, {})
+        if (path === "/api/v1/staff/invites") return writeJson(req, res, 200, { items: [] })
         const limit = Number(url.searchParams.get("limit"))
         const offset = Number(url.searchParams.get("offset"))
         return writeJson(req, res, 200, { kind: "orgs", limit, offset, items: directory.slice(offset, offset + limit) })
@@ -839,7 +840,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
               : { plan: "Trial", planChargedCents: 0, cashSpentCents: 0 }),
             projectsTruncated: row.id === organizationId,
             projects: row.id === organizationId ? [
-              { id: domainProject, name: "Harbor Booking" },
+              { id: domainProject, name: "Harbor Booking", usage: { project: domainProject, prompts: 6, calls: 9, tokens: 400, charged: 125, seconds: 240 } },
               ...Array.from({ length: 199 }, (_, index) => ({ id: `project-${index + 2}`, name: `Project ${index + 2}` })),
             ] : [],
             activity: row.id === organizationId ? [
@@ -905,13 +906,13 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             ...releaseRequest,
           }
           return writeJson(req, res, 200, { kind: "done", seq, value: {
-            release: { candidate: releaseCandidate, approval, production: { ...liveRelease, status: productionStopped ? "stopped" : "live" } },
+            release: { candidate: releaseCandidate, approval, production: productionStatus && { ...liveRelease, status: productionStatus } },
             app: {
               hostname: domainStatus === "removing" ? "" : hostname,
               domain: !hostname || domainStatus === "removing" ? "NoDomain" : domainStatus === "active" ? "Serving" : "AwaitingRecord",
-              paused: false, stopped: productionStopped,
+              paused: false, stopped: productionStatus === "stopped",
             },
-            customDomainsAvailable: customDomainsAvailable && !productionStopped,
+            customDomainsAvailable: customDomainsAvailable && productionStatus === "live",
             quotes: { domain: { resource: "DomainFee", quotedMonthlyCents: 137 } },
             customDomain: hostname ? {
               hostname, status: domainStatus,
@@ -1208,8 +1209,9 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
     reissueOnApproval: () => { replaceOnAssertion = "request" },
     enableDomains: () => { customDomainsAvailable = true },
     verifyDomain: () => { domainStatus = "active" },
-    stopProduction: () => { productionStopped = true },
-    finishRemovalAndResume: () => { hostname = ""; productionStopped = false },
+    loseProductionRecord: () => { productionStatus = undefined },
+    stopProduction: () => { productionStatus = "stopped" },
+    finishRemovalAndResume: () => { hostname = ""; productionStatus = "live" },
     completeRelease: () => {
       if (releaseStatus !== "publishing") throw new Error("release was not approved and queued")
       liveRelease = { revisionId: releaseCandidate.revisionId, sha: releaseCandidate.sha, version: releaseCandidate.version, url: liveRelease.url, status: "live" }
@@ -1379,16 +1381,30 @@ it(`An Owner opens Stripe for a quoted Builder plan, resolves a failed renewal, 
     assert.isUndefined(initialApproval.ask)
     await owner.shows("Approve $25.00 with passkey")
     const firstAsk = owner.srv.checkoutAsk()
-    const quote = { ...original, quoteId: owner.srv.replaceQuote(), expiresAt: Date.now() + 300_000 }
+    await clickButton("Add invite code")
+    const invite = document.querySelector<HTMLInputElement>('[aria-label="Builder plan"] input') ?? assert.fail("Missing code field")
+    setInput(invite, " studio25 ")
+    await clickButton("Get Builder quote")
+    await waitForUi(() => assert.deepStrictEqual(owner.srv.toolCalls.filter(({ tool }) => tool === "billing_quotePlan").at(-1)?.input, {
+      org, revision: 10, code: "STUDIO25",
+    }))
+    await owner.shows("Waiting for the latest plan details")
+    const quote = {
+      ...original, quoteId: owner.srv.planQuote(), expiresAt: Date.now() + 300_000,
+      discount: { promotion: "promo_studio", percent: 25, months: 3 }, amount: 1875, renewalAmount: 1875,
+    }
     update({ ...plan, phase: "quoted", quote })
+    await owner.shows("25% off the first 3 months")
+    await owner.shows("$18.75/mo")
+    await owner.shows("$25.00/mo")
     await clickButton("Continue to plan approval")
-    await owner.shows("Approve $25.00 with passkey")
+    await owner.shows("Approve $18.75 with passkey")
     const approval = attempts()[1] ?? assert.fail("Missing replacement approval")
     assert.notStrictEqual(approval.idem, initialApproval.idem)
     assert.notStrictEqual(owner.srv.checkoutAsk(), firstAsk)
     assert.deepStrictEqual(approval.input, { org, revision: 10, ...quote })
     assert.isUndefined(approval.ask)
-    await clickButton("Approve $25.00 with passkey")
+    await clickButton("Approve $18.75 with passkey")
     await waitForUi(() => assert.deepStrictEqual(attempts(), [initialApproval, approval, { ...approval, ask: owner.srv.checkoutAsk() }]))
     await owner.shows("Waiting for the latest plan details")
     assert.isEmpty(planControls())
@@ -1735,7 +1751,8 @@ it(`Journey 2 — First app in the browser: sign up, create an organization and 
   const doors = [...document.querySelectorAll("main button")].map((button) => button.textContent?.trim())
   assert.includeMembers(doors, ["GitHub", "Google", "Email me a link"])
   assert.notInclude(doors, "Apple")
-  await page.shows("5 credits for generation and infrastructure")
+  await page.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await page.shows("5 trial credits for extra usage")
   await page.shows("No card")
 
   const emailField = document.querySelector<HTMLInputElement>('input[aria-label="Email"]') ?? assert.fail("no email field")
@@ -3340,7 +3357,7 @@ it(`Journey 11 — Change the requirements: edit PRD section in place, live SSE 
   await page.shows("noOverRefund")
   await clickButton("Update story")
   await waitForUi(() => assert.isTrue(page.srv.toolCalls.some((c) => c.tool === "prd_sendToAgent" && c.input.id === 4)))
-  await page.lands("/tidewater/harbor/chat/t-rev")
+  await page.lands("/tidewater/harbor/chat/t-rev?section=deposits&story=s4")
   await page.close()
 }, journeyTimeout)
 
@@ -3541,6 +3558,10 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Live"))
   assert.notInclude(address(), "proof-token")
+  page.srv.loseProductionRecord()
+  await clickButton("Refresh")
+  await waitForUi(() => assert.include(address(), "Connection unconfirmed"))
+  assert.notInclude(address(), "Live")
   page.srv.stopProduction()
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Production stopped"))
@@ -3602,7 +3623,7 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("No recent activity")
   const facts = () => Object.fromEntries([...document.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent]))
   assert.deepStrictEqual(facts(), {
-    "Workspace plan": "Trial", Builders: "1", "Machines awake": "Unavailable",
+    "Workspace plan": "Trial", Builders: "1",
     "Plan charges": "$0.00", "Usage paid from wallet": "$0.00", "Paid this month": "$0.00",
   })
   await page.shows("No projects")
@@ -3615,13 +3636,14 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("Support view · read-only for Tidewater Studio")
   await page.shows("Not suspended")
   assert.deepStrictEqual(facts(), {
-    "Workspace plan": "Builder", Builders: "2", "Machines awake": "Unavailable",
+    "Workspace plan": "Builder", Builders: "2",
     "Plan charges": "$50.00", "Usage paid from wallet": "$40.00", "Paid this month": "$90.00",
   })
   await page.shows("Showing the 200 most recently updated projects.")
-  await page.shows("Spend by project is unavailable.")
+  await page.shows("6 prompts · 9 model calls · 400 tokens · 4m 0s compute · 1.25 credits")
   const projects = document.querySelectorAll('ul[aria-label="Projects"] li')
-  assert.deepStrictEqual([projects.length, projects[0]?.textContent, projects[199]?.textContent], [200, "Harbor Booking", "Project 200"])
+  assert.deepStrictEqual([projects.length, projects[0]?.firstChild?.textContent, projects[199]?.firstChild?.textContent], [200, "Harbor Booking", "Project 200"])
+  assert.include(projects[199]?.textContent ?? "", "No usage recorded")
   await page.shows("Slop staff reinstated the organization")
   await page.shows("Slop staff suspended the organization")
   await page.shows("Approved a request")
@@ -3630,12 +3652,9 @@ it(`Journey 13 — Staff and Team: lowest-margin-first sorting, read-only suppor
   await page.shows("$90.00")
   await clickButton("Close support view")
 
-  await clickButton("Keys")
-  await page.shows("Deal keys unavailable")
+  await clickButton("Discounts")
+  await page.shows("No active codes")
   assert.notInclude(page.text(), "New deal key")
-
-  await clickButton("Cleanup")
-  await page.shows("Provider inventory unavailable")
   assert.isFalse([...document.querySelectorAll("button")].some((button) => ["Scan providers", "Delete"].includes(button.textContent ?? "")))
 
   act(() => navigate("/tidewater/team"))

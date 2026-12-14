@@ -250,9 +250,9 @@ pure def changeCap(s: System, cap: int): System = withParts(B::changeCap(s.walle
 pure def canSpendElsewhere(s: System, cost: int): bool = B::canCharge(s.wallet, cost, P::Building, false)
 pure def spendElsewhere(s: System, cost: int): System = withParts(B::charge(s.wallet, cost, P::Building, false), s.org, s)
 pure def canPayPlan(s: System): bool =
-  B::canPayPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, B::Spendable, 0, B::Staff)
+  B::canPayPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), 0, s.wallet.paidThroughMs + 1, B::Spendable, 0, B::Staff)
 pure def payPlan(s: System): System =
-  withParts(B::payPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), s.wallet.paidThroughMs + 1, B::Spendable, 0, B::Staff), s.org, s)
+  withParts(B::payPlan(s.wallet, s.wallet.builders, B::planFee(s.wallet.builders), 0, s.wallet.paidThroughMs + 1, B::Spendable, 0, B::Staff), s.org, s)
 pure def canDeclinePlan(s: System): bool = B::canDeclinePlan(s.wallet)
 pure def declinePlan(s: System): System = withParts(B::declinePlan(s.wallet), s.org, s)
 pure def canSuspend(s: System): bool = I::canSuspend(s.org, I::Staff)
@@ -334,7 +334,7 @@ pure def alwaysNothingAwakeAQuantumAfterAStop(s: System): bool =
 
 A reading reports seconds, and the box keeps it until the organization
 has taken it. The wallet charges the [quoted hourly machine rate](../billing/prices.md)
-for eligible time. The two boxes share this project's carry at the same
+for eligible time after free build seconds are deducted. The two boxes share this project's carry at the same
 hourly rate. The work counters below are in seconds, including carried time.
 
 ```quint
@@ -364,7 +364,7 @@ pure def absorbing(i: int, seconds: int, s: System): System =
   placed(i, { ...s, absorbed: s.absorbed + seconds }, { ...boxAt(s, i), absorbedThisStop: boxAt(s, i).absorbedThisStop + seconds })
 pure def chargedFor(seconds: int, s: System): System =
   val paid = B::chargeMachine(s.wallet, s.carry, seconds)
-  withParts(paid, s.org, { ...s, charged: s.charged + seconds, carry: P::machineCarry(s.carry, seconds) })
+  withParts(paid, s.org, { ...s, charged: s.charged + seconds, carry: P::machineCarry(s.carry, B::billableSeconds(s.wallet, seconds)) })
 
 pure def canChargeReading(s: System, j: int): bool = inNet(s, j) and msgAt(s, j).kind == Reading
 pure def chargeReading(s: System, j: int): System =
@@ -442,9 +442,8 @@ pure def alwaysABoxOwesAtMostAQuantum(s: System): bool = and {
 
 ### What the platform absorbs during one stop is at most one quantum of work a box
 
-Billing refuses a building charge while paused, even for work done before
-the pause, so a reading that arrives after a stop is absorbed however late
-it is. Each box's absorbed work is still at most one quantum: everything it
+Billing absorbs a reading received while paused, even for work done before
+the pause. Each box's absorbed work is still at most one quantum. Everything it
 did before the ask its last lease answered was taken before the stop, and
 that lease lets it work one quantum at most.
 

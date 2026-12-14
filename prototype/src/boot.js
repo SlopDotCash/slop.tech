@@ -59,6 +59,7 @@ VC.tick((s) => {
 let shown = null;
 VC.tick((s) => {
   const wallet = VC.wallet(s);
+  if (s.billing.trial) VC.setText("free-seconds", VC.ui.dur(VC.free.seconds(s)));
   const now = `${s.billing.spentCents}/${wallet.balance}/${wallet.trialLeft}/${wallet.used}/${wallet.included}`;
   if (now === shown) return;
   shown = now;

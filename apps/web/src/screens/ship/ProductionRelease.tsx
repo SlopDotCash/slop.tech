@@ -75,7 +75,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
 
   const command = async (action: ReleaseAction, exact: ReleaseCandidate, idem: IdemKey, ask?: AskId) => {
     const from = window.location.href
-    const outcome = await attempt(where.runtime, releaseCommand(project, exact, action, idem, ask))
+    const outcome = await attempt(where.runtime, releaseCommand(where.viewer.id, project, exact, action, idem, ask))
     if (outcome.kind === "ok" && outcome.value.kind === "done") {
       setPending(undefined)
       if (window.location.href !== from) return
@@ -107,14 +107,16 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
     setBusy(false)
   }
 
-  const approve = async (step: ApprovalPrompt) => {
+  const approve = async (step: ApprovalPrompt, button: HTMLButtonElement) => {
     setBusy(true)
     if (step.kind === "enroll") {
       const outcome = await attempt(where.runtime, registerPasskey(where.viewer.id))
+      if (!button.isConnected) return setBusy(false)
       if (outcome.kind === "ok") setPending({ ...step, kind: "assert" })
       else toast({ title: outcome.error?.reason ?? "Could not add the passkey", variant: "danger" })
     } else {
       const outcome = await attempt(where.runtime, verifyStepUp({ ask: step.ask, person: where.viewer.id }))
+      if (!button.isConnected) return setBusy(false)
       if (outcome.kind === "ok") await command({ kind: "approve", requestSeq: step.requestSeq }, step.candidate, step.idem, step.ask)
       else {
         refreshHosting(project)
@@ -187,7 +189,7 @@ export function ProductionRelease({ where, project, canBuild, canApprove, releas
           {status === "requested" && !canApprove ? <span role="status">Awaiting approval</span> : null}
           {request?.status === "requested" && canApprove ? (
             <>
-              <Button disabled={busy} onClick={() => void (prompt ? approve(prompt) : submit({ kind: "approve", requestSeq: request.requestSeq }, candidate))}>
+              <Button key={request.requestSeq} disabled={busy} onClick={(event) => void (prompt ? approve(prompt, event.currentTarget) : submit({ kind: "approve", requestSeq: request.requestSeq }, candidate))}>
                 {prompt?.kind === "enroll" ? "Add a passkey" : prompt ? "Approve with passkey" : "Approve release"}
               </Button>
               <Button variant="outline" disabled={busy} onClick={() => void submit({ kind: "refuseApproval", requestSeq: request.requestSeq }, candidate)}>

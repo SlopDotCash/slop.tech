@@ -10,7 +10,7 @@ import { attempt } from "../../run.ts"
 import { type OrgLink, signOut, type Viewer } from "../../session.vibe"
 import { type AppRuntime, type Frame, restored, valueOf } from "../../shell/watches.ts"
 import { to } from "../../shell/where.ts"
-import { callTool } from "../../transport.vibe"
+import { launchTool } from "../../transport.vibe"
 
 interface ClosedProps {
   readonly runtime: AppRuntime
@@ -67,7 +67,7 @@ export function Recovery({ runtime, viewer, closedOrg, agent, targets, members }
     const address = window.location.href
     setPending(org.id)
     setError(undefined)
-    const outcome = await attempt(runtime, callTool("identity_restore", { org: org.id }))
+    const outcome = await attempt(runtime, launchTool(viewer.id, "identity_restore", { org: org.id }))
     setPending(undefined)
     if (window.location.href !== address) return
     if (outcome.kind === "failed" || outcome.value.kind !== "done" || !restored(outcome.value.value)) {

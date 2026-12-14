@@ -122,9 +122,9 @@
     const builder = s.plans.find((p) => p.id === "builder");
     const start = s.me.signedIn ? "" : `<div class="push">${ui.btn("Start free", "signin-mode", { data: { mode: "join" } })}</div>`;
     return `<div class="pricing-plans">
-      <div class="card"><strong>Trial</strong>
-        <div class="row base"><span class="huge">5 credits</span><span class="quiet">to try Slop</span></div>
-        <ul><li>Sign in for 30 days of trial access</li><li>No card. Generation and internal compute use trial credits.</li></ul>${start}</div>
+      <div class="card"><strong>Free</strong>
+        <div class="row base wrap"><span class="huge">10 prompts</span><span>+ 2 hours of machine builds</span></div>
+        <ul><li>One allowance for your first workspace. No card required.</li><li>5 credits for other usage and extra build time. Free ends after 30 days or when those credits run out.</li><li>Automatic repairs and retries use the original prompt. Choose Builder for more prompts.</li></ul>${start}</div>
       <div class="card"><strong>Builder</strong>
         <div class="row base wrap"><span class="huge">${was(fee(builder.price * 100), fee(t.planCents))}</span><span class="quiet">per builder, a month</span></div>
         <ul><li>${ui.credits(builder.includedCents)} each month. Subscriptions, proration and top-ups grant 1.5 credits per $1 paid; one credit has $1 face value.</li><li>Adding a builder mid-month prorates both the price and the credit. An Owner or Billing member approves the charge before the new builder can generate.</li><li>${was(`+${pct(s.billing.markup)}`, `+${pct(t.rate)}`)} on hosting and builds. Machine and browser rates round up to the next cent per hour before discounts.</li><li>Surplus generation uses credits at 2.5× actual provider cost (150% markup). Prices vary by model and request; fractions carry forward.</li><li>Slop runners and Boat compute on Linux, macOS and Windows use credits. GitHub Actions costs 0 credits to Slop; GitHub may bill separately.</li><li>Your own model key has no Slop generation charge.</li><li>Paid work pauses at zero or the cap. A $25 top-up adds 37.50 credits; it does not raise a cap or start a subscription.</li></ul>${start}</div>
