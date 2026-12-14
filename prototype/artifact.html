@@ -10081,7 +10081,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
       ${members(q, !!checkout)}
       ${s.billing.planDeclined ? `<div class="row small"><span class="grow">Unpaid invoice</span><strong>${usd(s.billing.planDeclined.amount)}</strong></div>` : renewing ? `<div class="row small"><span class="grow">Currently renewing · ${renewing}</span><strong>${usd(renewal)}/mo</strong></div>` : ""}
       ${belowMinimum(renewal) ? '<p role="status" class="tone-warn">Your renewal is below the $0.50 minimum. Contact support before your paid term ends.</p>' : ""}
-      ${!s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${ui.credits(VC.wallet(s).included)} shared points this term</p>` : ""}
+      ${!s.billing.planDeclined ? `<p class="small quiet">Paid through ${esc(q.end)} · ${ui.credits(VC.wallet(s).included)} shared this term</p>` : ""}
       ${checkout ? '<p role="status">Waiting for Stripe to confirm payment. Paid access hasn’t changed.</p>' : ""}
       ${s.billing.planDeclined ? "<p>Generation and included points resume when Stripe confirms payment.</p>" : !q.roster.length ? "<p>A workspace needs a builder to start a plan.</p>" : checkout || q.seats.length ? canPay(s) ? `<div>${action}</div>` : '<p class="quiet small">An Owner or Billing member can approve payment in an active workspace.</p>' : ""}
     </section>`;
@@ -10184,7 +10184,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     b.planCents = q.price;
     b.planIncludedCents = q.included;
     s.org.plan = "Builder";
-    record(s, `Stripe confirmed ${usd(q.amount)} for ${ui.plural(q.seats.length, "builder")} · ${ui.credits(q.credit)} shared points`);
+    record(s, `Stripe confirmed ${usd(q.amount)} for ${ui.plural(q.seats.length, "builder")} · ${ui.credits(q.credit)} added`);
     s.ui.dialog = null;
     reckon(s);
     VC.toast("Simulated payment confirmed. Generation is active.");

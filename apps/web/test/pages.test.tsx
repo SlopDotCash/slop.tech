@@ -336,6 +336,7 @@ it(`Know what everything costs: pricing switches workspace tiers and cadence whi
   const join = document.querySelector<HTMLAnchorElement>('[aria-label="Business plan"] a') ?? assert.fail("no Business join link")
   act(() => join.click())
   await pub.lands("/start?plan=Business&points=400&cadence=year")
-  await pub.shows("16.67 points for generation and infrastructure")
+  await pub.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  await pub.shows("16.67 points for extra usage")
   await pub.close()
 }, journey)
