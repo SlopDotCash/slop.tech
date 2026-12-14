@@ -11,7 +11,6 @@
 .public-body > .page.signin { max-width: 24rem; gap: 2rem; padding-top: clamp(1rem, 6vw, 4rem); }
 .public-body > .page.signin.device { max-width: 28rem; }
 .public-body > .page.start { max-width: 36rem; gap: 2rem; padding-top: clamp(1rem, 5vw, 3rem); }
-.signin-trial { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
 .signin-providers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.5rem; }
 .signin-ids { display: flex; flex-direction: column; gap: 1rem; }
 .signin-ids .btn.lg { width: 100%; justify-content: center; }
@@ -46,7 +45,7 @@
       return `<div class="page signin device"><h1>Confirm sign-in</h1>
         <div class="card device-card"><p><strong>${esc(harness)} on ${esc(computer)}</strong> wants to sign in</p><div class="device-code">${esc(p.code)}</div></div>
         ${doors(s, "signin-device-join", "signin-back")}
-        <p class="small quiet">New here? Continuing creates your account · 5 trial credits, 30 days, no card</p></div>`;
+        <p class="small quiet">New here? Continuing creates your account. ${VC.free.terms}</p></div>`;
     }
     if (s.ui.deviceDone === p.code) return `<div class="page signin device"><h1>Confirm sign-in</h1><div class="row">${ui.dot("ok", "approved")}<span>You can go back to your terminal.</span></div></div>`;
     const asks = p.pair ? `<strong>${esc(p.pair)}</strong> wants to run ${esc(harness)} for <strong class="nowrap">${esc(s.me.name)}</strong>`
@@ -141,9 +140,9 @@
       const atts = s.ui.promptAttachments || [];
       return `<div class="page signin"><h1>${join ? "Start free" : "Sign in"}</h1>
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
-        ${join ? `<div class="signin-trial" role="img" aria-label="Trial: 5 trial credits, 30 days, no card"><span>5 trial credits</span><span>30 days</span><span>No card</span></div>` : ""}
+        ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets 5 trial credits for extra usage. Free ends after 30 days or when those credits run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : ""}
+        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
       </div>`;
     },
   });

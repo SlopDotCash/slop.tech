@@ -31,7 +31,7 @@
     const deployments = workspace.projects.flatMap((p) => VC.records(p.id, workspace).deploys);
     for (const row of [...workspace.audit, ...deployments]) Object.assign(row, VC.activityStamp(row.minutesAgo));
   }
-  const record = (s, now = Date.now()) => {
+  const record = (s, now = Date.now(), limit = ACTIVITY_LIMIT) => {
     const since = new Date(now);
     if (since.getUTCMonth() === 1 && since.getUTCDate() === 29) since.setUTCHours(0, 0, 0, 0);
     since.setUTCFullYear(since.getUTCFullYear() - 1);
@@ -39,7 +39,7 @@
       icon: "ship", what: `Deployed ${d.v} of ${p.name}: ${d.what}`, by: d.by, channel: d.channel, eventId: d.eventId, occurredAt: d.occurredAt, project: p.id,
     })));
     return [...(s.audit ?? []), ...deploys].filter((r) => r.occurredAt >= since.getTime() && r.occurredAt <= now)
-      .sort((a, b) => b.occurredAt - a.occurredAt).slice(0, ACTIVITY_LIMIT)
+      .sort((a, b) => b.occurredAt - a.occurredAt).slice(0, limit)
       .map((r) => ({ ...r, channel: channelOf(r.channel), minutesAgo: Math.floor((now - r.occurredAt) / 60_000) }));
   };
   VC.record = record;
