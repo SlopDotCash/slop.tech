@@ -36,6 +36,22 @@ passed run. It does not replace the review in Chat. Passing checks on a direct G
 push alone cannot approve a merge or a release. Worker tasks, imports and
 merged revisions continue to show checks for their exact recorded commit.
 
+On the latest failed main build or original import, a current builder
+can retry checks on the same commit. Wait until the failure has reached
+the project. Never modify Git to do this. A retry starts a separate run
+on the same runner with a new request and the current builder's authority.
+Keep the failure, stage times and charges of each attempt. A second
+request for the previous attempt cannot enqueue the same work twice.
+An already connected GitHub project keeps the same installation,
+repository and workflow. Never write to a GitHub branch to retry a check.
+Recheck the source before starting work and before delivering the build.
+The pending release stays tied to the original main push and still
+requires approval. Retrying does not send Hosting another push.
+Show the newest attempt when following a revision. An explicit run key
+still opens the original attempt. Superseded, cancelled, running and
+successful attempts cannot be retried. Routine duplicate push events,
+late job results and receipts for another attempt have no effect.
+
 ### A run takes a push or a merge through ten stages in order, and is running, passed, failed or cancelled
 
 The stages are restore, generate, model, simulate, replay, types, proofs,
@@ -86,6 +102,10 @@ pure def stageAt(place: int): Stage =
 pure def upNext(r: Run): Stage = stageAt(r.position + 1)
 pure def resultAt(place: int): Outcome = if (place >= stageCount) Passed else Running
 pure def arrived(r: Run): bool = r.trigger != NotArrived
+
+pure def mayRetryRevision(r: Run, imported: bool, current: bool, sameRunner: bool): bool =
+  r.result == Failed and r.opened and current and sameRunner and
+  (r.trigger == Merge or (r.trigger == Push and imported and not(r.external)))
 
 pure def canArrive(r: Run, trigger: Trigger): bool = r == initial and trigger != NotArrived
 pure def arrive(r: Run, trigger: Trigger): Run = {
@@ -855,5 +875,9 @@ pure val acceptChatHandInChecks: W::Wire = {
 pure val toolReadChecks: T::Tool = {
   name: "readChecks", fullName: "checks_readChecks", does: T::Reads, as: Set(),
   needs: "Nothing", surfaces: Set(T::Web, T::Agent, T::Cli), stepUp: T::NoStepUp, machine: reflected
+}
+pure val toolRetryRevision: T::Tool = {
+  name: "retryRevision", fullName: "checks_retryRevision", does: T::Sends("arrive"), as: Set(),
+  needs: "Build", surfaces: Set(T::Web), stepUp: T::NoStepUp, machine: reflected
 }
 ```

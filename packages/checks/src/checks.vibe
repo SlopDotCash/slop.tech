@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
-import { AppAccessRequest, connectionLabel, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, pushId, threadNumberOf, wholeState } from "@vc/kit"
+import { AppAccessRequest, connectionLabel, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -11,6 +11,7 @@ import {
   acceptProjectsStopChecks,
   acceptSwarmReviewChecks,
   mayRepairSource,
+  mayRetryRevision,
   emitChecksFailSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
@@ -23,6 +24,7 @@ import {
   canReplayTaskChecks,
   canReuseStage,
   toolReadChecks,
+  toolRetryRevision,
   upNext,
 } from "../gen/checks.ts"
 import type { Event as ChecksEvent, Run, Stage, Trigger } from "../gen/checks.ts"
@@ -110,6 +112,7 @@ const BuildRevision = Schema.Struct({
 const QueuedRevision = Schema.Struct({
   ...BuildRevision.fields,
   queuedAt: Schema.optional(Schema.Int),
+  retry: Schema.optional(Schema.Literal(true)),
 })
 const positiveId = Schema.Int.check(Schema.isGreaterThan(0))
 const Binding = Schema.Struct({
@@ -185,6 +188,7 @@ const TaskReview = Schema.Struct({
   runKey: Schema.String,
 })
 schema ReadChecksInput { org: string; project: string; key?: string }
+schema RetryRevisionInput { org: string; project: string; expectedRun: string }
 schema RepoPushedBody {
   owner?: BuildOwnerSchema
   id: string
@@ -208,6 +212,7 @@ const StoredStageMeta = Schema.Struct({
 schema StoredChecksDetail {
   runKey: string
   thread: string
+  runner?: Binding
   sha?: string
   previewUrl?: string
   previewHtml?: string
@@ -306,7 +311,7 @@ effect function resolveLatestRunKey(key: InstanceKey): InstanceKey!never!CellSto
     "select body from row where area = 'checks' and kind = 'latestRun' and id = ?",
     key,
   )
-  return row?.body ?? key
+  return row?.body ?? (key.endsWith(":latest") ? key.slice(0, -7) as InstanceKey : key)
 }
 
 effect function readStoredDetail(key: InstanceKey) {
@@ -480,9 +485,11 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   }
 
   if (accepted.trigger !== "NotArrived" || existing !== undefined || resolvedThread !== "" || sha !== undefined) {
+    const runner = existing?.runner ?? (!existing && accepted.external && Option.isSome(source) ? try actionsBinding(source.value.project) : undefined)
     const nextDetail: StoredChecksDetail = {
       runKey: key as string,
       thread: resolvedThread,
+      ...(runner ? { runner } : {}),
       ...(existing?.github ? { github: existing.github } : {}),
       ...(sha !== undefined ? { sha } : {}),
       ...(previewUrl !== undefined ? { previewUrl } : {}),
@@ -499,6 +506,7 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
   if (existing !== undefined) return
   if (Option.isSome(source)) {
     try recordLatestPointer(source.value.ref, key)
+    try recordLatestPointer(revisionChecksKey(source.value.ref, source.value.sha), key)
     try recordLatestPointer("", key)
   }
   const keyThread = threadFromRunKey(key)
@@ -890,6 +898,58 @@ const readTool = bindTools(
   },
 )
 
+effect function retrySource(key: InstanceKey, allowed: (source: SourceRevision) => boolean) {
+  const found = try currentRevision(key)
+  if (Option.isNone(found)) return undefined
+  const source = found.value
+  if (source.id !== pushId(source, source.ref, source.sha) || !matchesCheckRun(key, source.ref, source.sha)) return undefined
+  const run = try baseChecksLens.load(key)
+  const runner = try actionsBinding(source.project)
+  const recorded = (try readStoredDetail(key))?.runner
+  const sameRunner = run.external ? Boolean(recorded && runner && sameBinding(recorded, runner)) : runner === undefined && allowed(source)
+  const [meta] = (try CellStore).rows<{ readonly body: string }>(
+    "select body from row where area = 'projects' and kind = 'meta' and id = ?", source.project,
+  )
+  const imported = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ importRevision: SourceRevisionSchema })))(meta?.body)
+  const original = Option.isSome(imported) && sameRevision(imported.value.importRevision, source)
+  const current = (try resolveLatestRunKey(revisionChecksKey(source.ref, source.sha))) === key
+  if (!mayRetryRevision(run, original, current, sameRunner)) return undefined
+  if ((run.trigger === "Merge") !== isMainBranchRef(source.ref)) return undefined
+  return { source, external: run.external }
+}
+
+const retryTool = (allowed?: (source: SourceRevision) => boolean) => bindTools(
+  { retryRevision: toolRetryRevision },
+  { retryRevision: RetryRevisionInput },
+  {
+    retryRevision: {
+      at: input => ({
+        cell: { kind: "project", org: input.org as OrgId, project: input.project as ProjectId },
+        key: input.expectedRun as InstanceKey,
+      }),
+      run: (acting, input, send, _read, now) => effect {
+        const { principal, owner } = acting
+        if (!allowed || principal.kind !== "person" || principal.via !== "web" || !owner || owner.person !== principal.person ||
+            acting.org !== input.org || !["Owner", "Admin", "Developer"].includes(acting.role ?? "")) {
+          throw { kind: "NotPermitted" as const, needs: "Build" }
+        }
+        const storage = try Effect.serviceOption(CellStore)
+        if (Option.isNone(storage)) throw { kind: "NoLease" as const }
+        const previous = try Effect.provideService(retrySource(input.expectedRun as InstanceKey, allowed), CellStore, storage.value)
+        if (!previous || input.org !== previous.source.org || input.project !== previous.source.project) {
+          throw { kind: "NotAnInput" as const, issues: "Only the latest failed merge or import can be retried with its original runner." }
+        }
+        const { source, external } = previous
+        const attempt = external ? ids.make("RunId") : ids.make("ContainerId")
+        const runKey = checksRunKey(checksRunKey(source.ref, source.sha), attempt)
+        const trigger: Trigger = external ? "GitHubMerge" : isMainBranchRef(source.ref) ? "Merge" : "Push"
+        try send(runKey, { type: "arrive", trigger }, "checks", { ...source, owner, queuedAt: now, retry: true })
+        return { runKey }
+      },
+    },
+  },
+)
+
 const StoredArtifact = Schema.Struct({
   objectKey: Schema.NonEmptyString,
   kind: Schema.Literals(["BuildOutput", "PackageStore", "ProofResults"]),
@@ -1136,11 +1196,13 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
     const project = ids.parse("ProjectId", revision.project)
     if (org === undefined || project === undefined) return undefined
     const runKey = key as string
+    const container = revision.retry ? ids.parse("ContainerId", runKey.split(":").at(-1)) : ids.make("ContainerId")
+    if (!container) return undefined
     return {
       ...revision,
       org,
       project,
-      container: ids.make("ContainerId"),
+      container,
       ...(runKey !== "" ? { runKey } : {}),
     }
   },
@@ -1153,6 +1215,7 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
 const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) => emit<Run, unknown, SourceRevision>(
   emitChecksReceiveMainPush,
   (accepted, _before, detail) => {
+    if (Schema.is(QueuedRevision)(detail) && detail.retry) return undefined
     const found = Schema.decodeUnknownOption(SourceRevisionSchema)(detail)
     return Option.isSome(found) && (accepted.external || allowed(found.value)) && found.value.ref === "refs/heads/main" ? found.value : undefined
   },
@@ -1162,7 +1225,7 @@ const announceNativeMainPush = (allowed: (source: SourceRevision) => boolean) =>
 const announceThreadPush = emit<Run, unknown, { readonly thread: number; readonly threadId: string; readonly runKey: string; readonly sha?: string }>(
   emitChecksReceiveThreadPush,
   (after, _before, detail, key) => {
-    if (after.trigger !== "Push") return undefined
+    if (after.trigger !== "Push" || Schema.is(QueuedRevision)(detail) && detail.retry) return undefined
     const threadId = threadFromDetailOrKey(key, detail)
     const sha = detailField(detail, "sha")
     return {
@@ -1184,7 +1247,7 @@ function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: Ext
   return defineArea({
     name: "checks",
     hosts: [allowed === undefined ? checksHost : managedHost],
-    tools: readTool,
+    tools: [...readTool, ...retryTool(allowed)],
     emits: allowed === undefined ? checksEmits : [...checksEmits, announceThreadPush, announceNativeMainPush(allowed), requestLeasedRevision(allowed)],
     accepts: allowed === undefined ? [...accepts, standaloneHandIn] : [...accepts, revisionHandIn(allowed), accept<ChecksEvent, unknown, RevisionChecks, RevisionChecks>(
       acceptContainersReportRevisionChecks,
@@ -1192,8 +1255,12 @@ function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: Ext
       (report, cause, key, target) => effect {
         const from = cause.cell
         if (from.kind !== "container" || cause.area !== "containers" || target.kind !== "project" ||
-            from.project !== target.project || from.org !== target.org ||
-            key !== checksRunKey(report.source.ref, report.source.sha) || (try baseChecksLens.load(key)).external) return []
+            from.project !== target.project || from.org !== target.org) return []
+        const first = checksRunKey(report.source.ref, report.source.sha)
+        if (key !== first && key !== checksRunKey(first, from.container)) return []
+        const current = try currentRevision(key)
+        const run = try baseChecksLens.load(key)
+        if (Option.isNone(current) || !sameRevision(current.value, report.source) || run.external || run.result !== "Running" || run.position !== 0) return []
         return [{ event: beginReport(report), detail: report }]
       },
       () => checksSelf,

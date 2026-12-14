@@ -191,6 +191,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   When an outside service needs approval, Build lists the missing
   connections together. An owner can arrange access and retry that
   revision without another generation.
+  For a failed merge or import, Retry checks verifies the same Git commit.
+  The new attempt uses the same runner and keeps the earlier receipt.
+  Retrying never approves a release.
 - The homepage opens immediately with a single brief, file attachments,
   a five-stage walkthrough, catalog prices and three read-only examples.
   An orange wireframe assembles an app beside the brief and fades at the

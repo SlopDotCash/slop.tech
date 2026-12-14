@@ -851,11 +851,13 @@ function useThreadWorkspace(where: Where) {
       : place === "design" && canMerge ? { ...focus, revision: preview.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
+  const retryRun = !stale && projectActive && canBuild && source && checksLive?.result === "Failed" && checksLive.opened
+    ? checksLive.runKey : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, checkFrame, revision, branchChanged, preview, hostingLive, handoffLive, buildSteps, activeTitle,
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
-    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
+    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, retryRun, focus, stale,
   }
 }
 
@@ -954,7 +956,8 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
         {!access && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {canBuild && retryChecks ? <Button disabled={busy} onClick={() => void retryChecks()}>Retry checks</Button> : null}
+          {workspace.retryRun ? <Button disabled={busy} onClick={() => void runAction("checks_retryRevision", { expectedRun: workspace.retryRun }, "Retrying checks")}>Retry checks</Button>
+            : !source && canBuild && retryChecks ? <Button disabled={busy} onClick={() => void retryChecks()}>Retry checks</Button> : null}
           {reviewProject?.mirrored ? <GitHubReview repo={reviewProject.githubRepo} /> : null}
           {mergeSha ? <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id, expectedSha: mergeSha }, "Merge requested")}>{active.buildState?.mergeError ? "Retry merge" : "Merge for release"}</Button> : null}
           {release ? <Button asChild><Link to={release}>Review release</Link></Button> : null}
