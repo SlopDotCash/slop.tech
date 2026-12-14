@@ -3596,6 +3596,8 @@ it(`Journey 12 — Ship and take it back: approve an exact commit with a passkey
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Connection unconfirmed"))
   assert.notInclude(address(), "Live")
+  await clickButton("Remove domain")
+  await clickButton("Cancel")
   page.srv.stopProduction()
   await clickButton("Refresh")
   await waitForUi(() => assert.include(address(), "Production stopped"))

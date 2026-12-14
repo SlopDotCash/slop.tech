@@ -123,7 +123,7 @@ function Domains({ where, project, info, production, canApprove, loading, needsR
   const live = connected && !app.stopped && production?.status === "live"
   const quote = info?.quotes.domain
   const canAdd = production?.status === "live" && info?.customDomainsAvailable && !app?.paused && !app?.stopped && app?.domain === "NoDomain" && !app.hostname && !info.customDomain && quote
-  const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || (app?.stopped && provider))
+  const canRemove = canApprove && provider?.status !== "removing" && (info?.customDomainsAvailable || provider !== undefined)
   const hostname = address.trim().toLowerCase()
   const valid = hostname.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/.test(hostname)
   const refresh = () => {
