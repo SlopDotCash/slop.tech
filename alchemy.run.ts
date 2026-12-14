@@ -31,6 +31,9 @@ function runtimeConfig(name: "SLOP_CONTROL_CONFIG" | "SLOP_CACHE_CONFIG", requir
   const decoded = Schema.decodeUnknownOption(WorkerConfig)(raw || "{}");
   if (Option.isNone(decoded)) throw new Error(`${name} must be a JSON object with string values.`);
   if (!decoded.value.AUTH_SECRET?.trim()) throw new Error(`${name} must include an AUTH_SECRET.`);
+  if (name === "SLOP_CONTROL_CONFIG" && decoded.value.APP_CONNECTIONS && !validApplicationGrants(decoded.value.APP_CONNECTIONS)) {
+    throw new Error("Invalid application connections. Check grant scopes, distinct resources and binding names.");
+  }
   return Object.fromEntries(Object.entries(decoded.value).map(([key, value]) => [key, Redacted.make(value)]));
 }
 
@@ -106,9 +109,6 @@ export default Alchemy.Stack(
       productionDomains: ["slop.tech", "cache.slop.tech", productionControlDomain, productionCacheDomain, ...(productionDispatchDomain ? [productionDispatchDomain] : [])],
     });
     const controlConfig = runtimeConfig("SLOP_CONTROL_CONFIG", !ctx.dev);
-    if (controlConfig.APP_CONNECTIONS && !validApplicationGrants(Redacted.value(controlConfig.APP_CONNECTIONS))) {
-      throw new Error("Invalid application connections. Check grant scopes, distinct resources and binding names.");
-    }
     delete controlConfig.REGISTRAR_SANDBOX_TOKEN;
     delete controlConfig.REGISTRAR_TOKEN;
     delete controlConfig.REGISTRAR_CONTACT;
