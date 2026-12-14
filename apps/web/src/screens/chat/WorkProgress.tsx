@@ -1,5 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/chat/index.md, "Story: Talk to one chat per project"
 import { Button, Card, cn, CodeBlock, CopyButton, Disclosure, EmptyState } from "@repo/ui"
+import { type AppAccessRequest, connectionLabel } from "@vc/kit"
 import { useRef, useState } from "react"
 import { Icon } from "../../Icon.tsx"
 import { PreviewFrame } from "../PreviewFrame.tsx"
@@ -40,6 +41,26 @@ export function StepList({ steps }: { readonly steps: ReadonlyArray<BuildStep> }
 }
 
 const stageStatus = { ok: "done", fail: "failed", wait: "pending", run: "running", off: "pending" } as const
+
+export function ConnectionRequest({ request }: { readonly request: AppAccessRequest }) {
+  const groups = Map.groupBy(request.requirements, item => item.kind)
+  return (
+    <div className="space-y-4">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
+        {Array.from(groups, ([kind, items]) => (
+          <div key={kind} className="contents">
+            <dt className="text-muted-foreground">{connectionLabel[kind]}</dt>
+            <dd className="min-w-0 font-mono break-all">{items.map(item => item.name).join(", ")}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-sm text-muted-foreground">Share the setup request with the Slop operator. It lists the connections this version needs. Keep credentials out of Chat.</p>
+      <Button asChild variant="outline" size="sm">
+        <a download="request.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(request, null, 2))}`}>Download setup request</a>
+      </Button>
+    </div>
+  )
+}
 
 export function CheckResults({ checks }: { readonly checks: ResolvedChecks }) {
   if (!checks.stages.length) return null

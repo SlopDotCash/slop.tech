@@ -6,7 +6,7 @@ import { ModelPickerView } from "../../apps/web/src/ModelPicker.tsx"
 import brand from "../../apps/web/public/icon.svg?inline"
 import { spine } from "../../apps/web/src/routes.ts"
 import { modelName, previewLocation, type PreviewPoint, resolveChecks, type CheckStage, type ResolvedPreview } from "../../apps/web/src/screens/chat/chatFrames.ts"
-import { CheckResults, DesignPreview } from "../../apps/web/src/screens/chat/WorkProgress.tsx"
+import { CheckResults, ConnectionRequest, DesignPreview } from "../../apps/web/src/screens/chat/WorkProgress.tsx"
 import { CheckpointFiles } from "../../apps/web/src/screens/chat/CheckpointFiles.tsx"
 import Guest from "../../apps/web/src/screens/guest/Guest.tsx"
 import { Assembly } from "../../apps/web/src/screens/public/Assembly.tsx"
@@ -28,6 +28,7 @@ export const sampleEdits = {
 }
 
 interface Run {
+  access?: CheckStage["access"]
   stages: readonly (readonly [string, CheckStage["state"], number, string?])[]
   state: "ok" | "fail" | "run" | "off"
   trigger: string
@@ -43,7 +44,7 @@ export function inspect(run: Run | undefined, preview: ResolvedPreview, previewV
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, preview, previewVersion, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
+  return { checks, access: run?.access, preview, previewVersion, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 type GuestProps = ComponentProps<typeof Guest>
@@ -165,9 +166,10 @@ class Studio extends HTMLElement {
       )
     }
   }
-  set inspection({ checks, ...design }: ReturnType<typeof inspect>) {
+  set inspection({ checks, access, ...design }: ReturnType<typeof inspect>) {
     this.root?.render(
       <div className="flex min-w-0 flex-col gap-4">
+        {access ? <ConnectionRequest request={access} /> : null}
         <CheckResults checks={checks} />
         {design.preview.state === "Live" ? <DesignPreview {...design} /> : null}
       </div>,

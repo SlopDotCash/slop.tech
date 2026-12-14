@@ -16,7 +16,7 @@ import {
   Textarea,
   useToast,
 } from "@repo/ui"
-import { type AppAccessRequest, connectionLabel, type IdemKey, ids, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
+import { type IdemKey, ids, type ProjectId, type SurplusTier, type ThreadId } from "@vc/kit"
 import { Schema, Stream } from "effect"
 import { type ChangeEvent, type ClipboardEvent, type DragEvent, type ReactNode, createContext, use, useRef, useState } from "react"
 import { ModelPicker } from "../../ModelPicker.tsx"
@@ -74,7 +74,7 @@ import {
   type ChatMessage,
   type Thread,
 } from "./chatFrames.ts"
-import { CheckResults, DesignPreview, StepIcon, StepList } from "./WorkProgress.tsx"
+import { CheckResults, ConnectionRequest, DesignPreview, StepIcon, StepList } from "./WorkProgress.tsx"
 import { ThreadComputer } from "./ThreadComputer.tsx"
 
 const groups = [
@@ -851,13 +851,11 @@ function useThreadWorkspace(where: Where) {
       : place === "design" && canMerge ? { ...focus, revision: preview.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
-  const retryRun = !stale && projectActive && canBuild && source && checksLive?.result === "Failed" && checksLive.opened
-    ? checksLive.runKey : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, checkFrame, revision, branchChanged, preview, hostingLive, handoffLive, buildSteps, activeTitle,
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
-    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, retryRun, focus, stale,
+    working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
 }
 
@@ -868,26 +866,6 @@ function ThreadRecovery({ where, project, active, head = active.buildState?.sha 
   const reviewedBranch = head === active.buildState?.sha ? active.buildState?.branch : undefined
   const branch = active.merged ? "main" : reviewedBranch ?? "thread/" + active.id
   return <SourceHistoryPanel key={project + "/" + branch + "/" + head + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha, head }} />
-}
-
-function ConnectionRequest({ request }: { readonly request: AppAccessRequest }) {
-  const groups = Map.groupBy(request.requirements, item => item.kind)
-  return (
-    <div className="space-y-4">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-5 gap-y-2 text-sm">
-        {Array.from(groups, ([kind, items]) => (
-          <div key={kind} className="contents">
-            <dt className="text-muted-foreground">{connectionLabel[kind]}</dt>
-            <dd className="min-w-0 font-mono break-all">{items.map(item => item.name).join(", ")}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="text-sm text-muted-foreground">Share the setup request with the Slop operator. It lists the connections this version needs. Keep credentials out of Chat.</p>
-      <Button asChild variant="outline" size="sm">
-        <a download="request.json" href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(request, null, 2))}`}>Download setup request</a>
-      </Button>
-    </div>
-  )
 }
 
 function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks }: {
@@ -905,8 +883,13 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
   const failed = checks.stages.find(step => step.state === "fail")
+  const failedRevision = !workspace.stale && workspace.projectActive && canBuild && checks.result === "Failed" ? source : undefined
+  const head = valueOf(useFrame(where.runtime, revisionChecks(where.org, projectId, failedRevision, "branch"), "missing"))
+  const currentRun = failedRevision && head?.result === "Failed" && head.sha === failedRevision.sha &&
+    head.runKey === valueOf(checkFrame)?.runKey ? head : undefined
+  const retryRun = currentRun?.opened ? currentRun.runKey : undefined
   const setup = failed?.access
-  const access = setup && checks.result === "Failed" && !workspace.stale && setup.org === where.org &&
+  const access = setup && checks.result === "Failed" && !workspace.stale && (!source || currentRun) && setup.org === where.org &&
     setup.project === projectId && setup.sha === revision && setup.ref === (source?.ref ?? `refs/heads/thread/${active.id}`) ? setup : undefined
   const status = access ? access.ref === "refs/heads/main" ? "Production needs access" : "Preview needs access"
     : problem ? "Build needs attention"
@@ -954,9 +937,9 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {progress && !branchChanged ? <StepList steps={buildSteps} /> : null}
         <CheckResults checks={checks} />
         {mergeSha ? <p className="text-sm text-muted-foreground">This merges the full checked version into main. It may include earlier changes from develop. Publishing needs separate approval.</p> : null}
-        {!access && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
+        {!setup && checks.failedStage ? <p>{failed?.log || `Review the ${checks.failedStage} results before publishing.`}</p> : null}
         <div className="flex flex-wrap gap-2">
-          {workspace.retryRun ? <Button disabled={busy} onClick={() => void runAction("checks_retryRevision", { expectedRun: workspace.retryRun }, "Retrying checks")}>Retry checks</Button>
+          {retryRun ? <Button disabled={busy} onClick={() => void runAction("checks_retryRevision", { expectedRun: retryRun }, "Retrying checks")}>Retry checks</Button>
             : !source && canBuild && retryChecks ? <Button disabled={busy} onClick={() => void retryChecks()}>Retry checks</Button> : null}
           {reviewProject?.mirrored ? <GitHubReview repo={reviewProject.githubRepo} /> : null}
           {mergeSha ? <Button disabled={busy} onClick={() => void runAction("chat_mergeThread", { thread: active.id, expectedSha: mergeSha }, "Merge requested")}>{active.buildState?.mergeError ? "Retry merge" : "Merge for release"}</Button> : null}
@@ -971,7 +954,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
           {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
           {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
           {working && canBuild && !managed && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
-          {!access && <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>}
+          {!setup && <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>}
         </div>
       </div>
     </section>

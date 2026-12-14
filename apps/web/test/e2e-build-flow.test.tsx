@@ -791,17 +791,31 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await page.shows("Checking merged revision")
   assert.isNull(releaseLink())
   const mainRun = `refs/heads/main:${merged}`
-  act(() => srv.publish(`project:${srv.orgId}/${projectId}/checks/${mainRun}:latest`, {
-    trigger: "Merge", result: "Failed", position: 9, opened: true,
-  }, [{
+  const mainHead = `project:${srv.orgId}/${projectId}/checks/refs/heads/main`
+  const failedMain = { trigger: "Merge", result: "Failed", position: 9, opened: true }
+  const failedDetails = [{
     kind: "checks_detail", thread: "main", sha: merged, runKey: mainRun,
     stages: [{ name: "Preview", status: "fail", access: {
       org: srv.orgId, project: projectId, ref: "refs/heads/main", sha: merged,
       requirements: [{ kind: "secret_text", name: "APP_KEY" }],
     } }],
-  }]))
+  }]
+  act(() => {
+    srv.publish(`${mainHead}:${merged}:latest`, failedMain, failedDetails)
+    srv.publish(mainHead, failedMain, failedDetails)
+  })
   await page.shows("Production needs access")
   assert.isNull(releaseLink())
+  const setupRequest = () => document.querySelector<HTMLAnchorElement>('main a[download="request.json"]')
+  assert.isNotNull(setupRequest())
+  const newer = "c".repeat(40)
+  act(() => srv.publish(mainHead, failedMain, [{ ...failedDetails[0], sha: newer, runKey: `refs/heads/main:${newer}` }]))
+  await waitForUi(() => {
+    assert.isNull(setupRequest())
+    assert.isFalse([...document.querySelectorAll("button")].some((button) => button.textContent === "Retry checks"))
+  })
+  await page.shows("Checks failed at Preview.")
+  act(() => srv.publish(mainHead, failedMain, failedDetails))
   await clickButton("Retry checks")
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.filter(c => c.tool === "checks_retryRevision").map(c => c.input), [{
     org: srv.orgId, project: projectId, expectedRun: mainRun,

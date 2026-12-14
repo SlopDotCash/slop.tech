@@ -203,9 +203,9 @@ export function revisionSource(active: Thread | undefined, selectedThread: strin
   return canShowImport(active, selectedThread) ? project?.importRevision : undefined
 }
 
-export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"]): CellWatch<ChecksCellFrame> | undefined =>
+export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCellFrame["importRevision"], scope: "revision" | "branch" = "revision"): CellWatch<ChecksCellFrame> | undefined =>
   source && Schema.is(SourceRevisionSchema.fields.sha)(source.sha) && Schema.is(SourceRevisionSchema.fields.ref)(source.ref)
-    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: revisionChecksKey(source.ref, source.sha) }
+    ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: scope === "branch" ? source.ref as InstanceKey : revisionChecksKey(source.ref, source.sha) }
     : undefined
 
 export const followsBranch = (active: Thread | undefined) =>
