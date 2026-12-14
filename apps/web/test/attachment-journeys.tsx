@@ -45,13 +45,14 @@ afterEach(async () => {
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 
-const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false) =>
+const sseResponse = (chunks: ReadonlyArray<string>, keepOpen = false, onOpen?: (disconnect: () => void) => void) =>
   new Response(
     new ReadableStream({
       start(controller) {
         const encoder = new TextEncoder()
         for (const chunk of chunks) controller.enqueue(encoder.encode(chunk))
         if (!keepOpen) controller.close()
+        else onOpen?.(() => controller.close())
       },
     }),
     { status: 200, headers: { "content-type": "text/event-stream" } },
@@ -84,6 +85,7 @@ interface FakeServerOptions {
   readonly socialReplies?: ReadonlyArray<Promise<Response>>
   readonly pendingLaunch?: { readonly tool: "projects_create" | "chat_startThread"; readonly reply: Promise<Response> }
   readonly person?: string
+  readonly pendingProjectList?: boolean
   readonly goalRunning?: boolean
   readonly stagedFiles?: ReadonlyArray<unknown>
 }
@@ -92,6 +94,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
     let isSignedIn = options.signedIn ?? true
     let sessionPerson = options.person ?? "mara"
+    let disconnectChat = (): void => assert.fail("Chat has no live connection")
     const goalRunning = options.goalRunning ?? false
     const toolCalls: Array<{ readonly tool: string; readonly input: Record<string, unknown>; readonly idem: string | null }> = []
     const social: unknown[] = []
@@ -185,14 +188,14 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         if (!isSignedIn) return jsonResponse([], 401)
         return jsonResponse([{ id: orgId, slug: "tidewater", name: "Tidewater Studio" }])
       }
+      const headers = new Headers(init?.headers)
+      const expected = headers.get("x-slop-person")
+      if (expected !== null && (!isSignedIn || expected !== sessionPerson)) return jsonResponse({ error: "unauthorized" }, 401)
       if (path.startsWith("/api/v1/tools/")) {
         const tool = decodeURIComponent(path.slice("/api/v1/tools/".length))
         const bodyText = typeof init?.body === "string" ? init.body : "{}"
         const parsed: unknown = JSON.parse(bodyText)
         const record = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {}
-        const headers = new Headers(init?.headers)
-        const expected = headers.get("x-slop-person")
-        if (expected !== null && (!isSignedIn || expected !== sessionPerson)) return jsonResponse({ error: "unauthorized" }, 401)
         const idem = headers.get("idempotency-key")
         if (init?.method !== "POST" || !ids.parse("IdemKey", idem) || webRequest?.(init.method, tool, parsed) === false) return jsonResponse({}, 400)
         toolCalls.push({ tool, input: record, idem })
@@ -207,7 +210,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         if (tool === "projects_create" && typeof record.project === "string" && typeof record.name === "string" && typeof record.origin === "string") {
           const projectId = record.project
           const threadId = projectId.startsWith("prj_") ? `thr_${projectId.slice(4)}` : "main"
-          projects = [{ id: projectId, name: record.name, running: 1, waiting: 0 }, ...projects]
+          if (!options.pendingProjectList) projects = [{ id: projectId, name: record.name, running: 1, waiting: 0 }, ...projects]
           scenes[`thread:${orgId}/${projectId}/${threadId}/chat/${projectId.startsWith("prj_") ? threadId : ""}`] = {
             autoMerge: false,
             threads: [{ id: threadId, title: record.name, state: "working", messages: [] }],
@@ -235,7 +238,8 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         if (sub.startsWith(`list:${orgId}:`)) return sseResponse([], true)
         if (Object.hasOwn(scenes, sub)) {
           const frame = { seq: 1, state: scenes[sub] }
-          return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true)
+          return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true,
+            sub.startsWith("thread:") ? (disconnect) => { disconnectChat = disconnect } : undefined)
         }
         return sseResponse([`event: forbidden\ndata: ${JSON.stringify({ sub })}\n\n`], false)
       }
@@ -248,6 +252,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         scenes[`org:${orgId}/identity/${person}`] = scenes[`org:${orgId}/identity/${sessionPerson}`]
         sessionPerson = person
       },
+      disconnectChat: () => disconnectChat(),
       social,
       toolCalls,
       accepted,
@@ -737,7 +742,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     assert.isDefined(previous)
     await first.close()
     const changed = Promise.withResolvers<void>()
-    const second = mountApp("/", { signedIn: true, person: "other", sessionReady: changed.promise })
+    const second = mountApp("/", { signedIn: true, person: "other", sessionReady: changed.promise, pendingProjectList: true })
     await second.shows("What do you want to build?")
     assert.strictEqual(field().value, "")
     setTextarea(field(), "A shopping list")
@@ -770,6 +775,17 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
       visibility.mockRestore()
     }
     await second.close()
+
+    const reconnect = mountApp("/tidewater", { person: "returning" })
+    await reconnect.shows("Harbor Booking")
+    assert.notInclude(reconnect.text(), "A shopping list")
+    act(() => navigate("/tidewater/harbor/chat/t1"))
+    await reconnect.shows("wireframe.png")
+    reconnect.server.switchPerson("teammate")
+    reconnect.server.disconnectChat()
+    await waitForUi(() => assert.strictEqual(loadHomeDraft().person, "teammate"), { timeout: 3000 })
+    await waitForUi(() => assert.notInclude(reconnect.text(), "wireframe.png"))
+    await reconnect.close()
 
     const created = Promise.withResolvers<Response>()
     const switched = mountApp("/start?step=project", { pendingLaunch: { tool: "projects_create", reply: created.promise } })

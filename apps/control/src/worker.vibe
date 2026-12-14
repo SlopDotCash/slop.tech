@@ -892,12 +892,12 @@ effect function watcher(edge: Edge, evidence: Evidence, { cell, area, key }: Cel
 
 effect function currentViewer(edge: Edge, subscription: CellSubscription, frame: { readonly state: unknown }) {
   const evidence = try signedIn(edge)
-  return evidence === undefined ? undefined : try watcher(edge, evidence, subscription, frame)
+  return evidence && matchesWorkspacePerson(edge, evidence) ? try watcher(edge, evidence, subscription, frame) : undefined
 }
 
 effect function watch(edge: Edge) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (!evidence || !matchesWorkspacePerson(edge, evidence)) return unauthorized(edge.url)
   const asked = [...new Set(edge.url.searchParams.getAll("sub"))]
   const subscriptions = asked.flatMap((sub) => subscriptionOf(sub) ?? [])
   if (asked.length === 0 || asked.length > mostSubscriptions || subscriptions.length < asked.length) {
@@ -930,7 +930,8 @@ effect function watch(edge: Edge) {
           Stream.mapEffect((event) => effect {
             if (subscription.kind === "deleted" || subscription.kind === "waiting") {
               const current = try Effect.provideContext(signedIn(edge), context)
-              if (current === undefined || !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg, subPerson), context))) {
+              if (!current || !matchesWorkspacePerson(edge, current) ||
+                  !(try Effect.provideContext(authorizeListRead(current, subscription.kind, subOrg, subPerson), context))) {
                 throw { kind: "Forbidden" as const }
               }
             }
@@ -1012,7 +1013,7 @@ effect function hook(edge: Edge, matched: ReadonlyArray<string>) {
 
 effect function listReadModel(edge: Edge, matched: ReadonlyArray<string>) {
   const evidence = try signedIn(edge)
-  if (evidence === undefined) return unauthorized(edge.url)
+  if (!evidence || !matchesWorkspacePerson(edge, evidence)) return unauthorized(edge.url)
   const kind = Effect.try(() => decodeURIComponent(matched[1] ?? "")) catch () => ""
   return try handleGetList(edge.url, evidence, kind)
 }

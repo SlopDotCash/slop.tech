@@ -42,8 +42,10 @@ Recheck the account when a window regains focus, even if it stayed visible.
 When someone approves or denies a terminal sign-in, the server must check
 that the decision comes from the person who reviewed the device code.
 Clients visiting a review link continue to use their own visitor permission.
+Pin each page of workspace results and each reconnected live feed to the
+account that opened it. Only that person can see their pending projects.
 
-Private pages identify the destination while access is checked. Billing,
+Pages keep a heading for the destination while code loads or access is checked. Billing,
 Team, Settings, Publish and Staff load their own screens on first visit.
 A failed download offers a reload at the same destination. Moving
 between projects in one organization keeps its navigation and membership

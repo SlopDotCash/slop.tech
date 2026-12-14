@@ -1,6 +1,6 @@
 // spec/delivery/index.md, "Story: Nothing is lost and nothing is taken twice"; spec/approvals/index.md, "Story: Step up for anything risky"; spec/projects/index.md, "Story: Keep my work mine"
 import { SourceResult, type SourceRequest, type PersonId, type OrgId, type ProjectId, type AskId, type CellRef, type CellTarget, type WatchUpdate, cellName, type Frame, type IdemKey, ids, type InstanceKey, type Reply, type ToolError, Transport } from "@vc/kit"
-import { refreshViewer } from "./session.vibe"
+import { refreshViewer, streamActor } from "./session.vibe"
 import { browserRedirect, defaultFetch, isBrowserOffline, openBodyReader, readCsrfCookie } from "./shell/browser.ts"
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -121,6 +121,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
   const single = channels.size === 1 ? channels.keys().next().value : undefined
   const url = `${baseUrl}/api/v1/watch?${[...channels.keys()].map((sub) => "sub=" + encodeURIComponent(sub)).join("&")}`
   return Stream.callback<WatchUpdate<T>, { readonly kind: "Forbidden" }>((queue) => effect {
+    const actor = try streamActor()
     let closed = false
     let controller: AbortController | undefined
     const fiber = try Effect.forkDetach(effect {
@@ -132,7 +133,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
           try: () => fetcher(url, {
             method: "GET",
             credentials: "include",
-            headers: { accept: "text/event-stream" },
+            headers: { accept: "text/event-stream", ...actor.headers },
             signal,
           }),
           catch: () => "network" as const,
@@ -154,6 +155,7 @@ function watchGroup<T extends CellTarget>(options: HttpTransportOptions, targets
 
         if (!response.ok) controller.abort()
         if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) {
+          if (response.status === 401) try actor.recheck
           try Queue.fail(queue, { kind: "Forbidden" as const })
           break
         }

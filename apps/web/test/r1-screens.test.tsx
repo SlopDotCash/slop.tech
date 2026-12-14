@@ -979,7 +979,7 @@ it(`Connect a computer in Chat, resolve a conflict, review checks and preview, t
   assert.deepEqual(checked.server.toolCalls.filter((call) => call.tool === "chat_setAutoMerge").map((call) => call.input), [{ ...target, allowed: false }])
   await pairAction("Claude Code")
   const handoff = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy slop handoff --target local"]') ?? assert.fail("no handoff")
-  await act(() => handoff.click())
+  act(() => handoff.click())
   assert.strictEqual(await navigator.clipboard.readText(), "slop handoff --target local --agent claude")
   const offer = (baseSha: string, note: string): Checkpoint => {
     const files = [

@@ -77,7 +77,7 @@ export function RemoveWithPasskey({ where, name, active, target }: {
       const reply = result.value
       if (action.kind === "assert" && reply.kind === "done" && deleted(reply.value)) {
         if (close) return afterClosure(stillHere)
-        forgetSeededProject(where.org, target.project)
+        forgetSeededProject(where.viewer.id, where.org, target.project)
         if (!stillHere()) return
         navigate(to.org(where.org), { replace: true })
         toast({ title: `Moved ${name} to Deleted`, variant: "success" })
