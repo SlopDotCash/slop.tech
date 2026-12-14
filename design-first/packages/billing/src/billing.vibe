@@ -718,8 +718,8 @@ const endedBy = (m: OrderMsg): Event => ({ type: "orderEnded", eventId: m.eventI
 const subscribedBy = (m: StripeMsg): Event | undefined =>
   m.paidFor !== true || m.plan === undefined || m.customer === undefined || m.starts === undefined || m.ends === undefined
     ? undefined
-    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer, plan: m.plan,
-      nextPlan: m.next ?? m.plan, ending: m.ending ?? false, starts: m.starts, ends: m.ends, made: m.made }
+    : { type: "subscribed", eventId: m.eventId, sub: m.sub, customer: m.customer,
+      pair: { plan: m.plan, nextPlan: m.next ?? m.plan }, ending: m.ending ?? false, starts: m.starts, ends: m.ends, made: m.made }
 
 const PointInvoice = Schema.Struct({
   payment: Schema.NonEmptyString, sub: Schema.NonEmptyString, plan: PriceSchemas.PaidPlan,
@@ -743,7 +743,7 @@ const billingListens = [
   stripeListener("customer.subscription.updated", (m) => [
     subscribedBy(m),
     m.paidFor !== true || m.plan === undefined ? undefined : { type: "changed", eventId: m.eventId, sub: m.sub,
-      plan: m.plan, nextPlan: m.next ?? m.plan, ending: m.ending ?? false, made: m.made },
+      pair: { plan: m.plan, nextPlan: m.next ?? m.plan }, ending: m.ending ?? false, made: m.made },
   ]),
   stripeListener("invoice.paid", (m) =>
     [m.plan === undefined || m.starts === undefined || m.ends === undefined ? undefined : { type: "renewed", eventId: m.eventId, sub: m.sub, plan: m.plan, starts: m.starts, ends: m.ends, made: m.made }]),
