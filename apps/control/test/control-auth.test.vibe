@@ -3496,16 +3496,16 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     }
     try setCap(1)
     const summary = "Created the task list."
-    const script = () => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
+    const script = (item: string) => promise(() => twinJson(`${endpoints.llm}/__twin/script`, {
       method: "POST",
       body: JSON.stringify({ reply: { kind: "text", usage: { inputTokens: 0, outputTokens: 4000 }, text: JSON.stringify({
         summary,
         files: [
-          { path: "src/App.tsx", content: 'import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"Buy bread"})}>Buy bread</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }' },
+          { path: "src/App.tsx", content: `import type { AppProps } from "./Screen.tsx"\nexport default function App({state,send}: AppProps) { return <main><button onClick={() => void send({type:"add",label:"${item}"})}>${item}</button><ul>{state.items.map(item => <li key={item.id}>{item.label}</li>)}</ul></main> }` },
         ],
       }) } }),
     }))
-    try script()
+    try script("Buy bread")
     const privateDetail = "Orchid payroll draft"
     const started = try tool("chat_startThread", "e2e-start-todo", { ...target, mode: "build", prompt: `a simple todo app for ${privateDetail}` })
 
@@ -3554,6 +3554,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       const snapshot = try watched(threadSub(thread))
       assert.strictEqual(snapshot.status, 200)
       assert.notInclude(JSON.stringify(snapshot.frame), "Buy bread")
+      assert.notInclude(JSON.stringify(snapshot.frame), "Buy apples")
       const { frame } = try Schema.decodeUnknownEffect(Schema.Struct({ frame: Schema.Struct({
         state: Schema.Struct({ stage: Schema.Literal("Waiting") }),
         rows: Schema.Array(Schema.Struct({
@@ -3622,6 +3623,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     const watchedBuilt = try watched()
     const builtRefs = try refs
     assert.include(builtRefs, `refs/heads/thread/${threadId} `)
+    assert.include(builtRefs, "refs/heads/develop ")
     const replay = try resume()
     assert.strictEqual(replay.status, 200)
     assert.deepEqual(replay.body, resumed.body)
@@ -3630,7 +3632,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
     try paidOrders(1)
 
     const concurrent = { project: projectId, thread: ids.make("ThreadId") }
-    try script()
+    try script("Buy apples")
     const another = try tool("chat_startThread", "e2e-start-parallel", { ...concurrent, mode: "build", prompt: "A separate task list" })
     assert.strictEqual(another.status, 200)
     try settled
@@ -3644,6 +3646,7 @@ it.live(`Talk to one chat per project: creating a todo app streams chat_meta row
       () => Effect.runPromise(settled), interruptEditor,
     ))
     assert.include(try refs, `refs/heads/thread/${threadId} ${checkedSha}`)
+    assert.include(try refs, `refs/heads/develop ${checkedSha}`)
     try paidOrders(2)
     const merged = try tool("chat_mergeThread", "e2e-merge-todo", target)
     try cells.deliverAll()
