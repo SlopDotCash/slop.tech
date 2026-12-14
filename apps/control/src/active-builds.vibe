@@ -1,7 +1,7 @@
 // spec/identity/index.md, "Story: Remove someone completely"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"; spec/identity/index.md, "Story: Answer a support question"
 import { BoatProvider, type BoatSandboxInfo } from "@vc/containers"
-import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, ids, SourceRevisionSchema } from "@vc/kit"
-import type { D1DatabaseLike } from "./db.vibe"
+import { type ActiveBuilds, type BoatMeter, type BuildIdentity, type ProviderInputsShape, type UsageSink, type EditorPublication, boatAcceptsCommands, ids, SourceRevisionSchema } from "@vc/kit"
+import type { D1DatabaseLike, D1StatementLike } from "./db.vibe"
 import { digest } from "./edge.web.ts"
 import { advertisedShaOf, type GitEdgeConfig } from "./git.platform.ts"
 
@@ -53,6 +53,7 @@ const Build = Schema.Struct({
   name: Schema.NonEmptyString, marker: Schema.NonEmptyString,
   sandbox: Schema.NullOr(SandboxId), prunable: Schema.optional(Schema.Literals([0, 1])),
 })
+const Spare = Schema.Struct({ sandbox: SandboxId, marker: Schema.String.check(Schema.isPattern(/^[0-9A-HJKMNP-TV-Z]{26}$/)) })
 const fields = "name, marker, sandbox"
 const graceSeconds = 24 * 60 * 60
 const denied = { retryable: false }
@@ -78,6 +79,7 @@ const Meter = Schema.Struct({
 })
 const meterFields = "sandbox, org, project, person, expires, expires <= unixepoch() AS expired, final"
 type Admission = ProviderInputsShape["admitUsage"]
+const offerPrefix = (org: string, project: string, thread: string) => `warm:${org}/${project}/${thread}/`
 
 function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage: UsageSink, admit?: Admission) {
   const open: BoatMeter["open"] = ({ sandbox, org, project, ttlSeconds, owner, person }) => effect {
@@ -99,7 +101,11 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
       if (!expired && admit) {
         const access = try Effect.result(admit(org, project, row.person ?? undefined))
         expired = Result.isFailure(access) && !access.failure.retryable
-        if (expired && !keep) try query(() => db.prepare("UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ?").bind(sandbox).run())
+      }
+      if (expired && !keep && seconds === null && row.expires !== 0) {
+        const locked = try query(() => db.prepare("UPDATE control_boat_meter SET expires = 0 WHERE sandbox = ? AND expires = ? AND final IS NULL RETURNING sandbox")
+          .bind(sandbox, row.expires).first())
+        if (!locked) return
       }
       if (seconds === null) {
         if (expired) try boat.stopSandbox(sandbox)
@@ -169,7 +175,19 @@ function metering(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, usage
     try close(box.sandbox)
     return undefined
   }
-  return { open, close, drain, find, wake }
+  const handoff: BoatMeter["handoff"] = (org, project, marker, thread) => effect {
+    const owner = `spare:${org}/${project}/${marker}`
+    const offer = thread && ids.parse("ThreadId", thread) ? offerPrefix(org, project, thread) + marker : null
+    const row = try query(() => db.prepare(`UPDATE control_boat_meter
+      SET owner = CASE WHEN ? IS NOT NULL AND expires > unixepoch() THEN ? ELSE NULL END,
+          expires = CASE WHEN ? IS NOT NULL AND expires > unixepoch() THEN expires ELSE 0 END
+      WHERE org = ? AND project = ? AND owner = ? AND person IS NULL AND final IS NULL
+      RETURNING ${meterFields}`).bind(offer, offer, offer, org, project, owner).first())
+    if (!row) return
+    const box = Schema.decodeUnknownEffect(Meter)(row) catch effect () => { throw retryLater }
+    if (box.expired) try collect(box)
+  }
+  return { open, close, drain, find, wake, handoff }
 }
 
 export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvider>, git?: GitEdgeConfig, usage?: UsageSink, admit?: Admission): ActiveBuilds {
@@ -238,6 +256,30 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
   }
 
   const editor = `org = ? AND person = ? AND tenure = ? AND kind = 'editor' AND operation = ?`
+  effect function readySpare(identity: BuildIdentity, project: string, thread: string, operation: string) {
+    const who = identityOf(identity)
+    const prefix = offerPrefix(identity.org, project, thread)
+    const row = try query(() => db.prepare(`SELECT sandbox, substr(owner, ?) AS marker FROM control_boat_meter
+      WHERE org = ? AND project = ? AND owner GLOB ? AND person IS NULL AND expires > unixepoch() AND final IS NULL
+        AND EXISTS (${authorized}) AND NOT EXISTS (SELECT 1 FROM control_active_build WHERE ${editor})
+      ORDER BY expires LIMIT 1`).bind(prefix.length + 1, identity.org, project, prefix + "*", ...who, ...who, operation).first())
+    if (!row) return undefined
+    const { sandbox, marker } = Schema.decodeUnknownEffect(Spare)(row) catch effect () => { throw denied }
+    const name = "spare-" + marker.toLowerCase()
+    const owner = prefix + marker
+    provide provider {
+      const boat = try BoatProvider
+      const current = try boat.getSandbox(sandbox)
+      if (current && (current.id !== sandbox || current.name !== name || current.labels?.slop !== marker ||
+          current.labels.project !== project || current.labels.role !== "spare")) throw denied
+      if (current && boatAcceptsCommands(current.state)) return { sandbox, owner, marker, name }
+      const stale = try query(() => db.prepare(`UPDATE control_boat_meter SET expires = 0, owner = NULL
+        WHERE sandbox = ? AND owner = ? AND final IS NULL RETURNING sandbox`).bind(sandbox, owner).first())
+      if (stale && current && boatMeter) try Effect.ignore(boatMeter.close(sandbox))
+      return undefined
+    }
+  }
+
   return {
     boatMeter,
     recoverPush: (publication) => effect {
@@ -290,23 +332,47 @@ export function activeBuilds(db: D1DatabaseLike, provider: Layer.Layer<BoatProvi
         ON CONFLICT(org, person, tenure, kind, operation) DO UPDATE SET operation = excluded.operation
           WHERE revoked = 0 AND expires > unixepoch()
         RETURNING ${fields}`).bind(...who, kind, operation, ttlSeconds, ...who)
-      const row = request.resumePublication && kind === "editor" && request.project
-        ? (try query(() => db.batch([
-            db.prepare(`DELETE FROM control_active_build WHERE ${editor} AND revoked = 1 AND deleted = 1
-              AND marker IN (SELECT marker FROM control_editor_project WHERE project = ?)
-              AND NOT EXISTS (SELECT 1 FROM control_editor_receipt r WHERE r.marker = control_active_build.marker)
-              AND EXISTS (${authorized})`).bind(...who, operation, request.project, ...who),
-            reserve,
-          ])))[1].results[0]
-        : try query(() => reserve.first())
-      if (!row) throw denied
-      const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
+      const steps: D1StatementLike[] = []
+      if (request.resumePublication && kind === "editor" && request.project) {
+        steps.push(db.prepare(`DELETE FROM control_active_build WHERE ${editor} AND revoked = 1 AND deleted = 1
+          AND marker IN (SELECT marker FROM control_editor_project WHERE project = ?)
+          AND NOT EXISTS (SELECT 1 FROM control_editor_receipt r WHERE r.marker = control_active_build.marker)
+          AND EXISTS (${authorized})`).bind(...who, operation, request.project, ...who))
+      }
+      const spare = boatMeter && kind === "editor" && request.project && request.thread && ids.parse("ThreadId", request.thread)
+        ? try readySpare(request, request.project, request.thread, operation) : undefined
+      if (spare && request.project) {
+        steps.push(db.prepare(`INSERT INTO control_active_build
+            (org, person, tenure, kind, operation, name, marker, sandbox, expires)
+          SELECT ?, ?, ?, 'editor', ?, ?, ?, sandbox, unixepoch() + ?
+          FROM control_boat_meter WHERE org = ? AND project = ? AND owner = ? AND sandbox = ? AND person IS NULL
+            AND expires > unixepoch() AND final IS NULL AND EXISTS (${authorized}) ON CONFLICT DO NOTHING`)
+          .bind(...who, operation, spare.name, spare.marker, ttlSeconds, request.org, request.project, spare.owner, spare.sandbox, ...who))
+        steps.push(db.prepare(`UPDATE control_boat_meter SET owner = NULL, expires = unixepoch() + ?
+          WHERE sandbox = ? AND owner = ? AND final IS NULL AND EXISTS (
+            SELECT 1 FROM control_active_build WHERE ${editor} AND marker = ? AND sandbox = ? AND revoked = 0 AND deleted = 0)`)
+          .bind(ttlSeconds, spare.sandbox, spare.owner, ...who, operation, spare.marker, spare.sandbox))
+      }
+      const index = steps.length
+      steps.push(reserve)
       if (request.project) {
         const scopes = kind === "editor" ? "control_editor_project" : "control_revision_project"
-        const scope = try query(() => db.prepare(`INSERT INTO ${scopes}(marker, project) VALUES (?, ?)
+        steps.push(db.prepare(`INSERT INTO ${scopes}(marker, project)
+          SELECT marker, ? FROM control_active_build WHERE org = ? AND person = ? AND tenure = ? AND kind = ?
+            AND operation = ? AND revoked = 0 AND deleted = 0 AND expires > unixepoch() AND EXISTS (${authorized})
           ON CONFLICT(marker) DO UPDATE SET project = excluded.project WHERE project = excluded.project RETURNING marker`)
-          .bind(build.marker, request.project).first())
-        if (!scope) throw denied
+          .bind(request.project, ...who, kind, operation, ...who))
+      }
+      const batch = try query(() => db.batch(steps))
+      const row = batch[index].results[0]
+      if (!row || (request.project && !batch[index + 1].results[0])) throw denied
+      const build = Schema.decodeUnknownEffect(Build)(row) catch effect () => { throw retryLater }
+      if (build.sandbox && spare && build.sandbox === spare.sandbox && build.marker === spare.marker) {
+        const id = build.sandbox
+        provide provider {
+          const boat = try BoatProvider
+          try boat.extendSandbox(id, ttlSeconds)
+        }
       }
       return { ...request, name: build.name, idempotencyKey: build.marker, ...(build.sandbox ? { sandboxId: build.sandbox } : {}) }
     },

@@ -13,7 +13,7 @@ export interface WorkerLaunch {
 }
 
 export service SwarmProviders {
-  decompose(generation: Generation, goalKey: string, tasks: number): PlannedDecomposition!{ readonly retryable: boolean }
+  decompose(generation: Generation, goal: { readonly instruction: string; readonly tasks: number }): PlannedDecomposition!{ readonly retryable: boolean }
   dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey, plan: string): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
@@ -31,8 +31,14 @@ schema RefsResponse {
 const retryable = { retryable: true } as const
 const terminal = { retryable: false } as const
 
-function trimSlash(url: string): string {
-  return url.endsWith("/") ? url.slice(0, -1) : url
+function serviceEndpoint(address: string, credential: string | undefined) {
+  const url = URL.parse(address.trim())
+  const token = credential?.trim()
+  if (!url || url.username || url.password || /[?#]/.test(url.href) || !token || !/^[!-~]+$/.test(token)) return undefined
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+  const twin = /(^|[-_])twin([-_]|$)/i.test(token)
+  if (local !== twin || url.protocol !== (local ? "http:" : "https:")) return undefined
+  return { base: url.href.replace(/\/+$/, ""), token, local }
 }
 
 effect function postJson(url: string, headers: Readonly<Record<string, string>>, body: unknown): unknown!{ readonly retryable: boolean }!HttpClient.HttpClient {
@@ -59,27 +65,25 @@ effect function getJson(url: string, headers: Readonly<Record<string, string>>):
 }
 
 export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, endpoints: Endpoints) {
-  const llmBase = trimSlash(endpoints.llm)
-  const harnessBase = trimSlash(endpoints.harness)
-  const artifactsBase = trimSlash(endpoints.artifacts)
-  const llmKey = secrets.LLM_API_KEY?.trim()
-  const harnessToken = secrets.HARNESS_TOKEN ?? "twin-harness-token"
-  const artifactsToken = secrets.ARTIFACTS_TOKEN ?? "cf_twin_token"
+  const model = serviceEndpoint(endpoints.llm, secrets.LLM_API_KEY)
+  const worker = serviceEndpoint(endpoints.harness, secrets.HARNESS_TOKEN)
+  const artifacts = serviceEndpoint(endpoints.artifacts, secrets.ARTIFACTS_TOKEN)
 
   return Layer.succeed(SwarmProviders, {
-    decompose: (generation, goalKey, tasks) => effect {
-      if (!harnessBase.trim()) throw terminal
+    decompose: (generation, { instruction, tasks }) => effect {
+      if (!model || !worker || model.local !== worker.local || !instruction.trim() || !Number.isSafeInteger(tasks) || tasks < 1) throw terminal
       const { text, inputTokens, outputTokens } = try generateSurplus(generation, {
-        base: llmBase, apiKey: llmKey, maxTokens: 512,
-        content: `Plan DAG for goal ${goalKey} with ${tasks} tasks`,
+        base: model.base, apiKey: model.token, maxTokens: 512,
+        content: `Plan ${tasks} tasks and their dependencies for this goal:\n${instruction}`,
       })
       return { summary: text, inputTokens, outputTokens }
     },
     dispatchWorker: (vendor, taskKey, branch, idem, plan) => Effect.provide(effect {
-      const url = vendor === "grok" ? `${harnessBase}/grok/v1/agents` : `${harnessBase}/codex/v1/handoff`
+      if (!worker || !plan.trim()) throw terminal
+      const url = vendor === "grok" ? `${worker.base}/grok/v1/agents` : `${worker.base}/codex/v1/handoff`
       const raw = try postJson(
         url,
-        { authorization: `Bearer ${harnessToken}`, "idempotency-key": idem },
+        { authorization: `Bearer ${worker.token}`, "idempotency-key": idem },
         { prompt: `Execute swarm task ${taskKey} using this project plan:\n${plan}`, branch },
       )
       const parsed = Schema.decodeUnknownEffect(HarnessResponse)(raw) catch effect () => { throw retryable }
@@ -89,9 +93,10 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
       return { id, status }
     }, FetchHttpClient.layer),
     repoRefs: (account, namespace, repo) => Effect.provide(effect {
+      if (!artifacts) throw terminal
       const raw = try getJson(
-        `${artifactsBase}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,
-        { authorization: `Bearer ${artifactsToken}` },
+        `${artifacts.base}/client/v4/accounts/${encodeURIComponent(account)}/artifacts/namespaces/${encodeURIComponent(namespace)}/repos/${encodeURIComponent(repo)}/refs`,
+        { authorization: `Bearer ${artifacts.token}` },
       )
       const parsed = Schema.decodeUnknownEffect(RefsResponse)(raw) catch effect () => { throw retryable }
       return (parsed.refs ?? "").split("\n").map((line: string) => line.trim()).filter((line: string) => line !== "")
