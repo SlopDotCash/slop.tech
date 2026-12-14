@@ -56,6 +56,7 @@ import {
   currentChecks,
   deriveBuildSteps,
   type DiffFile,
+  followsBranch,
   handoffOf,
   hostingOf,
   revisionChecks,
@@ -1189,9 +1190,12 @@ function useThreadWorkspace(where: Where) {
   const setActiveTab = (tab?: InspectionTab) => setPanelTabState({ threadId: active.id, tab })
   const source = revisionSource(active, selectedThread, projectLive)
   const mainChecks = revisionChecks(where.org, projectId, source)
-  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active) : undefined, "missing")
-  const checksLive = currentChecks(active, valueOf(checkFrame), source)
-  const needHosting = canBuild && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
+  const followBranch = build && canBuild && followsBranch(active)
+  const checkFrame = useFrame(where.runtime, canBuild ? mainChecks ?? checksOf(where.org, projectId, threadId, active, followBranch) : undefined, "missing")
+  const checksLive = currentChecks(active, valueOf(checkFrame), source, followBranch)
+  const revision = followBranch ? checksLive?.sha : active.buildState?.sha ?? source?.sha
+  const branchChanged = followBranch && revision !== active.buildState?.sha
+  const needHosting = canBuild && !branchChanged && Boolean(projectId) && (activeTab === "preview" || active.state === "review")
   const hostingLive = valueOf(useFrame(where.runtime, needHosting ? hostingOf(where.org, projectId) : undefined, "missing"))
   const needHandoff = projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
@@ -1199,40 +1203,41 @@ function useThreadWorkspace(where: Where) {
 
   const threads = mergeSidebarThreads(liveThreads, listedThreads, active)
   const checks = resolveChecks(checksLive)
-  const preview = resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
-  const diffFiles = resolveDiffFiles(active)
+  const preview: ResolvedPreview = branchChanged ? { state: "None" } : resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
+  const diffFiles = branchChanged ? [] : resolveDiffFiles(active)
   const buildSteps = deriveBuildSteps(active, projectLive, containerLive, checks, preview)
   const containerBadge = active.stopped ? undefined : containerBadgeOf(containerLive, active)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
   const working = active.state === "working" && !active.stopped && active.agents !== 0
   const showProgress = working || (active.state === "review" && checks.result === "Running" && !active.checksFailed)
   const focus = studioFocus(where)
-  const stale = !!focus.revision && focus.revision !== (active.buildState?.sha ?? source?.sha)
+  const stale = !!focus.revision && focus.revision !== revision && (!followBranch || !!revision)
   const canMerge = !stale && preview.state === "Live" && !active.merging && !active.conflict && !active.starterLeft
   const showLoadingSkeleton = chatLive.kind === "waiting" && here.kept.sentTurn === undefined
   const watchTrouble = chatLive.kind === "failed" ? chatLive.trouble : undefined
 
   const go = (place: "prd" | "design" | "build" | "chat") =>
-    to.spine(where.org, projectId, place, selectedThread, place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
+    to.spine(where.org, projectId, place, selectedThread, branchChanged ? { ...focus, revision: undefined }
+      : place === "design" && canMerge ? { ...focus, revision: active.buildState?.sha } : focus)
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: selectedThread, revision: source.sha }) : undefined
   const showInspector = panelTabState?.threadId === active.id ? !!panelTabState.tab : where.route.query.has("panel")
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, source, mainChecks,
-    checks, checkFrame, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    checks, checkFrame, revision, branchChanged, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
     working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   }
 }
 
-function ThreadRecovery({ where, project, active }: { where: Where; project: ProjectId; active: Thread }) {
+function ThreadRecovery({ where, project, active, sha }: { where: Where; project: ProjectId; active: Thread; sha?: string }) {
   if (active.applyingCheckpoint) return (
     <p role="status" className="text-sm text-muted-foreground">
       Applying edits from a paired computer. You can keep drafting in Chat. Stop leaves the original files on the computer.
     </p>
   )
-  if (!active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
-  const sha = active.buildState.sha
-  const branch = active.merged ? "main" : active.buildState.branch ?? "thread/" + active.id
+  if (!sha || !active.buildState?.sha || (active.state !== "review" && active.state !== "done")) return null
+  const reviewedBranch = sha === active.buildState.sha ? active.buildState.branch : undefined
+  const branch = active.merged ? "main" : reviewedBranch ?? "thread/" + active.id
   return <SourceHistoryPanel key={project + "/" + branch + "/" + sha} where={where} project={project} canBuild thread={{ branch, sha }} />
 }
 
@@ -1257,14 +1262,14 @@ function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspe
   readonly inspector: ReactNode
   readonly runAction: ReturnType<typeof createChatActions>["runAction"]
 }) {
-  const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, preview, release, canMerge, working, go, buildSteps } = workspace
-  const revision = active.buildState?.sha ?? source?.sha
-  const problem = projectLive?.importError ?? active.error ?? active.buildState?.mergeError
-  const outstanding = remainingWork(active.buildState?.requirements)
+  const { active, canBuild, projectLive, source, mainChecks, checks, checkFrame, revision, branchChanged, preview, release, canMerge, working, go, buildSteps } = workspace
+  const problem = branchChanged ? undefined : projectLive?.importError ?? active.error ?? active.buildState?.mergeError
+  const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const status = problem ? "Build needs attention"
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
+    : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activeStage ? `Checking ${checks.activeStage}` : "Waiting for branch checks"
     : active.merging ? "Merging changes"
     : active.conflict ? "Resolve the conflict in Chat"
     : active.paused ? "Build paused"
@@ -1293,11 +1298,11 @@ function CheckedBuild({ workspace, busy, reviewingPlan, context, recovery, inspe
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
           {revision ? <p className="font-mono text-sm text-muted-foreground">{revision.slice(0, 12)}</p> : null}
         </div>
-        {context}
+        {branchChanged ? revision && <p>Showing the latest Git push. Chat is reviewing a different commit.</p> : context}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {problem ? <Alert variant="destructive">{problem}</Alert> : null}
         {outstanding ? <Alert variant="warn"><Link to={go("prd")}>Remaining work in Plan</Link><DocumentText body={outstanding} /></Alert> : null}
-        {working || (active.state === "review" && !mainChecks) ? (
+        {working || (active.state === "review" && !mainChecks && !branchChanged) ? (
           <ol className="divide-y divide-border">
             {buildSteps.map((step) => (
               <li key={step.id} className="flex items-center justify-between gap-4 py-3">
@@ -1329,7 +1334,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const workspace = useThreadWorkspace(where)
   const {
     here, projectId, canBuild, design, build, active, threads, live, projectLive,
-    checks, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
+    checks, revision, branchChanged, preview, hostingLive, handoffLive, diffFiles, buildSteps, containerBadge, activeTitle,
     working, showProgress, canMerge, showLoadingSkeleton, watchTrouble, go, release, showInspector, activeTab, setActiveTab, focus, stale,
   } = workspace
   const [modeByThread, setModeByThread] = useState<Readonly<Record<string, "plan" | "build">>>({})
@@ -1388,6 +1393,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const inspector = (
       <InspectionPanel
         design={design}
+        checksOnly={branchChanged}
         key={active.id}
         tab={activeTab}
         onTabChange={setActiveTab}
@@ -1405,7 +1411,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
       />
   )
   const reviewingPlan = mode === "plan" && planReady(active)
-  const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} /> : null
+  const recovery = canBuild ? <ThreadRecovery where={where} project={projectId} active={active} sha={revision} /> : null
   const context = <ThreadPlanContext focus={focus} requirements={active.buildState?.requirements} back={go("prd")} />
   if (stale && !showLoadingSkeleton) {
     return (

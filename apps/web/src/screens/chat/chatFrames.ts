@@ -218,21 +218,26 @@ export const revisionChecks = (org: OrgId, project: ProjectId, source: ProjectCe
     ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: checksRunKey(source.ref, source.sha) }
     : undefined
 
-export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread): Watch<ChecksCellFrame> | undefined => {
+export const followsBranch = (active: Thread | undefined) =>
+  active?.state === "review" && !active.merged && active.workerGoal === undefined && !active.applyingCheckpoint && !active.setAside
+
+export const checksOf = (org: OrgId, project: ProjectId, thread: ThreadId, active: Thread, followBranch: boolean): Watch<ChecksCellFrame> | undefined => {
   const build = active.buildState
   if (active.id !== thread || active.state === "unstarted" || active.state === "working" || !build || !Schema.is(SourceRevisionSchema.fields.sha)(build.sha)) return undefined
   if (!ids.parse("OrgId", org) || !ids.parse("ProjectId", project) || !ids.parse("ThreadId", thread)) return undefined
-  const key = checksRunKey(`refs/heads/thread/${thread}`, build.sha)
-  return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key } : undefined
+  const ref = `refs/heads/thread/${thread}`
+  const key = checksRunKey(ref, build.sha)
+  return build.runKey === key ? { schema: ChecksCellFrame, cell: { kind: "project", org, project }, area: "checks", key: followBranch ? ref as InstanceKey : key } : undefined
 }
 
-export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"]) {
+export function currentChecks(active: Thread | undefined, checks: ChecksCellFrame | undefined, source: ProjectCellFrame["importRevision"], followBranch = false) {
   if (source) {
     const trigger = source.ref === "refs/heads/main" ? "Merge" : "Push"
     return checks?.trigger === trigger && checks.sha === source.sha && checks.runKey === checksRunKey(source.ref, source.sha) ? checks : undefined
   }
-  return active && checks?.trigger === "Push" && checks.thread === active.id && checks.runKey !== undefined && checks.runKey === active.buildState?.runKey
-    && checks.sha === active.buildState.sha ? checks : undefined
+  if (!active || checks?.trigger !== "Push" || checks.thread !== active.id || !Schema.is(SourceRevisionSchema.fields.sha)(checks.sha) ||
+      /^0+$/.test(checks.sha) || checks.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, checks.sha)) return undefined
+  return followBranch || (checks.runKey === active.buildState?.runKey && checks.sha === active.buildState?.sha) ? checks : undefined
 }
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({

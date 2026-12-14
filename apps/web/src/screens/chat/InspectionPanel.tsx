@@ -51,6 +51,7 @@ interface InspectionPanelProps {
   readonly previewVersion?: string
   readonly isWorking: boolean
   readonly design?: boolean
+  readonly checksOnly?: boolean
   readonly point?: PreviewPoint
   readonly onPoint?: (point: PreviewPoint) => void
 }
@@ -113,6 +114,7 @@ export function InspectionPanel({
   previewVersion,
   isWorking,
   design,
+  checksOnly,
   point,
   onPoint,
 }: InspectionPanelProps) {
@@ -131,11 +133,11 @@ export function InspectionPanel({
 
   return (
     <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
-      <Tabs value={tab} onValueChange={(next) => { setMarking(undefined); onTabChange(next as InspectionTab) }} variant="segmented">
+      <Tabs value={checksOnly ? "checks" : tab} onValueChange={(next) => { setMarking(undefined); onTabChange(next as InspectionTab) }} variant="segmented">
         <TabsList aria-label="Inspect thread">
-          <TabsTrigger value="changes">Changes</TabsTrigger>
+          <TabsTrigger value="changes" disabled={checksOnly}>Changes</TabsTrigger>
           <TabsTrigger value="checks">Checks</TabsTrigger>
-          <TabsTrigger value="preview">Preview</TabsTrigger>
+          <TabsTrigger value="preview" disabled={checksOnly}>Preview</TabsTrigger>
         </TabsList>
 
         <TabsContent value="changes" className="flex flex-col gap-3 pt-2">
