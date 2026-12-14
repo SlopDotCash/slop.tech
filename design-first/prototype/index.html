@@ -439,7 +439,7 @@ h1.a-loud, p.a-loud { padding: 0; box-shadow: none; color: var(--a-accent); }
 
 /* the four plans: four across where there is room, then two, then one */
 .plans { container-type: inline-size; width: 100%; display: flex; flex-direction: column; gap: 0.75rem; }
-.plans-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.plans-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @container (max-width: 46rem) { .plans-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .plan { display: flex; flex-direction: column; gap: 0.75rem; }
 .plan.is-current { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
@@ -1119,7 +1119,7 @@ const VC = (() => {
       a.download = name;
       a.click();
     },
-    credits: (n) => `${n.toLocaleString("en-US", { maximumFractionDigits: 7 })} ${n === 1 ? "credit" : "credits"}`,
+    credits: (n) => `${(n / 0.3).toLocaleString("en-US", { maximumFractionDigits: 7 })} points`,
     list: (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`),
     ago: (minutes) => (minutes < 1 ? "just now" : minutes < 60 ? `${ui.plural(Math.round(minutes), "minute")} ago` : minutes < 1440 ? `${ui.plural(Math.round(minutes / 60), "hour")} ago` : `${ui.plural(Math.round(minutes / 1440), "day")} ago`),
     dur: (seconds) => (seconds < 60 ? `${Math.round(seconds)}s` : `${Math.floor(seconds / 60)}m ${String(Math.round(seconds % 60)).padStart(2, "0")}s`),
@@ -1177,7 +1177,7 @@ const VC = (() => {
   const creditsLeft = () => {
     const n = model().creditsLeft();
     const held = model().creditsHeld();
-    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${ui.credits(held)} set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> ${n === 1 ? "credit" : "credits"} left</a>`;
+    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${held} points set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> points left</a>`;
   };
   const accountMenu = () => {
     const me = state.me;
@@ -1634,12 +1634,29 @@ VC.model = (() => {
   const quote = (t) => `'${t}'`;
 
   const ALL = ["normal", "high"];
-  const PLANS = [
+  const LEGACY_PLANS = [
     { id: "free", name: "Free", price: 0, credits: 10, sizes: ["normal"], builds: false },
     { id: "builder", name: "Builder", price: 25, credits: 37.5, sizes: ALL, builds: true },
     { id: "p100", name: "$100 a month", price: 100, credits: 150, sizes: ALL, builds: true },
     { id: "p200", name: "$200 a month", price: 200, credits: 300, sizes: ALL, builds: true },
   ];
+  const TIERS = [[100, 25, 50], [200, 50, 100], [400, 100, 200], [800, 200, 400], [1200, 294, 588], [2000, 480, 960], [3000, 705, 1410], [4000, 920, 1840], [5000, 1125, 2250], [7500, 1688, 3300], [10000, 2250, 4300]];
+  const OFFERS = TIERS.flatMap(([points, pro, business]) => ["month", "year"].flatMap((cadence) => ["Pro", "Business"].map((name) => ({
+    id: `${name.toLowerCase()}-${points}-${cadence}`, name, cadence, points,
+    price: (name === "Pro" ? pro : business) * (cadence === "year" ? 10 : 1),
+    credits: points * 0.3, sizes: ALL, builds: true,
+  }))));
+  const PLANS = [...LEGACY_PLANS, ...OFFERS];
+  const POINT_UNITS = 600000;
+  const addMonths = (at, count) => {
+    const date = new Date(at);
+    const day = date.getDate();
+    date.setDate(1);
+    date.setMonth(date.getMonth() + count);
+    const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+    date.setDate(Math.min(day, last));
+    return date.getTime();
+  };
   const SIZES = [
     { id: "normal", name: "Normal", hint: "GPT-6.2 Sol for everyday work.", units: 200000, model: "Surplus Normal", gateway: "gpt-6.2-sol" },
     { id: "high", name: "High", hint: "GPT-6.3 Astra for difficult work.", units: 600000, model: "Surplus High", gateway: "gpt-6.3-astra" },
@@ -1664,51 +1681,105 @@ VC.model = (() => {
   const sizeNow = () => size(sizeAllowed(S().ui.size) ? S().ui.size : "normal");
   const blocked = () => (me().suspended ? "Your account is paused, so nothing new starts for now." : "");
   const held = () => S().projects.reduce((n, p) => n + p.sends.filter((x) => x.by === S().meId).reduce((m, x) => m + x.units, 0) + (p.build && p.build.state === "running" && p.build.by === S().meId ? (p.build.units - p.build.chargedUnits) : 0), 0);
-  const free = () => Math.max(0, me().plan.units - held());
-  const creditsLeft = () => Math.floor(free() / 20000) / 100;
-  const creditsHeld = () => Math.ceil(held() / 20000) / 100;
+  const billingNow = () => me().plan.now || Date.now();
+  const pointLots = (who = me()) => (who.plan.lots || []).filter((lot) => lot.units > 0 && lot.expiresAt > billingNow());
+  const spendableLots = (who = me()) => paid(who) ? pointLots(who).filter((lot) => lot.releasesAt <= billingNow()).sort((a, b) => a.expiresAt - b.expiresAt) : [];
+  const available = (who = me()) => who.plan.units + spendableLots(who).reduce((n, lot) => n + lot.units, 0);
+  const free = () => Math.max(0, available() - held());
+  const creditsLeft = () => Math.floor(free() / 6000) / 100;
+  const creditsHeld = () => Math.ceil(held() / 6000) / 100;
   const canAfford = (units) => free() >= units;
   const creditWords = (units) => ui.credits(units / CREDIT_UNITS);
   const costWords = (units) => `Est. ${creditWords(units)}`;
   const spendCredits = (units, who = me()) => {
-    const { plan } = who;
-    if (plan.units < units) return false;
-    plan.units -= units;
-    plan.spentUnits = (plan.spentUnits || 0) + units;
+    if (available(who) < units) return false;
+    const total = units;
+    for (const lot of spendableLots(who)) {
+      const used = Math.min(units, lot.units);
+      lot.units -= used;
+      units -= used;
+    }
+    who.plan.units -= units;
+    who.plan.spentUnits = (who.plan.spentUnits || 0) + total;
     return true;
   };
-  const renewsOn = () => {
-    const now = new Date();
-    const { day } = me().plan;
-    return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  const periodEnd = () => {
+    if (me().plan.endsAt) return me().plan.endsAt;
+    const now = new Date(billingNow());
+    const day = me().plan.day;
+    return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day).getTime();
   };
+  const renewsOn = () => new Date(periodEnd()).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  const topUpPrice = () => planOf().name === "Business" ? 3000 : 1500;
   const topUp = () => {
+    if (!paid()) return null;
     const plan = me().plan;
-    plan.units += 60000000;
-    plan.receipts.unshift({ when: "Today", cents: 2000, what: "Credit top-up" });
-    return { units: 60000000, cents: 2000 };
+    const cents = topUpPrice();
+    (plan.lots ||= []).push({ kind: "Top-up", units: 50 * POINT_UNITS, releasesAt: billingNow(), expiresAt: addMonths(billingNow(), 12) });
+    plan.receipts.unshift({ when: "Today", cents, what: "50-point top-up" });
+    return { units: 50 * POINT_UNITS, cents };
   };
   const planQuote = (id) => {
     const to = PLANS.find((plan) => plan.id === id);
     const from = planOf();
-    const now = new Date();
-    const day = me().plan.day;
-    const end = new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= day ? 1 : 0), day);
-    const start = new Date(end.getFullYear(), end.getMonth() - 1, day);
+    const now = billingNow();
+    const end = periodEnd();
+    const start = me().plan.startsAt || addMonths(end, -1);
     const fraction = from.price ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 1;
-    const cents = Math.round(Math.max(0, to.price - from.price) * 100 * fraction);
-    return { cents, units: cents * 30000 };
+    const schedule = from.price > 0 && ((to.cadence || "month") !== (from.cadence || "month") || to.price < from.price || to.credits < from.credits);
+    const change = schedule ? "schedule" : !from.price ? ((me().plan.frozenUnits || pointLots().length) ? "resume" : "start") : "upgrade";
+    const cents = schedule ? 0 : Math.round((from.price ? Math.max(0, to.price - from.price) * fraction : to.price) * 100);
+    const lastRelease = Math.max(start, ...pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= now).map((lot) => lot.releasesAt));
+    const monthlyFraction = from.cadence === "year" ? Math.max(0, Math.min(1, (addMonths(lastRelease, 1) - now) / (addMonths(lastRelease, 1) - lastRelease))) : fraction;
+    const extra = Math.max(0, to.credits - from.credits) * CREDIT_UNITS;
+    const units = schedule ? 0 : Math.round(from.price ? extra * monthlyFraction : to.credits * CREDIT_UNITS);
+    const futureUnits = !schedule && from.cadence === "year" ? extra : 0;
+    return { id, from: from.id, change, cents, units, futureUnits, at: now, startsAt: schedule ? end : now, offer: to.cadence ? { plan: to.name, cadence: to.cadence, points: to.points } : null };
   };
-  const choosePlan = (id) => {
+  const releasePlan = (to, at, units = to.credits * CREDIT_UNITS) => {
+    const plan = me().plan;
+    const months = to.cadence === "year" ? 12 : 1;
+    plan.startsAt = at;
+    plan.endsAt = addMonths(at, months);
+    for (let i = 0; i < months; i += 1) (plan.lots ||= []).push({ kind: "Plan", units, releasesAt: addMonths(at, i), expiresAt: addMonths(at, months === 12 ? 13 : 2) });
+  };
+  const choosePlan = (id, quote = planQuote(id)) => {
     const plan = me().plan;
     const to = PLANS.find((x) => x.id === id);
-    if (id === plan.id) return plan;
-    if (to.price < planOf().price) { plan.next = id; return plan; }
-    const quote = planQuote(id);
+    if (!to || quote.id !== id || quote.from !== plan.id || id === plan.id) return plan;
+    if (quote.change === "schedule") { plan.next = id; return plan; }
     const wasPaid = paid();
-    Object.assign(plan, { id, units: plan.units + quote.units, next: null, day: wasPaid ? plan.day : new Date().getDate() });
-    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : "Monthly plan" });
+    const endsAt = periodEnd();
+    Object.assign(plan, { id, next: null, day: wasPaid ? plan.day : new Date(billingNow()).getDate() });
+    if (!wasPaid) {
+      plan.units += plan.frozenUnits || 0;
+      plan.frozenUnits = 0;
+      releasePlan(to, billingNow(), quote.units);
+    } else {
+      plan.endsAt ||= endsAt;
+      const expiresAt = to.cadence === "year" ? addMonths(endsAt, 1) : addMonths(billingNow(), 2);
+      for (const lot of pointLots()) if (lot.kind === "Plan" && lot.releasesAt > billingNow()) lot.units += quote.futureUnits;
+      (plan.lots ||= []).push({ kind: "Upgrade", units: quote.units, releasesAt: billingNow(), expiresAt });
+    }
+    plan.receipts.unshift({ when: "Today", cents: quote.cents, what: wasPaid ? "Plan upgrade proration" : to.cadence === "year" ? "Annual workspace plan" : "Monthly workspace plan" });
     return plan;
+  };
+  const nextCycle = () => {
+    const plan = me().plan;
+    const future = pointLots().filter((lot) => lot.releasesAt > billingNow()).sort((a, b) => a.releasesAt - b.releasesAt)[0];
+    const end = periodEnd();
+    plan.now = Math.min(end, future?.releasesAt || Infinity);
+    if (plan.now < end) return;
+    const next = PLANS.find((p) => p.id === (plan.next || plan.id));
+    if (!next.price) {
+      plan.frozenUnits = (plan.frozenUnits || 0) + (paid() ? plan.units : 0);
+      plan.units = PLANS[0].credits * CREDIT_UNITS;
+      Object.assign(plan, { id: "free", next: null, endsAt: addMonths(plan.now, 1) });
+    } else {
+      Object.assign(plan, { id: next.id, next: null });
+      releasePlan(next, plan.now);
+      plan.receipts.unshift({ when: new Date(plan.now).toLocaleDateString("en-GB"), cents: next.price * 100, what: "Workspace plan renewal" });
+    }
   };
   const planRoute = (id) => (paid() ? `portal?plan=${id}` : `checkout?for=plan&plan=${id}`);
   const cancelPlan = () => { me().plan.next = "free"; };
@@ -2402,7 +2473,7 @@ VC.model = (() => {
     const units = generationUnits(BUYER_COST_MICRO);
     if (!spendCredits(units, person(item.by))) {
       back(p, item);
-      note(p, { by: "slop", text: "Not enough credits. Your message is kept; no new work started.", state: "failed", kind: item.kind });
+      note(p, { by: "slop", text: "Not enough points. Your message is kept; no new work started.", state: "failed", kind: item.kind });
       begin(p);
       return;
     }
@@ -2585,7 +2656,7 @@ VC.model = (() => {
     const computeCostMicro = b.computeCostMicro + BUILD_SECS * 10;
     const chargedUnits = generationUnits(buyerCostMicro) + computeUnits(computeCostMicro);
     if (chargedUnits > b.units || !spendCredits(chargedUnits - b.chargedUnits, person(b.by))) {
-      Object.assign(b, { state: "failed", helpers: 0, why: "Paid work stopped at the credit balance or build estimate. Add credits before trying again." });
+      Object.assign(b, { state: "failed", helpers: 0, why: "Paid work stopped at the point balance or build estimate. Add points before trying again." });
       archiveBuild(p);
       return true;
     }
@@ -2873,7 +2944,7 @@ VC.model = (() => {
   };
 
   return {
-    PLANS, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
+    PLANS, OFFERS, TIERS, POINT_UNITS, pointLots, billingNow, periodEnd, nextCycle, topUpPrice, SIZES, CREDIT_UNITS, generationUnits, computeUnits, buildQuote, STAGES, DOMAIN_WORDS, SUGGESTIONS, FAILED, slug, seed, tick, keep, revive,
     me, person, planOf, paid, sizeAllowed, sizeNow, blocked, creditsLeft, creditsHeld, canAfford, creditWords, costWords, renewsOn, topUp, planQuote, choosePlan, planRoute, cancelPlan, keepPlan, swapCard, advanced, setAdvanced, setPasskey, passkeys, signIn, signUp, signOut, deleteAccount,
     suspend, reinstate, takeDown, putBack, downWords, report,
     teams, team, teamPeople, createTeam, renameTeam, deleteTeam, addMember, removeMember, leaveTeam, transferTeam,
@@ -2918,13 +2989,15 @@ const VC_SEED = VC.model.seed();
   };
   const devices = (s) => { const a = view(); if (!a.devices[s.meId]) a.devices[s.meId] = s.meId === "u-mara" ? structuredClone(DEVICES) : [DEVICES[0]]; return a.devices[s.meId]; };
 
-  const day = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "long" });
-  const periodEnd = () => { const now = new Date(); const on = VC.state.me.plan.day; return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= on ? 1 : 0), on); };
+  const day = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const periodEnd = () => new Date(model.periodEnd());
   const pausesOn = () => { const d = periodEnd(); d.setDate(d.getDate() + 30); return day(d); };
   const inAMonth = () => { const now = new Date(); return day(new Date(now.getFullYear(), now.getMonth() + 1, now.getDate())); };
   const planBy = (id) => PLANS.find((x) => x.id === id) || null;
   const price = (p) => (p.price ? `$${p.price}` : "Free");
-  const called = (p) => (p.price ? `the ${price(p)} plan` : "Free");
+  const called = (p) => p.cadence ? `${p.name} (${price(p)}/${p.cadence === "year" ? "year" : "month"})` : p.name;
+  const points = (p) => p.points || p.credits / 0.3;
+  const countPoints = (n) => n.toLocaleString("en-US", { maximumFractionDigits: 2, roundingMode: "floor" });
   const count = (n) => n.toLocaleString("en-US");
   const published = (s) => s.projects.filter((p) => p.owner === s.meId && p.deletedDays == null && p.app && p.app.published);
   const mark = (icon, text) => `<span class="row tight plan-mark">${ui.icon(icon, 14)}<span>${esc(text)}</span></span>`;
@@ -2953,31 +3026,34 @@ const VC_SEED = VC.model.seed();
   /* A receipt is its date, what it was for, the amount, and its download. */
   const receipts = (sub) => `<ul class="card flush list receipts">${sub.receipts.map((x, i) => `<li><span class="stack tight grow"><span>${esc(x.when)}</span><span class="small quiet clip">${esc(x.what)}</span></span><span class="num">${ui.usd(x.cents)}</span>${ui.btn("", "receipt-download", { kind: "ghost icon", icon: "download", label: `Download the receipt of ${x.when}, ${x.what}`, data: { i } })}</li>`).join("")}</ul>`;
 
-  /* The four plans. Their names are their prices. */
-  const GIVES = {
-    free: ["Normal size", "Design, stories and version history", "Share with anyone"],
-    builder: ["Normal and High", "Create and publish your app", "Your own domain"],
-    p100: ["Everything in Builder"],
-    p200: ["Everything in Builder"],
-  };
+  // spec/billing/prices.md, "Pro and Business have eleven monthly allowances and two billing intervals"
   VC.part("planCards", (s, opts = {}) => {
     const at = s.signedIn ? model.planOf() : null;
-    const current = opts.current || (at && at.id);
+    const current = opts.current || at?.id;
     const next = s.signedIn ? s.me.plan.next : null;
+    s.ui.planCadence ||= at?.cadence || "month";
+    s.ui.planPoints ||= at?.points || 100;
+    const shown = [PLANS[0], ...model.OFFERS.filter((p) => p.cadence === s.ui.planCadence && p.points === Number(s.ui.planPoints))];
     const foot = (p) => {
-      if (!s.signedIn) return ui.btn(p.price ? `Choose ${price(p)}` : "Start free", "plan-want", { data: { plan: p.id } });
+      if (!s.signedIn) return ui.btn(p.price ? `Choose ${p.name}` : "Start free", "plan-want", { data: { plan: p.id } });
       if (p.id === current) return mark("check", next ? `Yours until ${model.renewsOn()}` : "Your plan");
       if (p.id === next) return `<span class="small quiet">Starts ${model.renewsOn()}</span>`;
       if (!p.price) return ui.btn("Move to Free", "open-dialog", { data: { name: "cancel-plan" } });
-      return ui.btn(`${at.price ? "Move to" : "Choose"} ${price(p)}`, null, { go: model.planRoute(p.id) });
+      return ui.btn(`Choose ${p.name}`, null, { go: model.planRoute(p.id) });
     };
-    return `<div class="plans"><ul class="plans-grid">${PLANS.map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}"${p.id === current ? ' aria-current="true"' : ""}>
-        <h2 class="plan-price"><span class="big">${price(p)}</span>${p.price ? '<span class="small quiet">a month</span>' : ""}</h2>
-        <p><strong class="num">${count(p.credits)}</strong> credits a month</p>
-        <ul class="plan-gives small">${GIVES[p.id].map((g) => `<li>${esc(g)}</li>`).join("")}</ul>
+    return `<div class="plans">
+      <div class="row wrap">
+        <label class="stack tight grow" for="plan-points">Monthly points<select class="input" id="plan-points" data-model="ui.planPoints">${model.TIERS.map(([n]) => `<option value="${n}"${Number(s.ui.planPoints) === n ? " selected" : ""}>${count(n)}</option>`).join("")}</select></label>
+        <label class="stack tight grow" for="plan-cadence">Billing<select class="input" id="plan-cadence" data-model="ui.planCadence"><option value="month"${s.ui.planCadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${s.ui.planCadence === "year" ? " selected" : ""}>Yearly · two months free</option></select></label>
+      </div>
+      ${at?.price && !at.cadence ? `<p class="small quiet">Your existing ${esc(at.name)} subscription and paid balance stay available. Choose a workspace offer when you want to change.</p>` : ""}
+      <ul class="plans-grid">${shown.map((p) => `<li class="card plan${p.id === current ? " is-current" : ""}"${p.id === current ? ' aria-current="true"' : ""}>
+        <strong>${p.name}</strong><h2 class="plan-price"><span class="big">${price(p)}</span>${p.price ? `<span class="small quiet">per workspace / ${p.cadence}</span>` : ""}</h2>
+        <p><strong class="num">${countPoints(points(p))}</strong> points a month</p>
+        <ul class="plan-gives small">${(p.price ? ["All builders included", "Normal and High · app builds and publishing", p.cadence === "year" ? "Paid now · 12 monthly releases" : "Unused points carry over one month", p.cadence === "year" ? "Points expire one month after the term" : "Each release expires after two billing cycles", `50 extra points for $${p.name === "Business" ? 30 : 15} · valid 12 months`] : ["Existing trial allowance", "Normal size", "Design, stories and version history"]).map((g) => `<li>${esc(g)}</li>`).join("")}</ul>
         <div class="plan-foot">${foot(p)}</div>
       </li>`).join("")}</ul>
-      <p class="small quiet">On every plan: as many projects, viewers and team members as you like. Editing text, Undo, sharing and publishing never use credits.</p></div>`;
+      <p class="small quiet">Unlimited projects, viewers and team members. Paid points are suspended when the plan ends; resubscribe before expiry to use them.</p></div>`;
   });
   VC.on("plan-want", (el) => {
     VC.state.ui.wantPlan = planBy(el.dataset.plan).price ? el.dataset.plan : null;
@@ -3005,8 +3081,8 @@ const VC_SEED = VC.model.seed();
     const now = model.sizeNow();
     if (model.canAfford(now.units)) return "";
     const smaller = SIZES.filter((z) => model.sizeAllowed(z.id) && z.units < now.units && model.canAfford(z.units)).map((z) => z.name);
-    const title = model.creditsLeft() > 0 ? `Not enough credits left for ${now.name}` : `You have no credits left`;
-    const more = smaller.length ? `${ui.list(smaller)} still ${smaller.length === 1 ? "works" : "work"}. Your credits renew on ${model.renewsOn()}.` : `They come back on ${model.renewsOn()}. Everything you made stays open and shareable, and editing text is still free.`;
+    const title = model.creditsLeft() > 0 ? `Not enough points left for ${now.name}` : `You have no points left`;
+    const more = smaller.length ? `${ui.list(smaller)} still ${smaller.length === 1 ? "works" : "work"}. Your points renew on ${model.renewsOn()}.` : `They come back on ${model.renewsOn()}. Everything you made stays open and shareable, and editing text is still free.`;
     return `<div class="out-of-calls" role="status"><div class="stack tight grow"><strong>${esc(title)}</strong><span class="small quiet">${esc(more)}</span></div>${ui.btn("See plans", null, { go: "pricing", size: "sm" })}</div>`;
   });
 
@@ -3019,20 +3095,24 @@ const VC_SEED = VC.model.seed();
       const next = sub.next && planBy(sub.next);
       const left = model.creditsLeft();
       const on = model.renewsOn();
-      const low = left <= plan.credits / 10;
+      const currentRelease = Math.max(sub.startsAt || 0, ...model.pointLots().filter((lot) => lot.kind === "Plan" && lot.releasesAt <= model.billingNow()).map((lot) => lot.releasesAt));
+      const low = left <= points(plan) / 10;
       const notices = [
         sub.payFailed && plan.price ? notice("fail", "Payment failed", `Your last payment of ${price(plan)} didn't go through. Your plan stays as it is while we try again over the next few days.`, ui.btn("Update card", null, { go: "portal", size: "sm" })) : "",
-        next ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${count(planBy("free").credits)} credits a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
+        next ? notice("wait", "Scheduled change", next.price ? `Changing to ${called(next)} on ${on}. Until then nothing changes.` : `Your plan ends on ${on}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`, ui.btn("Keep my plan", "plan-keep", { size: "sm" })) : "",
       ].join("");
       return `<div class="page narrow billing"><h1>Plan and billing</h1>
         <section class="card stack plan-now" aria-label="Your plan">
-          <div class="stack tight"><span class="quiet">${esc(plan.name)}</span>
-            <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">credits left</span></p></div>
-          ${ui.meter(left, plan.credits, low ? "warn" : "", "Credits left", `${left} of ${plan.credits}`)}
-          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${count(plan.credits)} credits on ${on}.</p>`}
+          <div class="stack tight"><span class="quiet">${esc(called(plan))}</span>
+            <p class="row base"><span class="huge">${count(left)}</span><span class="quiet">points available</span></p></div>
+          ${ui.meter(left, Math.max(left, points(plan)), low ? "warn" : "", "Points available", `${left} points`)}
+          ${next && !next.price ? "" : `<p class="small quiet">Next renewal: ${countPoints(points(plan))} points on ${on}${plan.price ? " after payment" : ""}.</p>`}
+          <ul class="list">${model.pointLots().map((lot) => `<li class="row between wrap"><span>${lot.kind} · ${countPoints(lot.units / model.POINT_UNITS)} points${model.paid() ? lot.releasesAt > model.billingNow() ? " · upcoming" : lot.kind === "Plan" && lot.releasesAt < currentRelease ? " · rollover" : "" : " · suspended"}</span><span class="small quiet">${lot.releasesAt > model.billingNow() ? `Releases ${day(new Date(lot.releasesAt))} · ` : ""}Expires ${day(new Date(lot.expiresAt))}</span></li>`).join("")}</ul>
+          ${sub.units > 0 ? `<p class="small quiet">${countPoints(sub.units / model.POINT_UNITS)} points in your retained ${plan.price ? "prior balance" : "trial allowance"}.</p>` : ""}
+          ${sub.frozenUnits || (!model.paid() && model.pointLots().length) ? notice("wait", "Points suspended", `${countPoints((sub.frozenUnits || 0) / model.POINT_UNITS)} prior paid points retained. Resubscribe to use suspended paid points before their original expiry.`, ui.btn("Resume a plan", null, { go: "pricing", size: "sm" })) : ""}
           ${notices}
         </section>
-        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}${ui.btn("Add credits", null, { go: "checkout?for=credits", icon: "plus" })}</div>
+        <div class="row wrap">${ui.btn("Change plan", null, { go: "pricing", icon: "card" })}${model.paid() ? ui.btn(`Add 50 points · ${ui.usd(model.topUpPrice())}`, null, { go: "checkout?for=credits", icon: "plus" }) : ""}</div>
         ${sub.receipts.length ? `<section class="stack" aria-label="Receipts"><div class="row between"><h2>Receipts</h2>${plan.price ? ui.btn("Card and receipts", null, { go: "portal", size: "sm", icon: "card" }) : ""}</div>
           ${receipts(sub)}</section>` : ""}
         ${plan.price && sub.next !== "free" ? `<div class="row wrap">${ui.btn("Cancel plan", "open-dialog", { kind: "ghost", data: { name: "cancel-plan" } })}</div>` : ""}
@@ -3044,7 +3124,8 @@ const VC_SEED = VC.model.seed();
     render: (s) => {
       const live = published(s);
       const facts = [
-        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free, with ${count(planBy("free").credits)} credits a month.`,
+        `You keep ${called(model.planOf())} until ${model.renewsOn()}. After that you're on Free, with ${countPoints(points(planBy("free")))} points a month.`,
+        "Unexpired paid points are suspended after your plan ends. Resubscribe before their original expiry to use them.",
         "Your projects, designs, stories and versions all stay.",
         live.length ? `${ui.list(live.map((p) => p.name))} ${live.length === 1 ? "keeps" : "keep"} running until ${pausesOn()}, with reminders before. Then ${live.length === 1 ? "it is" : "they are"} paused, not deleted.` : "",
       ].filter(Boolean);
@@ -3292,8 +3373,8 @@ const VC_SEED = VC.model.seed();
 
   /* Help. */
   const ANSWERS = [
-    ["call", "What is a credit?", () => "$1 is one credit of face value. Paid subscriptions, proration and top-ups include 1.5 credits per dollar. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions and generation with your own key have no Slop charge. This prototype shows illustrative usage receipts."],
-    ["out", "What happens when my credits run out?", () => `Paid work stops until credits renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Purchased credits carry over.`],
+    ["call", "What is a point?", () => "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 monthly points. All builders are included. Generation uses actual Surplus buyer cost × 2.5, including failed and stopped attempts. Compute uses provider cost × 1.80 on every operating system. External GitHub Actions and generation with your own key have no Slop charge. This prototype shows illustrative usage receipts."],
+    ["out", "What happens when my points run out?", () => `Paid work stops until points renew on ${model.renewsOn()}. Everything you made stays open, shareable and downloadable, and existing artifacts remain available. Monthly points last two cycles; annual points last until one month after the term; top-ups last 12 months.`],
     ["change", "How do I change one part of my design?", () => "On Design, switch to Comment, click the part and say what you want. Your comments wait in the chat until you press Send. To fix a word or remove something, choose Edit text or Delete: both are instant and free."],
     ["story", "What is a story?", () => "A story is one thing a person does in your app, written as steps. Change a story and the design follows. Delete something from the design and the step that needed it goes too."],
     ["undo", "Can I get back something I changed?", () => "Yes. Undo at the top of a project takes back the last change, to the design and its stories together. Version history, in the project's menu, lists every change and can bring any of them back."],
@@ -3333,18 +3414,21 @@ const VC_SEED = VC.model.seed();
       <p class="tiny quiet pay-note">This page stands in for Stripe's. Nothing is charged in the prototype.</p></div></main>`;
   const nothing = (title, text, action) => `<div class="card stack"><h1>${esc(title)}</h1><p class="quiet">${esc(text)}</p><div class="row">${action}</div></div>`;
   const order = (s, r) => {
-    if (r.params.for === "credits") return { kind: "credits", back: "billing", name: "30 credits", cents: 2000, per: "one time", what: "30 credits for $20, including the 50% purchase bonus. Added to your existing balance.", after: "Purchased credits carry over. Your plan and renewal date stay the same.", data: { for: "credits" } };
+    if (r.params.for === "credits") return model.paid() ? { kind: "credits", back: "billing", name: "50 points", cents: model.topUpPrice(), per: "one time", what: "50 extra points for this workspace.", after: "Valid for 12 months. An active paid plan is required to use them.", data: { for: "credits" } } : null;
     if (r.params.for === "domain") {
       const p = VC.project();
       const hit = model.searchDomains(r.params.name || "").find((x) => x.name === r.params.name && x.free);
       return p && hit ? { kind: "domain", back: "project/app/domain", name: hit.name, cents: hit.cents, per: "a year", what: `A domain for ${p.name}. It is yours, and you can move it to another company at any time.`, after: `Renews at cost price on this day each year. We remind you 30 days and 7 days before, and you can switch renewal off.`, data: { for: "domain", name: hit.name } } : null;
     }
     const plan = planBy(r.params.plan);
-    return plan && plan.price ? { kind: "plan", back: s.ui.back || "billing", plan, name: plan.name, cents: plan.price * 100, per: "a month", what: `${count(plan.credits)} credits each month, Normal and High, app builds, publishing and your own domain.`, after: `Next payment on ${inAMonth()}, then each month until you cancel. Cancelling takes two clicks in Plan and billing.`, data: { for: "plan", plan: plan.id } } : null;
+    if (!plan?.price || !plan.cadence) return null;
+    const quote = view().quote?.id === plan.id && view().quote.from === model.planOf().id ? view().quote : (view().quote = model.planQuote(plan.id));
+    return { kind: "plan", back: s.ui.back || "billing", plan, quote, name: plan.name, cents: quote.cents, per: plan.cadence === "year" ? "paid now for one year" : "a month", what: `${countPoints(points(plan))} points released monthly. All builders included. ${plan.cadence === "year" ? "12 monthly releases; points expire one month after the term." : "Each release expires after two billing cycles."}`, after: "Review and approve this exact plan before payment. Your unexpired paid points resume with an active plan.", data: { for: "plan", plan: plan.id } };
+
   };
   VC.screen("checkout", {
     shell: "bare", title: "Payment",
-    enter: () => { view().declined = false; },
+    enter: () => { view().declined = false; view().quote = null; },
     render: (s, r) => {
       const a = view();
       const o = order(s, r);
@@ -3363,7 +3447,7 @@ const VC_SEED = VC.model.seed();
         </div>`);
     },
   });
-  VC.on("checkout-pay", (el) => {
+  const pay = (el) => {
     const s = VC.state;
     const a = view();
     const o = order(s, { params: el.dataset });
@@ -3372,20 +3456,21 @@ const VC_SEED = VC.model.seed();
     a.declined = false;
     if (o.kind === "credits") {
       model.topUp();
-      VC.toast("Added 30 credits");
+      VC.toast("Added 50 points");
     } else if (o.kind === "domain") {
       model.buyDomain(VC.project().id, o.name);
       VC.toast(`${o.name} is yours. Setting it up now`);
     } else {
-      model.choosePlan(o.plan.id);
+      model.choosePlan(o.plan.id, o.quote);
       if (!model.sizeAllowed(s.ui.size)) s.ui.size = "normal";
-      VC.toast(`You're on ${called(o.plan)}, with ${model.creditsLeft()} credits`);
+      VC.toast(`You're on ${called(o.plan)}, with ${model.creditsLeft()} points`);
     }
     VC.go(o.back);
-  });
+  };
 
   VC.screen("portal", {
     shell: "bare", title: "Card and receipts",
+    enter: () => { view().quote = null; },
     render: (s, r) => {
       if (!s.signedIn) return payPage("home", "Back to slop.tech", nothing("Sign in first", "Sign in to see your card and receipts.", ui.btn("Sign in", null, { go: "signin", kind: "primary" })));
       const { plan: sub } = s.me;
@@ -3395,16 +3480,17 @@ const VC_SEED = VC.model.seed();
       const next = sub.next && planBy(sub.next);
       const to = planBy(r.params.plan);
       const move = to && to.price && to.id !== plan.id && to.id !== sub.next ? to : null;
-      const up = move && move.price > plan.price;
+      const quote = move ? (view().quote?.id === move.id && view().quote.from === plan.id ? view().quote : (view().quote = model.planQuote(move.id))) : null;
+      const up = quote && quote.change !== "schedule";
       const moving = move ? `<section class="card stack" aria-label="Change plan"><h2>Move to ${esc(called(move))}?</h2>
-          <p>${up ? `It starts today: ${model.creditWords(model.planQuote(move.id).units)} added, and ${ui.usd(model.planQuote(move.id).cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your remaining credits stay available.` : `It starts on ${on}, when the month you paid for ends. Until then you keep ${called(plan)} and its credits. From then it is ${ui.usd(move.price * 100)} and ${count(move.credits)} credits a month.`}</p>
+          <p>${up ? `It starts today: ${model.creditWords(quote.units)} added, and ${ui.usd(quote.cents)} charged to your ${esc(sub.card)} for the rest of this billing period. Your unexpired points keep their original expiry.${quote.futureUnits ? ` Each remaining monthly release adds ${model.creditWords(quote.futureUnits)}.` : ""}` : `It starts on ${on}, when your paid term ends. Until then you keep ${called(plan)} and its points. From then it is ${ui.usd(move.price * 100)} per ${move.cadence || "month"}, with ${countPoints(points(move))} points released monthly.`}</p>
           <div class="row end">${ui.btn("Not now", null, { go: "portal", kind: "ghost" })}${ui.btn(`Move to ${price(move)}`, "portal-move", { kind: "primary", data: { plan: move.id } })}</div></section>`
         : "";
-      const others = PLANS.filter((p) => p.price && p.id !== plan.id);
+      const others = model.OFFERS.filter((p) => p.points === 100 && p.cadence === "month" && p.id !== plan.id);
       return payPage("billing", "Back to slop.tech", `<h1>Card and receipts</h1>${moving}
         <section class="stack" aria-label="Plan"><h2>Plan</h2><ul class="card flush list">
-          <li><span class="stack tight grow"><span>${esc(plan.name)}</span><span class="small quiet">${next ? (next.price ? `Moves to ${called(next)} on ${on}` : `Ends on ${on}`) : `Next payment ${ui.usd(plan.price * 100)} on ${on}`}</span></span>${mark("check", "Your plan")}</li>
-          ${move ? "" : others.map((p) => `<li><span class="stack tight grow"><span>${esc(p.name)}</span><span class="small quiet">${count(p.credits)} credits a month</span></span>${p.id === sub.next ? `<span class="small quiet nowrap">Starts ${on}</span>` : ui.btn(`Move to ${price(p)}`, null, { go: `portal?plan=${p.id}`, size: "sm" })}</li>`).join("")}
+          <li><span class="stack tight grow"><span>${esc(called(plan))}</span><span class="small quiet">${next ? (next.price ? `Moves to ${called(next)} on ${on}` : `Ends on ${on}`) : `Next payment ${ui.usd(plan.price * 100)} on ${on}`}</span></span>${mark("check", "Your plan")}</li>
+          ${move ? "" : others.map((p) => `<li><span class="stack tight grow"><span>${esc(p.name)}</span><span class="small quiet">${countPoints(points(p))} points a month</span></span>${p.id === sub.next ? `<span class="small quiet nowrap">Starts ${on}</span>` : ui.btn(`Move to ${price(p)}`, null, { go: `portal?plan=${p.id}`, size: "sm" })}</li>`).join("")}
         </ul></section>
         <section class="stack" aria-label="Card"><h2>Card</h2><ul class="card flush list">
           <li><span class="stack tight grow"><span>${esc(sub.card)}</span>${sub.payFailed ? `<span class="small tone-fail">The last payment didn't go through.</span>` : ""}</span>${ui.btn("Use another card", "portal-card", { size: "sm" })}</li>
@@ -3414,13 +3500,41 @@ const VC_SEED = VC.model.seed();
         </section>`, true);
     },
   });
-  VC.on("portal-move", (el) => {
+  const movePlan = (el) => {
     const to = planBy(el.dataset.plan);
-    const up = to.price > model.planOf().price;
-    model.choosePlan(to.id);
-    if (up) VC.toast(`You're on ${called(to)}, with ${model.creditsLeft()} credits left`);
+    const up = view().quote.change !== "schedule";
+    model.choosePlan(to.id, view().quote);
+    if (up) VC.toast(`You're on ${called(to)}, with ${model.creditsLeft()} points left`);
     else VC.toast(`You move to ${called(to)} on ${model.renewsOn()}`, { act: "plan-keep", label: "Keep my plan" });
     VC.go("billing");
+  };
+  const reviewPlan = (el, action) => {
+    view().approval = { action, data: { ...el.dataset }, quote: structuredClone(view().quote) };
+    VC.openDialog("approve-plan");
+  };
+  VC.on("checkout-pay", (el) => el.dataset.for === "plan" ? reviewPlan(el, "pay") : pay(el));
+  VC.on("portal-move", (el) => reviewPlan(el, "move"));
+  VC.dialog("approve-plan", {
+    title: "Approve workspace plan",
+    render: (s) => {
+      const approval = view().approval;
+      if (!approval) return "";
+      const q = approval.quote;
+      const to = planBy(q.id);
+      return `<div class="stack loose"><p>${esc(called(to))} · ${countPoints(points(to))} points monthly · all builders included.</p>
+        <dl class="pay-rows"><div><dt>Due now</dt><dd>${ui.usd(q.cents)}</dd></div><div><dt>Change</dt><dd>${q.change === "schedule" ? `Scheduled for ${day(new Date(q.startsAt))}` : q.change === "resume" ? "Resume paid access" : "Starts now"}</dd></div></dl>
+        <p class="small quiet">${to.cadence === "year" ? "12 monthly releases, paid annually. Points expire one month after the term." : "Monthly points expire after two billing cycles."} This prototype simulates approval; it makes no payment or passkey request.</p>
+        <div class="row end wrap">${ui.btn("Not now", "close-dialog", { kind: "ghost" })}${ui.btn(s.me.passkey ? "Approve with passkey" : "Add passkey and approve", "plan-approve", { kind: "primary" })}</div></div>`;
+    },
+  });
+  VC.on("plan-approve", () => {
+    const approval = view().approval;
+    if (!approval || approval.quote.from !== model.planOf().id) { VC.closeDialog(); return; }
+    view().quote = approval.quote;
+    model.setPasskey(true);
+    view().approval = null;
+    VC.closeDialog();
+    (approval.action === "pay" ? pay : movePlan)({ dataset: approval.data });
   });
   VC.on("portal-card", () => {
     const failed = VC.state.me.plan.payFailed;
@@ -3430,7 +3544,8 @@ const VC_SEED = VC.model.seed();
 
   VC.afterRender(() => { drawn = 0; });
 
-  VC.demo("no-calls", () => "Use up all my credits", (s) => s.signedIn && model.creditsLeft() > 0, (s) => { s.me.plan.units = 0; VC.toast("No credits left"); });
+  VC.demo("no-calls", () => "Use up all my points", (s) => s.signedIn && model.creditsLeft() > 0, (s) => { s.me.plan.units = 0; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); VC.toast("No points left"); });
+  VC.demo("next-cycle", () => "Advance to the next billing release", (s, at) => s.signedIn && at === "billing", () => { model.nextCycle(); });
   VC.demo("pay-decline", () => "The next payment is declined", (s, at) => at === "checkout" && !view().decline, () => { view().decline = true; VC.toast("The next payment will be declined"); });
   VC.demo("pay-fail", (s) => (s.me.plan.payFailed ? "The monthly payment goes through" : "The monthly payment fails"), (s, at) => s.signedIn && model.paid() && (at === "billing" || at === "portal"), (s) => { s.me.plan.payFailed = !s.me.plan.payFailed; });
 })();
@@ -3568,7 +3683,7 @@ const VC_SEED = VC.model.seed();
     if (kept) p.draft = prompt;
     Object.assign(v, { prompt: "", problem: false });
     VC.go("project/design");
-    if (kept) VC.toast("You have no credits left, so nothing was sent. Your words are kept in the chat.");
+    if (kept) VC.toast("You have no points left, so nothing was sent. Your words are kept in the chat.");
   });
 
   VC.dialog("rename-project", {
@@ -3691,7 +3806,7 @@ const VC_SEED = VC.model.seed();
     render: (s) => `<div class="page home">
         <section class="home-hero">
           <h1 class="display">What do you want to make?</h1>
-          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">10 free credits a month. No card.</span>' })}
+          ${ui.composer({ id: "home-prompt", model: "ui.prompt", label: "What do you want to make?", placeholder: "Describe it in a sentence or two", verb: "Start", submit: "home-start", left: s.signedIn ? "" : '<span class="small quiet">Free trial. No card.</span>' })}
         </section>
         <ul class="home-examples" aria-label="Examples to start from">
           ${EXAMPLES.map((x, i) => `<li><button type="button" class="plain home-example" data-act="home-example" data-n="${i}">${ui.thumb(null, null, x.doc)}<span>${esc(x.prompt)}</span></button></li>`).join("")}
@@ -3711,17 +3826,17 @@ const VC_SEED = VC.model.seed();
   /* Pricing: the plans, then what one message at each size and each build uses, then what never uses a call. */
   const NEVER = ["Editing by hand", "Undo and Redo", "Looking and commenting", "Sharing", "External GitHub Actions", "Generation with your own key"];
   const ANSWERS = [
-    ["How are credits priced?", "$1 is one credit of face value. Subscriptions, paid proration and top-ups grant 1.5 credits per dollar. Builder is $25 with 37.5 included credits. Free includes 10 credits a month."],
-    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use credits."],
+    ["How are points priced?", "One point covers $0.30 in usage. Pro starts at $25 and Business at $50 for 100 points per workspace each month. All builders are included. Annual billing costs ten monthly prices, paid now, for twelve monthly releases. The existing Free trial allowance is unchanged."],
+    ["What does generation cost?", "Surplus Normal and High use actual buyer cost × 2.5. Market prices are estimates. Generation with your own key has no Slop charge. Failed, stopped and repair attempts still use points."],
     ["What does compute cost?", "Slop Boat and native compute use provider cost × 1.80, on every operating system. External GitHub Actions have no Slop charge."],
-    ["What if credits run out?", "Paid work stops. Existing designs and artifacts remain available."],
-    ["Do credits carry over?", "Purchased credits carry over. Missing provider costs stay pending until reconciled."],
+    ["What if points run out?", "Paid work stops. Existing designs and artifacts remain available."],
+    ["Do points carry over?", "Monthly points expire two billing cycles after issue. Annual points expire one month after the annual term. Top-ups last twelve months. Unexpired paid points are suspended when your plan ends and resume when you subscribe again. Prior paid balances are honored."],
   ];
   const uses = () => {
     const free = m.PLANS[0];
     const row = (name, hint, sub, right) => `<li><span class="stack tight grow"><strong>${esc(name)}</strong><span class="small quiet">${esc(hint)}</span><span class="tiny quiet">${esc(sub)}</span></span>${right}</li>`;
     const count = (n, word) => `<span class="price-n"><span class="big">${n.toLocaleString("en-US")}</span><span class="tiny quiet nowrap">${word}</span></span>`;
-    const per = (z) => count(z.units / 2000000, "estimated credits; actual usage billed");
+    const per = (z) => count(Number((z.units / m.POINT_UNITS).toFixed(2)), "estimated points; actual usage billed");
     return `<ul class="list price-list">
         ${m.SIZES.map((z) => row(z.name, z.hint, free.sizes.includes(z.id) ? "On every plan" : "On paid plans", per(z))).join("")}
         ${row("Create app", "Turns your design into a real app. Generation and compute are metered.", "On paid plans", '<span class="small quiet">Estimate before you start</span>')}
@@ -3743,7 +3858,7 @@ const VC_SEED = VC.model.seed();
             ${uses()}
           </section>
           <section class="stack" aria-labelledby="price-free">
-            <h2 id="price-free">Never uses credits</h2>
+            <h2 id="price-free">Never uses points</h2>
             <ul class="stack price-never">${NEVER.map((x) => `<li class="row top"><span class="tone-ok">${ui.icon("check", 16)}</span><span>${esc(x)}</span></li>`).join("")}</ul>
           </section>
         </div>
@@ -3809,7 +3924,7 @@ const VC_SEED = VC.model.seed();
     if (inv && works(inv) && inv.email === email) openInvite(inv);
     else if (inv) VC.go(`signin?invite=${inviteId}`);
     else if (first) VC.go("project/design");
-    else VC.go(want && want.price > m.planOf().price ? m.planRoute(want.id) : "projects");
+    else VC.go(want && want.id !== m.planOf().id ? m.planRoute(want.id) : "projects");
   };
   const sendLink = (email, invite) => {
     const v = view();
@@ -3832,6 +3947,8 @@ const VC_SEED = VC.model.seed();
     const keys = m.passkeys();
     return card(`${head}
       <div class="stack">
+        ${!keys.length ? ui.btn("Sign in with a passkey", "signin-passkey", { size: "lg", icon: "key" }) : ""}
+        ${v.problem ? `<p class="small tone-fail" role="alert">${esc(v.problem)}</p>` : ""}
         ${keys.map((x) => `<button type="button" class="btn lg primary" data-act="signin-passkey" data-email="${esc(x.email)}">${ui.icon("key", 18)}<span>${keys.length > 1 ? `Sign in as ${esc(x.name)} with a passkey` : "Sign in with a passkey"}</span></button>`).join("")}
         ${Object.entries(PROVIDERS).map(([id, provider], index) => {
           const target = esc(here(r, { with: id }));
@@ -3897,7 +4014,8 @@ const VC_SEED = VC.model.seed();
       return doors(s, r, inv);
     },
   });
-  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (who) arrive(who.email, who.name, VC.route().params.invite); });
+  VC.on("signin-passkey", (el) => { const who = m.passkeys().find((x) => x.email === el.dataset.email); if (view().cancelPasskey) { view().cancelPasskey = false; view().problem = "Passkey sign-in was cancelled. Try again or use another sign-in method."; return; } if (who) arrive(who.email, who.name, VC.route().params.invite); else view().problem = "No passkey is saved in this prototype. Sign in by email or a provider, then add one in Settings."; });
+  VC.demo("cancel-passkey", () => "Cancel the next passkey sign-in", (s, at) => !s.signedIn && at === "signin", () => { view().cancelPasskey = true; });
   VC.on("signin-as", (el) => arrive(el.dataset.email, el.dataset.name, VC.route().params.invite));
   VC.on("signin-email", () => {
     const v = view();
@@ -4333,11 +4451,11 @@ const VC_SEED = VC.model.seed();
   const costOf = (t) => t.kind === "send" ? t.units / 50000 : ((t.buyerCostMicro ?? t.steps.filter((step) => step.state === "done").length * 40000) + (t.computeCostMicro ?? t.secs * 10)) / 10000;
 
   /* Money: what a person paid this month against what their calls and their apps cost. */
-  const used = (who) => (who.plan.spentUnits || 0) / m.CREDIT_UNITS;
+  const used = (who) => (who.plan.spentUnits || 0) / m.POINT_UNITS;
   const renews = (who) => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth() + (now.getDate() >= who.plan.day ? 1 : 0), who.plan.day).toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
   const owned = (who) => projects().filter((p) => p.owner === who.id && p.deletedDays == null);
   const books = (who) => {
-    const revenue = who.plan.receipts.filter((receipt) => ["Monthly plan", "Plan upgrade proration", "Credit top-up"].includes(receipt.what)).reduce((total, receipt) => total + receipt.cents, 0);
+    const revenue = who.plan.receipts.filter((receipt) => ["Monthly plan", "Plan upgrade proration", "Credit top-up", "Monthly workspace plan", "Annual workspace plan", "Workspace plan renewal", "50-point top-up"].includes(receipt.what)).reduce((total, receipt) => total + receipt.cents, 0);
     const model = traces().filter((trace) => trace.by === who.id).reduce((total, trace) => total + costOf(trace), 0);
     const hosting = owned(who).reduce((n, p) => n + (p.app ? HOSTING.preview : 0) + (p.app && p.app.published ? HOSTING.published : 0), 0);
     return { revenue, model, hosting, margin: revenue - model - hosting };
@@ -4367,8 +4485,8 @@ const VC_SEED = VC.model.seed();
   const rows = (list, empty) => (list.length ? `<div class="card flush list">${list.join("")}</div>` : none(empty));
   const tile = (name, value, sub = "") => `<div class="card stack tight"><span class="small quiet">${esc(name)}</span><span class="big">${value}</span>${sub ? `<span class="small quiet">${sub}</span>` : ""}</div>`;
   const callsOf = (who) => {
-    const total = m.planOf(who).credits;
-    return `<span class="staff-calls">${ui.meter(used(who), total, "", "Credits used", `${num(used(who))} of ${num(total)}`)}<span class="small num nowrap">${num(used(who))} <span class="quiet">of ${num(total)}</span></span></span>`;
+    const total = (m.planOf(who).credits / 0.3);
+    return `<span class="staff-calls">${ui.meter(used(who), total, "", "Points used", `${num(used(who))} of ${num(total)}`)}<span class="small num nowrap">${num(used(who))} <span class="quiet">of ${num(total)}</span></span></span>`;
   };
   const personRow = (who) => `<a class="staff-row is-person" href="#staff/person?id=${who.id}" data-go="staff/person?id=${who.id}">${ui.avatar(who.name)}
       <span class="stack tight"><span class="clip">${esc(who.name)}</span><span class="tiny quiet clip">${esc(who.email)}</span></span>
@@ -4424,7 +4542,7 @@ const VC_SEED = VC.model.seed();
       ${off ? `<div class="well row top staff-step" role="status">${ui.dot("wait", "Suspended")}<span class="grow">Suspended: ${esc(off.why)}</span></div>` : ""}
       <div class="grid four">
         ${tile("Plan", esc(m.planOf(who).name.replace(" a month", "")), m.planOf(who).price ? `${who.plan.next ? `until ${renews(who)}, then ${esc(m.PLANS.find((p) => p.id === who.plan.next).name)}` : `renews on ${renews(who)}`}` : "")}
-        ${tile("Credits used", num(used(who)), `of ${num(m.planOf(who).credits)} this month`)}
+        ${tile("Points used", num(used(who)), `of ${num((m.planOf(who).credits / 0.3))} this month`)}
         ${tile("Cost", small(b.model + b.hosting), `${small(b.model)} model, ${small(b.hosting)} hosting`)}
         ${tile("Margin", money(b.margin), `of ${money(b.revenue)} paid`)}
       </div>
@@ -4469,7 +4587,7 @@ const VC_SEED = VC.model.seed();
     const about = VC.state.reports.filter((rp) => rp.project === p.id && rp.state !== "closed");
     const records = traces().filter((t) => t.project === p.id);
     const mode = (part) => (part.mode === "link" ? "Anyone with the link" : "Only people invited");
-    return `<header class="row wrap loose staff-head"><div class="stack tight grow"><h1>${esc(p.name)}</h1><span class="quiet">${personLink(p.owner)} · ${esc(m.planOf(who).name)} · ${num(used(who))} of ${num(m.planOf(who).credits)} credits used${p.deletedDays != null ? ` · deleted ${ui.ago(p.deletedDays * 1440)}` : ""}</span></div>
+    return `<header class="row wrap loose staff-head"><div class="stack tight grow"><h1>${esc(p.name)}</h1><span class="quiet">${personLink(p.owner)} · ${esc(m.planOf(who).name)} · ${num(used(who))} of ${num((m.planOf(who).credits / 0.3))} points used${p.deletedDays != null ? ` · deleted ${ui.ago(p.deletedDays * 1440)}` : ""}</span></div>
         ${about.some((rp) => rp.state === "open") ? ui.btn(ui.plural(about.filter((rp) => rp.state === "open").length, "open report"), null, { go: "staff/reports", dot: "Reported" }) : ""}</header>
       <section class="stack">${label("Shared and published")}<div class="card flush list">
         ${sharedRow("Design", p.share.design.on, m.shareLink(p, "design").replace("https://", ""), p.share.design.on ? mode(p.share.design) : "Private")}
@@ -4528,7 +4646,7 @@ const VC_SEED = VC.model.seed();
     const mark = (x) => (x.state === "done" ? ui.dot("ok", "Done") : t.state === "failed" ? (x === stuck ? ui.dot("fail", "Failed") : ui.dot("off", "Not reached")) : x.state === "waiting" ? ui.dot("off", "Waiting") : ui.dot(x.state === "fixing" ? "wait" : "run", x.state === "fixing" ? "Fixing a problem" : "Working"));
     const calls = t.buyerCostMicro != null ? t.buyerCostMicro / 40000 : t.steps.filter((step) => step.state !== "waiting").length;
     const reached = (stage) => t.state !== "running" || t.steps.some((x) => x.stage === stage && x.state !== "waiting");
-    const end = t.state === "stopped" ? [[secs, "billing", `${m.creditWords(t.units)} used; unused credits released`]] : t.state === "failed"
+    const end = t.state === "stopped" ? [[secs, "billing", `${m.creditWords(t.units)} used; unused points released`]] : t.state === "failed"
       ? [[secs * 0.82, "checks", `${stuck ? stuck.text : "A check"}: failed, repair 1 of 3`], [secs * 0.9, "checks", "Failed again, repair 2 of 3"], [secs * 0.97, "checks", "Failed again, repair 3 of 3"], [secs, "builds", "Ended with Something went wrong. Actual usage charged, the preview and the published app left as they were, staff told"]]
       : t.state === "running" ? [[secs, "swarm", `${ui.plural(t.helpers, "helper")} working`]]
       : [[secs * 0.96, "containers", `Preview is up at ${m.addresses(p).preview}`], [secs * 0.98, "billing", `${ui.credits(t.units / 2000000)} used`], [secs, "records", "Record stored"]];
@@ -4587,7 +4705,7 @@ const VC_SEED = VC.model.seed();
     const head = (name, extra) => `<thead><tr><th>${name}</th><th class="${extra === "People" ? "r " : ""}staff-wide">${extra}</th><th class="r">Revenue</th><th class="r staff-wide">Model</th><th class="r staff-wide">Hosting</th><th class="r">Margin</th><th class="staff-wide"><span class="sr">Cost against revenue</span></th></tr></thead>`;
     return `<div class="grid four">
         ${tile("Revenue this month", money(all.revenue))}
-        ${tile("Generation and compute", small(all.model), `${num(people().reduce((n, who) => n + used(who), 0))} credits`)}
+        ${tile("Generation and compute", small(all.model), `${num(people().reduce((n, who) => n + used(who), 0))} points`)}
         ${tile("Hosting cost", small(all.hosting))}
         ${tile("Margin", money(all.margin), all.revenue ? `${Math.round((all.margin / all.revenue) * 100)}% of revenue` : "")}
       </div>
@@ -4867,7 +4985,7 @@ const VC_SEED = VC.model.seed();
   const failure = (s, p, v) => `<section class="card stack loose ap-build" role="alert">
       ${stages(p, v)}
       ${p.build.why ? `<p>${esc(p.build.why)}</p>` : ""}
-      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used; unused credits released.</p>
+      <p class="small quiet">${m.creditWords(p.build.chargedUnits)} used; unused points released.</p>
       <div class="stack tight"><h2>Something went wrong.</h2><p class="quiet">Usage before the failure was charged${p.app ? ", and your preview and published app are as they were" : ""}. Our team has been told.</p></div>
       <div class="row">${ui.btn("Try again", "app-retry")}${ui.btn("Close", "app-dismiss", { kind: "ghost" })}</div>
     </section>`;
@@ -4918,7 +5036,7 @@ const VC_SEED = VC.model.seed();
     const v = m.buildView(p);
     const top = v && v.state === "running" ? progress(s, p, v) : v && v.state === "failed" ? failure(s, p, v) : "";
     if (!p.app) return wrap(top ? top + technical(s, p) : intro(s, p, st));
-    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused credits released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
+    return wrap(`<h2 class="sr">Your app</h2>${top}${p.build?.state === "done" ? `<p class="small quiet">${m.creditWords(p.build.chargedUnits)} used for this build; unused points released.</p>` : ""}${track(s, p, st)}<p class="small quiet">Anything saved in the preview stays in the preview. Your published app keeps its own.</p>${details(s, p)}${technical(s, p)}`);
   };
 
   /* Domain: buy one here, or connect one the person owns; then its state in four plain words. */
@@ -5018,7 +5136,7 @@ const VC_SEED = VC.model.seed();
       const ok = canPay("create");
       return `<form class="stack loose" data-submit="app-start">
         ${nameField(v, bad)}
-        <p class="small quiet">It is built from your design and stories as they are now. The estimate is reserved before work starts. Generation, compute and repairs use credits as they run. Work stops at the estimate or an empty balance; unused credits are released.</p>
+        <p class="small quiet">It is built from your design and stories as they are now. The estimate is reserved before work starts. Generation, compute and repairs use points as they run. Work stops at the estimate or an empty balance; unused points are released.</p>
         ${ok ? "" : shortNote("create")}
         ${closeRow(ui.btn(cost("create"), null, { kind: "primary", submit: true, disabled: !!bad || !ok }))}
       </form>`;
@@ -5065,7 +5183,7 @@ const VC_SEED = VC.model.seed();
   });
   VC.dialog("stop-build", {
     title: "Stop building?",
-    render: () => ui.confirm({ text: "Work already done uses credits. Stopping releases the unused estimate and keeps your existing preview. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
+    render: () => ui.confirm({ text: "Work already done uses points. Stopping releases the unused estimate and keeps your existing preview. You can start again whenever you like.", cancel: "Keep going", button: "Stop", act: "app-stop", kind: "danger" }),
   });
   VC.dialog("remove-domain", {
     title: "Stop using this domain?",
@@ -5129,7 +5247,7 @@ const VC_SEED = VC.model.seed();
     if (!p) return;
     const build = m.stopBuild(p.id);
     VC.closeDialog();
-    VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused credits released.`);
+    VC.toast(`Stopped. ${m.creditWords(build ? build.chargedUnits : 0)} used; unused points released.`);
   });
   VC.on("app-notice-seen", () => { const p = VC.project(); if (p && p.notice) p.notice.seen = true; });
   VC.on("app-publish", () => {
@@ -5289,7 +5407,7 @@ const VC_SEED = VC.model.seed();
     const size = m.sizeNow();
     const busy = m.sending(p);
     const can = m.canAfford(size.units);
-    const held = !can && s.me.plan.units >= size.units;
+    const held = !can && (m.creditsLeft() + m.creditsHeld()) * m.POINT_UNITS >= size.units;
     const chips = m.queue(p).length;
     return `<div class="chat-compose">${can || held ? "" : VC.parts.outOfCredits(s)}
       <div class="composer">${queued(s, p)}
@@ -5299,7 +5417,7 @@ const VC_SEED = VC.model.seed();
           <div class="row between wrap">${VC.parts.sizePicker(s, { id: "chat" }) || "<span></span>"}<span class="row right">${busy ? ui.btn("Stop", "chat-stop", { kind: "ghost", icon: "stop" }) : ""}${ui.btn(size.id === "normal" ? "Send" : `Send · ${m.costWords(size.units)}`, null, { submit: true, kind: "primary", icon: "arrow", disabled: !can })}</span></div>
         </form>
       </div>
-      ${held ? `<p class="tiny quiet chat-note">Your remaining credits are reserved for work in progress</p>` : ""}
+      ${held ? `<p class="tiny quiet chat-note">Your remaining points are reserved for work in progress</p>` : ""}
     </div>`;
   };
 
@@ -5312,7 +5430,7 @@ const VC_SEED = VC.model.seed();
     if (out.error === "paused") VC.toast(m.blocked());
     if (out.error !== "credits") s.ui.focus = "chat-input";
   });
-  VC.on("chat-stop", () => { const item = m.stopSend(VC.project().id); if (item) VC.toast(`Stopped. ${m.creditWords(item.chargedUnits)} used; unused credits released.`); });
+  VC.on("chat-stop", () => { const item = m.stopSend(VC.project().id); if (item) VC.toast(`Stopped. ${m.creditWords(item.chargedUnits)} used; unused points released.`); });
   VC.on("chat-cancel", (el) => { const item = m.stopSend(VC.project().id, el.dataset.id); if (item) VC.toast(`Taken back. ${m.creditWords(item.chargedUnits)} used.`); });
   VC.on("chat-suggest", (el) => { VC.project().draft = el.dataset.text; VC.state.ui.focus = "chat-input"; });
   VC.on("chat-open-screen", (el) => {
@@ -5800,7 +5918,7 @@ const VC_SEED = VC.model.seed();
     Editing is in place: the story's card becomes a form, and the screen beside the list follows the step being typed.
         When a step is new or not in the design, "Save and update design · 1 call" is the primary and runs as a send (the cost follows the
         size chosen in the composer, VC.parts.sizePicker), and "Save only" is the quiet choice, free and one version; otherwise the one button is Save. While the send runs the card shows what was saved and "Updating the design"; a send that
-        fails or is stopped opens the form again with what was typed. With no credits left only "Save only" is offered.
+        fails or is stopped opens the form again with what was typed. With no points left only "Save only" is offered.
     With VC.model.advanced(): each story's rules, each rule's state and, on request, its formal model.
   View state: state.ui.stories = { draft: { pid, id, title, as, want, so, steps: [{ id?, key, text }], n }, peek: { story, step }, sent: [{ pid, send, draft }], bad }.
 */
@@ -6069,7 +6187,7 @@ const VC_SEED = VC.model.seed();
     if (to === d.steps.length - 1) s.ui.focus = `st-up-${el.dataset.key}`;
   });
 
-  const refused = (out) => VC.toast(out && out.error === "credits" ? "You have no credits left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
+  const refused = (out) => VC.toast(out && out.error === "credits" ? "You have no points left. Saving the story alone is free." : out && out.error === "paused" ? m.blocked() : m.FAILED);
   VC.on("story-save", (el) => {
     const s = VC.state;
     const p = VC.project();
@@ -6120,7 +6238,7 @@ const VC_SEED = VC.model.seed();
     model.signUp({ name: "Ada Brandt", email: "ada@example.com" });
     VC.go("projects");
   });
-  VC.demo("last-call", () => "Leave enough for one Normal message", (s) => s.signedIn && model.creditsLeft() > 0.1, (s) => { s.me.plan.units = 200000; });
+  VC.demo("last-call", () => "Leave enough for one Normal message", (s) => s.signedIn && model.creditsLeft() > 0.1, (s) => { s.me.plan.units = 200000; (s.me.plan.lots || []).forEach((lot) => { lot.units = 0; }); });
   VC.demo("fail-send", () => "The next message fails", (s) => !!here(s) && !s.ui.failSend, (s) => { s.ui.failSend = true; VC.toast("The next message will fail"); });
   VC.demo("viewer-comment", () => "A viewer comments on the design", (s) => !!here(s) && !!model.elements(here(s)).length, (s) => {
     const p = here(s);

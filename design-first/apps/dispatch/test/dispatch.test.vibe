@@ -1315,7 +1315,13 @@ it.live(`Keep what my app's users save: the published app and the preview each k
     const lifted = try json(published, "POST", "/_slop/inbox/room", "", { data: { says: "on $100" } }, { ...own, "cf-connecting-ip": "192.0.2.46" })
     const keptWhenLifted = keptRecorded()
     const added = Number(try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value ?? "0")) - nearlyFree
-    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(keptBefore + added)))
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", "1073741824"))
+    try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2, plan: "Pro100Annual" })
+    const annualFull = try json(published, "POST", "/_slop/inbox/room", "", { data: { says: "over 1 GiB" } }, { ...own, "cf-connecting-ip": "192.0.2.46" })
+    try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2, plan: "Business200Annual" })
+    const annualLifted = try json(published, "POST", "/_slop/inbox/room", "", { data: { says: "under 5 GiB" } }, { ...own, "cf-connecting-ip": "192.0.2.46" })
+    const annualAdded = Number(try Effect.try(() => dinerSql?.exec("SELECT value FROM meta WHERE key = 'bytes'")[0]?.value ?? "0")) - 1_073_741_824
+    try Effect.try(() => dinerSql?.exec("UPDATE meta SET value = ? WHERE key = 'bytes'", String(keptBefore + added + annualAdded)))
     try named(store, "diner", "prj_diner", { ...checkedApp, audience: "Anyone", epoch: 2 })
 
     const adaAgain = try signIn(published, "ada@diner.test")
@@ -1410,7 +1416,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         inboxDay: [inboxDay.filter((status) => status === 201).length, inboxDay.at(-1)],
         metered: metered.usage.some((event) => event.path === "/_slop/data/export" && event.status === 200),
         roomRecorded: [firstRecorded - roomStart, withinAMinute - roomStart, aMinuteLater - roomStart],
-        plan: [errorOf(freeFull), keptWhenFull, lifted.status, keptWhenLifted - added],
+        plan: [errorOf(freeFull), keptWhenFull, lifted.status, keptWhenLifted - added, errorOf(annualFull), annualLifted.status],
         pastTheRoom: [copiedPastTheRoom, tickedPastTheRoom.status, errorOf(grownPastTheRoom)],
       },
       {
@@ -1457,7 +1463,7 @@ it.live(`Keep what my app's users save: the published app and the preview each k
         inboxDay: [200, 429],
         metered: true,
         roomRecorded: [0, 0, 60_000],
-        plan: [[507, "full"], 104_857_590, 201, 104_857_590],
+        plan: [[507, "full"], 104_857_590, 201, 104_857_590, [507, "full"], 201],
         pastTheRoom: [[303, "/_slop/data?done=copied"], 200, [507, "full"]],
       },
     )

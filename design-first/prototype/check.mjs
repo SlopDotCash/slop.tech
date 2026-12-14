@@ -21,6 +21,10 @@ const SETUPS = {
   freeapp: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); VC.model.applyTurn(VC.model.createProject({ name: "Still Water Yoga" }).id, { text: "A page to book yoga classes" }); },
   paused: () => { VC.model.suspend("u-mara", "a payment was reversed"); },
   passkey: () => { VC.model.setPasskey(true); VC.model.signOut(); },
+  annual: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); VC.model.choosePlan("pro-100-year"); },
+  rollover: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); VC.model.choosePlan("pro-100-month"); VC.model.nextCycle(); },
+  frozen: () => { VC.demos.find((d) => d.name === "new-person").run(VC.state); VC.model.choosePlan("pro-100-month"); VC.model.cancelPlan(); VC.model.nextCycle(); },
+  approval: () => { VC.state.ui.account = { quote: VC.model.planQuote("pro-200-month"), approval: { action: "move", data: { plan: "pro-200-month" }, quote: VC.model.planQuote("pro-200-month") } }; },
   kept: () => { VC.model.openProject("pr-linden"); VC.model.me().domains.push({ name: "lindenhair.com", cents: 1200, renews: "2 December 2027", autoRenew: true }); },
   down: () => { VC.model.openProject("pr-plants"); VC.model.takeDown("pr-plants", "app", "pretends to be another person or business"); VC.model.takeDown("pr-plants", "preview", "pretends to be another person or business"); },
 };
@@ -30,7 +34,7 @@ const ROUTES = [
   "project/design", "project/stories", "project/app", "project/app/domain", "project/history", "project/design?dialog=share", "freeapp:project/design",
   "advanced:project/stories", "advanced:project/app", "building:project/app", "preview:project/app", "live:project/app", "live:project/app/domain", "freeapp:project/app",
   "preview:project/app/domain", "kept:project/app/domain", "down:project/app", "down:project/app?dialog=share", "live:shared/app", "visitor:shared/app?live=1", "out:shared/zzz", "building:projects",
-  "billing", "people", "settings", "help", "checkout?for=plan&plan=p20", "preview:checkout?for=domain&name=lindenhair.app", "portal", "portal?plan=p100",
+  "billing", "annual:billing", "rollover:billing", "frozen:billing", "approval:portal?plan=pro-200-month&dialog=approve-plan", "people", "settings", "help", "checkout?for=plan&plan=pro-100-month", "preview:checkout?for=domain&name=lindenhair.app", "portal", "portal?plan=business-100-month",
   "staff", "staff/person?id=u-mara", "staff/project?id=pr-plants", "staff/record?id=tr_pr-harbour_r3", "staff/cost", "staff/builds", "staff/reports", "staff/names", "staff/log",
 ];
 const named = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--out" && args[i - 1] !== "--from");

@@ -2,7 +2,7 @@
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Input, Label, Skeleton, Textarea } from "@repo/ui"
 import { type FormEvent, type ReactNode, useRef, useState } from "react"
 import type { Account } from "../../../gen/billing.effect.vibe"
-import { includedCreditCents, sizeAllowed } from "../../../gen/billing__prices.ts"
+import { allowanceOf, pointCents, pointUnits, sizeAllowed } from "../../../gen/billing__prices.ts"
 import { type Conversation, initial as quiet, type Turn } from "../../../gen/chat.ts"
 import type { Comment } from "../../../gen/design.effect.vibe"
 import { nameOf, sizes, type Size } from "../../../gen/models__sizes.ts"
@@ -208,8 +208,8 @@ function Compose({ place, shown, talk, account, unloaded, chipsWaiting, empty, l
 function OutOfCalls({ project, account, offer, size }: { readonly project: string; readonly account: Account; readonly offer: Offer; readonly size: Size }) {
   const back = account.periodEnds > 0 ? `They come back on ${dayText(account.periodEnds)}.` : "They come back at the start of next month."
   const title = offer === "AccountClosed" ? "Your account is closed"
-    : offer === "TooFewAtThisSize" ? `Not enough credits left for ${size}`
-    : `You have used your ${(includedCreditCents(account.plan) / 100).toLocaleString("en-US")} ${account.plan === "Free" ? "free " : ""}credits`
+    : offer === "TooFewAtThisSize" ? `Not enough points left for ${size}`
+    : `You have used your ${(pointCents(allowanceOf(account.plan)) / 100).toLocaleString("en-US")} ${account.plan === "Free" ? "free " : ""}points`
   const more = offer === "AccountClosed" ? "Nothing can be sent from it." : offer === "TooFewAtThisSize" ? `A smaller size still works. ${back}` : `${back} Everything you made stays open and shareable, and editing text is still free.`
   return (
     <div role="status" className="flex items-start gap-3 rounded-lg border border-border bg-background p-3 text-sm">
@@ -236,8 +236,8 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
           const ok = sizeAllowed(plan, each)
           const price = prices.kind === "value" ? prices.value.find((row) => row.size === each) : undefined
           const discount = 1 - (price?.discount ?? 0) / 100
-          const input = ((price?.inputNano ?? 0) * 0.0025 * discount).toFixed(2)
-          const output = ((price?.outputNano ?? 0) * 0.0025 * discount).toFixed(2)
+          const input = ((price?.inputNano ?? 0) * 5000 / pointUnits * discount).toFixed(2)
+          const output = ((price?.outputNano ?? 0) * 5000 / pointUnits * discount).toFixed(2)
           return (
             <DropdownMenuItem key={each} role="menuitemradio" aria-checked={each === size} disabled={!ok} onSelect={() => void send({ type: "chooseSize", modelSize: each })}>
               <span className="flex min-w-0 flex-1 flex-col">
@@ -247,7 +247,7 @@ function SizePicker({ place, account, size }: { readonly place: Place; readonly 
                 </span>
                 <span className="text-xs">{sizeHints[each]}</span>
                 <span className="text-xs text-muted-foreground">{nameOf(each)}</span>
-                {ok ? <span className="text-xs text-muted-foreground">{price === undefined ? "Current estimate unavailable" : `${price.discount === undefined ? "Catalog ceiling" : "Estimated"}: ${input} input / ${output} output credits per 1M tokens`}</span> : null}
+                {ok ? <span className="text-xs text-muted-foreground">{price === undefined ? "Current estimate unavailable" : `${price.discount === undefined ? "Catalog ceiling" : "Estimated"}: ${input} input / ${output} output points per 1M tokens`}</span> : null}
               </span>
             </DropdownMenuItem>
           )

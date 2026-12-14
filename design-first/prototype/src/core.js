@@ -129,7 +129,7 @@ const VC = (() => {
       a.download = name;
       a.click();
     },
-    credits: (n) => `${n.toLocaleString("en-US", { maximumFractionDigits: 7 })} ${n === 1 ? "credit" : "credits"}`,
+    credits: (n) => `${(n / 0.3).toLocaleString("en-US", { maximumFractionDigits: 7 })} points`,
     list: (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`),
     ago: (minutes) => (minutes < 1 ? "just now" : minutes < 60 ? `${ui.plural(Math.round(minutes), "minute")} ago` : minutes < 1440 ? `${ui.plural(Math.round(minutes / 60), "hour")} ago` : `${ui.plural(Math.round(minutes / 1440), "day")} ago`),
     dur: (seconds) => (seconds < 60 ? `${Math.round(seconds)}s` : `${Math.floor(seconds / 60)}m ${String(Math.round(seconds % 60)).padStart(2, "0")}s`),
@@ -187,7 +187,7 @@ const VC = (() => {
   const creditsLeft = () => {
     const n = model().creditsLeft();
     const held = model().creditsHeld();
-    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${ui.credits(held)} set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> ${n === 1 ? "credit" : "credits"} left</a>`;
+    return `<a class="calls" href="#billing" data-go="billing"${held ? ` title="${esc(`${held} points set aside for what is running now`)}"` : ""}><span class="num" data-tick="calls">${n.toLocaleString("en-US")}</span> points left</a>`;
   };
   const accountMenu = () => {
     const me = state.me;
