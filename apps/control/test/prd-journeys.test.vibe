@@ -7,7 +7,7 @@ import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders,
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
-import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
+import { checkCustomHostname, deleteDispatchWorker, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadDispatchWorker, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
@@ -706,16 +706,26 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       const artifact = try uploadRevision(tracked, { revision: source, ...input.bundle })
       return { source, version, artifact }
     }
-    const draft = try upload(first, branch, 1)
-    const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha: first.sha, version: 1,
-      orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
-      scriptName: draft.artifact.scriptName, sessionCookie: draft.artifact.sessionCookie, connections: draft.artifact.connections }
+    effect function uploadPreview(input: typeof first, version: number) {
+      const { artifact } = try upload(input, branch, version)
+      return { org, project, threadId: thread, thread: threadNumberOf(thread), sha: input.sha, version,
+        orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
+        scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
+    }
+    const preview = try uploadPreview(first, 1)
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
       ...grant, bindings: [...grant.bindings, { name: "OTHER", type: "plain_text", text: "not needed" }],
     }))) })
-    if (!revoked.registerPreview || !extended.registerPreview) return try Effect.die("No preview registration")
+    const sharedMail = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
+      ...grant, bindings: [...grant.bindings, { name: "MAIL", type: "send_email",
+        allowed_sender_addresses: [grant.ref === branch ? "writer@example.com" : "Writer@example.com"],
+        allowed_destination_addresses: [grant.ref === branch ? "preview@example.com" : "readers@example.com"] }],
+    }))) })
+    if (!revoked.registerPreview || !extended.registerPreview || !sharedMail.registerPreview) return try Effect.die("No preview registration")
+    try same(try sharedMail.registerPreview(preview), "")
     try same(try revoked.registerPreview(preview), "")
+    try same(try extended.registerPreview({ ...preview, etag: undefined }), "")
     const registration = try extended.registerPreview(preview)
     const entry = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
     const root = new URL(entry).origin
@@ -747,7 +757,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => publishInBrowser(review.url, serve, false, () => storeReviewPublication(db, { ...share, seq: 2, active: false, revoked: true })))
     try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).status, 200)
     const main = try upload(first, "refs/heads/main", 1)
-    try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
+    try check(main.artifact.scriptName !== preview.scriptName, "Identical source needs distinct databases")
     try check(Result.isFailure(try Effect.result(revoked.activate(main, 1, false))), "Publishing requires the original connections")
     const withoutBackup = tenantPublication(db, "production", { ...dispatch, storageToken: undefined })
     const blockedMigration = try Effect.result(withoutBackup.activate(main, 1, false))
@@ -817,6 +827,13 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try promise(() => publishInBrowser(live + "/", serve))
     try promise(() => publishInBrowser(live + "/", serve, true))
     const second = try submit("limit")
+    const replaced = try uploadPreview(second, 2)
+    try promise(() => uploadDispatchWorker(dispatch, {
+      scriptName: replaced.scriptName, mainModule: "index.mjs",
+      modules: [{ name: "index.mjs", content: 'export default { fetch() { return new Response("Unchecked") } }' }],
+    }))
+    try same(try extended.registerPreview(replaced), "")
+    try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).headers.get("x-slop-revision"), first.sha)
     const changed = try upload(second, "refs/heads/main", 2)
     try same(try publication.activate(changed, 2, false), live)
     try same(try sessionProof(live + "/"), signing)

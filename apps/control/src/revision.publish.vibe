@@ -426,11 +426,13 @@ export function tenantPublication(
       },
       catch: () => ({ retryable: true }),
     }),
-    registerPreview: ({ connections, ...preview }) => Effect.tryPromise({
+    registerPreview: ({ connections, etag, ...preview }) => Effect.tryPromise({
       try: async () => {
         if (connections && (!dispatch || !preview.threadId || !await currentConnections(dispatch, {
           org: preview.org, project: preview.project, ref: `refs/heads/thread/${preview.threadId}`,
         }, connections))) return ""
+        if (preview.scriptName.endsWith("-test") &&
+            (!dispatch || !etag || !await verifyDispatchWorker(dispatch, { scriptName: preview.scriptName, etag }))) return ""
         return registerPrivatePreview(database, ingress, preview, Date.now())
       },
       catch: () => ({ retryable: true }),

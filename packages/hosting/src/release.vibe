@@ -49,6 +49,7 @@ export interface PreviewRouteTarget {
   readonly thread: number
   readonly threadId?: string
   readonly scriptName: string
+  readonly etag?: string
   readonly sessionCookie?: string
   readonly connections?: typeof RevisionArtifactSchema.Type["connections"]
   readonly sha?: string

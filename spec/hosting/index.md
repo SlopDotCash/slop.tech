@@ -222,7 +222,8 @@ is an array of grants. Each grant names `accountId`, `namespace`, `org`,
 `allowed_destination_addresses`, `secret_text` for credentials or
 `plain_text` for ordinary settings, both with `text`. Settings such as
 a deployment mode may have the same value in different environments.
-Require distinct resources for preview and production. Never send a
+Require distinct resources for preview and production, including separate
+sender addresses even if the destination lists differ. Never send a
 grant to the model, browser, source repository or build machine.
 
 An app can ask for its own signing keys by name in `generatedKeys`.
@@ -230,7 +231,9 @@ Derive each with a separate HMAC purpose bound to the hosting account,
 namespace, organization, project, full branch and name. A rebuild uses
 the same key so existing sessions remain valid. Preview and production
 never share one. Keep the root in control. Rotating the control secret
-invalidates these keys. Only use them for replaceable signatures, never
+invalidates old connection approvals. Running Workers retain their
+installed keys until replaced. Rebuild and redeploy each affected
+preview and release to complete rotation. Only use these keys for replaceable signatures, never
 for encryption of stored data or as a substitute for a provider credential.
 Bind the release to the required values with a keyed fingerprint. Never
 put those values or an unkeyed digest of them in a public identifier.

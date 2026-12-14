@@ -59,6 +59,8 @@ function connectionsFor(config: DispatchConfig, revision: Scope) {
       if (grant.bindings.some(binding =>
         (other.type === "hyperdrive" && binding.type === "hyperdrive" && other.id === binding.id) ||
         (other.type === "service" && binding.type === "service" && other.service === binding.service) ||
+        (other.type === "send_email" && binding.type === "send_email" && other.allowed_sender_addresses.some(address =>
+          binding.allowed_sender_addresses.some(sender => sender.toLowerCase() === address.toLowerCase()))) ||
         (other.type === "secret_text" && binding.type === "secret_text" && other.text === binding.text))) return undefined
     }
   }

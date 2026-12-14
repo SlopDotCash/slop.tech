@@ -713,6 +713,7 @@ schema DeployPreviewJobInput {
   sha?: string
   version: number
   scriptName: string
+  etag?: string
   sessionCookie?: string
   connections?: AppConnectionPin
   uploadedAlready: boolean
@@ -748,6 +749,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
           version,
           scriptName,
           uploadedAlready: artifact !== undefined,
+          ...(artifact ? { etag: artifact.etag } : {}),
           ...(artifact?.sessionCookie ? { sessionCookie: artifact.sessionCookie } : {}),
           ...(artifact?.connections ? { connections: artifact.connections } : {}),
           ...(hostingDetail?.previewHtml !== undefined ? { previewHtml: hostingDetail.previewHtml } : {}),
@@ -787,6 +789,7 @@ function makeDeployPreviewJob(work?: PublicationWork): Job<HostingEvent, App, Ho
             version: jobInput.version,
             ...(jobInput.threadId !== undefined ? { threadId: jobInput.threadId } : {}),
             scriptName: jobInput.scriptName,
+            ...(jobInput.etag ? { etag: jobInput.etag } : {}),
             ...(jobInput.sha !== undefined ? { sha: jobInput.sha } : {}),
             ...(jobInput.sessionCookie ? { sessionCookie: jobInput.sessionCookie } : {}),
             ...(jobInput.connections ? { connections: jobInput.connections } : {}),
