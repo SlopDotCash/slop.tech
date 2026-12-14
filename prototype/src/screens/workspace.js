@@ -16,7 +16,7 @@
   const now = (s) => s.billing.workspace?.clock ?? Date.now();
   const sum = (rows) => rows.reduce((n, row) => n + row.left, 0);
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
-  const selected = (s) => ({ ...s.ui.workspaceOffer, points: Number(s.ui.workspaceOffer.points) });
+  const offerOf = ({ plan, points, cadence }) => ({ plan, points: Number(points), cadence });
   const valid = (offer) => ["Pro", "Business"].includes(offer.plan) && ["month", "year"].includes(offer.cadence) && workspaceTiers.includes(offer.points);
   const same = (a, b) => a?.plan === b?.plan && a?.cadence === b?.cadence && a?.points === b?.points;
   const label = (offer) => `${offer.plan} · ${offer.points.toLocaleString()} points/month · ${offer.cadence === "year" ? "annual" : "monthly"}`;
@@ -25,7 +25,23 @@
   const discountLabel = ({ percent, months }) => `${percent}% off ${months ? "for " + ui.plural(months, "month") : "each term"}`;
   const availableCode = (s, discount) => s.builderCodes?.some((item) => item.promotion === discount.promotion && item.percent === discount.percent && item.months === discount.months);
   const firstPurchase = (s) => !s.billing.term && !s.billing.workspace;
-  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingCadence: "month", pricingPoints: 100 });
+  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingOffer: initialOffer() });
+
+  VC.signinOffer = () => {
+    if (!location.hash.startsWith("#signin?")) return;
+    const params = new URLSearchParams(location.hash.slice("#signin?".length));
+    if (params.size !== 4 || !["in", "join"].includes(params.get("mode"))) return;
+    const offer = offerOf(Object.fromEntries(params));
+    if (valid(offer) && String(offer.points) === params.get("points")) return offer;
+  };
+  VC.openOffer = (choice) => {
+    const offer = offerOf(choice);
+    if (!valid(offer)) return;
+    if (!VC.state.me.signedIn) return VC.go(VC.signinPath("join", offer));
+    if (!VC.chooseWorkspace("topUp")) return;
+    Object.assign(VC.state.ui, { workspaceOffer: offer, workspaceOrder: null });
+    VC.go("usage");
+  };
 
   VC.workspaceWallet = (s) => {
     const b = s.billing;
@@ -75,7 +91,7 @@
     s.org.plan = offer.plan;
   };
   const quote = (s, invite) => {
-    const offer = selected(s);
+    const offer = offerOf(s.ui.workspaceOffer);
     if (!valid(offer)) return null;
     const w = s.billing.workspace;
     const change = !w ? "start" : !w.active ? "resume" : offer.cadence === w.offer.cadence && offer.points >= w.offer.points && offerPrice(offer) > offerPrice(w.offer) ? "upgrade" : "schedule";
@@ -105,7 +121,7 @@
   VC.workspaceCard = (s) => {
     const w = s.billing.workspace;
     s.ui.workspaceOffer ??= { ...(w?.offer ?? initialOffer()) };
-    const offer = selected(s);
+    const offer = offerOf(s.ui.workspaceOffer);
     const row = (name, value) => `<div class="row between wrap"><span>${name}</span><strong>${value}</strong></div>`;
     return `<section class="card stack" aria-label="Workspace plan"><h2>Workspace plan</h2>
       ${w ? `${row(label(w.offer), w.active ? `${ui.usd(w.paid)}/${w.offer.cadence === "year" ? "year" : "month"}` : "Ended")}

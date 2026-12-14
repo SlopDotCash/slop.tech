@@ -429,7 +429,7 @@ const VC = (() => {
   };
   const chooseWorkspace = (purpose) => {
     const available = memberships().filter((o) => !o.org.deleted);
-    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY.build.includes(role(o))));
+    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY[purpose].includes(role(o))));
     if (!eligible) {
       if (purpose === "open" && state.org.deleted && !available.length) go("closed");
       else {

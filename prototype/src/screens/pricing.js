@@ -1,5 +1,6 @@
 (() => {
   const { ui, esc } = VC;
+  const paidPlans = ["Pro", "Business"];
   /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once].
      A million requests is the PRD's small app: 5 ms of compute, one database call that reads 20 rows and writes 1, a tenth of a file write,
      one file read and 1.5 KB of logs; an app that serves any requests is hosted once. Monthly lines run whether or not anyone uses the app. */
@@ -82,7 +83,7 @@
 
   const quote = (s, calc) => {
     const key = keyOf(s);
-    const offer = { plan: "Pro", cadence: s.ui.pricingCadence || "month", points: Number(s.ui.pricingPoints || 100) };
+    const offer = { ...s.ui.pricingOffer, points: Number(s.ui.pricingOffer.points) };
     const costs = { plan: Studio.offerPrice(offer), provider: 0, markup: 0, rounding: 0, included: offer.points * Studio.pointUnits };
     const rows = new Map();
     let bill = VC.applyKey(key, costs);
@@ -118,22 +119,23 @@
   };
 
   const plans = (s) => {
-    const cadence = s.ui.pricingCadence || "month";
-    const points = Number(s.ui.pricingPoints || 100);
+    const { cadence } = s.ui.pricingOffer;
+    const points = Number(s.ui.pricingOffer.points);
     const start = s.me.signedIn ? ui.btn("Manage plan", null, { go: "usage" }) : ui.btn("Start free", "signin-mode", { data: { mode: "join" } });
+    const choose = (plan) => ui.btn(s.me.signedIn ? "Manage plan" : "Get started", "pricing-plan", { data: { plan } });
     return `<section class="stack" aria-label="Plans"><div class="row wrap between">
-      ${ui.seg("ui.pricingCadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
-      <label>Monthly points <select class="input" data-model="ui.pricingPoints" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
+      ${ui.seg("ui.pricingOffer.cadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
+      <label>Monthly points <select class="input" data-model="ui.pricingOffer.points" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
       <div class="pricing-plans"><div class="card"><strong>Free</strong>
         <div class="row base wrap"><span class="huge">${Studio.freePromptLimit} prompts</span><span>+ ${Studio.freeBuildSeconds / Studio.hourSeconds} hours of machine builds</span></div>
         <ul><li>One allowance for your first workspace. No card required.</li><li>${ui.credits(Studio.trialGrant)} for other usage and extra build time. Free ends after ${Studio.trialLength} days or when those points run out.</li><li>Automatic repairs and retries use the original prompt. Choose a paid plan for more prompts.</li></ul><div class="push">${start}</div></div>
-      ${["Pro", "Business"].map((plan) => `<div class="card"><strong>${plan}</strong>
+      ${paidPlans.map((plan) => `<div class="card" aria-label="${plan} plan"><strong>${plan}</strong>
         <div class="row base wrap"><span class="huge">${fee(Studio.offerPrice({ plan, cadence, points }))}</span><span class="quiet">per workspace, ${cadence === "year" ? "paid annually" : "a month"}</span></div>
         <ul><li>${points.toLocaleString()} points deposited monthly${cadence === "year" ? ", 12 times per annual term" : ""}.</li><li>All builders included at no added cost.</li>
           <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</li>
           ${plan === "Business" ? "<li>Monthly project spending reports and invoice exports.</li>" : ""}
           <li>50-point top-ups · ${plan === "Pro" ? "$15" : "$30"} · valid 12 months.</li>
-          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${start}</div></div>`).join("")}</div>
+          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${choose(plan)}</div></div>`).join("")}</div>
       <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
     </section>`;
   };
@@ -160,7 +162,7 @@
         ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.credits(q.rounding)}</div>` : ""}
         <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.credits(-q.free)}</div>
         <div class="line"><span>Additional points needed</span>${ui.credits(Math.max(0, q.total - q.free))}</div>
-        <div class="line"><span class="swatch s5"></span><span>Pro workspace plan</span><span>${ui.money(q.planCents)}${s.ui.pricingCadence === "year" ? "/year" : "/month"}</span></div>
+        <div class="line"><span class="swatch s5"></span><span>${esc(s.ui.pricingOffer.plan)} workspace plan</span><span>${ui.money(q.planCents)}${s.ui.pricingOffer.cadence === "year" ? "/year" : "/month"}</span></div>
       </div>`;
   };
 
@@ -174,6 +176,7 @@
 
   const estimate = (s) => `<section class="pricing-est" aria-label="Estimate">
       <div class="stack loose">
+        <label class="row between">Estimate for <select class="input" data-model="ui.pricingOffer.plan" data-model-live>${paidPlans.map((plan) => `<option value="${plan}"${plan === s.ui.pricingOffer.plan ? " selected" : ""}>${plan} workspace</option>`).join("")}</select></label>
         <div class="pricing-presets" data-tick="pricing-presets" role="group" aria-label="Examples">${presets(s)}</div>
         ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Fractional usage carries toward your next run. Generation is additional and varies with actual Surplus cost.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
           <label class="row between" for="pricing-postgres"><span>Postgres</span><input type="checkbox" class="switch" id="pricing-postgres" data-model="ui.calc.postgres"${s.ui.calc.postgres ? " checked" : ""}></label></div>`)}
@@ -212,4 +215,5 @@
   });
 
   VC.on("pricing-preset", (el) => { Object.assign(VC.state.ui.calc, ZERO, PRESETS[Number(el.dataset.n)][2]); });
+  VC.on("pricing-plan", (el) => VC.openOffer({ ...VC.state.ui.pricingOffer, plan: el.dataset.plan }));
 })();

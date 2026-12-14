@@ -117,11 +117,13 @@ function Page({ runtime, viewer, here }: { readonly runtime: AppRuntime; readonl
         </div>
       </Bare>
     )
+    const mode = target.offer && target.mode === "in" ? "in" : "join"
+    const signInTo = target.offer ? startHref({ ...target, mode: "in" }) : undefined
     return (
-      <PublicLayout place="start" viewer={viewer}>
+      <PublicLayout place="start" viewer={viewer} joining={!viewer && mode === "join"} signInTo={signInTo}>
         {viewer
           ? <Start key={viewer.id} runtime={runtime} viewer={viewer} destination={target} />
-          : <SignIn key={startHref(target)} runtime={runtime} mode="join" returnTo={target} onEntered={() => undefined} />}
+          : <SignIn key={startHref(target)} runtime={runtime} mode={mode} returnTo={target} onEntered={() => undefined} />}
       </PublicLayout>
     )
   }

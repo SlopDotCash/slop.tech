@@ -1020,7 +1020,7 @@ const VC = (() => {
   };
   const chooseWorkspace = (purpose) => {
     const available = memberships().filter((o) => !o.org.deleted);
-    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY.build.includes(role(o))));
+    const eligible = available.find((o) => !o.org.suspended && (purpose === "open" || MAY[purpose].includes(role(o))));
     if (!eligible) {
       if (purpose === "open" && state.org.deleted && !available.length) go("closed");
       else {
@@ -6950,6 +6950,7 @@ slop-studio[view="showcase"] { position: relative; }
 
 (() => {
   const { ui, esc } = VC;
+  const paidPlans = ["Pro", "Business"];
   /* What the estimate asks, and what one of each uses: [price-list item, quantity in that item's unit, once].
      A million requests is the PRD's small app: 5 ms of compute, one database call that reads 20 rows and writes 1, a tenth of a file write,
      one file read and 1.5 KB of logs; an app that serves any requests is hosted once. Monthly lines run whether or not anyone uses the app. */
@@ -7032,7 +7033,7 @@ slop-studio[view="showcase"] { position: relative; }
 
   const quote = (s, calc) => {
     const key = keyOf(s);
-    const offer = { plan: "Pro", cadence: s.ui.pricingCadence || "month", points: Number(s.ui.pricingPoints || 100) };
+    const offer = { ...s.ui.pricingOffer, points: Number(s.ui.pricingOffer.points) };
     const costs = { plan: Studio.offerPrice(offer), provider: 0, markup: 0, rounding: 0, included: offer.points * Studio.pointUnits };
     const rows = new Map();
     let bill = VC.applyKey(key, costs);
@@ -7068,22 +7069,23 @@ slop-studio[view="showcase"] { position: relative; }
   };
 
   const plans = (s) => {
-    const cadence = s.ui.pricingCadence || "month";
-    const points = Number(s.ui.pricingPoints || 100);
+    const { cadence } = s.ui.pricingOffer;
+    const points = Number(s.ui.pricingOffer.points);
     const start = s.me.signedIn ? ui.btn("Manage plan", null, { go: "usage" }) : ui.btn("Start free", "signin-mode", { data: { mode: "join" } });
+    const choose = (plan) => ui.btn(s.me.signedIn ? "Manage plan" : "Get started", "pricing-plan", { data: { plan } });
     return `<section class="stack" aria-label="Plans"><div class="row wrap between">
-      ${ui.seg("ui.pricingCadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
-      <label>Monthly points <select class="input" data-model="ui.pricingPoints" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
+      ${ui.seg("ui.pricingOffer.cadence", [["month", "Monthly"], ["year", "Annual · 2 months free"]], { label: "Billing cadence" })}
+      <label>Monthly points <select class="input" data-model="ui.pricingOffer.points" data-model-live>${Studio.workspaceTiers.map((p) => `<option value="${p}"${p === points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label></div>
       <div class="pricing-plans"><div class="card"><strong>Free</strong>
         <div class="row base wrap"><span class="huge">${Studio.freePromptLimit} prompts</span><span>+ ${Studio.freeBuildSeconds / Studio.hourSeconds} hours of machine builds</span></div>
         <ul><li>One allowance for your first workspace. No card required.</li><li>${ui.credits(Studio.trialGrant)} for other usage and extra build time. Free ends after ${Studio.trialLength} days or when those points run out.</li><li>Automatic repairs and retries use the original prompt. Choose a paid plan for more prompts.</li></ul><div class="push">${start}</div></div>
-      ${["Pro", "Business"].map((plan) => `<div class="card"><strong>${plan}</strong>
+      ${paidPlans.map((plan) => `<div class="card" aria-label="${plan} plan"><strong>${plan}</strong>
         <div class="row base wrap"><span class="huge">${fee(Studio.offerPrice({ plan, cadence, points }))}</span><span class="quiet">per workspace, ${cadence === "year" ? "paid annually" : "a month"}</span></div>
         <ul><li>${points.toLocaleString()} points deposited monthly${cadence === "year" ? ", 12 times per annual term" : ""}.</li><li>All builders included at no added cost.</li>
           <li>${cadence === "year" ? "Points expire one month after the annual term ends." : "Monthly points expire after two billing cycles."}</li>
           ${plan === "Business" ? "<li>Monthly project spending reports and invoice exports.</li>" : ""}
           <li>50-point top-ups · ${plan === "Pro" ? "$15" : "$30"} · valid 12 months.</li>
-          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${start}</div></div>`).join("")}</div>
+          <li>Unexpired paid points are suspended after your plan ends. Resubscribe before expiry to reactivate them.</li></ul><div class="push">${choose(plan)}</div></div>`).join("")}</div>
       <p class="small quiet">Invite codes apply to the first subscription. Time-limited codes require monthly billing. Existing Builder subscriptions and prior paid balances are honored. Usage is shown in points. Subscription and top-up payments are in dollars.</p>
     </section>`;
   };
@@ -7110,7 +7112,7 @@ slop-studio[view="showcase"] { position: relative; }
         ${q.rounding ? `<div class="line"><span class="swatch s3"></span><span>Hourly rate rounding</span>${ui.credits(q.rounding)}</div>` : ""}
         <div class="line"><span class="swatch pricing-free"></span><span>${t.key && t.key.kind === "unlimited" ? "Free usage" : "Included usage"}</span>${ui.credits(-q.free)}</div>
         <div class="line"><span>Additional points needed</span>${ui.credits(Math.max(0, q.total - q.free))}</div>
-        <div class="line"><span class="swatch s5"></span><span>Pro workspace plan</span><span>${ui.money(q.planCents)}${s.ui.pricingCadence === "year" ? "/year" : "/month"}</span></div>
+        <div class="line"><span class="swatch s5"></span><span>${esc(s.ui.pricingOffer.plan)} workspace plan</span><span>${ui.money(q.planCents)}${s.ui.pricingOffer.cadence === "year" ? "/year" : "/month"}</span></div>
       </div>`;
   };
 
@@ -7124,6 +7126,7 @@ slop-studio[view="showcase"] { position: relative; }
 
   const estimate = (s) => `<section class="pricing-est" aria-label="Estimate">
       <div class="stack loose">
+        <label class="row between">Estimate for <select class="input" data-model="ui.pricingOffer.plan" data-model-live>${paidPlans.map((plan) => `<option value="${plan}"${plan === s.ui.pricingOffer.plan ? " selected" : ""}>${plan} workspace</option>`).join("")}</select></label>
         <div class="pricing-presets" data-tick="pricing-presets" role="group" aria-label="Examples">${presets(s)}</div>
         ${ui.disclosure("pricing-adjust", "Adjust", `<p class="small quiet">Machines and checks use 4 vCPU and 8 GB at ${price(ui.deal.pays(s, "Container, 4 vCPU and 8 GB"))} an hour, billed by the second. We add up time across machines in the same project. Fractional usage carries toward your next run. Generation is additional and varies with actual Surplus cost.</p><div class="pricing-sliders">${UNITS.filter((u) => u.max).map((u) => slider(s, u)).join("")}
           <label class="row between" for="pricing-postgres"><span>Postgres</span><input type="checkbox" class="switch" id="pricing-postgres" data-model="ui.calc.postgres"${s.ui.calc.postgres ? " checked" : ""}></label></div>`)}
@@ -7162,6 +7165,7 @@ slop-studio[view="showcase"] { position: relative; }
   });
 
   VC.on("pricing-preset", (el) => { Object.assign(VC.state.ui.calc, ZERO, PRESETS[Number(el.dataset.n)][2]); });
+  VC.on("pricing-plan", (el) => VC.openOffer({ ...VC.state.ui.pricingOffer, plan: el.dataset.plan }));
 })();
 
 (() => {
@@ -8918,6 +8922,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
 `);
 
   const route = () => VC.route();
+  VC.signinPath = (mode, offer = VC.signinOffer?.()) => `signin?${new URLSearchParams({ mode, ...offer })}`;
 
   const ids = (s, act, passkey) => `<div class="signin-ids">
       ${passkey ? `<button type="button" class="btn primary lg" data-act="${passkey === true ? act : passkey}" data-how="a passkey">${ui.icon("key")}<span>Sign in with passkey</span></button>` : ""}
@@ -9037,7 +9042,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
+        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
       </div>`;
     },
   });
@@ -9083,10 +9088,12 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const resume = (el, purpose) => {
     const s = VC.state;
     const code = route().params.code;
+    const offer = VC.signinOffer?.();
     s.me.signedIn = true;
     s.ui.signinStep = "choose";
     s.ui.joinKey = null;
     VC.toast(`Signed in with ${el.dataset.how}`);
+    if (offer) return VC.openOffer(offer);
     if (code || !VC.chooseWorkspace(purpose)) return;
     const prompt = VC.may("build") && VC.keepHomeDraft();
     VC.go("projects");
@@ -9103,11 +9110,13 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
     if (email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
+    const offer = VC.signinOffer?.();
     if (!join(s, email)) return;
     s.ui.signinStep = "choose";
     VC.keepHomeDraft();
     s.ui.startDone = null;
     VC.toast(`${email} confirmed. Trial started`);
+    if (offer) return VC.openOffer(offer);
     VC.go("start");
   });
   VC.on("signin-email", () => {
@@ -9115,7 +9124,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     if (!/^\S+@\S+\.\S+$/.test(s.ui.signinEmail.trim())) { VC.toast("Type your email first"); return; }
     s.ui.signinStep = "sent";
   });
-  VC.on("signin-mode", (el) => VC.go(`signin?mode=${el.dataset.mode === "join" ? "join" : "in"}`));
+  VC.on("signin-mode", (el) => VC.go(VC.signinPath(el.dataset.mode === "join" ? "join" : "in")));
 
   /* One confirm for every device code: an agent signing in from a terminal, or a computer being paired to run an agent. */
   VC.on("device-approve", (el) => {
@@ -10482,7 +10491,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const now = (s) => s.billing.workspace?.clock ?? Date.now();
   const sum = (rows) => rows.reduce((n, row) => n + row.left, 0);
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
-  const selected = (s) => ({ ...s.ui.workspaceOffer, points: Number(s.ui.workspaceOffer.points) });
+  const offerOf = ({ plan, points, cadence }) => ({ plan, points: Number(points), cadence });
   const valid = (offer) => ["Pro", "Business"].includes(offer.plan) && ["month", "year"].includes(offer.cadence) && workspaceTiers.includes(offer.points);
   const same = (a, b) => a?.plan === b?.plan && a?.cadence === b?.cadence && a?.points === b?.points;
   const label = (offer) => `${offer.plan} · ${offer.points.toLocaleString()} points/month · ${offer.cadence === "year" ? "annual" : "monthly"}`;
@@ -10491,7 +10500,23 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   const discountLabel = ({ percent, months }) => `${percent}% off ${months ? "for " + ui.plural(months, "month") : "each term"}`;
   const availableCode = (s, discount) => s.builderCodes?.some((item) => item.promotion === discount.promotion && item.percent === discount.percent && item.months === discount.months);
   const firstPurchase = (s) => !s.billing.term && !s.billing.workspace;
-  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingCadence: "month", pricingPoints: 100 });
+  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingOffer: initialOffer() });
+
+  VC.signinOffer = () => {
+    if (!location.hash.startsWith("#signin?")) return;
+    const params = new URLSearchParams(location.hash.slice("#signin?".length));
+    if (params.size !== 4 || !["in", "join"].includes(params.get("mode"))) return;
+    const offer = offerOf(Object.fromEntries(params));
+    if (valid(offer) && String(offer.points) === params.get("points")) return offer;
+  };
+  VC.openOffer = (choice) => {
+    const offer = offerOf(choice);
+    if (!valid(offer)) return;
+    if (!VC.state.me.signedIn) return VC.go(VC.signinPath("join", offer));
+    if (!VC.chooseWorkspace("topUp")) return;
+    Object.assign(VC.state.ui, { workspaceOffer: offer, workspaceOrder: null });
+    VC.go("usage");
+  };
 
   VC.workspaceWallet = (s) => {
     const b = s.billing;
@@ -10541,7 +10566,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
     s.org.plan = offer.plan;
   };
   const quote = (s, invite) => {
-    const offer = selected(s);
+    const offer = offerOf(s.ui.workspaceOffer);
     if (!valid(offer)) return null;
     const w = s.billing.workspace;
     const change = !w ? "start" : !w.active ? "resume" : offer.cadence === w.offer.cadence && offer.points >= w.offer.points && offerPrice(offer) > offerPrice(w.offer) ? "upgrade" : "schedule";
@@ -10571,7 +10596,7 @@ input.sr:focus-visible + .ship-file, input.sr:focus-visible + span .ship-file-ch
   VC.workspaceCard = (s) => {
     const w = s.billing.workspace;
     s.ui.workspaceOffer ??= { ...(w?.offer ?? initialOffer()) };
-    const offer = selected(s);
+    const offer = offerOf(s.ui.workspaceOffer);
     const row = (name, value) => `<div class="row between wrap"><span>${name}</span><strong>${value}</strong></div>`;
     return `<section class="card stack" aria-label="Workspace plan"><h2>Workspace plan</h2>
       ${w ? `${row(label(w.offer), w.active ? `${ui.usd(w.paid)}/${w.offer.cadence === "year" ? "year" : "month"}` : "Ended")}
@@ -11049,7 +11074,7 @@ VC.tick((s) => {
   VC.setText("included-left", VC.ui.credits(wallet.included - wallet.used));
 });
 
-if (!location.hash || new URLSearchParams(location.search).has("example")) VC_SEED.me.signedIn = false;
+if (!location.hash || VC.signinOffer?.() || new URLSearchParams(location.search).has("example")) VC_SEED.me.signedIn = false;
 VC.boot(VC_SEED);
 
 </script>

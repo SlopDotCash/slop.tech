@@ -1247,7 +1247,7 @@ const JOURNEYS = [
   }],
 
   // spec/billing/index.md, "Story: Know what everything costs"; "Story: Never be surprised by a bill"
-  ["Workspace subscriptions and points rollover", "usage", async ({ at, press, see, tap, nav, dialog, demo, passkey, page, has }) => {
+  ["Workspace subscriptions and points rollover", "usage", async ({ at, press, see, tap, nav, dialog, demo, passkey, page, has, avatar, open, route }) => {
     const choose = async (field, value) => {
       await page.locator(`select[data-model="ui.workspaceOffer.${field}"]`).selectOption(value);
     };
@@ -1326,6 +1326,36 @@ const JOURNEYS = [
     if ((await snapshot()).active || (await snapshot()).frozen < 36000) throw new Error("annual points expired before the extra month");
     await demo("workspace-cycle");
     if (!await page.evaluate(() => VC.state.billing.workspace.buckets.filter((b) => b.kind === "plan").every((b) => b.expiresAt <= VC.state.billing.workspace.clock) && VC.wallet(VC.state).frozen === VC.state.billing.workspace.buckets.filter((b) => b.kind === "prior").reduce((n, b) => n + b.left, 0))) throw new Error("expired plan or top-up points remained available");
+    at("estimate annual Business for 200 points and keep the choice through sign-up");
+    await avatar("Sign out");
+    await open("pricing");
+    await press("Annual · 2 months free");
+    await page.getByLabel("Monthly points").selectOption("200");
+    await page.getByLabel("Estimate for").selectOption("Business");
+    const receipt = page.getByLabel("Receipt");
+    if (!(await receipt.innerText()).includes("$1,000.00/year")) throw new Error("Business estimate did not follow the selected tier and cadence");
+    await press("Get started", page.getByLabel("Business plan"));
+    await page.reload();
+    await press("Google");
+    const checkSelection = async (plan, points, cadence) => {
+      await route("usage");
+      const controls = page.getByLabel("Workspace plan").getByRole("combobox");
+      deepStrictEqual(await controls.evaluateAll((fields) => fields.map((field) => field.value)), [plan, points, cadence]);
+      if (await dialog().count() || (await snapshot()).active) throw new Error("selecting a plan opened checkout or activated a subscription");
+    };
+    await checkSelection("Business", "200", "year");
+    at("return to the selected plan when signing in with a passkey");
+    await avatar("Sign out");
+    await open("pricing");
+    await press("Get started", page.getByLabel("Business plan"));
+    await press("Sign in");
+    await press("Sign in with passkey");
+    await checkSelection("Business", "100", "month");
+    at("open a different tier directly from signed-in pricing");
+    await open("pricing");
+    await page.getByLabel("Monthly points").selectOption("400");
+    await press("Manage plan", page.getByLabel("Pro plan"));
+    await checkSelection("Pro", "400", "month");
   }],
 ];
 

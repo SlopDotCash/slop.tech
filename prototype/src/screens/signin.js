@@ -23,6 +23,7 @@
 `);
 
   const route = () => VC.route();
+  VC.signinPath = (mode, offer = VC.signinOffer?.()) => `signin?${new URLSearchParams({ mode, ...offer })}`;
 
   const ids = (s, act, passkey) => `<div class="signin-ids">
       ${passkey ? `<button type="button" class="btn primary lg" data-act="${passkey === true ? act : passkey}" data-how="a passkey">${ui.icon("key")}<span>Sign in with passkey</span></button>` : ""}
@@ -142,7 +143,7 @@
         ${prompt || atts.length ? `<div class="msg me"><div class="body">${prompt ? `<span>${esc(prompt)}</span>` : ""}${ui.attachmentsList(atts)}</div></div>` : ""}
         ${join ? `<div class="stack tight small"><strong>${VC.free.terms}</strong><p class="quiet">Your first workspace gets ${ui.credits(TRIAL.cents)} for extra usage. Free ends after ${TRIAL.days} days or when those points run out. No card required.</p></div>` : ""}
         ${doors(s, join ? "signin-join" : "signin-back", !join)}
-        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#signin?mode=join" data-go="signin?mode=join">Sign up</a></p>`}
+        ${join ? ui.deal.field(s, "signin-key") : s.ui.signinStep === "sent" ? "" : `<p class="small quiet">New here? <a href="#${VC.signinPath("join")}" data-go="${VC.signinPath("join")}">Sign up</a></p>`}
       </div>`;
     },
   });
@@ -188,10 +189,12 @@
   const resume = (el, purpose) => {
     const s = VC.state;
     const code = route().params.code;
+    const offer = VC.signinOffer?.();
     s.me.signedIn = true;
     s.ui.signinStep = "choose";
     s.ui.joinKey = null;
     VC.toast(`Signed in with ${el.dataset.how}`);
+    if (offer) return VC.openOffer(offer);
     if (code || !VC.chooseWorkspace(purpose)) return;
     const prompt = VC.may("build") && VC.keepHomeDraft();
     VC.go("projects");
@@ -208,11 +211,13 @@
     const s = VC.state;
     const email = s.ui.signinStep === "sent" ? s.ui.signinEmail.trim() : VOUCHED;
     if (email.toLowerCase() === s.me.email.toLowerCase()) return resume(el, "build");
+    const offer = VC.signinOffer?.();
     if (!join(s, email)) return;
     s.ui.signinStep = "choose";
     VC.keepHomeDraft();
     s.ui.startDone = null;
     VC.toast(`${email} confirmed. Trial started`);
+    if (offer) return VC.openOffer(offer);
     VC.go("start");
   });
   VC.on("signin-email", () => {
@@ -220,7 +225,7 @@
     if (!/^\S+@\S+\.\S+$/.test(s.ui.signinEmail.trim())) { VC.toast("Type your email first"); return; }
     s.ui.signinStep = "sent";
   });
-  VC.on("signin-mode", (el) => VC.go(`signin?mode=${el.dataset.mode === "join" ? "join" : "in"}`));
+  VC.on("signin-mode", (el) => VC.go(VC.signinPath(el.dataset.mode === "join" ? "join" : "in")));
 
   /* One confirm for every device code: an agent signing in from a terminal, or a computer being paired to run an agent. */
   VC.on("device-approve", (el) => {
