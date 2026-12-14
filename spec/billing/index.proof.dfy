@@ -240,29 +240,60 @@ lemma charge_ensures(w: Wallet, cost: int, meter: billing__prices_Meter, inProje
   ensures (inv(w) ==> canCharge(w, cost, meter, inProject) ==> stepDormantCloseRefundsOnlyAfterNotice(w, "charge", charge(w, cost, meter, inProject)))
 {
   if inv(w) && canCharge(w, cost, meter, inProject) {
-    ChargeNeverAddsTrial(w, cost, meter, inProject);
+    if meter == OwnInference {
+      assert charge(w, cost, meter, inProject) == w;
+    } else {
+      var held := heldFor(w, meter, inProject);
+      var line := billing__prices_billLine(cost, meter, held);
+      assert 0 <= held <= funds(w);
+      assert held <= budgetFor(w, inProject);
+      BoundedChargeLine(cost, meter, held, line);
+      SettledCharge(w, line.provider + line.markup, line.markup, inProject, charge(w, cost, meter, inProject));
+    }
   }
 }
 
-lemma ChargeNeverAddsTrial(w: Wallet, cost: int, meter: billing__prices_Meter, inProject: bool)
-  requires w.trialCredit >= 0 && w.trialDays >= 0
-  ensures stepTrialOnlyRunsDown(w, "charge", charge(w, cost, meter, inProject))
+lemma BoundedChargeLine(cost: int, meter: billing__prices_Meter, held: int, line: billing__prices_Line)
+  requires held >= 0 && line == billing__prices_billLine(cost, meter, held)
+  ensures line.provider >= 0 && line.markup >= 0 && line.provider + line.markup <= held
+  ensures line.markup * 100 <= line.provider * billing__prices_inferenceMarkupPercent
 {
-  if billing__prices_modelCall(meter) && billing__prices_price(1, meter) == 0 {
-    assert charge(w, cost, meter, inProject) == w;
-  } else {
-    var held := heldFor(w, meter, inProject);
-    billing__prices_lawALineIsTheProvidersPriceThenTheMarkup_ensures(cost, meter, held);
-    var line := billing__prices_billLine(cost, meter, held);
-    var taken := line.provider + line.markup;
-    assert taken >= 0;
-    var used := billing__prices_atMost(taken, w.trialCredit);
-    assert 0 <= used <= w.trialCredit;
-    var after := charge(w, cost, meter, inProject);
-    assert after == takeUsage(taken, line.markup, inProject, w);
-    assert after.trialCredit == w.trialCredit - used;
-    assert after.trialDays == (if w.trialCredit == used then 0 else w.trialDays);
+  billing__prices_lawALineIsTheProvidersPriceThenTheMarkup_ensures(cost, meter, held);
+  if billing__prices_meterMarkupPercent(meter) != billing__prices_inferenceMarkupPercent {
+    assert billing__prices_meterMarkupPercent(meter) == billing__prices_markupPercent;
   }
+}
+
+lemma SettledCharge(w: Wallet, taken: int, extra: int, inProject: bool, after: Wallet)
+  requires inv(w) && w.made && 0 <= extra <= taken <= funds(w)
+  requires taken <= budgetFor(w, inProject)
+  requires extra * 100 <= (taken - extra) * billing__prices_inferenceMarkupPercent
+  requires after == takeUsage(taken, extra, inProject, w)
+  ensures inv(after)
+  ensures stepTrialOnlyRunsDown(w, "charge", after)
+  ensures stepSpendIsWhatChargesTook(w, "charge", after)
+  ensures stepBalanceMovesOnlyByChargeOrTopUp(w, "charge", after)
+  ensures stepWarningsAddUpWhileEmpty(w, after)
+  ensures stepOnlyThesePaymentsAndANewMonthResumeBuilds(w, "charge", after)
+  ensures stepAProjectResumesAsEveryoneDoesOrByItsOwnCap(w, "charge", after)
+  ensures stepOnlyPayingRestartsProduction(w, "charge", after)
+  ensures stepAlertsNeverGoQuietWithinAMonth(w, "charge", after)
+  ensures stepDeletedStaysDeletedUntilRestored(w, "charge", after)
+{
+  var trial := billing__prices_atMost(taken, w.trialCredit);
+  var plan := billing__prices_atMost(taken - trial, w.included);
+  var cash := taken - trial - plan;
+  assert 0 <= trial <= w.trialCredit;
+  assert 0 <= plan <= w.included;
+  assert 0 <= cash <= w.balance;
+  assert after.trialCredit == w.trialCredit - trial;
+  assert after.included == w.included - plan;
+  assert after.balance == w.balance - cash;
+  assert funds(after) == funds(w) - taken;
+  assert committed(after) == committed(w) + taken;
+  assert projectCommitted(after) == projectCommitted(w) + (if inProject then taken else 0);
+  assert after.spent == w.spent + taken;
+  assert after.markupSpent == w.markupSpent + extra;
 }
 
 lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMilli: int, seconds: int, by_: Role)
@@ -281,5 +312,130 @@ lemma lawSettlementStaysWithinBothCaps_ensures(w: Wallet, due: int, providerMill
       assert funds(after) == funds(w) - paid;
     }
     assert after.machineProviderMilli == w.machineProviderMilli + providerMilli;
+  }
+}
+
+lemma step_ensures(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  ensures inv(step(current, event, by_))
+{
+  if event.charge? || event.chargeMachine? || event.settleUsage? || event.chargeDevice? || event.quoteFee? || event.acceptFee? || event.dropFee? || event.chargeFee? {
+    StepUsage(current, event, by_);
+  } else if event.changeSeats? || event.quotePlan? || event.approvePlan? || event.stopRenewal? || event.releasePlanAttempt? || event.payPlan? || event.reconcilePlan? || event.expirePlan? || event.archivePlan? || event.adjustPlan? {
+    StepPlan(current, event, by_);
+  } else if event.topUp? || event.creditCheckout? || event.chooseAutoTopUp? || event.topUpAutomatically? || event.replaceCard? || event.declineTopUp? || event.declineAutomaticTopUp? || event.declinePlan? || event.returnCheckoutPayment? || event.recordRefundReceipt? || event.refund? || event.refundAtPurge? || event.adjustCheckout? {
+    StepPayment(current, event, by_);
+  } else if event.quoteDomain? || event.reserveDomain? || event.settleDomain? || event.releaseDomain? || event.changeCap? || event.changeProjectCap? || event.passHours? || event.restoreProject? || event.newMonth? {
+    StepProject(current, event, by_);
+  } else if event.makeOrganization? || event.reservePrompt? || event.passDays? || event.readStaffMargin? || event.noticeDormant? || event.closeDormantAndRefund? {
+    StepAccount(current, event, by_);
+  } else {
+    assert false;
+  }
+}
+
+lemma StepUsage(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  requires event.charge? || event.chargeMachine? || event.settleUsage? || event.chargeDevice? || event.quoteFee? || event.acceptFee? || event.dropFee? || event.chargeFee?
+  ensures inv(step(current, event, by_))
+{
+  hide *;
+  reveal step, inv;
+  match event {
+    case charge(i_cost, i_meter, i_inProject) => charge_ensures(current, i_cost, i_meter, i_inProject);
+    case chargeMachine(i_carry, i_seconds) => chargeMachine_ensures(current, i_carry, i_seconds);
+    case settleUsage(i_due, i_providerMilli, i_seconds) => settleUsage_ensures(current, i_due, i_providerMilli, i_seconds, by_);
+    case chargeDevice(i_browser, i_carry, i_seconds) => chargeDevice_ensures(current, i_browser, i_carry, i_seconds);
+    case quoteFee(i_cost) => quoteFee_ensures(current, i_cost);
+    case acceptFee => acceptFee_ensures(current);
+    case dropFee => dropFee_ensures(current);
+    case chargeFee => chargeFee_ensures(current);
+    case _ => assert false;
+  }
+}
+
+lemma StepPlan(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  requires event.changeSeats? || event.quotePlan? || event.approvePlan? || event.stopRenewal? || event.releasePlanAttempt? || event.payPlan? || event.reconcilePlan? || event.expirePlan? || event.archivePlan? || event.adjustPlan?
+  ensures inv(step(current, event, by_))
+{
+  hide *;
+  reveal step, inv;
+  match event {
+    case changeSeats(i_builders, i_billers) => changeSeats_ensures(current, i_builders, i_billers);
+    case quotePlan => quotePlan_ensures(current, by_);
+    case approvePlan => approvePlan_ensures(current, by_);
+    case stopRenewal => stopRenewal_ensures(current, by_);
+    case releasePlanAttempt => releasePlanAttempt_ensures(current, by_);
+    case payPlan(i_paidSeats, i_amount, i_discountPercent, i_termEnd, i_creditState, i_reversedCredit) => payPlan_ensures(current, i_paidSeats, i_amount, i_discountPercent, i_termEnd, i_creditState, i_reversedCredit, by_);
+    case reconcilePlan(i_amount, i_discountCents, i_termEnd, i_available, i_heldCredit, i_issued) => reconcilePlan_ensures(current, i_amount, i_discountCents, i_termEnd, i_available, i_heldCredit, i_issued, by_);
+    case expirePlan(i_termEnd) => expirePlan_ensures(current, i_termEnd, by_);
+    case archivePlan(i_termEnd) => archivePlan_ensures(current, i_termEnd, by_);
+    case adjustPlan(i_availableChange, i_heldChange) => adjustPlan_ensures(current, i_availableChange, i_heldChange, by_);
+    case _ => assert false;
+  }
+}
+
+lemma StepPayment(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  requires event.topUp? || event.creditCheckout? || event.chooseAutoTopUp? || event.topUpAutomatically? || event.replaceCard? || event.declineTopUp? || event.declineAutomaticTopUp? || event.declinePlan? || event.returnCheckoutPayment? || event.recordRefundReceipt? || event.refund? || event.refundAtPurge? || event.adjustCheckout?
+  ensures inv(step(current, event, by_))
+{
+  hide *;
+  reveal step, inv;
+  match event {
+    case topUp(i_amount) => topUp_ensures(current, i_amount, by_);
+    case creditCheckout(i_amount, i_reversedCredit) => creditCheckout_ensures(current, i_amount, i_reversedCredit, by_);
+    case chooseAutoTopUp(i_wanted) => chooseAutoTopUp_ensures(current, i_wanted, by_);
+    case topUpAutomatically => topUpAutomatically_ensures(current);
+    case replaceCard(i_card) => replaceCard_ensures(current, i_card, by_);
+    case declineTopUp(i_amount) => declineTopUp_ensures(current, i_amount, by_);
+    case declineAutomaticTopUp => declineAutomaticTopUp_ensures(current);
+    case declinePlan => declinePlan_ensures(current);
+    case returnCheckoutPayment => returnCheckoutPayment_ensures(current, by_);
+    case recordRefundReceipt => recordRefundReceipt_ensures(current, by_);
+    case refund => refund_ensures(current, by_);
+    case refundAtPurge => refundAtPurge_ensures(current);
+    case adjustCheckout(i_amount, i_availableChange) => adjustCheckout_ensures(current, i_amount, i_availableChange, by_);
+    case _ => assert false;
+  }
+}
+
+lemma StepProject(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  requires event.quoteDomain? || event.reserveDomain? || event.settleDomain? || event.releaseDomain? || event.changeCap? || event.changeProjectCap? || event.passHours? || event.restoreProject? || event.newMonth?
+  ensures inv(step(current, event, by_))
+{
+  hide *;
+  reveal step, inv;
+  match event {
+    case quoteDomain => quoteDomain_ensures(current, by_);
+    case reserveDomain(i_amount) => reserveDomain_ensures(current, i_amount, by_);
+    case settleDomain => settleDomain_ensures(current, by_);
+    case releaseDomain => releaseDomain_ensures(current, by_);
+    case changeCap(i_cap) => changeCap_ensures(current, i_cap, by_);
+    case changeProjectCap(i_cap) => changeProjectCap_ensures(current, i_cap, by_);
+    case passHours(i_hours) => passHours_ensures(current, i_hours);
+    case restoreProject => restoreProject_ensures(current, by_);
+    case newMonth => newMonth_ensures(current);
+    case _ => assert false;
+  }
+}
+
+lemma StepAccount(current: Wallet, event: Event, by_: Role)
+  requires inv(current)
+  requires event.makeOrganization? || event.reservePrompt? || event.passDays? || event.readStaffMargin? || event.noticeDormant? || event.closeDormantAndRefund?
+  ensures inv(step(current, event, by_))
+{
+  hide *;
+  reveal step, inv;
+  match event {
+    case makeOrganization(i_hadTrial) => makeOrganization_ensures(current, i_hadTrial);
+    case reservePrompt(i_repeated) => reservePrompt_ensures(current, i_repeated, by_);
+    case passDays(i_days) => passDays_ensures(current, i_days);
+    case readStaffMargin => readStaffMargin_ensures(current, by_);
+    case noticeDormant => noticeDormant_ensures(current);
+    case closeDormantAndRefund => closeDormantAndRefund_ensures(current);
+    case _ => assert false;
   }
 }
