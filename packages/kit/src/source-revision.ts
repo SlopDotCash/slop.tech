@@ -28,6 +28,24 @@ export const SourceRevisionSchema = Schema.Struct({
 
 export type SourceRevision = typeof SourceRevisionSchema.Type
 
+// spec/hosting/index.md, "Story: Preview every change"; spec/review/index.md, "Story: Share a prototype with a client"
+/** @throws {never} */
+export function previewAddress(url: string, site?: string) {
+  const address = /^https:\/\/(tenant(?:-stage)?|app-[a-f0-9]{32}--(?:preview|stage))\.slop\.tech\/_slop\/(preview|review)\/([a-f0-9]{64})\/([a-f0-9]{40})\/$/.exec(url)
+  if (!address) return undefined
+  const [, label, kind, token, sha] = address
+  if (!label || (kind !== "preview" && kind !== "review") || !token || !sha) return undefined
+  const staging = label.endsWith("-stage")
+  if (site === "slop.tech" && staging || site === "staging.slop.tech" && !staging) return undefined
+  const ingress = staging ? "tenant-stage.slop.tech" as const : "tenant.slop.tech" as const
+  return { ingress, dedicated: label.startsWith("app-"), kind, token, sha } as const
+}
+
+/** @throws {never} */
+export function stagingAppOrigin(org: string, project: string) {
+  return `https://${org.slice(4).toLowerCase()}--${project.slice(4).toLowerCase()}--stage.slop.tech`
+}
+
 // spec/handoff/index.md, "Only the paired computer can offer edits for its owner to review"
 export const viewPath = /^src\/(?:App\.tsx|styles\.css|components\/[A-Za-z][A-Za-z0-9_-]*\.tsx)$/
 

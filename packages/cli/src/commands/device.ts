@@ -372,7 +372,7 @@ async function bonjourName(): Promise<string | undefined> {
   return named === "" ? undefined : `${named}.local`;
 }
 
-async function certificate(rootDir: string, names: readonly string[]): Promise<Certificate> {
+export async function certificate(rootDir: string, names: readonly string[]): Promise<Certificate> {
   const dir = path.join(rootDir, ".cache", "device-tls");
   const keyFile = path.join(dir, "key.pem");
   const certFile = path.join(dir, "cert.pem");

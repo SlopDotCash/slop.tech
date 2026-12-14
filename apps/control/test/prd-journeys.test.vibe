@@ -5,7 +5,7 @@ import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, grace
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
 import { archivePath, chat, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
-import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
+import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
 import { leasedContainers, makeBoatProviderLayer } from "@vc/containers"
 import { checkCustomHostname, ensureDispatchNamespace, verifyDispatchWorker, hostingWithPublication, previewScriptNameForCell, uploadRevision } from "@vc/hosting"
 import { identity } from "@vc/identity"
@@ -700,9 +700,18 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       return { source, version, artifact }
     }
     const draft = try upload(first, branch, 1)
-    const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha: first.sha, version: 1, scriptName: draft.artifact.scriptName }
+    const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha: first.sha, version: 1,
+      scriptName: draft.artifact.scriptName, sessionCookie: draft.artifact.sessionCookie }
     const registration = try promise(() => registerPrivatePreview(db, ingress, preview, Date.now()))
-    const url = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
+    const entry = try promise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
+    const root = new URL(entry).origin
+    const url = "https://" + ingress + new URL(entry).pathname
+    try same((try promise(() => serve(root + "/api/posts?limit=1"))).status, 404)
+    const access = try promise(() => serve(entry))
+    const grant = access.headers.get("set-cookie")?.split(";")[0]
+    if (!grant) return try Effect.die("Missing private preview grant")
+    try same([access.status, access.headers.get("location")], [303, root + "/"])
+    try same((try promise(() => serve(root + "/api/join", { method: "POST", headers: { origin: "null", cookie: grant } }))).status, 403)
     const blocked = try promise(() => serve(url.replace(first.sha, "0".repeat(40)) + "api/join", { method: "POST" }))
     try same(blocked.status, 404)
     const preflight = try promise(() => serve(url + "api/posts", { method: "OPTIONS", headers: {
@@ -713,7 +722,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       cookie: "vc_session=private", authorization: "Bearer private", "x-vc-session": "private", referer: url,
     } }))
     try same([joined.status, joined.headers.get("set-cookie")], [200, null])
-    try promise(() => publishInBrowser(url, serve))
+    try promise(() => publishInBrowser(entry, serve))
+    try promise(() => publishInBrowser(entry, serve, true))
+    const share = { org, project, registration, sha: first.sha, linkHash: "a".repeat(64), seq: 1, active: true, passwordProtected: true }
+    try promise(() => storeReviewPublication(db, share))
+    const review = try promise(() => lookupReviewPublication(db, ingress, { linkHash: share.linkHash }, Date.now()))
+    if (!review) return try Effect.die("Missing checked review link")
+    const reviewOrigin = new URL(review.url).origin
+    try same((try promise(() => serve(reviewOrigin + "/", { headers: { cookie: grant } }))).status, 404)
+    try promise(() => publishInBrowser(review.url, serve, false, () => storeReviewPublication(db, { ...share, seq: 2, active: false, revoked: true })))
+    try same((try promise(() => serve(root + "/api/posts?limit=1", { headers: { cookie: grant } }))).status, 200)
     const main = try upload(first, "refs/heads/main", 1)
     try check(main.artifact.scriptName !== draft.artifact.scriptName, "Identical source needs distinct databases")
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
@@ -778,6 +796,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try who(), 401)
     try promise(() => publishInBrowser(origin + "/", serve, true))
     try promise(() => publishInBrowser(live + "/", serve))
+    try promise(() => publishInBrowser(live + "/", serve, true))
     const second = try submit("limit")
     const changed = try upload(second, "refs/heads/main", 2)
     try same(try publication.activate(changed, 2, false), live)

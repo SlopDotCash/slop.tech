@@ -1,4 +1,4 @@
-import { ids } from "@vc/kit"
+import { ids, previewAddress } from "@vc/kit"
 import { DEFAULT_DOMAINS, isCustomerHostname, parseDispatchHost, stagingAppPath, type DispatchDomains } from "./hostname.ts"
 import {
   analyticsEngineSink,
@@ -18,10 +18,13 @@ import {
   productionRouteKey,
   lookupPrivatePreview,
   lookupReviewPublication,
+  previewAppHost,
   verifiedArtifact,
+  withAppSession,
   type D1DatabaseLike,
   type KvNamespaceLike,
   type RouteRecord,
+  type PreviewHost,
   type RouteStore,
   type WorkerLimits,
 } from "./routes.ts"
@@ -80,12 +83,50 @@ function managedProject(orgSlug: string, projectSlug: string) {
   return { kind: "production", mode: "tenant", orgSlug, projectSlug, orgId, projectId } as const
 }
 
+const previewAccess = "__Host-slop-preview="
+
+/** @throws {never} */
+function applicationIngress(request: WebRequest, host: string, ingress: PreviewHost, path: string) {
+  if (!request.url.startsWith(`https://${host}/`)) return undefined
+  const entry = path.startsWith("/_slop/")
+  if (entry && request.method !== "GET") return undefined
+  const cookies = request.headers.get("cookie")?.split(";").map(pair => pair.trim()).filter(pair => pair.startsWith(previewAccess))
+  const access = cookies?.length === 1 ? cookies[0]?.slice(previewAccess.length) : undefined
+  const address = previewAddress(entry ? request.url : `https://${host}/_slop/${access}/`)
+  if (!address?.dedicated || address.ingress !== ingress) return undefined
+  return {
+    kind: "preview", mode: "application", entry, host, ingress, token: address.token,
+    sha: address.sha, review: address.kind === "review", asset: entry ? "/" : path,
+  } as const
+}
+
+/** @throws {never} */
+export function openApplication(target: NonNullable<ReturnType<typeof applicationIngress>>): Response {
+  const grant = `${target.review ? "review" : "preview"}/${target.token}/${target.sha}`
+  return new Response(null, { status: 303, headers: {
+    "set-cookie": `${previewAccess}${grant}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+    "location": `https://${target.host}/`, "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "x-robots-tag": "noindex, nofollow",
+  } })
+}
+
 /** @throws {never} */
 export function resolveIngress(request: WebRequest, env: DispatchEnv) {
   const domains = domainsFromEnv(env)
   const domain = env.STATIC_PRODUCTION_DOMAIN
   const rawHost = requestHost(request, domain === undefined && domains.exactHost === undefined)
   const path = requestPath(request)
+  if (/^app-[a-f0-9]{32}--(?:preview|stage)\.slop\.tech$/.test(rawHost)) {
+    const ingress = domains.exactHost
+    if (ingress !== "tenant.slop.tech" && ingress !== "tenant-stage.slop.tech") return undefined
+    return applicationIngress(request, rawHost, ingress, path)
+  }
+  if (rawHost.endsWith("--stage.slop.tech")) {
+    if (domain !== undefined || domains.exactHost !== "tenant-stage.slop.tech" || !request.url.startsWith(`https://${rawHost}/`)) return undefined
+    const stage = /^([a-z0-9]{26})--([a-z0-9]{26})--stage\.slop\.tech$/.exec(rawHost)
+    const project = stage && managedProject("org-" + stage[1], "prj-" + stage[2])
+    return project ? { ...project, host: rawHost } : undefined
+  }
   if (path.startsWith("/_slop/app")) {
     if (domain !== undefined || rawHost !== "tenant-stage.slop.tech" || rawHost !== domains.exactHost ||
         !request.url.startsWith(`https://${rawHost}/`)) return undefined
@@ -229,12 +270,16 @@ export async function invokeUserWorker(env: DispatchEnv, route: RouteRecord, for
 }
 
 export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<typeof resolveIngress>, undefined | { readonly kind: "invalid" }>): Promise<RouteRecord | undefined> {
-  if (parsed.mode === "private") {
-    if (parsed.review && env.ROUTES_DB) {
-      const share = await lookupReviewPublication(env.ROUTES_DB, parsed.host, { token: parsed.token }, clockNow(env))
-      return share?.route.revisionSha === parsed.sha ? share.route : undefined
-    }
-    return env.ROUTES_DB ? lookupPrivatePreview(env.ROUTES_DB, parsed.host, parsed.token, parsed.sha, clockNow(env)) : undefined
+  if (parsed.mode === "private" || parsed.mode === "application") {
+    if (!env.ROUTES_DB) return undefined
+    const ingress = parsed.mode === "private" ? parsed.host : parsed.ingress
+    const route = parsed.review
+      ? (await lookupReviewPublication(env.ROUTES_DB, ingress, { token: parsed.token }, clockNow(env)))?.route
+      : await lookupPrivatePreview(env.ROUTES_DB, ingress, parsed.token, parsed.sha, clockNow(env))
+    if (!route || route.revisionSha !== parsed.sha) return undefined
+    if (parsed.mode === "private") return route
+    if (!route.scriptName.endsWith("-test") || parsed.host !== await previewAppHost(ingress, parsed.review, parsed.token, parsed.sha)) return undefined
+    return withAppSession(route, parsed.host, route.scriptName)
   }
   if (parsed.mode === "tenant") {
     if (!env.ROUTES_DB) return undefined
@@ -247,6 +292,7 @@ export async function lookupRoute(env: DispatchEnv, parsed: Exclude<ReturnType<t
     if (parsed.kind === "custom") {
       if (!ids.parse("OrgId", route.orgId) || !ids.parse("ProjectId", route.projectId)) return undefined
     } else if (route.orgId !== parsed.orgId || route.projectId !== parsed.projectId) return undefined
+    else if (!("mount" in parsed) && route.scriptName.endsWith("-live")) return withAppSession(route, parsed.host, "managed")
     return route
   }
   const store = routeStoreFromEnv(env, parsed.kind === "preview")

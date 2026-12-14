@@ -1,4 +1,4 @@
-import type { RouteEnv, RouteRecord } from "./routes.ts"
+import type { PreviewHost, RouteEnv, RouteRecord } from "./routes.ts"
 
 export const PREVIEW_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -125,6 +125,7 @@ export function sessionRequestAllowed(request: Request, host: string): boolean {
   const site = request.headers.get("sec-fetch-site")
   if (new URL(request.url).origin !== origin || (from !== null && from !== origin)) return false
   if (request.method === "GET" || request.method === "HEAD") return true
+  if (from === null && site === null && !request.headers.has("cookie")) return true
   return from === origin && (site === null || site === "same-origin")
 }
 
@@ -162,6 +163,7 @@ export function tenantRequest(request: Request, asset: string | undefined, serve
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
+  if (request.headers.get("sec-fetch-mode") === "navigate") headers.set("sec-fetch-mode", "navigate")
   const url = new URL(request.url)
   if (session) {
     const site = request.headers.get("sec-fetch-site")
@@ -197,18 +199,28 @@ export function appPreflight(request: Request): Response {
   } })
 }
 
+interface TenantSurface {
+  readonly host: string
+  readonly sha: string | undefined
+  readonly method: string
+  readonly preview: PreviewHost | undefined
+  readonly mount: string
+  readonly dedicated: boolean
+  readonly session: AppSession | undefined
+}
+
 /** @throws {never} */
-export function tenantResponse(response: Response, host: string, sha: string | undefined, method: string, preview = false, mount = "", session?: AppSession): Response {
+export function tenantResponse(response: Response, { host, sha, method, preview, mount, dedicated, session }: TenantSurface): Response {
   if (!sha || response.headers.get("x-slop-revision") !== sha || response.status < 200 || (response.status >= 300 && response.status < 400)) {
     return new Response(null, { status: 502, headers: { "cache-control": "no-store" } })
   }
   const origin = `https://${host}${mount}`
-  const ancestor = !preview ? "'none'" : host === "tenant.slop.tech" ? "https://slop.tech" : "https://staging.slop.tech"
+  const ancestor = !preview ? "'none'" : preview === "tenant.slop.tech" ? "https://slop.tech" : "https://staging.slop.tech"
   const headers = new Headers({
-    ...(session ? {} : { "access-control-allow-origin": "*" }),
+    ...(dedicated ? { "origin-agent-cluster": "?1" } : { "access-control-allow-origin": "*" }),
     "cache-control": "no-store",
     "content-security-policy": [
-      session ? "sandbox allow-scripts allow-forms allow-same-origin" : "sandbox allow-scripts allow-forms",
+      dedicated ? "sandbox allow-scripts allow-forms allow-same-origin" : "sandbox allow-scripts allow-forms",
       "default-src 'none'", "worker-src 'none'", `frame-ancestors ${ancestor}`, "form-action 'none'", "base-uri 'none'",
       `script-src ${origin} 'unsafe-inline'`, `style-src ${origin} 'unsafe-inline'`, `connect-src ${origin}`,
       `img-src ${origin} data: blob:`, `font-src ${origin} data:`, `media-src ${origin} blob:`,

@@ -257,9 +257,17 @@ export async function lookupTenant(db: D1DatabaseLike, key: { readonly domain: s
   if (!route || (alias && (route.orgId !== match.org_id || route.projectId !== match.project_id))) return undefined
   if (match.allowed !== 1 && route.status === "active") return { ...route, status: "stopped" as const }
   if (!alias || !route.sessionCookie || typeof match.claim_id !== "string") return route
-  const scope = JSON.stringify([key.domain, route.orgId, route.projectId, match.claim_id, route.sessionCookie])
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scope))
-  return { ...route, session: { app: route.sessionCookie, browser: "__Host-app-" + hex(new Uint8Array(digest)) } }
+  return withAppSession(route, key.domain, match.claim_id)
+}
+
+async function scopeDigest(parts: readonly string[]) {
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)))))
+}
+
+export async function withAppSession(route: RouteRecord, host: string, claim: string) {
+  if (!route.sessionCookie) return route
+  const digest = await scopeDigest([host, route.orgId, route.projectId, claim, route.sessionCookie])
+  return { ...route, session: { app: route.sessionCookie, browser: "__Host-app-" + digest } }
 }
 
 const grantWindow = 30 * 60_000
@@ -268,11 +276,23 @@ const Preview = Schema.fromJsonString(Schema.Struct({
   org: Schema.String, project: Schema.String, thread: Schema.Int, threadId: Schema.String,
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   sha: Schema.String, scriptName: Schema.String, deployedAt: Schema.Int,
+  sessionCookie: Schema.optionalKey(AppCookie),
   secret: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 }))
 type StoredPreview = typeof Preview.Type
 export type PreviewHost = StoredPreview["host"]
-type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId">>
+type PreviewBuild = Pick<StoredPreview, "thread" | "scriptName"> & Partial<Pick<StoredPreview, "sha" | "threadId" | "sessionCookie">>
+
+export async function previewAppHost(ingress: PreviewHost, review: boolean, token: string, sha: string) {
+  const key = await scopeDigest([ingress, review ? "review" : "preview", token.slice(0, 32), sha])
+  const suffix = ingress === "tenant.slop.tech" ? "preview" : "stage"
+  return `app-${key.slice(0, 32)}--${suffix}.slop.tech`
+}
+
+async function previewEntry(preview: StoredPreview, review: boolean, token: string) {
+  const host = preview.scriptName.endsWith("-test") ? await previewAppHost(preview.host, review, token, preview.sha) : preview.host
+  return `https://${host}/_slop/${review ? "review" : "preview"}/${token}/${preview.sha}/`
+}
 
 /** @throws {never} */
 export function verifiedArtifact(sha: string | undefined, scriptName: string, env?: RouteEnv): boolean {
@@ -309,7 +329,7 @@ export async function registerPrivatePreview(
     .bind(key, preview.version).first<{ readonly handle: string; readonly payload: string }>()
   if (!row) throw new Error("Superseded preview")
   const current = verifiedPreview(row.payload)
-  if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host ||
+  if (current.sha !== preview.sha || current.scriptName !== preview.scriptName || current.host !== host || current.sessionCookie !== preview.sessionCookie ||
       current.org !== preview.org || current.project !== preview.project || current.threadId !== preview.threadId) throw new Error("Conflicting preview receipt")
   return row.handle
 }
@@ -351,7 +371,7 @@ export async function issuePrivatePreview(
   const preview = await previewAt(db, host, target.registration, now)
   if (!preview || preview.thread !== target.thread || preview.threadId !== target.threadId ||
       preview.sha !== target.sha || preview.scriptName !== target.scriptName) throw new Error("No current preview")
-  return `https://${host}/_slop/preview/${await previewGrant(preview, target.registration, now)}/${preview.sha}/`
+  return previewEntry(preview, false, await previewGrant(preview, target.registration, now))
 }
 
 export async function lookupPrivatePreview(
@@ -414,7 +434,7 @@ export async function lookupReviewPublication(
   if ("token" in key && !sameGrant(grant, key.token) &&
       (!passwordProtected || !sameGrant(await previewGrant(preview, row.token, now - grantWindow), key.token))) return undefined
   return {
-    url: `https://${host}/_slop/review/${grant}/${preview.sha}/`,
+    url: await previewEntry(preview, true, grant),
     passwordProtected,
     route: previewRecord(preview),
     expiresAt: row.expires_at ?? undefined,
@@ -424,6 +444,7 @@ export async function lookupReviewPublication(
 function previewRecord(preview: StoredPreview): RouteRecord {
   return {
     env: "preview", status: "active", orgId: preview.org, projectId: preview.project,
+    ...(preview.sessionCookie ? { sessionCookie: preview.sessionCookie } : {}),
     scriptName: preview.scriptName, threadId: preview.threadId, revisionSha: preview.sha, deployedAt: preview.deployedAt,
   }
 }

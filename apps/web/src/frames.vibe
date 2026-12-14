@@ -3,7 +3,7 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
@@ -294,14 +294,9 @@ export const nameOf = <A>(watch: Watch<A>) => ("list" in watch ? watch.list.kind
 
 export const addressOf = <A>(watch: Watch<A>) => JSON.stringify("list" in watch ? watch.list : [watch.cell, watch.area, watch.key])
 
-const previewGrant = /^https:\/\/(tenant(?:-stage)?\.slop\.tech)\/_slop\/preview\/[a-f0-9]{64}\/([a-f0-9]{40})\/$/
-
 export const normalizePreviewUrl = (raw: string | undefined, sha?: string, site?: string): string | undefined => {
-  const match = raw && previewGrant.exec(raw)
-  if (!match || (sha !== undefined && match[2] !== sha)) return undefined
-  if (site === "slop.tech" && match[1] !== "tenant.slop.tech") return undefined
-  if (site === "staging.slop.tech" && match[1] !== "tenant-stage.slop.tech") return undefined
-  return raw
+  const address = raw && previewAddress(raw, site)
+  return address && address.kind === "preview" && (sha === undefined || address.sha === sha) ? raw : undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null

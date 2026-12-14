@@ -1,7 +1,7 @@
 // spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"; spec/hosting/index.md, "Story: Preview every change"
 import { customDomainKey, d1ReleaseRouteStore, ensureDomainAliases, isCustomerHostname, issuePrivatePreview, lookupTenant, productionRouteKey, registerPrivatePreview, stagingAppPath, verifiedArtifact } from "@vc/dispatch"
 import { appBookmark, currentConnections, prepareDatabase, checkCustomHostname, createCustomHostname, deleteCustomHostname, listCustomHostnameIds, provisionAppDatabase, provisionAppBucket, retireAppDatabase, retireAppBucket, retireRevision, revisionUploadMs, verifyDispatchWorker, type DispatchConfig, type CloudflareConfig, type DomainService, type PublicationWork, type RevisionTarget, type PublicationCandidate } from "@vc/hosting"
-import { AppSchedule, CellStore, ids } from "@vc/kit"
+import { AppSchedule, CellStore, ids, stagingAppOrigin } from "@vc/kit"
 import type { Job, SourceRevision } from "@vc/kit"
 import type { D1DatabaseLike } from "./db.vibe"
 import { fetchWithoutRedirect } from "./fetch.platform.ts"
@@ -287,7 +287,10 @@ export function publicationStage(namespace: string | undefined, smoke?: SmokeTar
   if (namespace === "vibecloud-tenants-staging") return { stage: "staging", smoke }
 }
 
-function managedAppUrl(target: PublicationStage, orgSlug: string, projectSlug: string) {
+function managedAppUrl(target: PublicationStage, org: string, project: string, script: string) {
+  if (target !== "production" && script.endsWith("-live")) return stagingAppOrigin(org, project)
+  const orgSlug = org.toLowerCase().replace("_", "-")
+  const projectSlug = project.toLowerCase().replace("_", "-")
   return target === "production" ? `https://${orgSlug}--${projectSlug}.slop.tech` : `https://tenant-stage.slop.tech${stagingAppPath(orgSlug, projectSlug)}`
 }
 
@@ -361,7 +364,7 @@ async function claimSchedule(db: D1DatabaseLike, { route_key, script, cron }: ty
   if (!org || !project) return
   const orgSlug = org.toLowerCase().replace("_", "-")
   const projectSlug = project.toLowerCase().replace("_", "-")
-  let url = managedAppUrl(target, orgSlug, projectSlug)
+  let url = managedAppUrl(target, org, project, script)
   if (route.customHostname) {
     const smoke = target === "production" ? undefined : target.smoke
     if (!smoke || smoke.hostname !== route.customHostname || smoke.org !== org || smoke.project !== project ||
@@ -476,7 +479,7 @@ export function tenantPublication(
         return `https://${route.hostname}`
       }
       if (active.revisionSha !== source.sha) throw { retryable: false }
-      return managedAppUrl(target, orgSlug, projectSlug)
+      return managedAppUrl(target, org, project, active.scriptName)
     },
   }
 }
