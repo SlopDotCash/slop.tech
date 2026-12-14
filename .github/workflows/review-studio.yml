@@ -1,0 +1,41 @@
+name: Review Studio pages
+on:
+  push:
+    branches: [codex/slop-review-domain-pages]
+permissions:
+  contents: read
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm gen
+      - run: pnpm exec node prototype/build.mjs
+      - name: Check generated Studio pages
+        run: |
+          git diff --stat -- prototype/index.html prototype/artifact.html
+          sha256sum prototype/index.html prototype/artifact.html
+          tar -czf pages.tar.gz prototype/index.html prototype/artifact.html
+      - uses: actions/upload-artifact@v7
+        with:
+          name: studio-pages
+          path: pages.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+      - run: pnpm --filter @vc/web build
+      - run: tar -czf web.tar.gz -C apps/web dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-bundle
+          path: web.tar.gz
+          if-no-files-found: error
+          retention-days: 1
