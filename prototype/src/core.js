@@ -599,6 +599,7 @@ const VC = (() => {
       <nav class="links" aria-label="Site">
         ${state.me.signedIn
           ? ui.btn("Open workspace", null, { go: "projects", kind: ownPrimary(name) ? "" : "primary", size: "sm" })
+          : name === "signin" && state.ui.signinMode !== "join" ? ""
           : ui.btn("Sign in", "signin-mode", { kind: ownPrimary(name) ? "" : "primary", size: "sm", data: { mode: "in" } })}
       </nav>
     </header>`;

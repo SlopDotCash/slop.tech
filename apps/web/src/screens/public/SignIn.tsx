@@ -231,7 +231,9 @@ interface SignInProps extends Omit<DoorsProps, "passkey" | "resumeDraft"> {
 
 export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }: SignInProps) {
   const join = mode === "join"
-
+  const joinTo = returnTo === "/signin?mode=in" ? "/signin?mode=join"
+    : typeof returnTo === "object" && "place" in returnTo && returnTo.place === "start" && returnTo.offer
+      ? startHref({ place: "start", offer: returnTo.offer }) : undefined
   const { prompt, attachments } = useHomeDraft()
 
   return (
@@ -251,8 +253,8 @@ export function SignIn({ runtime, mode, invite, checking, returnTo, onEntered }:
         returnTo={invite ? `/signin?invite=${encodeURIComponent(invite)}` : returnTo}
         onEntered={onEntered}
       />
-      {!invite && !join && returnTo === "/signin?mode=in" ? (
-        <p className="text-center text-sm text-muted-foreground">New here? <Link className="font-medium text-foreground underline" to="/signin?mode=join">Sign up</Link></p>
+      {!invite && !join && joinTo ? (
+        <p className="text-center text-sm text-muted-foreground">New here? <Link className="font-medium text-foreground underline" to={joinTo}>Sign up</Link></p>
       ) : null}
     </div>
   )

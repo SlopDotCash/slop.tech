@@ -16,7 +16,7 @@
   const now = (s) => s.billing.workspace?.clock ?? Date.now();
   const sum = (rows) => rows.reduce((n, row) => n + row.left, 0);
   const canPay = (s) => s.me.signedIn && VC.may("topUp") && !s.org.suspended && !s.org.deleted;
-  const selected = (s) => ({ ...s.ui.workspaceOffer, points: Number(s.ui.workspaceOffer.points) });
+  const offerOf = ({ plan, points, cadence }) => ({ plan, points: Number(points), cadence });
   const valid = (offer) => ["Pro", "Business"].includes(offer.plan) && ["month", "year"].includes(offer.cadence) && workspaceTiers.includes(offer.points);
   const same = (a, b) => a?.plan === b?.plan && a?.cadence === b?.cadence && a?.points === b?.points;
   const label = (offer) => `${offer.plan} · ${offer.points.toLocaleString()} points/month · ${offer.cadence === "year" ? "annual" : "monthly"}`;
@@ -25,7 +25,31 @@
   const discountLabel = ({ percent, months }) => `${percent}% off ${months ? "for " + ui.plural(months, "month") : "each term"}`;
   const availableCode = (s, discount) => s.builderCodes?.some((item) => item.promotion === discount.promotion && item.percent === discount.percent && item.months === discount.months);
   const firstPurchase = (s) => !s.billing.term && !s.billing.workspace;
-  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingCadence: "month", pricingPoints: 100 });
+  Object.assign(VC_SEED.ui, { workspaceOffer: initialOffer(), pricingOffer: initialOffer() });
+
+  VC.signinOffer = () => {
+    if (!location.hash.startsWith("#signin?")) return;
+    const params = new URLSearchParams(location.hash.slice("#signin?".length));
+    if (params.size !== 4 || !["in", "join"].includes(params.get("mode"))) return;
+    const offer = offerOf(Object.fromEntries(params));
+    if (valid(offer) && String(offer.points) === params.get("points")) return offer;
+  };
+  VC.billingWorkspaces = () => VC.memberships().filter((o) => !o.org.deleted && !o.org.suspended && VC.MAY.topUp.includes(VC.role(o)));
+  VC.openOffer = (choice, name) => {
+    const offer = offerOf(choice);
+    if (!valid(offer)) return;
+    if (!VC.state.me.signedIn) return VC.go(VC.signinPath("join", offer));
+    const eligible = VC.billingWorkspaces();
+    const org = name ? eligible.find((o) => o.org.name === name) : eligible.length === 1 && eligible[0];
+    if (!org) {
+      Object.assign(VC.state.ui, { dialog: "orgs", dialogArg: { offer } });
+      if (!eligible.length) VC.act("org-new");
+      return;
+    }
+    if (org !== VC.state) VC.switchOrg(org.org.name);
+    Object.assign(VC.state.ui, { workspaceOffer: offer, workspaceOrder: null, dialogArg: null });
+    VC.go("usage");
+  };
 
   VC.workspaceWallet = (s) => {
     const b = s.billing;
@@ -75,7 +99,7 @@
     s.org.plan = offer.plan;
   };
   const quote = (s, invite) => {
-    const offer = selected(s);
+    const offer = offerOf(s.ui.workspaceOffer);
     if (!valid(offer)) return null;
     const w = s.billing.workspace;
     const change = !w ? "start" : !w.active ? "resume" : offer.cadence === w.offer.cadence && offer.points >= w.offer.points && offerPrice(offer) > offerPrice(w.offer) ? "upgrade" : "schedule";
@@ -104,8 +128,10 @@
   </div>`;
   VC.workspaceCard = (s) => {
     const w = s.billing.workspace;
+    const pending = s.billing.workspaceCheckout?.quote;
     s.ui.workspaceOffer ??= { ...(w?.offer ?? initialOffer()) };
-    const offer = selected(s);
+    const offer = pending?.offer ?? offerOf(s.ui.workspaceOffer);
+    const locked = pending ? " disabled" : "";
     const row = (name, value) => `<div class="row between wrap"><span>${name}</span><strong>${value}</strong></div>`;
     return `<section class="card stack" aria-label="Workspace plan"><h2>Workspace plan</h2>
       ${w ? `${row(label(w.offer), w.active ? `${ui.usd(w.paid)}/${w.offer.cadence === "year" ? "year" : "month"}` : "Ended")}
@@ -116,10 +142,11 @@
         ${w.nextOffer ? row("Scheduled for " + date(w.termEnd), esc(label(w.nextOffer))) : ""}` : s.billing.term ? '<p class="small">Your existing Builder subscription continues. Switching preserves your paid balance.</p>' : ""}
       <p class="small">All builders included. No added seat charges. Business includes spending reports and invoice exports.</p>
       ${canPay(s) ? `<div class="row wrap">
-        <label>Plan<select class="input" data-model-live data-model="ui.workspaceOffer.plan">${["Pro", "Business"].map((p) => `<option${p === offer.plan ? " selected" : ""}>${p}</option>`).join("")}</select></label>
-        <label>Monthly points<select class="input" data-model-live data-model="ui.workspaceOffer.points">${workspaceTiers.map((p) => `<option value="${p}"${p === offer.points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label>
-        <label>Billing<select class="input" data-model-live data-model="ui.workspaceOffer.cadence"><option value="month"${offer.cadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${offer.cadence === "year" ? " selected" : ""}>Annual · pay for 10 months</option></select></label>
+        <label>Plan<select class="input" data-model-live data-model="ui.workspaceOffer.plan"${locked}>${["Pro", "Business"].map((p) => `<option${p === offer.plan ? " selected" : ""}>${p}</option>`).join("")}</select></label>
+        <label>Monthly points<select class="input" data-model-live data-model="ui.workspaceOffer.points"${locked}>${workspaceTiers.map((p) => `<option value="${p}"${p === offer.points ? " selected" : ""}>${p.toLocaleString()}</option>`).join("")}</select></label>
+        <label>Billing<select class="input" data-model-live data-model="ui.workspaceOffer.cadence"${locked}><option value="month"${offer.cadence === "month" ? " selected" : ""}>Monthly</option><option value="year"${offer.cadence === "year" ? " selected" : ""}>Annual · pay for 10 months</option></select></label>
         <strong>${ui.usd(offerPrice(offer))}/${offer.cadence === "year" ? "year" : "month"}</strong></div>
+        ${pending ? `<p role="status">Checkout is pending for ${ui.usd(pending.amount)}. Open it to finish or cancel before changing plans.</p>` : ""}
         ${firstPurchase(s) && !s.billing.workspaceCheckout ? `<label class="field">Invite code (optional)<input class="input" id="workspace-code" data-model="ui.workspaceCode" value="${esc(s.ui.workspaceCode || "")}" maxlength="32"></label>
           <p class="small quiet">First subscription only. ${offer.cadence === "year" ? "Annual plans accept only codes with no time limit." : "Time-limited codes apply to monthly plans."} Discounts do not reduce points or apply to top-ups.</p>` : ""}
         <div class="row wrap">${s.billing.workspaceCheckout ? ui.btn("Open Stripe Checkout", "workspace-checkout", { kind: "primary" }) : !w?.active || !same(offer, w.offer) ? ui.btn("Review workspace price", "workspace-quote", { kind: "primary" }) : ""}

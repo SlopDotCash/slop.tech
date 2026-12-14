@@ -3050,6 +3050,22 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
   assert.isEmpty(pub.srv.toolCalls)
   await pub.close()
 
+  const offer = "plan=Business&points=200&cadence=year"
+  const returning = await mountLoopback(`/start?${offer}`, { signedIn: false, checkoutOrg: firstOrg })
+  await returning.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  clickLink("Sign in")
+  await returning.lands(`/start?${offer}&mode=in`)
+  await returning.shows("Sign up")
+  clickLink("Sign up")
+  await returning.lands(`/start?${offer}`)
+  await returning.shows("Free includes 10 prompts and 2 hours of machine builds.")
+  clickLink("Sign in")
+  await returning.shows("Sign in with passkey")
+  await clickButton("Sign in with passkey")
+  await returning.lands(`/${firstOrg}/billing?${offer}`)
+  assert.isEmpty(returning.srv.toolCalls)
+  await returning.close()
+
   const page = await mountLoopback("/tidewater/billing")
   await page.shows("Machines")
   await page.shows("30.00 points")
