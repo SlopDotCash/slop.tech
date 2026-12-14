@@ -275,7 +275,7 @@ function ChatComposer({
             }
           }}
         />
-        <AttachmentChips attachments={attachments} onRemove={onRemoveAttachment} />
+        <AttachmentChips attachments={attachments} disabled={busy} onRemove={onRemoveAttachment} />
         {attachError ? (
           <p role="alert" className="text-xs text-destructive">
             {attachError}
