@@ -103,8 +103,8 @@ pure def upNext(r: Run): Stage = stageAt(r.position + 1)
 pure def resultAt(place: int): Outcome = if (place >= stageCount) Passed else Running
 pure def arrived(r: Run): bool = r.trigger != NotArrived
 
-pure def mayRetryRevision(r: Run, imported: bool, current: bool, sameRunner: bool): bool =
-  r.result == Failed and r.opened and current and sameRunner and
+pure def mayRetryRevision(r: Run, imported: bool, latestAttempt: bool, sameRunner: bool): bool =
+  r.result == Failed and r.opened and latestAttempt and sameRunner and
   (r.trigger == Merge or (r.trigger == Push and imported and not(r.external)))
 
 pure def canArrive(r: Run, trigger: Trigger): bool = r == initial and trigger != NotArrived
