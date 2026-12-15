@@ -621,7 +621,9 @@ When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an
 exception and a test that exercises only generated code. Prefer the unique
-test declaration over a shared assertion helper. Resolve a suite's relative
+test declaration over a shared assertion helper. For multiple failures,
+use the first failure's own stack frames and cause. Never infer its
+location or reason from a later failure. Resolve a suite's relative
 path inside its workspace. Ignore ambiguous files, symbolic links and
 invalid locations. Never send a test name, failure message, stack trace,
 expected value or actual value from the runner to the user or the model.

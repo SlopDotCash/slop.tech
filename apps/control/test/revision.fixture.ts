@@ -422,6 +422,26 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(posts, [{body:"Visited"},{body:"Published"}])
       }`);
     execFileSync("sh", ["-ec", pack("visits.bin", import.meta.dirname)], { cwd, env });
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Read the summary", method: "GET", path: "/api/summary", status: 200 },
+      { story: "Read activity", method: "GET", path: "/api/activity", status: 200 },
+      { story: "Read history", method: "GET", path: "/api/history", status: 200 },
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+      { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
+    ] }));
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict"
+      export default async (request, site) => {
+        assert.deepEqual(await (await request("/api/history")).json(), [])
+        const [activity, summary] = await Promise.all([request("/api/activity"), request("/api/summary")])
+        assert.deepEqual(await activity.json(), [])
+        assert.deepEqual(await summary.json(), [])
+        const posts = await site.page.evaluate(async () => {
+          await fetch("/api/posts", {method:"POST", body:"Published"})
+          return (await fetch("/api/posts")).json()
+        })
+        assert.deepEqual(posts, [{body:"Published"}])
+      }`);
+    execFileSync("sh", ["-ec", pack("ordered.bin", import.meta.dirname)], { cwd, env });
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
@@ -478,6 +498,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     return {
       sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
       visits: readFileSync(join(cwd, "visits.bin")),
+      ordered: readFileSync(join(cwd, "ordered.bin")),
       postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic,
     };
   } finally {
@@ -670,7 +691,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function exploreInBoat(fault: "explorerTimeout" | "explorerReload" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
@@ -681,7 +702,28 @@ function exploreInBoat(fault: "explorerTimeout" | "explorerReload" | "listRespon
     const violation = { stage: "explore", ok: false, summary: "noUncaughtExceptions", detail: "Uncaught TypeError: response.map is not a function" };
     const failures = fault === "mixedExplorer" ? [browser, violation] : [fault === "listResponse" ? violation : browser];
     const results = ["model", "always", "replay", "types", "proof", "tests"].map(stage => ({ stage, ok: true }));
-    const report = { ok: false, results: [...results, ...failures] };
+    const testFailure = fault === "mixedTest" || fault === "noTestLocation";
+    if (testFailure) {
+      mkdirSync(join(cwd, "test"));
+      writeFileSync(join(cwd, "test/board.test.ts"), [
+        'it("wait for messages", async () => await receive())',
+        'it("list the rooms", () => expect(rooms).toHaveLength(2))',
+      ].join("\n"));
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
+      git("init", "-q");
+      git("add", "test/board.test.ts");
+      git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Board");
+    }
+    const detail = [
+      " FAIL  node  test/board.test.ts > " + (fault === "mixedTest" ? "wait for messages" : "board > wait for messages"),
+      " TimeoutError: Test timed out",
+      " FAIL  node  test/board.test.ts > list the rooms",
+      " AssertionError: private expected value",
+      " ❯ test/board.test.ts:2:30",
+    ].join("\n");
+    const report = { ok: false, results: testFailure
+      ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail }]
+      : [...results, ...failures] };
     writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
       if (process.argv[2] === "conformance") process.exit(0)
       fs.appendFileSync("attempts", "+")
@@ -698,7 +740,8 @@ function exploreInBoat(fault: "explorerTimeout" | "explorerReload" | "listRespon
         if (!report.ok) process.exitCode = 1`,
     });
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), failures.includes(violation) ? "+" : "++");
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || failures.includes(violation) ? "+" : "++");
+    assert.notInclude(run.stdout, "private expected value");
     return { success: false, exitCode: 1, stdout: run.stdout };
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -731,7 +774,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "mixedExplorer" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1011,10 +1054,11 @@ export function stubBoatRevision(
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
           }) });
         }
-        if (observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
+        if (observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
+            observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
           assert.include(command.command, applicationVerificationSource);
-          return respond(exploreInBoat(observations.failure));
+          return respond(verifyInBoat(observations.failure));
         }
         if (observations.failure === "staleSpec" || observations.failure === "unproved") {
           const index = observations.failure === "unproved" ? 4 : 6;

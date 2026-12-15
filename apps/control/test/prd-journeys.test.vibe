@@ -14,7 +14,7 @@ import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { applicationSession, grantStorage, previewApi, publicationFixture, publishedRoute } from "./application.vibe"
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, fingerprint, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -719,6 +719,16 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
     ], false, { path: "/api/board", status: 200 }), "read")
+    const streamHeaders: Array<string | null> = []
+    const stream = try Effect.result(previewApi((address, init) => {
+      const sent = new Headers(init?.headers)
+      streamHeaders.push(sent.get("accept"), sent.get("content-type"), sent.get("origin"))
+      return serve(address, init)
+    }, root, grant, first.sha, "project", [
+      { story: "Read recent events", method: "GET", path: "/api/events", status: 200 },
+    ], false, { path: "/api/events", status: 200 }))
+    try same(streamHeaders, ["application/json", null, null])
+    try same(Result.isFailure(stream) ? stream.failure : stream.success, "Expected a signed-out API response")
     const changedStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
     ], false, { path: "/api/board", status: 401 }))
@@ -929,6 +939,9 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           observations.artifact = web.visits
           const visits = try buildRevision(config, pinned, checkout)
           try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
+          observations.artifact = web.ordered
+          const ordered = try buildRevision(config, pinned, checkout)
+          try same(ordered.server?.previewRead, { path: "/api/summary", status: 200 })
           observations.artifact = web.postgres
           const postgres = try buildRevision(config, pinned, checkout)
           try same([postgres.server?.database, postgres.server?.postgres], [null, "HYPERDRIVE"])
@@ -939,7 +952,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
           }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
-          try same(observations.disposed, 10)
+          try same(observations.disposed, 11)
         },
         Effect.sync(() => restore()),
       )
@@ -2295,7 +2308,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "mixedExplorer", "testFinding", "wrongTestStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2306,6 +2319,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
+              if (fault === "mixedTest" || fault === "noTestLocation") {
+                const finding = "testFinding" in outcome ? outcome.testFinding : undefined
+                try same([outcome.seconds.length, outcome.failedSeconds, finding], [7, 2, fault === "mixedTest"
+                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" } : undefined])
+                continue
+              }
               if (fault === "testFinding") {
                 try same([outcome.seconds.length, "testFinding" in outcome ? outcome.testFinding : undefined],
                   [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
