@@ -23,6 +23,7 @@ import {
   emitChecksStoreCache,
   canReplayTaskChecks,
   canReuseStage,
+  mayWatchRevision,
   toolReadChecks,
   toolRetryRevision,
   upNext,
@@ -87,6 +88,7 @@ export interface ChecksStageDetail {
 
 export interface ChecksDetailRow {
   readonly kind: "checks_detail"
+  readonly container?: string
   readonly runKey: string
   readonly thread: string
   readonly stages: ReadonlyArray<ChecksStageDetail>
@@ -111,6 +113,7 @@ const BuildRevision = Schema.Struct({
 })
 const QueuedRevision = Schema.Struct({
   ...BuildRevision.fields,
+  container: Schema.optional(Schema.String),
   queuedAt: Schema.optional(Schema.Int),
   retry: Schema.optional(Schema.Literal(true)),
 })
@@ -210,6 +213,7 @@ const StoredStageMeta = Schema.Struct({
 })
 
 schema StoredChecksDetail {
+  container?: string
   runKey: string
   thread: string
   runner?: Binding
@@ -248,7 +252,7 @@ function normalizeThreadRef(raw: string): string {
   return raw.replace(/^refs\/heads\/(?:thread\/)?/, "").trim()
 }
 
-function detailField(detail: unknown, field: "thread" | "ref" | "sha" | "previewUrl" | "previewHtml"): string | undefined {
+function detailField(detail: unknown, field: "container" | "thread" | "ref" | "sha" | "previewUrl" | "previewHtml"): string | undefined {
   if (typeof detail !== "object" || detail === null) return undefined
   const record = detail as Record<string, unknown>
   const value = record[field]
@@ -375,6 +379,8 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   incompatibleTypes: "A value does not match its expected type. Check changed fields where the app passes data between modules.",
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
+  listResponse: "A screen expected a list and received a different value. Check what the server returns and which field the screen displays.",
+  explorerTimeout: "The browser timed out while starting or capturing the page. Retry the build on a fresh machine.",
 }
 
 const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
@@ -394,11 +400,15 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
 }
 
 const journeyGuidance = {
+  assertion: "The app returned a different result than the check expected. Compare the behavior with the plan.",
+  order: "The list has all the expected items but they appear in a different order.",
   import: "The app check could not load an import. Use installed modules and the supplied request and browser helpers.",
   syntax: "The app check could not parse code or data. Check the module syntax and the response format before reading JSON.",
   name: "The app check used an undefined name. Check its imports and the parameters passed to the check.",
   type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
+  sharing: "Verify the saved change in a second browser. After saving on site.page, use await site.open(), sign in if needed and check that the page reads the result through the planned GET.",
   readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
+  ambiguous: "The browser found several matches for a single step. Use distinct values for separate actions and check the intended item.",
   wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
 
@@ -431,24 +441,31 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
     issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
-    issue === "serverInteraction" || issue === "serverClient"
+    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
+  const fault = probe && "check" in probe ? probe : undefined
+  const last = fault?.check === "assertion" || fault?.check === "order" ? fault.last : undefined
   const diagnostic = compiler?.code === "TS2307" ? issueGuidance.missingDependency
     : compiler && ["TS2322", "TS2345", "TS2339"].includes(compiler.code) ? issueGuidance.incompatibleTypes
     : compiler && ["TS1002", "TS1003", "TS1005", "TS1109", "TS1128", "TS1136", "TS1160"].includes(compiler.code)
     ? "A source file has incomplete syntax. Check the reported line and the code just before it."
-    : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.`
+    : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.` +
+      (last ? ` Last request ${last.request} (${last.method}, HTTP ${last.status}).` : "")
     : probe && "expectation" in probe ? `Backend check ${probe.expectation} in the plan never reached the expected result (${probe.method}, HTTP ${probe.status}). Check the route and the scenario in server/check.mjs.`
     : probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
     : issue ? issueGuidance[issue] : started
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
+  const focus: FailureGuidance["focus"] = compiler ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
+    : fault?.check === "assertion" ? { assertion: fault.at.line }
+    : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
+    : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
-    ...(repairable && compiler ? { focus: compiler } : repairable && issue?.startsWith("server") ? { focus: "backend" as const } : {}),
+    ...(repairable && focus ? { focus } : {}),
     diagnostic,
     repairable,
   }
@@ -518,7 +535,10 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
 
   if (accepted.trigger !== "NotArrived" || existing !== undefined || resolvedThread !== "" || sha !== undefined) {
     const runner = existing?.runner ?? (!existing && accepted.external && Option.isSome(source) ? try actionsBinding(source.value.project) : undefined)
+    const container = mayWatchRevision(accepted) ? existing?.container ??
+      (Option.isSome(source) ? ids.parse("ContainerId", detailField(detail, "container")) : undefined) : undefined
     const nextDetail: StoredChecksDetail = {
+      ...(container ? { container } : {}),
       runKey: key as string,
       thread: resolvedThread,
       ...(runner ? { runner } : {}),
@@ -576,6 +596,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
   })
   return {
     kind: "checks_detail",
+    ...(mayWatchRevision(run) && stored?.container ? { container: stored.container } : {}),
     runKey: runKey as string,
     thread: stored?.thread || threadFromRunKey(runKey as string),
     stages,
@@ -980,7 +1001,7 @@ const retryTool = (allowed?: (source: SourceRevision) => boolean) => bindTools(
         const attempt = external ? ids.make("RunId") : ids.make("ContainerId")
         const runKey = checksRunKey(checksRunKey(source.ref, source.sha), attempt)
         const trigger: Trigger = external ? "GitHubMerge" : isMainBranchRef(source.ref) ? "Merge" : "Push"
-        try send(runKey, { type: "arrive", trigger }, "checks", { ...source, owner, queuedAt: now, retry: true })
+        try send(runKey, { type: "arrive", trigger }, "checks", { ...source, owner, queuedAt: now, retry: true, ...(!external && { container: attempt }) })
         return { runKey }
       },
     },
@@ -1168,7 +1189,8 @@ effect function arriveRevision(source: typeof QueuedRevision.Type, allowed?: (so
   const trigger: Trigger = isMainBranchRef(source.ref)
     ? (external ? "GitHubMerge" : "Merge")
     : (external ? "GitHubPush" : "Push")
-  const arrive = { key, event: { type: "arrive" as const, trigger }, detail: source }
+  const detail = !external && allowed ? { ...source, container: ids.make("ContainerId") } : source
+  const arrive = { key, event: { type: "arrive" as const, trigger }, detail }
   const previous = try resolveLatestRunKey(source.ref as InstanceKey)
   if (previous !== source.ref && (try baseChecksLens.load(previous)).result === "Running") {
     return [{ ...supersede, key: previous }, arrive]
@@ -1233,8 +1255,8 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
     const project = ids.parse("ProjectId", revision.project)
     if (org === undefined || project === undefined) return undefined
     const runKey = key as string
-    const container = revision.retry ? ids.parse("ContainerId", runKey.split(":").at(-1)) : ids.make("ContainerId")
-    if (!container) return undefined
+    const container = ids.parse("ContainerId", revision.container)
+    if (!container || revision.retry && runKey.split(":").at(-1) !== container) return undefined
     return {
       ...revision,
       org,
@@ -1297,7 +1319,9 @@ function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: Ext
         if (key !== first && key !== checksRunKey(first, from.container)) return []
         const current = try currentRevision(key)
         const run = try baseChecksLens.load(key)
-        if (Option.isNone(current) || !sameRevision(current.value, report.source) || run.external || run.result !== "Running" || run.position !== 0) return []
+        if (Option.isNone(current) || !sameRevision(current.value, report.source) || !mayWatchRevision(run)) return []
+        const container = (try readStoredDetail(key))?.container
+        if (container && container !== from.container) return []
         return [{ event: beginReport(report), detail: report }]
       },
       () => checksSelf,

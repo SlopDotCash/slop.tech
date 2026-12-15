@@ -6,6 +6,7 @@ import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
   type CellWatch,
   ChecksCellFrame,
+  ContainerCellFrame,
   type CheckStageRow,
   HandoffCellFrame,
   HostingCellFrame,
@@ -78,6 +79,7 @@ export const MessageSchema = Schema.Struct({
   from: Schema.Literals(["user", "agent", "system"]),
   tier: Schema.optional(SurplusTier),
   kind: Schema.optional(Schema.Literals(["message", "ack", "progress", "question", "summary", "error"])),
+  failedCheck: Schema.optional(Schema.Literal(true)),
   text: Schema.String,
   mode: Schema.optional(Schema.Literals(["plan", "build"])),
   attachments: Schema.optional(Schema.Array(AttachmentSchema)),
@@ -232,6 +234,13 @@ export function currentChecks(active: Thread | undefined, checks: ChecksCellFram
   if (!active || checks?.trigger !== "Push" || checks.thread !== active.id || !Schema.is(SourceRevisionSchema.fields.sha)(checks.sha) ||
       /^0+$/.test(checks.sha) || checks.runKey !== checksRunKey(`refs/heads/thread/${active.id}`, checks.sha)) return undefined
   return followBranch || (checks.runKey === active.buildState?.runKey && checks.sha === active.buildState?.sha) ? checks : undefined
+}
+
+export function revisionActivityOf(org: OrgId, project: ProjectId, checks?: ChecksCellFrame): CellWatch<ContainerCellFrame> | undefined {
+  if (!checks?.runKey || checks.result !== "Running" || checks.external || checks.position !== 0) return undefined
+  const container = ids.parse("ContainerId", checks.container)
+  if (!container) return undefined
+  return { schema: ContainerCellFrame, area: "containers", cell: { kind: "container", org, project, container }, key: container as unknown as InstanceKey }
 }
 
 export const hostingOf = (org: OrgId, project: ProjectId): Watch<HostingCellFrame> => ({
@@ -405,7 +414,7 @@ export interface ResolvedChecks {
   readonly checkLog: string | undefined
   readonly passed: number
   readonly total: number
-  readonly activeStage: string | undefined
+  readonly activity: string | undefined
   readonly failedStage: string | undefined
   readonly result: "Idle" | "Running" | "Passed" | "Failed" | "Cancelled"
   readonly shows: string | undefined
@@ -423,8 +432,29 @@ const mapCheckRow = (row: CheckStageRow): CheckStage => ({
   log: checkDetails(row.log),
 })
 
-export const resolveChecks = (checksState: ChecksCellFrame | undefined): ResolvedChecks => {
-  const stages = checksState?.stages.map(mapCheckRow) ?? []
+const revisionLabels = {
+  Checkout: "Preparing the source",
+  Install: "Installing dependencies",
+  Generate: "Generating modules",
+  Verify: "Checking the app",
+  Models: "Checking the app model",
+  Simulation: "Simulating user actions",
+  Types: "Checking the code",
+  Proofs: "Verifying the rules",
+  Tests: "Running app tests",
+  Stories: "Checking user journeys",
+  Browser: "Testing in a browser",
+  Review: "Checking the requirements",
+  Replay: "Replaying user journeys",
+  Package: "Building the preview",
+  Report: "Collecting results",
+} as const
+
+export const resolveChecks = (checksState: ChecksCellFrame | undefined, activity?: ContainerCellFrame["activity"]): ResolvedChecks => {
+  const pending = checksState?.result === "Running" && checksState.position === 0 && checksState.runKey
+  const progress = !pending ? undefined : checksState.external ? "Running GitHub Actions"
+    : !checksState.container ? undefined : activity?.runKey === pending ? revisionLabels[activity.step] : "Starting the build"
+  const stages = progress ? [] : checksState?.stages.map(mapCheckRow) ?? []
   const passed = stages.filter((s) => s.state === "ok").length
   const running = stages.find((s) => s.state === "run")
   const failed = stages.find((s) => s.state === "fail")
@@ -438,7 +468,7 @@ export const resolveChecks = (checksState: ChecksCellFrame | undefined): Resolve
     checkLog,
     passed,
     total: stages.length,
-    activeStage: running ? (running.label ?? running.name) : undefined,
+    activity: progress ?? (running ? `Checking ${running.label ?? running.name}` : undefined),
     failedStage: failed ? (failed.label ?? failed.name) : undefined,
     result: checksState?.result ?? "Idle",
     shows: checksState && checksState.shows !== "NoEvidence" ? checksState.shows : undefined,

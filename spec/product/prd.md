@@ -185,7 +185,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   generated request lifecycle and its tested product stories are separate.
   A server build opens the compiled app on a fresh private hostname in
   Chromium. It exercises the main action and checks what another reader
-  can see. Browser and API checks use the same disposable data. A broken
+  can see. When the plan says changes are shared, a second browser must
+  read the result after the first browser saves it. Both sessions and
+  the API checks use the same disposable data. A broken
   page or a failed backend action stops the build before publication.
   Slop creates signing keys for the app separately in each environment.
   When an outside service needs approval, Build lists the missing
@@ -466,9 +468,14 @@ Stories: [Never install twice](../cache/index.md#story-never-install-twice),
 Spec: [checks](../checks/). Prototype: `#build`.
 
 - Build shows which revision ran, what changed, what passed, and what needs
-  attention. A failed thread check starts up to three automatic repairs
-  per instruction. A repeated failure asks the person for direction.
+  attention. The agent tries up to three repairs before asking for help.
+  When a verified run clears the previous failure and reaches a later
+  stage, it can fix that stage automatically. Regressions and changed
+  error messages cannot restart the count. The four repairable stages
+  allow at most twelve repairs per instruction.
   The agent looks up the failing module at the checked revision.
+  While checks run, Chat and Build show the current activity on the
+  assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
   To exercise this from an empty project, run
@@ -478,7 +485,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   membership and usage rules as a hosted build. Approve a plan with
   ten API outcomes and start with a partial response. The plan covers
   both the followed feed and the board that displays saved posts and
-  approvals. Verify that the browser reads the board after a change.
+  approvals. Verify delivery to a subscribed reader and a fresh read
+  from the board after reloading.
   When the model repeats its screen, guide it to the backend. Cut off a response
   between writing the schema and its migration. Keep named modules
   outstanding through a read or an interruption. Recover with a smaller
@@ -487,8 +495,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the server, connecting the interface and checking the user journey.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
-  Give the model the complete draft for a final review before the first
-  server build. The same approval covers this review and its corrections.
+  Review every module before the first server build. A draft larger
+  than one prompt continues through successive reviews. After an edit,
+  include the changed module again. The same approval covers this work.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.

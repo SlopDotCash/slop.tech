@@ -38,6 +38,7 @@ interface EditorOperation {
 const StudioContext = Schema.Struct({
   format: Schema.Literal("slop.tech/1"),
   server: Schema.optional(Schema.Boolean),
+  shared: Schema.optional(Schema.Literal(true)),
   apiChecks: Schema.optional(ApiChecks),
   requirements: Schema.optional(Schema.String.check(Schema.isMaxLength(32000))),
   listing: Schema.optional(ListingSchema),
@@ -369,7 +370,10 @@ const snapshot = () => {
   const primary = /^(?:(?:apps\\/app\\/)?(?:src\\/(?:App\\.tsx|main\\.tsx|server\\/(?:index|worker)\\.vibe)|server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)|index\\.html|package\\.json))$/;
   const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
   const rank = name => name === target ? -2 :
-    focus === "backend" && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
+    focus?.order && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
+    (focus === "sharing" || focus === "selector" || focus?.assertion) && (name === "server/check.mjs" || name === "apps/app/server/check.mjs") ? -1 :
+    focus === "list" && /^(?:apps\\/app\\/)?(?:src\\/App\\.tsx|server\\/index\\.(?:mjs|ts))$/.test(name) ? -1 :
+    (focus === "backend" || focus?.assertion) && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
     requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
     hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));

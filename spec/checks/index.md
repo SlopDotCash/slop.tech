@@ -156,6 +156,12 @@ or version file, require the reviewed source digest for that layout.
 Use its own generator for the application's machines and its original
 Dafny installation command. Substituting a newer generator can change
 the types exported by existing models.
+When that workspace also owns the runner's tests, install its Quint
+evaluator first and run the complete root suite before the frozen check.
+The tests start their own package fixtures. Running those fixtures inside
+the check suppresses the receipts the tests verify. Leave the suite and
+its receipts intact. The frozen check must still verify its own inputs.
+Count the time under Tests and fail that stage if either run fails.
 Resolve its dependencies there. A version label alone cannot authorize
 running project code as the verifier.
 When the project includes contract tests, run them against disposable
@@ -224,6 +230,9 @@ Open the packaged homepage in Chromium before the journey, using those
 same public files, Worker, storage and host. Leave the page connected
 through the journey. Keep cookies isolated between browser contexts.
 Deliver live response bodies as a stream and close them with the reader.
+For the discussion journey, subscribe before the writer publishes. Verify
+that the other browser receives that post on the open stream and can
+still read it from the board after a reload.
 Finish the interactive journey within three minutes of opening the page.
 A stalled request or stream fails the interaction and releases the browser.
 Count completed API outcomes from the browser and direct checks together.
@@ -237,9 +246,26 @@ For a plan with both writes and reads, the browser must start a new
 planned read after a successful planned write from the page. A read
 from the test runner, an unrelated route, or a response already in
 flight cannot establish that the interface can retrieve saved work.
-Tell the agent when the browser never read the saved change. When the
-browser instead timed out on a specific step, identify that line in
-the journey without copying the selector, page content or URL.
+For a plan that shares changes, also require a successful planned read
+started by a different browser session after a successful planned write.
+Give each browser context its own private identity. Tabs of one context
+count as one session. A direct API client cannot replace either session.
+The journey compares the actual value or verifies the promised privacy
+from the other session. Tell the agent which interaction is missing.
+Tell the agent when the browser never read the saved change. Distinguish
+waiting too long from a single browser action matching several elements.
+Locate the failing step in the journey without copying the selector,
+page content or URL. Never attribute a browser error to a successful
+request. Reserve request context for failed responses and assertions.
+For a failed assertion in the journey, retain its line and column.
+Include the last observed request number, method and status as context
+when available. The last response need not be the cause. If an equality
+check compares that status with a single different approved status on
+the same method and route, link the corresponding story by its position
+in the plan. Leave ambiguous matches unlinked. For a strict comparison
+of short lists of text or integer values, distinguish a change of order
+from a change of membership. Count duplicates. Never copy the assertion
+text or any of the compared values into the report.
 The generated server journey checks the API through HTTP. It can open a
 second page and inspect the rendered app after a reload. It has no direct
 access to Worker bindings. Verify saved content with a fresh read, then
@@ -278,6 +304,13 @@ for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
 using scripted model replies. Build the commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
+In The Feed, post from one account. Check delivery on an open stream
+and read the saved conversation in a separately signed-in browser.
+Use the published slop.cash repository’s main branch at the recorded
+revision. Run its release evidence tests as shipped with that revision.
+Verify session isolation, reject a replayed assertion and
+check the wallet sign-in preference from a second sign-in to the account.
+Use disposable credentials and leave real login providers disconnected.
 Report both revisions, the verified tree, the workflow and artifact
 digests, the API expectations and the provider names still needed.
 This exercise covers the editor, the application and disposable services.
@@ -287,9 +320,12 @@ hosted generator. Never update the original checkout or publish the run.
 If the selected repository lacks the approved commit, stop before install.
 For a failed workflow report the check stage, failure category and any
 safe API observation. Keep file contents and subprocess output private.
-Remove the disposable copy on every exit. Retry a late tool cache write
-during cleanup. If cleanup still fails, preserve the original stage and
-failure, warn that the builder must be discarded and withhold success.
+When the deadline expires or the operator cancels, stop the verifier and
+its child processes, including test workers in separate process groups.
+Leave concurrent checks running. Remove the disposable copy on every exit.
+Retry a late tool cache write during cleanup. If cleanup still fails,
+preserve the original stage and failure, warn that the builder must be
+discarded and withhold success.
 
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent
@@ -300,7 +336,11 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
-Give a large revision up to four hours to run, including generation,
+Report the active verification phase during long checks. The pinned
+runner can announce overlapping work. Track start and finish together
+and show only a recognized activity, never a path, log or claimed pass.
+A phase announcement has no bearing on the final receipt.
+Give a large revision up to six hours to run, including generation,
 verification and packaging. Stop the machine as soon as work finishes.
 Use the same limit for the leased machine, the GitHub job and the
 isolated reproduction. Keep the existing allowance for queueing and
@@ -310,7 +350,12 @@ A GitHub timeout still needs the matching run and current revision.
 Keep the actual stage durations even when one stage exceeds ten minutes.
 The ten-minute grace period for a billing pause applies separately.
 Polling an in-progress command does not complete a stage or start a new
-machine. Reduce a large verifier report to its required stage outcomes
+machine. Assign one container to each internal attempt at dispatch.
+Before the report arrives, show that container's activity only for the
+active run. A report from another container cannot complete the attempt.
+Progress carries no result, billing, repair, preview or release authority.
+Stop following it on cancellation, replacement or the first result.
+Reduce a large verifier report to its required stage outcomes
 and elapsed times inside the sandbox. Require agreement between the
 verifier's exit status, every result row and the overall result.
 
@@ -320,6 +365,13 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def mayWatchRevision(r: Run): bool =
+  not(r.external) and arrived(r) and r.result == Running and r.position == 0
+
+pure def lawProgressEndsWithReport(r: Run, seconds: int, restored: bool): bool =
+  canReportRevisionChecks(r, seconds, restored) implies
+    not(mayWatchRevision(reportRevisionChecks(r, seconds, restored)))
 ```
 
 ### A stage runs only when every stage before it passed
@@ -487,10 +539,24 @@ options. Leave the checkout and custom configurations untouched.
 
 When Types fails on a source file, the two runners can report the
 compiler's diagnostic number, line and column with a digest of a tracked
-file name at the checked commit. Never pass through compiler text,
+file name at the checked commit. Attach up to eleven other distinct
+diagnostic locations from the same reported file in their original
+order. Each has only the diagnostic number, line and column. Skip
+malformed coordinates and other files. Never pass through compiler text,
 absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
+
+If the browser reports an uncaught error while applying a list operation
+to another kind of value, identify the data mismatch without exposing a
+variable, URL, stack trace or response body. Show the agent the server
+and the page together. Give each frozen check a short private temporary
+directory. A deeply nested workspace can prevent the browser from
+opening its local socket. Remove the directory on success or failure.
+When the only failures are timeouts starting Chromium or capturing the
+page, repeat the frozen check once on the same checkout within the same
+deadline. Count both attempts. Require the full passing report before
+advancing. A repeated browser timeout cannot trigger a source repair.
 
 ```quint
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =

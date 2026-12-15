@@ -13,15 +13,16 @@ export const testWorkers = {
 }
 
 const assertion = "slop_assert_v1_" + token()
+const secondAssertion = "slop_assert_v1_" + token()
 const issuedAt = Math.floor(Date.now() / 1000) * 1000
-export const testRows = [{
+export const testRows = [assertion, secondAssertion].map(ticket => ({
   table: "identity_assertions",
   values: {
-    token_hash: createHash("sha256").update(assertion).digest("hex"),
+    token_hash: createHash("sha256").update(ticket).digest("hex"),
     github_actor_id: "2101", github_login: "account-one", github_node_id: "U_first",
     audience: "slop-points-web", created_at: new Date(issuedAt).toISOString(), expires_at: new Date(issuedAt + 90_000).toISOString(),
   },
-}]
+}))
 
 export const testBindings = { SLOP_ENVIRONMENT: "staging" }
 
@@ -79,6 +80,10 @@ export default async function check(request, { page, open }) {
   await settings.getByRole("button", { name: "Turn on", exact: true }).waitFor()
   assert.deepEqual(await call(account, "points/wallet-sign-in/setting"), [200, { enabled: false, signedInWith: "github" }])
   assert.equal((await call(account, "points/me"))[1].actor.login, "account-one")
+  const [signedIn, sameMember] = await call(page, "points/join", { assertion: secondAssertion, public: true })
+  assert.deepEqual([signedIn, sameMember.actor?.login], [200, "account-one"])
+  assert.deepEqual(await call(page, "points/wallet-sign-in/setting"), [200, { enabled: false, signedInWith: "github" }])
+  assert.deepEqual(await call(page, "points/signout", {}), [200, { signedOut: true }])
   assert.deepEqual(await call(account, "points/signout", {}), [200, { signedOut: true }])
   assert.deepEqual(await call(account, "points/me"), [200, null])
   assert.equal((await call(account, "points/wallet-sign-in/setting"))[0], 401)

@@ -362,7 +362,7 @@ function summary(checked: Checked) {
   if (checked.kind === "failed") {
     const { kind, seconds, failedSeconds, issue, probe, compiler } = checked
     return { kind, seconds, failedSeconds, stage: orderedStages[seconds.length], issue, probe,
-      ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column } } : {}) }
+      ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column, related: compiler.related } } : {}) }
   }
   const { assets, server } = checked.bundle
   return {
@@ -451,13 +451,13 @@ export effect function createApplication(directory: string, original: string) {
     const path = "server/feedLimit.ts"
     const verification = discussionBuild(original, directory, path)
     const { session, serve } = try managedApplication(verification)
-    const before = 'pageSize: number = "10"'
+    const before = 'pageSize: number = "10"\nexport const fallbackSize = missingSize'
     const backend = 'import { pageSize } from "./feedLimit.ts"\n' + server.replace('Number(url.searchParams.get("limit"))', 'Math.min(pageSize,Number(url.searchParams.get("limit")))')
     const creation = try Effect.sync(() => discussionCreation(backend, { path, content: "export const " + before + "\n" }))
     try session.script([
       ...creation,
       { kind: "tool_use", name: "write", input: {
-        files: [], edits: [{ path, before, after: "pageSize: number = 10" }], next: "Submit the correction.",
+        files: [], edits: [{ path, before, after: "pageSize: number = 10\nexport const fallbackSize = pageSize" }], next: "Submit the correction.",
       } },
       { kind: "tool_use", name: "build", input: { summary: "Use a numeric page size.", files: [] } },
     ])
@@ -473,6 +473,7 @@ export effect function createApplication(directory: string, original: string) {
     if (outcome.seconds.length !== 5 || outcome.compiler?.code !== "TS2322" || outcome.compiler.file !== fingerprint([path])) {
       return { ...details, sha: first.sha, repairs: 0, checked: summary(outcome) }
     }
+    if (!outcome.compiler.related?.some(issue => issue.line === 2 && issue.code === "TS2304")) throw "Missing related compiler error"
     if (!fixed) throw "No automatic repair"
     const failure = { sha: first.sha, ...summary(outcome) }
     const checked = summary(fixed.result)

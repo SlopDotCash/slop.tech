@@ -36,6 +36,7 @@ catalog:
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
   effect: 4.1.1
+  es-module-lexer: 2.3.2
   eslint: ^10.16.0
   eslint-plugin-better-tailwindcss: ^4.11.0
   eslint-plugin-boundaries: ^7.4.5

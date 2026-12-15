@@ -55,6 +55,7 @@ import {
   followsBranch,
   handoffOf,
   hostingOf,
+  revisionActivityOf,
   revisionChecks,
   revisionSource,
   retryFor,
@@ -140,6 +141,8 @@ function Conversation({ messages, active, undo, verified }: {
   const lastRequest = messages.findLastIndex((message) => message.from === "user")
   const lastReply = messages.findLastIndex((message) => message.from === "agent" && message.kind === "summary")
   const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
+  const repaired = (active.checksPassed || active.merged) ? messages.filter((msg, index) =>
+    msg.from === "system" && msg.kind === "progress" && msg.failedCheck && index > lastRequest && index < lastReply) : []
   const retried = (active.checksPassed || active.merged) && messages.some((msg, index) =>
     msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
   return messages.map((msg, index) => {
@@ -158,7 +161,13 @@ function Conversation({ messages, active, undo, verified }: {
           {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
           {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
-          {verified && retried && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
+          {index === lastReply && repaired.length ? (
+            <details className="mt-1 text-sm text-muted-foreground">
+              <summary className="cursor-pointer">Earlier failed checks</summary>
+              {repaired.map((attempt) => <p key={attempt.id} className="mt-1 whitespace-pre-wrap">{attempt.text}</p>)}
+            </details>
+          ) : null}
+          {verified && (retried || repaired.length > 0) && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
           {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
         {index === lastRequest ? undo : null}
@@ -819,7 +828,9 @@ function useThreadWorkspace(where: Where) {
   const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const threads = projectThreads(liveThreads, listedThreads, active)
-  const checks = resolveChecks(checksLive)
+  const revisionFrame = useFrame(where.runtime, canBuild ? revisionActivityOf(where.org, projectId, checksLive) : undefined, "missing")
+  const activity = revisionFrame.kind === "value" && !revisionFrame.refreshing ? revisionFrame.value.activity : undefined
+  const checks = resolveChecks(checksLive, activity)
   const preview = branchChanged ? { state: "None" as const } : resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
   const buildSteps = deriveBuildSteps(active, checks, preview)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
@@ -837,7 +848,7 @@ function useThreadWorkspace(where: Where) {
     : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
     : working ? active.mode === "plan" && active.buildState?.phase !== "writing" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
     : active.buildState?.developing ? "Saving your changes"
-    : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activeStage ? `Checking ${checks.activeStage}` : "Running checks"
+    : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activity ?? "Running checks"
     : undefined
   const focus = studioFocus(where)
   const stale = !!focus.revision && focus.revision !== revision && (!followBranch || !!revision)
@@ -904,7 +915,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
-    : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activeStage ? `Checking ${checks.activeStage}` : "Waiting for branch checks"
+    : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activity ?? "Waiting for branch checks"
     : active.merging ? "Merging for release"
     : active.buildState?.developing ? "Saving your changes"
     : active.conflict ? "Resolve the conflict in Chat"
@@ -915,7 +926,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : source && checks.result === "Passed" ? "Import verified"
     : canMerge ? "Build complete"
     : reviewingPlan ? "Review your plan"
-    : checks.activeStage ? `Checking ${checks.activeStage}`
+    : checks.activity ? checks.activity
     : active.state === "working" ? active.buildState?.currentStep ?? "Building"
     : active.merged ? "Checking merged revision"
     : source ? "Checking imported revision"
