@@ -1,0 +1,31 @@
+name: Check public Slop examples on prod 6a2d4f5a
+on:
+  push:
+    branches: [codex/slop-public-prod69a]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter vibecloud-monorepo
+      - name: Check home, plans, the three studios, downloads and video at three widths
+        run: |
+          mkdir receipts
+          pnpm exec node verify-public.mjs --host=prod --tag=prod69a --sha=6a2d4f5afdb99fbd87e8a13abf882e29b9b6e742 --shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: public-prod69a
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 1
