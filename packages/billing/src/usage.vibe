@@ -132,7 +132,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
   store.run("insert or replace into row (area,kind,id,body) values ('billing',?,?,?)", carryKind, item.project, JSON.stringify({ creditCarry, costCarry: line.costCarry }))
   if (item.kind === "cache") {
     const day = receiptKey([item.kind, item.project, new Date(at).toISOString().slice(0, 10)])
-    const [existing] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='usageReceipt' and id=?", day)
+    const [existing] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='cacheReceipt' and id=?", day)
     const previous = existing && (try orDie(Schema.decodeUnknownEffect(Schema.fromJsonString(CacheReceipt))(existing.body)))
     const row: UsageReceipt = {
       kind: "usageReceipt", meter: item.kind, id: day, project: item.project, at,
@@ -142,7 +142,7 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
       creditTicks: (previous?.creditTicks ?? 0) + item.bytes * cacheRetailTicks / cacheGbBytes,
       providerTicks: (previous?.providerTicks ?? 0) + item.bytes * cacheProviderTicks / cacheGbBytes,
     }
-    store.run("insert or replace into row (area,kind,id,body) values ('billing','usageReceipt',?,?)", day, JSON.stringify(row))
+    store.run("insert or replace into row (area,kind,id,body) values ('billing','cacheReceipt',?,?)", day, JSON.stringify(row))
     return
   }
   const rate = rateOf(item)
@@ -160,6 +160,11 @@ export effect function recordUsage(cell: CellRef, key: InstanceKey, event: Extra
 }
 
 export const supportUsageKey = "support-usage" as InstanceKey
+const receiptHistory = `(
+  select body, rowid as position, json_extract(body,'$.at') as settled from row where area='billing' and kind='usageReceipt'
+  union all
+  select body, rowid as position, json_extract(body,'$.at') as settled from row where area='billing' and kind='cacheReceipt'
+)`
 export const SupportUsage = Schema.Struct({
   project: resource.project, calls: count, tokens: count, seconds: count, charged: count, prompts: count,
 })
@@ -172,7 +177,7 @@ export effect function usageRows(key: InstanceKey) {
         select json_extract(body, '$.project') as project, json_extract(body, '$.meter') = 'surplus' as calls,
                coalesce(json_extract(body, '$.inputTokens') + json_extract(body, '$.outputTokens'), 0) as tokens,
                coalesce(json_extract(body, '$.seconds'), 0) as seconds, json_extract(body, '$.charged') as charged, 0 as prompts
-        from row where area = 'billing' and kind = 'usageReceipt'
+        from ${receiptHistory}
         union all
         select id, 0, 0, json_extract(body, '$.seconds'), json_extract(body, '$.charged'), 0
         from row where area = 'billing' and kind = 'machineUsage'
@@ -186,7 +191,7 @@ export effect function usageRows(key: InstanceKey) {
   }
   if (key !== "") return []
   const rows = (try CellStore).rows<{ readonly body: string }>(
-    "select body from row where area='billing' and kind='usageReceipt' order by json_extract(body, '$.at') desc, rowid desc limit 100",
+    `select body from ${receiptHistory} order by settled desc, position desc limit 100`,
   )
   return try orDie(Effect.forEach(rows, ({ body }) => storedReceipt(body)))
 }
@@ -199,8 +204,7 @@ export effect function monthlyReport(store: Pick<SqlDriver, "rows">, invoices: R
   const usage = store.rows(
     `select json_extract(body, '$.project') as project, json_extract(body, '$.meter') as meter,
        sum(coalesce(json_extract(body, '$.readings'), 1)) as receipts, sum(json_extract(body, '$.charged')) as charged
-     from row where area='billing' and kind='usageReceipt'
-       and json_extract(body, '$.at') >= ? and json_extract(body, '$.at') < ?
+     from ${receiptHistory} where settled >= ? and settled < ?
      group by project, meter
      union all
      select json_extract(id, '$[1]') as project, json_extract(id, '$[2]') as meter,

@@ -202,8 +202,10 @@ a new receipt ID. A different byte count for that hour is refused. Cache
 uses no free build seconds. It settles at the [byte-hour rate](./prices.md#cache-keeps-fractional-byte-hour-charges-for-each-project)
 within the same project and organization limits as other infrastructure.
 Billing combines a project's cache receipts for each UTC settlement day
-into one line showing its byte-hours, provider cost, quote and actual debit.
-The monthly report counts the individual hourly readings.
+into one line showing its GB-hours, provider cost, quote and actual debit.
+The monthly report counts the individual hourly readings. Cache summaries
+use a separate record kind so a previous wallet reader can still decode
+the original receipts after a rollback.
 
 Each project carries fractional credit and provider cost between readings.
 All accepted seconds and model calls count toward provider cost. Only time

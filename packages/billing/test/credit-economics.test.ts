@@ -237,6 +237,9 @@ it('Cache settles byte-hours across keys and preserves paid fractions during a c
     assert.equal(account.wallet().spent, 1);
     await settle(40);
     assert.deepEqual([account.wallet().spent, account.wallet().machineProviderMilli, account.wallet().freeSecondsUsed], [2, 1708, 0]);
+    assert.equal(account.db.rows("select id from row where area='billing' and kind='usageReceipt'").length, 0);
+    const totals = account.db.rows<{ readings: number }>("select sum(json_extract(body,'$.readings')) as readings from row where area='billing' and kind='cacheReceipt'");
+    assert.equal(totals[0]?.readings, 41);
   } finally {
     account.db.close();
   }
