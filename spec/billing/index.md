@@ -680,6 +680,10 @@ pure def sometimesPlanPaidWithBillingMembers(w: Wallet): bool = w.paidFor > 0 an
 > wallet that only I or my own setting can refill, so that no bill is ever a
 > surprise.
 
+The spending meter names the month and distinguishes usage from the
+monthly spending cap. During a trial its label also gives the days left
+and any reported remaining trial points. The cap is never the balance.
+
 When builds pause, each waiting thread shows how to resume them. An Owner
 or Billing member can raise the cap, buy points or, after a declined plan
 charge, use another card. Other members can send a cap increase request

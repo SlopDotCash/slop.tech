@@ -13,12 +13,13 @@ interface MeterProps {
 const facts = (meter: MeterFrame) => {
   const ratio = meter.capCents > 0 ? committedCents(meter) / meter.capCents : 1
   const paused = ratio >= 1 || meter.buildsPaused === true
+  const trial = meter.trialDaysLeft !== undefined && meter.trialCreditCents !== undefined ? `, ${points(meter.trialCreditCents)} left in trial` : ""
   const stopLabel = meter.stop ? (meter.stop.stopped ? "Production stopped" : `Production stops in ${untilText(meter.stop.leftMinutes)}`) : undefined
   return {
     ratio,
     paused,
     when: meter.trialDaysLeft === undefined ? meter.month : `Trial, ${meter.trialDaysLeft}d left`,
-    label: `${points(meter.spentCents)} of ${points(meter.capCents)} spent in ${meter.month}${meter.domainHoldCents ? `, ${points(meter.domainHoldCents)} reserved` : ""}${meter.trialDaysLeft === undefined ? "" : `, ${meter.trialDaysLeft} trial days left`}${ratio >= 1 ? ", builds paused at the cap" : paused ? ", builds paused" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
+    label: `${points(meter.spentCents)} spent in ${meter.month}, monthly cap ${points(meter.capCents)}${trial}${meter.domainHoldCents ? `, ${points(meter.domainHoldCents)} reserved` : ""}${meter.trialDaysLeft === undefined ? "" : `, ${meter.trialDaysLeft} trial days left`}${ratio >= 1 ? ", builds paused at the cap" : paused ? ", builds paused" : ""}${stopLabel ? `, ${stopLabel}` : ""}`,
     mark: stopLabel ? "stop" : paused ? "pause" : undefined,
   } as const
 }
@@ -31,7 +32,7 @@ function Mark({ meter }: { readonly meter: MeterFrame }) {
 export function RailMeter({ meter, to }: MeterProps) {
   const f = facts(meter)
   return (
-    <Link to={to} aria-label={f.label} className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3 text-foreground no-underline transition-colors hover:border-input">
+    <Link to={to} aria-label={f.label} title={f.label} className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3 text-foreground no-underline transition-colors hover:border-input">
       <span className="flex items-center justify-between text-xs text-muted-foreground">
         <span>{f.when}</span>
         <Mark meter={meter} />
@@ -48,8 +49,9 @@ export function RailMeter({ meter, to }: MeterProps) {
 }
 
 export function MeterAmount({ meter, to, inRail }: MeterProps & { readonly inRail: boolean }) {
+  const { label } = facts(meter)
   return (
-    <Link to={to} aria-label={facts(meter).label} className={cn("flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-foreground tabular-nums hover:bg-muted", inRail && "lg:hidden")}>
+    <Link to={to} aria-label={label} title={label} className={cn("flex items-center gap-1 rounded-md px-1.5 py-1 text-sm text-foreground tabular-nums hover:bg-muted", inRail && "lg:hidden")}>
       <Mark meter={meter} />
       {points(meter.spentCents)}
     </Link>
