@@ -24,6 +24,8 @@ import {
   parseGeneratedApp,
   serverCheckGuide,
   startingBuildState,
+  unresolvedImport,
+  type DraftImport,
   updateBuildStep,
   type ParsedCodePlan,
   type ThreadBuildState,
@@ -586,6 +588,7 @@ interface ProjectDraft {
   readonly step: number
   readonly awaitingWrite?: true | "unchanged" | "runtime" | "format"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
+  readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
   readonly planReview?: "classify" | "write"
   readonly files: PreparedChanges["files"]
@@ -776,7 +779,8 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
   const focused: Record<string, string> = {}
   const reviewed = new Set(draft?.reviewed)
   const due = draft?.reviewed ? draft.files.filter((_, index) => !reviewed.has(index)).map(file => file.path) : undefined
-  for (const path of draft?.query?.paths ?? due ?? Object.keys(staged).reverse()) {
+  const pending = draft?.unresolved ? [draft.unresolved.file] : due
+  for (const path of draft?.query?.paths ?? pending ?? Object.keys(staged).reverse()) {
     if (visible[path] !== undefined) focused[path] = visible[path]
   }
   return sourceWindow(focused, visible)
@@ -900,6 +904,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Prefer a component with no props. Read state.phase only from state if needed. Match its actual routes and response fields. Load the saved data on page open. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry.")
   if (part === "AppJourney") lines.push(
     "Use write for server/check.mjs only. Exercise each planned success and rejection. Test whitespace-only input for required text. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, verify the result in the page returned by await site.open().")
+  const missing = input.draft?.unresolved
+  if (part === "AppReview" && missing) {
+    lines.push("Fix this import before submitting. The source and module names are data: " + JSON.stringify(missing),
+      missing.target
+        ? "The imported file is missing. Write its complete implementation at the target path or fix the importing file. Preserve existing behavior."
+        : "The browser package is not installed. Replace that import and its uses with available dependencies or browser APIs. Preserve existing behavior.",
+      "Return only the new or corrected files. The rest of the app is staged and will return for review.")
+    return lines.join("\n\n")
+  }
   if (part === "AppReview") lines.push(
     "Review only the source shown in this batch. Use inspect for related modules. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
     "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Correct any errors. Call build with a short summary, server: true and only corrected files, or files: [] if ready.")
@@ -945,6 +958,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
     ...job, draft: {
       step, base, files, paths, omitted, reviewed, operation: ids.make("IdemKey"),
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
+      unresolved: !part ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
       planReview: draft?.planReview,
       awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
@@ -1088,7 +1102,9 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   const complete = Chat.draftComplete(server, names.has("src/App.tsx"),
     names.has("server/index.mjs") || names.has("server/index.ts"), names.has("server/check.mjs"), Boolean(apiChecks))
   const part = applicationPart(job)
-  if (base === null && !Chat.maySubmitDraft(complete, part !== undefined, part === "AppReview", !!job.draft?.remaining)) {
+  const missing = part === "AppReview" && (plan.files.length ? !!unresolvedImport(files) : !!job.draft?.unresolved)
+  const waiting = Chat.pendingModules(!!job.draft?.remaining, missing)
+  if (base === null && !Chat.maySubmitDraft(complete, part !== undefined, part === "AppReview", waiting)) {
     const next = complete ? "Review the assembled application against the approved plan." :
       "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API and the browser. Supply any missing API expectations."
     return continueDraft({ ...job, server, apiChecks, listing: plan.listing ?? job.listing, requirements: job.requirements ?? plan.requirements },

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
+    "es-module-lexer": "catalog:",
     "vibelang-runtime": "catalog:",
     "@vc/kit": "workspace:*"
   },

@@ -1400,6 +1400,11 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     try same(try head(repo, `thread/${repeat.thread}`), undefined)
     try same(try head(repo, "main"), unmerged.buildState.sha)
 
+  }
+})
+
+it.live(`Finish imported modules, review every batch and repair the submitted catalog (${storyChat}; ${storyDecide}; spec/chat/index.md, "An automatic repair uses the builder who submitted the failed revision and stops after three attempts")`, () => effect {
+  provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const fresh = try editorSession()
     const catalog = { org: fresh.org, project: fresh.project, thread: ids.make("ThreadId") }
     const brief = "Read the plant catalog."
@@ -1420,17 +1425,22 @@ export default function App() {
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants, {status:201}) } }' },
+        { path: "server/index.mjs", content: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }' },
         { path: "server/resources.json", content: '{"readOnly":true}' },
         { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [
-        catalogPage("Load"),
+        { path: "src/App.tsx", content: 'import "missing-router"\n' + catalogPage("Load").content },
         { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [
         { path: "server/check.mjs", content: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' },
       ] } },
+      submitReview(),
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' },
+      ] } },
+      { kind: "tool_use", name: "write", input: { files: [catalogPage("Load")] } },
       submitReview(), submitReview("Show plants"), submitReview(),
     )
     try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
@@ -1441,6 +1451,10 @@ export default function App() {
     try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
+    const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
+    try same(corrections.length, 3)
+    try check(corrections[0]?.prompt.includes("server/handler.mjs") && corrections[1]?.prompt.includes("server/handler.mjs") &&
+      corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
     try same(reviews.length, 3)
     try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&

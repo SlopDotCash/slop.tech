@@ -430,8 +430,14 @@ last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
 
-Before submitting a new server app, review the exact content of every
-staged file. When the draft exceeds one prompt, bring the modules still
+Before submitting a new server app, check its static imports. A file
+that points to a missing source module or an unavailable package still
+needs work. Give the agent the importing file and the missing name. It
+can write the dependency, change the import or use the installed runtime.
+Keep named work outstanding even if an import changes. Check the revised
+source again before review. Unrecognized syntax still goes through the
+compiler and the Worker bundler. Do not execute the draft to inspect it.
+Review the exact content of every staged file. When the draft exceeds one prompt, bring the modules still
 due for review to the front of the next prompt. A submission confirms
 only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Reading files alone
@@ -620,8 +626,14 @@ pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJo
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart
 
+pure def pendingModules(named: bool, unresolved: bool): bool =
+  named or unresolved
+
 pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool, pending: bool): bool =
   complete and not(pending) and (not(firstServerBuild) or reviewing)
+
+pure def lawResolveDraftImports(named: bool, unresolved: bool): bool =
+  (named or unresolved) implies not(maySubmitDraft(true, true, true, pendingModules(named, unresolved)))
 
 pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool, pending: bool): bool =
   maySubmitDraft(complete, true, reviewing, pending) implies (complete and reviewing and not(pending))

@@ -1,6 +1,7 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Decide what waits on me"
 import { ApiChecks, ListingSchema, viewPath, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
+import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
 import type { ApplicationPart, Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
@@ -112,8 +113,55 @@ const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), apiChe
 const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(SourceFile) })
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
 const strict = { onExcessProperty: "error" } as const
-const RuntimeManifest = Schema.fromJsonString(Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }))
-const runtimePackages = Object.keys(Schema.decodeUnknownSync(RuntimeManifest)(starter["package.json"]).dependencies).join(", ")
+const packages = Schema.Record(Schema.String, Schema.String)
+const RuntimeManifest = Schema.fromJsonString(Schema.Struct({ dependencies: packages, devDependencies: packages }))
+const runtime = Schema.decodeUnknownSync(RuntimeManifest)(starter["package.json"])
+const runtimePackages = Object.keys(runtime.dependencies).join(", ")
+
+function declaredImports(content: string) {
+  try {
+    return parseImports(content)[0]
+  } catch {
+    const end = content.search(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|const|let|var)\s/m)
+    if (end > 0) {
+      try {
+        return parseImports(content.slice(0, end))[0]
+      } catch {
+        return []
+      }
+    }
+    return []
+  }
+}
+
+export interface DraftImport {
+  readonly file: string
+  readonly name: string
+  readonly target?: string
+}
+
+/** @throws {never} */
+export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftImport | undefined {
+  const names = new Set([...Object.keys(starter), ...files.map(file => file.path)])
+  for (const { path, content } of files) {
+    if (!/\.(?:[jt]sx?|mjs)$/.test(path)) continue
+    for (const { n: name, d } of declaredImports(content)) {
+      if (d !== -1 || !name || name.length > 256) continue
+      if (/^\.\.?\//.test(name)) {
+        const target = URL.parse(name, "https://draft.invalid/" + path)?.pathname.slice(1)
+        if (!target || !sourcePath.test(target) || names.has(target)) continue
+        if (/\.jsx?$/.test(target) && [".ts", ".tsx"].some(ext => names.has(target.replace(/\.jsx?$/, ext)))) continue
+        return { file: path, name, target }
+      }
+      if (!path.startsWith("src/") || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
+      const dependency = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/")
+      if (!Object.hasOwn(runtime.dependencies, dependency) && !Object.hasOwn(runtime.devDependencies, dependency)) {
+        return { file: path, name }
+      }
+    }
+  }
+  return undefined
+}
 const Question = Schema.Struct({ question: Schema.NonEmptyString })
 const plan = {
   name: "plan",
