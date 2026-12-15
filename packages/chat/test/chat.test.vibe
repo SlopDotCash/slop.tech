@@ -1491,11 +1491,19 @@ export default function App() {
       runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2 }, expectation: 1,
       diagnostic: "The last request was GET with HTTP 201.",
     }, 33)
-    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Return the expected response for the plant catalog.", files: [
-        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants) } }' },
-      ],
-    } })
+    const worker = "server/index.mjs"
+    const correction = { path: worker, before: "Response.json(plants, {status:201})", after: "Response.json(plants)" }
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Correct the response.", edits: [
+          { path: worker, before: "./handler.mjs", after: "./discarded.mjs" },
+          { path: worker, before: "status:202", after: "status:200" },
+        ],
+      } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Return the expected response for the plant catalog.", edits: [correction],
+      } },
+    )
     const runtime = try fresh.cells.at(target)
     try runtime.command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "checks", key: runKey, seq: 33 } } })
     try fresh.cells.deliverAll()
@@ -1504,6 +1512,10 @@ export default function App() {
     const focus = repair.messages.at(-1)?.prompt ?? ""
     try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
       focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
+    try check(focus.includes("That whole batch was discarded") && focus.includes("Preserve the expected status"),
+      "an unmatched edit discards even valid replacements and preserves the assertion")
+    const corrected = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${worker}`, { headers: repoHeaders }))
+    try same(corrected.text, 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants) } }')
     try same((try tip(fresh.repo, branch))?.parents, [catalogState.buildState.sha])
     for (const seq of [34, 35, 36]) {
       const before = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the remaining repair allowance")

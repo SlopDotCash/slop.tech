@@ -503,6 +503,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
+  A repair can replace exact excerpts of submitted files. A single
+  mismatch discards the entire edit. Check that the corrected child
+  retains the other files and the approved API and browser assertions.
   Without another user message, check the repaired child
   commit against the same plan, including the browser and private Worker.
   Require Chat to reach review and Hosting to issue a private preview
