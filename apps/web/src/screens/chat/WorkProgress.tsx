@@ -101,7 +101,7 @@ export function DesignPreview({ preview, registration, point, onPoint, onRefresh
   }
 
   return (
-    <Card className="flex min-w-0 flex-col gap-4 p-3 sm:p-4">
+    <Card className="flex min-h-0 min-w-0 flex-col gap-4 p-3 sm:p-4 xl:overflow-y-auto">
       {preview.state === "Live" ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted px-3 py-2">

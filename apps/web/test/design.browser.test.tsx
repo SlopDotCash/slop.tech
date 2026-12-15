@@ -1,0 +1,93 @@
+// spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting/index.md, "Story: Preview every change"
+import { assert, it } from "@effect/vitest"
+import { ids, threadNumberOf } from "@vc/kit"
+import { act } from "react"
+import { page } from "vitest/browser"
+import "../src/main.css"
+import { appJourney } from "./attachment-journeys.tsx"
+import { waitForUi } from "./wait-for-ui.ts"
+
+await import("../src/Workspace.tsx")
+
+const { orgId, mountApp } = appJourney()
+
+function visible(element: Element) {
+  const box = element.getBoundingClientRect()
+  assert.isAbove(box.height, 0)
+  assert.isAtLeast(box.top, 0)
+  assert.isAtMost(box.bottom, window.innerHeight)
+  assert.isTrue(element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)))
+  return box
+}
+
+it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Talk to one chat per project")', async () => {
+  await page.viewport(1440, 800)
+  const policy = document.createElement("meta")
+  policy.httpEquiv = "Content-Security-Policy"
+  policy.content = "frame-src 'none'"
+  document.head.append(policy)
+  const projectId = ids.make("ProjectId")
+  const threadId = ids.make("ThreadId")
+  const project = `project:${orgId}/${projectId}`
+  const sha = "a".repeat(40)
+  const runKey = `refs/heads/thread/${threadId}:${sha}`
+  const previewUrl = `https://tenant-stage.slop.tech/_slop/preview/${"f".repeat(64)}/${sha}/`
+  const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
+  const first = "Design the booking form."
+  const last = "The booking form is ready."
+  const app = mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
+    [`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`]: { state: { threads: [{
+      id: threadId, title: "Booking form", state: "review", checksPassed: true,
+      buildState: { phase: "ready", currentStep: "Ready", steps: [], sha, runKey },
+      messages: [
+        { id: "first", from: "user", text: first },
+        { id: "failure", from: "agent", kind: "error", text: "The provider was unavailable." },
+        { id: "again", from: "user", text: "Try again and include all available dates. ".repeat(80) },
+        { id: "last", from: "agent", kind: "summary", text: last },
+      ],
+    }] } },
+    [`${project}/review/review`]: { state: { version: 1, approvals: 0, changes: 0, share: { on: false, link: "", opens: 0 }, comments: [] } },
+    [`${project}/checks/${runKey}`]: {
+      state: { trigger: "Push", position: stages.length, result: "Passed" },
+      rows: [{ kind: "checks_detail", runKey, thread: threadId, sha, stages: stages.map((name) => ({ name, status: "ok" })) }],
+    },
+    [`${project}/hosting/`]: { state: { pushed: 1 }, rows: [{
+      kind: "hosting_detail", previews: [{ thread: threadNumberOf(threadId), threadId, sha, state: "Live", previewUrl }],
+    }] },
+  } })
+  await app.shows("Versions and client comments")
+  await app.shows("Open preview")
+  await app.shows(last)
+  await act(async () => { await document.fonts.ready })
+  const history = page.getByRole("region", { name: "Conversation history" }).element()
+  const composer = page.getByRole("textbox", { name: "Message coordinator" }).element().closest("form") ?? assert.fail("Missing composer")
+  const preview = document.querySelector('iframe[title="Live preview"]') ?? assert.fail("Missing preview")
+  const latest = page.getByText(last, { exact: true }).element()
+  const earliest = page.getByText(first, { exact: true }).element()
+  const input = visible(composer)
+  const canvas = preview.getBoundingClientRect()
+  const transcript = history.getBoundingClientRect()
+  assert.isAbove(history.scrollHeight, history.clientHeight)
+  assert.isAbove(canvas.height, 0)
+  assert.isAbove(canvas.width, 0)
+  assert.isAtMost(canvas.right, transcript.left)
+  assert.isAtMost(transcript.bottom, input.top)
+  assert.isAtMost(visible(latest).bottom, transcript.bottom)
+  assert.isBelow(earliest.getBoundingClientRect().bottom, transcript.top)
+  earliest.scrollIntoView({ block: "nearest" })
+  await waitForUi(() => {
+    visible(earliest)
+    visible(page.getByText("Earlier attempt failed").element())
+    assert.equal(visible(composer).top, input.top)
+    assert.equal(preview.getBoundingClientRect().top, canvas.top)
+  })
+
+  await act(() => page.viewport(390, 800))
+  await waitForUi(() => assert.isAtMost(preview.getBoundingClientRect().bottom, history.getBoundingClientRect().top))
+  latest.scrollIntoView({ block: "nearest" })
+  composer.scrollIntoView({ block: "nearest" })
+  await waitForUi(() => {
+    assert.isAtMost(visible(latest).bottom, visible(composer).top)
+    assert.isAtMost(document.documentElement.scrollWidth, window.innerWidth)
+  })
+})
