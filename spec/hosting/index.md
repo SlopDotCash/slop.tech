@@ -1425,6 +1425,15 @@ pure def billDomain(a: App): App =
 pure def stepOnlyAServingDomainCostsMoney(before: App, via: str, after: App): bool =
   via == "billDomain" implies (canBillDomain(before) and
     after.resourceCostCents == before.resourceCostCents + domainMonthlyProviderCents)
+
+pure def sometimesServingDomainBilled(a: App): bool =
+  canBillDomain(a) and a.resourceCostCents == domainMonthlyProviderCents
+
+pure val eval_witness_sometimesServingDomainBilled = (
+  ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer),
+  ("requestApproval", 1, Developer), ("approve", 1, Admin), ("promote", 1, Admin),
+  ("acceptDomainFee", Owner), ("addDomain", "app.example.org", Owner), ("seeRecord", Owner), ("billDomain", Owner)
+)
 ```
 
 ### An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee
