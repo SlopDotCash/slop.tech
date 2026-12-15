@@ -13,7 +13,7 @@ import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { applicationSession, grantStorage, publicationFixture, publishedRoute } from "./application.vibe"
+import { applicationSession, grantStorage, previewApi, publicationFixture, publishedRoute } from "./application.vibe"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
@@ -693,6 +693,19 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const grant = access.headers.get("set-cookie")?.split(";")[0]
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
+    try same(try previewApi(serve, root, grant, first.sha, "project", discussionProject.apiChecks, true), "page")
+    try same(try previewApi(serve, root, grant, first.sha, "project", [
+      ...discussionProject.apiChecks,
+      { story: "Keep member data private", method: "GET", path: "/api/member/:id", status: 403 },
+      { story: "Keep member data private", method: "GET", path: "/api/me", status: 401 },
+    ], true), "protected")
+    try same(try previewApi(serve, root, grant, first.sha, "project", [
+      { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
+    ]), "read")
+    const wrongStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
+      { story: "Read the board", method: "GET", path: "/api/board", status: 401 },
+    ]))
+    try same(Result.isFailure(wrongStatus), true)
     const later = Date.now() + 3_600_001
     const afterExpiry = publishedRoute(db, "production", ingress, prefix, dispatch.namespace, () => later)
     const readPosts = (cookie: string) => afterExpiry(root + "/api/posts?limit=1", { headers: { cookie } })
@@ -715,6 +728,10 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       cookie: "vc_session=private", authorization: "Bearer private", "x-vc-session": "private", referer: url,
     } }))
     try same([joined.status, joined.headers.get("set-cookie")], [200, null])
+    const membership = (response: Response) => promise(async () => Schema.decodeUnknownSync(Schema.Struct({
+      id: Schema.Int, token: Schema.NonEmptyString,
+    }))(await response.json()))
+    const testMember = try membership(joined)
     try promise(() => publishInBrowser(entry, serve))
     try promise(() => publishInBrowser(entry, serve, true))
     const share = { org, project, registration, sha: first.sha, linkHash: "a".repeat(64), seq: 1, active: true, passwordProtected: true }
@@ -764,13 +781,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(!!(try promise(() => db.prepare("SELECT bookmark FROM dispatch_restore_point WHERE script=?").bind(main.artifact.scriptName).first())), "The prior database can be recovered")
     const posts = () => promise(async () => (await serve(live + "/api/posts?limit=2")).json())
     try same(try posts(), [])
-    const membership = (response: Response) => promise(async () => Schema.decodeUnknownSync(Schema.Struct({
-      id: Schema.Int, token: Schema.NonEmptyString,
-    }))(await response.json()))
     const evidence = (base: string, token: string, body?: string) => promise(() => serve(base + "api/evidence", {
       method: body === undefined ? "GET" : "PUT", headers: { "x-app-token": token }, body,
     }))
-    const testMember = try membership(joined)
     const member = try membership(try promise(() => serve(live + "/api/join", { method: "POST" })))
     try same(member.id, testMember.id)
     try same((try evidence(url, testMember.token, "Only in this preview")).status, 204)

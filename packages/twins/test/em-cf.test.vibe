@@ -255,7 +255,23 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const hdPatch = try call("PATCH", `${hdBase}/${hd1Id}`, { name: "pg-primary", origin: { password: "new-secret-password" } })
       const hd2 = try call("POST", hdBase, { name: "pg-two", origin: { scheme: "postgres", host: "db2.internal", port: 5432, database: "app2", user: "vc", password: "p2" } })
       const hd3 = try call("POST", hdBase, { name: "pg-three", origin: { scheme: "postgres", host: "db3.internal", port: 5432, database: "app3", user: "vc", password: "p3" } })
+      const deployPg = (id: string, version: number) => promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/posts`, [
+        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "hyperdrive", name: "POSTS", id }] }), type: "application/json" },
+        { name: "worker.js", content: `export default { fetch(request, env) {
+          const url = new URL(env.POSTS.connectionString)
+          return new Response(url.hostname.endsWith(".hyperdrive.local") ? url.pathname : "unexpected", { headers: { "x-version": "${version}" } })
+        } }`, type: "application/javascript+module", filename: "worker.js" },
+      ], auth))
+      const readPg = () => promise(() => http("GET", `${cf}/__control/serve/acc_1/prod/posts`))
+      try same((try deployPg(hd1Id, 1)).status, 200)
+      const db1 = try readPg()
+      try same([db1.status, db1.text], [200, "/postgres"])
+      try same((try deployPg(hd1Id, 2)).status, 200)
+      const db2 = try readPg()
+      try same([db2.status, db2.text, db2.headers["x-version"]], [200, db1.text, "2"])
       const hdDel = try call("DELETE", `${hdBase}/${hd1Id}`)
+      try same((try deployPg(hd1Id, 3)).status, 200)
+      try same((try readPg()).status, 500)
       try same(
         { created: hd1.status, leakedOnPost: hd1.text.includes("pg-secret-password"), leakedOnGet: hdGet.text.includes("pg-secret-password"), patchedName: asObj(asObj(hdPatch.json).result).name, leakedOnPatch: hdPatch.text.includes("new-secret-password"), second: hd2.status, capStatus: hd3.status, capCode: asObj(asArr(asObj(hd3.json).errors)[0]).code, deleted: hdDel.status },
         { created: 200, leakedOnPost: false, leakedOnGet: false, patchedName: "pg-primary", leakedOnPatch: false, second: 200, capStatus: 400, capCode: 2016, deleted: 200 },

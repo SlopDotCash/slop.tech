@@ -1422,7 +1422,7 @@ export default function App() {
 }`,
     })
     const submitReview = (title?: string) => ({
-      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", files: title ? [catalogPage(title)] : [] },
+      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     try scriptReplies(fresh.endpoints.llm,
@@ -1436,7 +1436,7 @@ export default function App() {
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        sourceCode: 'import "missing-router"\n' + catalogPage("Load").content,
+        declarations: 'import "missing-router"', sourceCode: catalogPage("Load").content,
         files: [
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
@@ -1472,6 +1472,7 @@ export default function App() {
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
     try same(reviews.length, 3)
+    try check(reviews.every(({ prompt }) => prompt.includes("only a short summary")), "confirm unchanged files without resubmitting them")
     try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&
       reviews[1]?.prompt.includes("server-catalog") && reviews[2]?.prompt.includes("Show plants"),
       "a submission confirms only visible modules, and an edited module returns for review")
@@ -1491,11 +1492,19 @@ export default function App() {
       runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2 }, expectation: 1,
       diagnostic: "The last request was GET with HTTP 201.",
     }, 33)
-    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Return the expected response for the plant catalog.", files: [
-        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants) } }' },
-      ],
-    } })
+    const worker = "server/index.mjs"
+    const correction = { path: worker, before: "Response.json(plants, {status:201})", after: "Response.json(plants)" }
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Correct the response.", edits: [
+          { path: worker, before: "./handler.mjs", after: "./discarded.mjs" },
+          { path: worker, before: "status:202", after: "status:200" },
+        ],
+      } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Return the expected response for the plant catalog.", edits: [correction],
+      } },
+    )
     const runtime = try fresh.cells.at(target)
     try runtime.command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "checks", key: runKey, seq: 33 } } })
     try fresh.cells.deliverAll()
@@ -1504,6 +1513,10 @@ export default function App() {
     const focus = repair.messages.at(-1)?.prompt ?? ""
     try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
       focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
+    try check(focus.includes("That whole batch was discarded") && focus.includes("Preserve the expected status"),
+      "an unmatched edit discards even valid replacements and preserves the assertion")
+    const corrected = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${worker}`, { headers: repoHeaders }))
+    try same(corrected.text, 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants) } }')
     try same((try tip(fresh.repo, branch))?.parents, [catalogState.buildState.sha])
     for (const seq of [34, 35, 36]) {
       const before = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the remaining repair allowance")
@@ -1512,10 +1525,21 @@ export default function App() {
       try same(before.messages.filter((message) => message.kind === "progress" && message.failedCheck).length, seq - 33)
       const reason = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
         runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: seq === 35 ? "Types" : "Preview", repairable: true,
+        ...(seq === 34 ? { focus: "selector" as const } : {}),
       }, seq)
-      if (seq < 36) try scriptReplies(fresh.endpoints.llm, submitReview(seq === 34 ? "View plants" : "Display catalog"))
+      if (seq === 34) try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+        summary: "Match only the saved plant name.", edits: [
+          { path: "server/check.mjs", before: 'getByText("Fern")', after: 'getByText("Fern", { exact: true })' },
+        ],
+      } })
+      if (seq === 35) try scriptReplies(fresh.endpoints.llm, submitReview("Display catalog"))
       try runtime.command({ kind: "signal", signal: { ...reason, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
       try fresh.cells.deliverAll()
+      if (seq === 34) {
+        const saved = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/check.mjs`, { headers: repoHeaders }))
+        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")'),
+          "narrow the browser match without dropping the approved API check")
+      }
       if (seq === 36) {
         const last = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Stop on the repeated preview failure")
         try same([last.state.stage, last.buildState.phase, try head(fresh.repo, branch)], ["Waiting", "failed", before.buildState.sha])

@@ -42,6 +42,13 @@ Before a release passes verification, each example must serve the same
 workspace, app and prototype downloads as the web build. A missing file,
 redirect or substituted page fails the check.
 
+In Build, separate the downloadable web preview from a full application
+check. Show the latter only for a matching project, repository and source
+commit. Include the run link and its receipt in the exported record.
+Identify an adapted import, its private preview and simulated connections.
+A successful import does not verify creating the same app from a prompt
+or running it in production.
+
 Load the app preview when first requested. Opening Chat, Plan, Build or
 Publish directly does not start a hidden app. While exploring a project,
 returning to a preview keeps its place. Retrying a failed component

@@ -496,11 +496,16 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger
-  than one prompt continues through successive reviews. After an edit,
-  include the changed module again. The same approval covers this work.
+  than one prompt continues through successive reviews. Confirm each
+  batch with a short summary. Keep its source unchanged until a correction
+  is needed, then review the changed module again. The same approval
+  covers this work.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
+  A repair can replace exact excerpts of submitted files. A single
+  mismatch discards the entire edit. Check that the corrected child
+  retains the other files and the approved API and browser assertions.
   Without another user message, check the repaired child
   commit against the same plan, including the browser and private Worker.
   Require Chat to reach review and Hosting to issue a private preview
@@ -534,7 +539,14 @@ Spec: [checks](../checks/). Prototype: `#build`.
   when revoked. Build identifies a missing service or failed API check.
   A working browser bundle alone cannot pass
   for a working application. Example workspaces distinguish local packaging,
-  tested service behavior and hosted delivery.
+  tested service behavior and hosted delivery. For The Feed and slop.cash
+  require a private preview on the isolated dispatcher after checking
+  the imported code. Verify its frontend and protected API on the same
+  revision. Show which real services still need authorization. Confirm that
+  a post arrives live in The Feed before reloading the preview.
+  An ordinary checkout also opens its own private preview. Check a
+  planned API read where possible, and distinguish a successful read,
+  a protected route and a page verified without an API call.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.

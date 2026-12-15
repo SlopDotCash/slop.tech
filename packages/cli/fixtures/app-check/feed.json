@@ -1,8 +1,8 @@
 {
   "source": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
-  "tree": "2c1ec9678a025372bf7baa367b935be3edf3a589",
+  "tree": "8561cd201aabb0608fcede1f1b0864d54bfd05a7",
   "plan": {
-    "requirements": "## Community\n### Join with email\nMembers can sign in from the app and choose an account name. Keep sessions private. Use loopback delivery during isolated checks.\n### Publish and reply\nMembers can publish from Home. Other readers see live updates and can reply. A visitor cannot post. Thread replies survive a reload.\n### Browse markets\nA member can navigate from a thread to Markets and reload it.\n## Launch\nConnect real delivery, identity and PostgreSQL before publishing. Keep live trading and third-party integrations outside this disposable run.",
+    "requirements": "## Community\n### Join with email\nMembers can sign in from the app and choose an account name. Keep sessions private. Use loopback delivery during isolated checks.\n### Publish and reply\nMembers can publish from Home. Other readers see live updates and can reply. A visitor cannot post. Thread replies survive a reload.\nOnly the author can remove the original post.\n### React to a post\nA signed-in member can like a post once and undo it. Retrying the same like does not inflate the total. Show concurrent visitors the same count and each member their own selection.\n### Browse markets\nA member can navigate from a thread to Markets and reload it. Visitors can see the markets. Only members receive their own positions.\n## Launch\nConnect real delivery, identity and PostgreSQL before publishing. Keep live trading and third-party integrations outside this disposable run.",
     "apiChecks": [
       {
         "story": "Join with email",
@@ -51,6 +51,60 @@
         "method": "POST",
         "path": "/api/posts",
         "status": 401
+      },
+      {
+        "story": "Publish and reply",
+        "method": "DELETE",
+        "path": "/api/posts/:id",
+        "status": 403
+      },
+      {
+        "story": "React to a post",
+        "method": "POST",
+        "path": "/api/posts/:id/like",
+        "status": 401
+      },
+      {
+        "story": "React to a post",
+        "method": "POST",
+        "path": "/api/posts/:id/like",
+        "status": 200
+      },
+      {
+        "story": "React to a post",
+        "method": "POST",
+        "path": "/api/posts/:id/like",
+        "status": 200
+      },
+      {
+        "story": "React to a post",
+        "method": "GET",
+        "path": "/api/posts/:id",
+        "status": 200
+      },
+      {
+        "story": "React to a post",
+        "method": "DELETE",
+        "path": "/api/posts/:id/like",
+        "status": 200
+      },
+      {
+        "story": "React to a post",
+        "method": "GET",
+        "path": "/api/posts/:id",
+        "status": 200
+      },
+      {
+        "story": "Browse markets",
+        "method": "GET",
+        "path": "/api/markets",
+        "status": 200
+      },
+      {
+        "story": "Browse markets",
+        "method": "GET",
+        "path": "/api/markets",
+        "status": 200
       }
     ],
     "resources": {

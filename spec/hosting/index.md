@@ -220,6 +220,14 @@ service, a mail sender or server secrets. The project supplies binding
 names and any required service entrypoint. The platform resolves them
 only within the same account, namespace, organization, project and
 branch. A repository cannot choose a provider resource by identifier.
+In the isolated Cloudflare service give each known Hyperdrive
+configuration its own local PostgreSQL database. Reuse that database
+within the same configuration, including across Worker versions. Keep
+the same 32-connection limit as the application check. Never
+connect to the configured origin. Release it with the test account.
+Keep long-lived responses open end to end in both preview and production.
+Forward each event as it arrives. When the reader leaves, release the
+upstream connection.
 Never create a paid service as a side effect of a build. Report every
 missing connection by kind and binding name in one result. Keep credentials,
 provider identifiers and account details private. A declaration in Settings
@@ -1510,6 +1518,14 @@ pure def sometimesDomainServesProduction(a: App): bool = a.domain == Serving and
 > without paying to store logs forever.
 
 ### Logs are kept for 7 days and then deleted, while requests, errors and cost per resource appear on one page
+
+Measuring a response must never read ahead of the visitor. With no
+metering destination, leave the body untouched. For a response without
+a declared size, count the bytes sent through the response stream once,
+including when the stream fails or the reader disconnects. Do not retain
+a second copy or delay the first event to compute the size. A response
+without a body, a HEAD request and a WebSocket upgrade transfer no HTTP
+body bytes.
 
 Each batch of logs records the day it was written (`a.day`). The sweeper deletes
 logs once 7 days have passed (`logRetentionDays`), and never sooner. The
