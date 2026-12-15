@@ -442,7 +442,9 @@ first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
-module also works on its own. Reject a file name or blank text in
+module also works on its own. If that source already starts with the
+entire declaration block on complete lines, keep just the complete
+source. Preserve any distinct declarations. Reject a file name or blank text in
 place of code, including in separately supplied declarations.
 While writing a new browser check, a model can get stuck repeating
 waits for the same value. When the identical wait appears at least six
@@ -463,7 +465,7 @@ a saved change. At review, lead with confirmation for complete work.
 Ask for a specific correction when the source and plan disagree. Do
 not start generation over or request duplicate files.
 For a new self-contained check that uses a browser request client with
-a relative API URL, keep the staged source and return it once for
+a relative API URL or navigates to a relative API address, keep the staged source and return it once for
 correction. The page is already open. Direct calls go through the
 provided request function. A journey must still use the controls to
 change data and read it back. Keep each status and assertion.
@@ -511,7 +513,13 @@ interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
 For a list, match the records returned by the server to the array the
 interface renders. D1 returns the array in `results` for a list query.
-A call to `first()` returns the row itself or null. Keep the query
+A call to `first()` returns the row itself or null. When a new Worker
+uses the result of a literal write as a row without asking the database
+to return one, point the agent to the statement. Request a correction
+once before submission. Have it return only the fields the caller can
+read or use the write result if the route needs no row. Do not infer a
+projection from private columns, expressions or a different query.
+Keep the query
 metadata out of the records. During review and a failed request, point
 out a single row being unpacked as a list. Let the agent check the
 selected columns and correct the binding. In the initial review, a
@@ -859,6 +867,13 @@ pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool 
 pure def lawReviewRelativeRequest(standalone: bool, relative: bool, retrying: bool): bool =
   (revisitRequest(standalone, relative, retrying) implies (standalone and relative and not(retrying))) and
   revisitRequest(true, true, false)
+
+pure def revisitRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool =
+  consumedWrite and not(returnsRow) and not(retrying)
+
+pure def lawReviewSavedRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool =
+  (revisitRow(consumedWrite, returnsRow, retrying) implies (consumedWrite and not(returnsRow) and not(retrying))) and
+    revisitRow(true, false, false)
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

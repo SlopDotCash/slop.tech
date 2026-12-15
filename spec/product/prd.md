@@ -486,7 +486,7 @@ Spec: [checks](../checks/). Prototype: `#build`.
   Start a workspace with a verified owner, a paid builder seat through
   the test checkout and a new project. Confirm access through the same
   membership and usage rules as a hosted build. Approve a plan with
-  ten API outcomes and start with a partial response. The plan covers
+  eleven API outcomes and start with a partial response. The plan covers
   both the followed feed and the board that displays saved posts and
   approvals. Verify delivery to a subscribed reader and a fresh read
   from the board after reloading.
@@ -501,7 +501,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the server, connecting the interface and checking the user journey.
   If the model repeats the same browser check in a loop, ask it once
   to cover the same steps concisely. Check that a successful save
-  returns the intended record and that other readers can see it.
+  returns the intended record and that other readers can see it. When
+  a write expects a row without returning one, have the agent review
+  the query and the fields that the caller can see before submission.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger

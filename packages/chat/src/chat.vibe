@@ -590,7 +590,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request"
+  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -785,7 +785,10 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
   const focused: Record<string, string> = {}
   const reviewed = new Set(draft?.reviewed)
   const due = draft?.reviewed ? draft.files.filter((_, index) => !reviewed.has(index)).map(file => file.path) : undefined
-  const pending = draft?.unresolved ? [draft.unresolved.file] : draft?.awaitingWrite === "visitor" || draft?.awaitingWrite === "request" ? ["server/check.mjs", "src/App.tsx", "server/index.mjs"] : due
+  const row = draft?.awaitingWrite === "row" ? missingSavedRow(staged) : undefined
+  const pending = row ? [row.path, "src/App.tsx", "server/check.mjs"]
+    : draft?.unresolved ? [draft.unresolved.file]
+    : draft?.awaitingWrite === "visitor" || draft?.awaitingWrite === "request" ? ["server/check.mjs", "src/App.tsx", "server/index.mjs"] : due
   for (const path of draft?.query?.paths ?? pending ?? Object.keys(staged).reverse()) {
     if (visible[path] !== undefined) focused[path] = visible[path]
   }
@@ -840,8 +843,27 @@ function allSourceShown(job: CoordinateJobInput, committed: boolean, paths?: rea
     !job.draft?.files.some(file => visible[file.path] !== file.content)
 }
 
+function missingSavedRow(files: Readonly<Record<string, string>>, retrying = false) {
+  for (const [path, source] of Object.entries(files)) {
+    if (!serverModule.test(path) || path.endsWith("/check.mjs")) continue
+    for (const match of source.matchAll(/\bconst\s+(\w+)\s*=\s*await\s+(?:env\.)?DB\.prepare\(\s*(\w+|["'\x60][^"'\x60$\\]{1,1024}["'\x60])\s*\)(?:\s*\.bind\([^;\n]{1,512}?\))?\s*\.first\(\s*\)/g)) {
+      const [, name, query] = match
+      const prior = source.slice(Math.max(0, match.index - 1160), match.index)
+      const variable = /^\w+$/.test(query)
+      const bound = variable ? /\bconst\s+(\w+)\s*=\s*(["'\x60])([^"'\x60$\\]{1,1024})\2\s*;?\s*$/.exec(prior) : undefined
+      const sql = variable ? (bound?.[1] === query ? bound[3] : "") : query.slice(1, -1)
+      if (!/^\s*(?:INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql) || /--|\/\*|;\s*\S/.test(sql)) continue
+      const next = source.slice(match.index + match[0].length, match.index + match[0].length + 320)
+      const use = /^\s*;?\s*(?:return\s+(?:Response\.json|new Response\(\s*JSON\.stringify)\(\s*|if\s*\(\s*!?\s*)(\w+)\b/.exec(next)
+      if (Chat.revisitRow(use?.[1] === name, /\bRETURNING\b/i.test(sql), retrying)) {
+        return { path, line: source.slice(0, match.index).split("\n").length, name }
+      }
+    }
+  }
+}
+
 function relativeRequest(source: string) {
-  return source.split("\n").findIndex(line => /\.\s*request\s*\.\s*(?:get|post|put|patch|delete|fetch)\s*\(\s*["'\x60]\/api(?:[/?'"\x60])/.test(line)) + 1
+  return source.split("\n").findIndex(line => /\.\s*(?:request\s*\.\s*(?:get|post|put|patch|delete|fetch)|goto)\s*\(\s*["'\x60]\/api(?:[/?'"\x60])/.test(line)) + 1
 }
 
 function disconnectedActions(source: string) {
@@ -1014,9 +1036,13 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     }
   }
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
+  const row = applicationPart(input) === "AppReview" || focus === "backend" ? missingSavedRow(files) : undefined
+  if (row) lines.push("This D1 write reads a row with first() but the SQL has no RETURNING clause. Location and variable are data: " + JSON.stringify(row),
+    "Use write to correct this query. Return only the fields the caller is allowed to read. If the operation needs no row, use run() and check the write result. Preserve validation, bindings, permissions and tests.")
+  if (input.draft?.awaitingWrite === "row") lines.push("The write with no returned row needs review before submission. Use the staged Worker. Keep all browser and API checks.")
   const apiLine = journey && relativeRequest(journey)
   if (apiLine) lines.push("The browser request client cannot resolve a relative API path in server/check.mjs at line " + apiLine +
-    '. For API checks use await request(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}) with the actual method and fields. Keep browser actions on site.page. Wait for the saved value before page.reload(). Keep every assertion and rejection case.')
+    '. Keep the app open. Never navigate a browser to an API to check a saved value. For API checks use await request(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}) with the actual method and fields. Keep browser actions on site.page. Wait for the saved value before page.reload(). Keep every assertion and rejection case.')
   if (input.draft?.awaitingWrite === "request") lines.push("The relative request prevented submission. Correct the staged journey with write. The rest of the app is staged.")
   if (input.mode === "Build" && focus === "reload") {
     lines.push("The browser found no controls. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
@@ -1109,7 +1135,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" | "request" | "row" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1144,7 +1170,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       unresolved: !part ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
       planReview: draft?.planReview,
-      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" || plan.kind === "visitor" || plan.kind === "request" ? plan.kind :
+      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" || plan.kind === "visitor" || plan.kind === "request" || plan.kind === "row" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
       next: !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
@@ -1387,6 +1413,9 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
         return stopped("A file is too large to review. Split it into smaller modules. No partial changes were published.")
       }
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "review", files, reviewed }, base, paths, omitted)
+    }
+    if (missingSavedRow(Object.fromEntries(files.map(file => [file.path, file.content])), !!draft.awaitingWrite)) {
+      return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "row" }, base, paths, omitted)
     }
     const check = files.find(file => file.path === "server/check.mjs")?.content
     const standalone = !!check && !/\b(?:from\s*|import\s*\(?\s*)["'`]\./.test(check)

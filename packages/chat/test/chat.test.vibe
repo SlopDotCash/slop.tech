@@ -1436,6 +1436,7 @@ export default function App() {
     const submitReview = (title?: string) => ({
       kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
+    const repeatedScreen = 'import "missing-router"\n' + catalogPage("Load").content
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const catalogCheck = { path: "server/check.mjs", content: 'import assert from "assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' }
     const latest = 'export async function latest(env) { const { results: plant } = await env.DB.prepare("SELECT name FROM plants ORDER BY id DESC LIMIT 1").first(); return plant }'
@@ -1450,7 +1451,7 @@ export default function App() {
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        declarations: 'import "missing-router"', sourceCode: catalogPage("Load").content,
+        declarations: repeatedScreen, sourceCode: repeatedScreen,
         files: [
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
@@ -1500,6 +1501,7 @@ export default function App() {
       !inspections[1]?.prompt.includes("server-catalog"), "each inspection brings an omitted application module into the prompt")
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
     try same(corrections.length, 6)
+    try same(corrections[2]?.prompt.split("export default function App()").length, 2)
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
       corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
       "resolve missing test and service packages before review while accepting built-in Node modules")
