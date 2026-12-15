@@ -1938,6 +1938,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(retried.json)
     const location = prompts.messages.at(-1)?.prompt ?? ""
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
+    try check(location.includes(JSON.stringify({ source: limit }).slice(1, -1)), "include the source of the related error from the same revision")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
@@ -1969,18 +1970,25 @@ it.live(`Edit an imported application across packages without replacing the fron
       diagnostic: "The app asked for a field that does not exist in the database. Request 1 (POST, HTTP 500).",
     }, 36)
     const addition = { path: "migrations/0003_created.sql", content: "ALTER TABLE replies ADD COLUMN created INTEGER;" }
+    const submittedJourney = (try read("server/check.mjs")).text
     try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Remove assertions instead of correcting the schema.", files: [addition, { path: "server/check.mjs", content: "export default function check() {}" }],
+      } },
       { kind: "tool_use", name: "write", input: { files: [addition], next: "Check the reply fields." } },
-      { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field.", files: [] } },
+      { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field." } },
     )
     try runtime.command({ kind: "signal", signal: { ...storage, cause: { cell: from, area: "checks", key: dbKey, seq: 36 } } })
     try cells.deliverAll()
     try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
     try same((try read(addition.path)).text, addition.content)
+    try same((try read("server/check.mjs")).text, submittedJourney)
     try same((try tip(repo, branch))?.parents, [parsed.buildState.sha])
     const dataHistory = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const dataPrompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(dataHistory.json)
     const dataRepair = dataPrompts.messages.at(-2)?.prompt ?? ""
+    try check(dataRepair.includes("Leave tests unchanged") && dataPrompts.messages.at(-1)?.prompt.includes("already saved"),
+      "keep the checks during a schema repair and confirm the staged migration")
     try check(dataRepair.includes("Trace the failed request") && dataRepair.includes("0002_author.sql"), "repair a missing database field from the latest schema")
     const migrated = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the migrated revision")
     const rowKey = migrated.buildState.runKey as InstanceKey

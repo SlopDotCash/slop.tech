@@ -578,8 +578,9 @@ a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
 actual input against the requirement before editing a handler. For a
 length limit, test strings of the boundary length and one over it.
-Keep the expected status when correcting a mistaken input. When only
-the order of the records differs, show the page and the server query
+Keep the expected status when correcting a mistaken input. When comparing list values, wait for the intended rows and read the
+field the assertion actually names. Keep useful metadata on screen.
+When only the order of the records differs, show the page and the server query
 together. Check how the page updates and how the query breaks ties.
 Compare both with the approved behavior
 before editing. Preserve every acceptance condition.
@@ -623,8 +624,10 @@ or changing existing lines. Rerun every check on the new revision.
 
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
-the related locations in this file. Resolve their names against the
-submitted source and correct them together. Never infer a missing
+the related locations in this file. Include a bounded excerpt for each
+reported location. Resolve names against the submitted source and
+correct them together. Point out implicit parameter types and numeric
+component properties without recommending a weaker type. Never infer a missing
 declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
@@ -652,6 +655,13 @@ Refuse a change to a migration already in Git before writing the branch.
 For a database error, show the relevant server modules and latest
 migration first. Compare the operation with the saved schema. Fix
 the query, or add a migration when the approved data rules need one.
+Offer a complete migration as a direct repair. For staged repairs,
+ask the agent to confirm the saved changes with a short summary.
+A confirmation cannot omit pending work or submit an unchanged repair. A uniqueness failure
+needs a matching key when the plan calls for one winner. Preserve the
+winner and reject competing writes. A database repair cannot change
+the browser journey or the tests. Resolve technical errors in the
+builder. Ask the person only about missing product decisions.
 Do not drop records or relax a constraint to make a failing write pass.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any

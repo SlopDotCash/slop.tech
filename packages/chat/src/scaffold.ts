@@ -232,6 +232,13 @@ const repairRevision = {
   name: build.name, description: "Submit a targeted repair now. Replace unique excerpts from the files shown. Use write for complete modules.",
   input_schema: Schema.toJsonSchemaDocument(Repair, strict).schema,
 }
+const migrationRepair = {
+  name: build.name, description: "Submit new migration files with a short summary. Never edit a committed migration. To change existing queries, use write.",
+  input_schema: Schema.toJsonSchemaDocument(Schema.Struct({
+    ...Confirmation.fields,
+    files: Schema.Array(Schema.Struct({ path: Schema.String.check(Schema.isPattern(migrationPath)), content: Schema.NonEmptyString })).check(Schema.isMinLength(1)),
+  }), strict).schema,
+}
 const selectRepair = {
   name: build.name, description: "Submit the suggested fixes by number for checking. Each number applies one complete fix for this reply. Use write for custom changes.",
   input_schema: Schema.toJsonSchemaDocument(Selection, strict).schema,
@@ -270,8 +277,9 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   const review = choices ? reviewChoices : confirmReview
+  const submit = !committed || !repair ? build : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
-    : phase === "staged" ? [stage, part === "AppReview" ? review : build] : [stage, committed && repair ? choices ? selectRepair : repairRevision : build, question]
+    : phase === "staged" ? [stage, part === "AppReview" || (committed && repair) ? review : build] : [stage, submit, question]
   return offerInspection(committed, phase === "staged", !!allShown) ? [...tools, inspect] : tools
 }
 
@@ -532,7 +540,8 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : "Compare the route, browser behavior and check. Correct the implementation or a mistaken test without reducing coverage.",
     choices ? "Choose only the suggested edits that implement the plan. Each number applies all replacements shown for one fix. Do not retype the supplied code. Use write if you need a different edit."
       : "Prefer write with files: [] and edits: [{path, before, after}]. Copy one short, unique excerpt exactly from the file. Change only what is necessary. Use relative paths and keep each file in one batch. If replacing a module, supply its full corrected content.",
-    phase === "staged" ? "Review the staged change. If complete, call build with files: [], server and a short summary of the cause and fix."
+    phase === "staged" ? "The change is already staged. Review it and confirm with build using only a short summary of the cause and fix. Only use write again for additional corrections."
+      : repair === "database" ? "To add a new numbered SQL migration use build with a summary and files. To edit an existing query use write. Never modify a committed migration."
       : choices ? "Call build with a short summary and edits containing the selected numbers. Each number must be listed once. Do not claim the checks passed."
       : "Call build with a brief summary of the cause and the minimal exact edits. Include the path and a unique before and after string for each correction. Never include an unchanged edit. Do not claim the checks passed.",
   ].join("\n")
@@ -699,7 +708,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
       return staged ? { kind: "write", batch: { files } } : validatedChanges({ files, summary: patch.summary }, hasApp)
     }
   }
-  if (call.name === build.name && staged && part === "AppReview") {
+  if (call.name === build.name && staged && (part === "AppReview" || repairSource)) {
     const confirmation = Option.getOrUndefined(Schema.decodeUnknownOption(Confirmation)(call.input, strict))
     if (confirmation?.summary.trim()) return validatedChanges({ files: [], summary: confirmation.summary }, hasApp, staged)
   }
