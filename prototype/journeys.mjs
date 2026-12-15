@@ -723,7 +723,7 @@ const JOURNEYS = [
     at("open the failed reminder check on the affected stay");
     await open("build?run=r-478");
     await press("Review failed check in Plan");
-    await route("prd");
+    await route("prd/booking?story=Move%20a%20stay");
     await expect('#prd-booking .prd-story[aria-current="true"] li:has-text("Needs attention"):has-text("POST /api/stays/:id/reminders · 409")');
     await open("prd");
     at("edit a PRD section"); await tap("#prd-booking .prd-text"); await fill("#prd-body", "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits, and extend it by a night when the berth is free."); await press("Save"); await toast("out of date");
