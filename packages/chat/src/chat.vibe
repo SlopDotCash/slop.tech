@@ -1109,7 +1109,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const result = providers.recheckBranch({ ...jobInput, operationId, canPublish, sha: jobInput.retryChecks }) catch () => undefined
       if (!result?.pushed) return stopped(result?.message ?? "Could not reach the repository. Try checking again.", { retirePreview: result?.changed })
       const checked: CoordinateJobResult = {
-        kind: "coded", summary: "Running checks again on the same files.",
+        kind: "coded", summary: "I sent the same files for another check.",
         files: jobInput.previousFiles, requirements: jobInput.requirements, listing: jobInput.listing, server: jobInput.server, apiChecks: jobInput.apiChecks,
         diffFiles: [], diff: "", diffSummary: "", sandboxId: result.sandboxId, sha: result.sha,
       }
