@@ -13,7 +13,7 @@ Why: [PRD, Projects and repositories](../product/prd.md#projects-and-repositorie
 > repository, a cache or a server.
 
 Before signing in, a visitor can see Chat, Plan, Design, Build and Publish in
-motion, see the trial and Builder prices, and explore The Feed, slop.cash and
+motion, see the trial and Pro and Business workspace prices, and explore The Feed, slop.cash and
 Sloperator. The examples identify their source revision and separate captured
 screens, stories, requirements and check results from live services. Opening
 one never creates a project, calls a paid agent or publishes anything. If
@@ -31,8 +31,16 @@ its selected model and attached files survive the trip even when browser
 storage is full. I can return to the gallery while the viewer, its data or
 a standalone preview is still loading. A late download never takes me
 back into an example. If an example’s data fails to load, retry in place at the
-same stage or return to the gallery. If the viewer script itself cannot
+same stage or return to the gallery. When the workspace or primary
+preview cannot connect, allow one automatic retry before showing the
+failure. A stalled response must finish or time out. Leaving cancels
+the download and any retry. Keep manual retry for components and states.
+If the viewer script itself cannot
 load, offer both a page reload and a way back without a reload.
+
+Before a release passes verification, each example must serve the same
+workspace, app and prototype downloads as the web build. A missing file,
+redirect or substituted page fails the check.
 
 Load the app preview when first requested. Opening Chat, Plan, Build or
 Publish directly does not start a hidden app. While exploring a project,

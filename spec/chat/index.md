@@ -705,7 +705,10 @@ When Design places chat beside the preview, the conversation opens at the
 latest message. Reading older messages scrolls only the transcript. It
 keeps the composer and preview in place and never hides text behind the
 composer. Narrow screens stack the preview and chat. Earlier failed attempts
-remain readable as history, with current errors shown separately.
+remain readable as history, with current errors shown separately. When a
+retry of the same request passes, keep the earlier failure in history even
+after merging or preview expiry. Show a ready preview only while the
+checked revision is live.
 
 **Undo** beside the last completed request compares that change against
 the exact thread head, or main after merging. A builder confirms the
@@ -916,7 +919,8 @@ pure def alwaysCountsAreNotNegative(t: Thread): bool =
 pure def sometimesAllKindsRun(t: Thread): bool = t.agents == 1 and t.subagents >= 1 and t.commands >= 1
 
 pure val eval_witness_sometimesAllKindsRun =
-  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("runCommand", Agent))
+  (("chatStartThread", ProjectChat), ("runCommand", Agent), ("runCommand", Agent),
+   ("stopCommand", Person), ("spawnSubagent", Agent))
 ```
 
 ### Everything under a working thread can be stopped while the thread stays open
@@ -1423,6 +1427,8 @@ starter or a builder has continued it. Steering or closing a marked thread works
 any other; only the rebase clears the mark. For a swarm task the latest
 report can reflect a conflict or an already rebased branch even when a
 newer report arrived before the intervening one.
+Even a thread whose checks passed can conflict when the project chat
+tries to merge it automatically. It stays in review with its result.
 
 ```quint
 pure def canConflictWithMain(t: Thread, by: Actor): bool = by == Person and canMergeThread(t, Person)
@@ -1449,6 +1455,13 @@ pure def sometimesCantMerge(t: Thread): bool = t.stage == Review and t.cantMerge
 
 pure val eval_witness_sometimesCantMerge =
   (("startThread", Person), ("handIn", Agent), ("conflictWithMain", Person))
+
+pure def sometimesCheckedThreadConflicts(t: Thread): bool =
+  sometimesCantMerge(t) and t.autoMerge and t.checksPassed and not(t.merged)
+
+pure val eval_witness_sometimesCheckedThreadConflicts =
+  (("setAutoMerge", true, Person), ("chatStartThread", ProjectChat), ("handIn", Agent),
+   ("recordChecks", true, Checks), ("autoConflictWithMain", ProjectChat))
 
 pure val eval_witness_canRebase =
   (("startThread", Person), ("handIn", Agent), ("conflictWithMain", Person), ("rebase", Person))

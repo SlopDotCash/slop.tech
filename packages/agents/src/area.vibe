@@ -20,11 +20,13 @@ import {
   acceptHandoffForgetAgents,
   acceptIdentityStopBuildingAgents,
   apply,
+  canResume,
   decodeEvent,
   decodeState,
   emitAgentsSecondApprovals,
   initial,
   hasBox,
+  resetWindow,
   toolAddSecondAccount,
   toolAnswerSecondAccount,
   toolChooseAccount,
@@ -102,14 +104,14 @@ const personalBoxSeconds = 600
 
 function agentsClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
-  let didReset = false
+  let after = state
   const check = (account: Account, remaining: number, used: number) => {
     if (remaining <= 0) return
     const restart = event?.type === "reportReset" && event.account === account
     const minutes = ticks(account, MINUTE_MS, { restart, wakeAfter: remaining })
     if (minutes >= remaining && used > 0) {
       events.push({ type: "resetWindow", account })
-      didReset = true
+      after = resetWindow(after, "VibeCloud", account)
     } else if (minutes > 0) {
       events.push({ type: "reportReset", account, minutes: Math.max(0, remaining - minutes) })
     }
@@ -117,7 +119,7 @@ function agentsClock(state: Work, _last: Instant, _now: Instant, ticks: TimerTic
   check("FirstA", state.resetFirst, state.usedFirst)
   check("SecondA", state.resetSecond, state.usedSecond)
   check("OnlyB", state.resetOther, state.usedOther)
-  if (didReset && (state.way === "Waiting" || state.way === "ByKey")) events.push({ type: "resume" })
+  if (canResume(after, "VibeCloud") && (after !== state || ticks("resume", 1) > 0)) events.push({ type: "resume" })
   return { events }
 }
 

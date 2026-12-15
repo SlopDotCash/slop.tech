@@ -14,6 +14,7 @@ import { createServer, IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { commands, runCli } from "../src/index.ts";
 
@@ -268,7 +269,18 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     const stale = new Set<string>();
     const revision = "ab".repeat(20);
     const shell = '<html><head><script type="module" src="/assets/studio.js"></script></head><body><div id="root"></div>';
+    const downloads = new Map<string, Buffer>();
+    const broken = new Map<string, number>();
     const server = await startServer(({ path, headers }, _req, res) => {
+      const pack = downloads.get(path);
+      if (pack) {
+        if (stale.delete(path)) return res.writeHead(503).end();
+        const status = broken.get(path);
+        if (status === 302) return res.writeHead(status, { location: "/" }).end();
+        if (status === 200) return res.writeHead(status, { "content-type": "text/html" }).end(shell + "</body></html>");
+        if (status) return res.writeHead(status).end();
+        return res.writeHead(200, { "content-type": "application/octet-stream" }).end(pack);
+      }
       if (path === "/api/v1/health") {
         res.setHeader("x-commit-sha", fault === "revision" ? revision.slice(0, 7) : fault === "propagating" ? "cd".repeat(20) : revision);
         if (fault === "propagating") fault = "none";
@@ -340,16 +352,57 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       tempDirs.push(dist);
       fs.writeFileSync(path.join(dist, "index.html"), shell + "</body></html>");
       const checkBuild = () => execCli(["deploy", "--verify", "--url", server.url, "--dist", dist, "--json"]);
+      const missingManifest = await checkBuild();
+      expect(missingManifest.code).toBe(1);
+      expect(missingManifest.out).toContain("guest/manifest.json");
+      const manifest: Record<string, string> = {};
+      for (const project of ["cash", "feed", "operator"]) {
+        fs.mkdirSync(path.join(dist, "guest", project), { recursive: true });
+        for (const kind of ["workspace", "app", "prototype"]) {
+          const key = `${project}/${kind}.pack`;
+          const pack = gzipSync(JSON.stringify({ project, kind, revision }));
+          downloads.set("/guest/" + key, pack);
+          fs.writeFileSync(path.join(dist, "guest", key), pack);
+          manifest[key] = digest(pack);
+        }
+      }
+      const manifestFile = path.join(dist, "guest", "manifest.json");
+      fs.writeFileSync(manifestFile, JSON.stringify({ ...manifest, "operator/app.pack": "0".repeat(64) }));
+      const invalidManifest = await checkBuild();
+      expect(invalidManifest.code).toBe(1);
+      expect(invalidManifest.out).toContain("guest/operator/app.pack");
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest));
       for (const url of ["/", "/examples/cash", "/examples/feed", "/examples/operator"]) stale.add(url);
       const deployed = await checkBuild();
       expect(deployed.code).toBe(0);
       const verified = Schema.decodeUnknownSync(success)(deployed.json);
+      expect(verified.data.receipt.probes).toHaveLength(5);
+      expect(server.calls.filter((call) => call.path.startsWith("/guest/")).map((call) => call.path).sort()).toEqual([...downloads.keys()].sort());
       expect(verified.data.receipt.probes.filter(item => item.attempts === 2).map(item => new URL(item.url).pathname).sort()).toEqual([
         "/", "/examples/cash", "/examples/feed", "/examples/operator",
       ]);
       fault = "home";
       expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/", status: 200, attempts: 1 }]);
       fault = "none";
+      broken.set("/guest/feed/workspace.pack", 404);
+      broken.set("/guest/cash/app.pack", 302);
+      broken.set("/guest/operator/prototype.pack", 200);
+      const rejected = await failures(checkBuild);
+      expect(rejected).toHaveLength(3);
+      for (const [asset, status] of broken) {
+        expect(rejected).toContainEqual(expect.objectContaining({
+          url: server.url + "/examples/" + asset.split("/")[2], status, error: `Invalid download at ${asset}`,
+        }));
+      }
+      broken.clear();
+      const preview = "/guest/operator/prototype.pack";
+      const good = fs.readFileSync(path.join(dist, preview));
+      downloads.set(preview, Buffer.alloc(good.length));
+      expect(await failures(checkBuild)).toMatchObject([{ url: server.url + "/examples/operator", status: 200, error: `Invalid download at ${preview}` }]);
+      downloads.set(preview, good);
+      stale.add(preview);
+      const recovered = Schema.decodeUnknownSync(success)((await checkBuild()).json);
+      expect(recovered.data.receipt.probes.find(item => item.url === server.url + "/examples/operator")).toMatchObject({ attempts: 2, ok: true });
       expect(await verify()).toMatchObject({ code: 0, json: { ok: true, data: { receipt: { ok: true } } } });
     } finally {
       vi.unstubAllEnvs();

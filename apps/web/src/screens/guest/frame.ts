@@ -161,6 +161,6 @@ export function frameDocument({ pages, scripts, assets }: Client, route: string,
     .replace(/<head>/i, () => "<head>" + bridge)
 }
 
-export function unpack(body: ReadableStream<Uint8Array<ArrayBuffer>>) {
-  return new Response(body.pipeThrough(new DecompressionStream("gzip"))).json()
+export function unpack(body: ReadableStream<Uint8Array<ArrayBuffer>>, signal: AbortSignal) {
+  return new Response(body.pipeThrough(new DecompressionStream("gzip"), { signal })).json()
 }
