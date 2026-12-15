@@ -38,6 +38,10 @@ the download and any retry. Keep manual retry for components and states.
 If the viewer script itself cannot
 load, offer both a page reload and a way back without a reload.
 
+Before a release passes verification, each example must serve the same
+workspace, app and prototype downloads as the web build. A missing file,
+redirect or substituted page fails the check.
+
 Load the app preview when first requested. Opening Chat, Plan, Build or
 Publish directly does not start a hidden app. While exploring a project,
 returning to a preview keeps its place. Retrying a failed component
