@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { canAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -746,7 +746,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     const { source, path, statuses, total } = extension
     const visit = addition.visit.trim()
     const usesPage = /\bawait\s+other\./.test(visit) && !/\bother\.page\b|\bsite\.open\b|\b(?:const|let|var)\s+other\b/.test(visit)
-    if (!canAddJourneySteps(statuses.length, total, addition.responses.length, usesPage)) return undefined
+    if (!mayAddJourneySteps(statuses.length, total, addition.responses.length, usesPage)) return undefined
     const extra: string[] = []
     for (const [index, expression] of addition.responses.entries()) {
       if (expression === null) continue

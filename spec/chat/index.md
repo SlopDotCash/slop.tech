@@ -898,15 +898,15 @@ pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: b
     (shared and standalone and not(mentionsOpen) and not(retrying))) and
   revisitSharing(true, true, false, false)
 
-pure def canAddJourneySteps(remaining: int, planned: int, responses: int, otherPage: bool): bool =
+pure def mayAddJourneySteps(remaining: int, planned: int, responses: int, otherPage: bool): bool =
   remaining > 0 and remaining < planned and responses == remaining and otherPage
 
 pure def lawPreserveJourneyOutcomes(remaining: int, planned: int, responses: int, otherPage: bool): bool =
-  (canAddJourneySteps(remaining, planned, responses, otherPage) implies
+  (mayAddJourneySteps(remaining, planned, responses, otherPage) implies
     (0 < responses and responses < planned and responses == remaining and otherPage)) and
-  canAddJourneySteps(1, 2, 1, true) and
-  not(canAddJourneySteps(2, 3, 1, true)) and
-  not(canAddJourneySteps(1, 2, 1, false))
+  mayAddJourneySteps(1, 2, 1, true) and
+  not(mayAddJourneySteps(2, 3, 1, true)) and
+  not(mayAddJourneySteps(1, 2, 1, false))
 
 pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool =
   standalone and relative and not(retrying)
