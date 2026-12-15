@@ -1938,6 +1938,8 @@ it.live(`Edit an imported application across packages without replacing the fron
     } })
     try runtime.command({ kind: "signal", signal: { ...rowIssue, cause: { cell: from, area: "checks", key: rowKey, seq: 37 } } })
     try cells.deliverAll()
+    const rowAfter = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the database repair")
+    try same([rowAfter.buildState.phase, rowAfter.buildState.repairs, rowAfter.buildState.diffFiles?.map(file => file.path)], ["checking", 2, [latestReply.path]])
     try same((try read(latestReply.path)).text, latestReply.content.replace("{ results: row }", "row"))
     try same((try tip(repo, branch))?.parents, [migrated.buildState.sha])
     const protectedHead = try head(repo, branch)

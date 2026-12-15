@@ -24,6 +24,7 @@ import {
   idleBuildState,
   parseGeneratedApp,
   serverCheckGuide,
+  serverModule,
   startingBuildState,
   unresolvedImport,
   type DraftImport,
@@ -825,7 +826,7 @@ function promptSource(input: CoordinateJobInput) {
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
     : input.focus === "list" || order
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)(?:src|server)\//.test(path) && !path.endsWith("/check.mjs")))
-    : expected ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)server\//.test(path))) : visible
+    : expected ? Object.fromEntries(Object.entries(visible).filter(([path]) => serverModule.test(path))) : visible
 }
 
 function offeredRepairs(job: CoordinateJobInput) {

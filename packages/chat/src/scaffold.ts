@@ -91,6 +91,7 @@ export interface ThreadBuildState {
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 export const migrationPath = /^(?:apps\/app\/)?(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/
+export const serverModule = /(?:^|\/)(?:server|src\/(?:api|worker))\/.*\.(?:[jt]sx?|mjs|vibe)$/
 export const sourcePath = new RegExp(/^(?=.{1,256}$)(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?(?:src|server|test)\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*(?!package\.json$)[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:tsx?|jsx?|mjs|vibe|css|json|sql)$/.source + "|" + migrationPath.source)
 export const readablePath = new RegExp(sourcePath.source + "|^(?:(?:apps|packages)/[A-Za-z0-9][A-Za-z0-9_-]*/)?(?:package\\.json|index\\.html|spec/(?:[A-Za-z0-9_-]+/)*index\\.md)$")
 const Inspect = Schema.Struct({
@@ -378,7 +379,7 @@ function listRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
 function rowRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
   const examples: Array<Array<typeof Edit.Type>> = []
   for (const [path, code] of modules) {
-    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path)) continue
+    if (!serverModule.test(path)) continue
     for (const [before, pattern, name] of code.matchAll(/\bconst\s+(\{\s*results(?:\s*:\s*([a-zA-Z_$][\w$]*))?\s*\})\s*=\s*await\s+env\.DB\.prepare\([^;\n]{1,320}\.first\(\)/g)) {
       if (code.indexOf(before) !== code.lastIndexOf(before)) continue
       examples.push([{ path, before, after: before.replace(pattern, () => name ?? "results") }])

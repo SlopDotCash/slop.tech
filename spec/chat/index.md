@@ -536,8 +536,10 @@ status from the submitted plan for this attempt. Keep the result's
 position for Plan only when the current revision failed its checks and
 the position is in that submission. A setup problem cannot implicate
 a requirement. Clear the position when checking again or submitting
-a new revision. Begin with the server
-and its journey. Include the person's requests and the current failure.
+a new revision. Begin with the server and its journey. When a request
+or a database check fails in a large project, read its server modules
+and latest migration before unrelated views fill the source window.
+Include the person's requests and the current failure.
 Keep earlier repair guesses out of the instructions. Check whether the
 journey made the request with the right inputs before changing the
 endpoint. Exercise rejected inputs as well as successes, including values just
