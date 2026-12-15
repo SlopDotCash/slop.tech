@@ -99,7 +99,9 @@ const Inspect = Schema.Struct({
 const SourceFile = Schema.Struct({ path: Schema.String.check(Schema.isPattern(sourcePath)), content: Schema.NonEmptyString })
 const Edit = Schema.Struct({
   path: SourceFile.fields.path,
-  before: Schema.NonEmptyString,
+  before: Schema.NonEmptyString.annotate({
+    description: "Short exact substring that occurs once. Prefer a single token or expression over an indented block. Use separate edits for other occurrences.",
+  }),
   after: Schema.String,
 })
 const Write = Schema.Struct({
@@ -138,7 +140,7 @@ const InterfaceEntry = Schema.Struct({
 const JourneyEntry = Schema.Struct({
   ...Entry.fields,
   sourceCode: SourceCode.annotate({
-    description: "Complete test file. Exercise each planned HTTP result including rejections. Use a distinct multi-word value for each save with site.page. Verify the result after reload. For shared changes also verify it on the Page returned by await site.open().",
+    description: "Complete test file. Exercise each planned HTTP result including rejections. Use a distinct multi-word value for each save with site.page. Assert any required list order before and after reload. For shared changes also verify it on the Page returned by await site.open().",
   }),
 })
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))

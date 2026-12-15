@@ -408,8 +408,11 @@ Carry the requirement to check another session from the plan through
 corrections, edits and repairs of the same project. Save it with the
 approved checks. Restore it with the source when changing revisions.
 For required text, refuse a value that contains only spaces. Test the
-boundary at the API. When a list changes, check its contents and order
-before and after reloading, then verify what a second person should see.
+boundary at the API. Keep required controls and their semantics in
+the page and its checks. For an ordered list, save distinct records.
+Assert their relative positions immediately, after reloading and in the
+second browser when they should be shared. Finding each record somewhere
+on the page does not establish their order.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -504,14 +507,18 @@ clarify the data and narrow the lookup to its intended target. If an
 earlier setup request created a second match, distinguish the setup
 value and retain the original browser interactions. Never select an arbitrary match to make a check pass. When an assertion
 fails, show the agent its exact location and the immediately preceding
-steps from the submitted journey. If the assertion points to a planned
+steps from the submitted journey. Separate the failed expression from
+the earlier steps so an unrelated successful assertion cannot misdirect
+the repair. For a rendered control, start with its element and component
+types. For small corrections prefer a few unique tokens over a copy of
+a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
 actual input against the requirement before editing a handler. For a
 length limit, test strings of the boundary length and one over it.
 Keep the expected status when correcting a mistaken input. When only
-the order of the records differs, look first at how the page refreshes
-the list after a change. Inspect the server query when the fresh data
-is in the wrong order too. Compare the result with the approved behavior
+the order of the records differs, show the page and the server query
+together. Check how the page updates and how the query breaks ties.
+Compare both with the approved behavior
 before editing. Preserve every acceptance condition.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
