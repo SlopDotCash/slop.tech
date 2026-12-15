@@ -589,7 +589,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection" | "journey"
+  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection" | "journey" | "visitor"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -783,7 +783,7 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
   const focused: Record<string, string> = {}
   const reviewed = new Set(draft?.reviewed)
   const due = draft?.reviewed ? draft.files.filter((_, index) => !reviewed.has(index)).map(file => file.path) : undefined
-  const pending = draft?.unresolved ? [draft.unresolved.file] : due
+  const pending = draft?.unresolved ? [draft.unresolved.file] : draft?.awaitingWrite === "visitor" ? ["server/check.mjs", "src/App.tsx", "server/index.mjs"] : due
   for (const path of draft?.query?.paths ?? pending ?? Object.keys(staged).reverse()) {
     if (visible[path] !== undefined) focused[path] = visible[path]
   }
@@ -891,6 +891,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
       ? "The last repair repeated the failing source. It was discarded. Use an exact edit or return a corrected file. A new summary alone cannot fix the check."
       : "The last call repeated staged work. Keep it. Complete a missing module, or submit the complete draft with build. Do not repeat the same files.")
+    if (input.draft.awaitingWrite === "visitor") lines.push("The staged check never opens the second browser. Use write to extend server/check.mjs now. Keep the existing checks. Immediately after the successful save add const other = await site.open() and verify that visitor can see the exact saved value. Keep the first visitor's actions and reload checks.")
     if (input.draft.awaitingWrite === "journey") lines.push("That batch repeated a browser wait in a loop and was discarded. Keep the staged app. Send one short server/check.mjs using write with files. Use a helper to verify the visible result once per state. Cover all planned outcomes, reload and sharing. Stop when they are verified.")
     if (input.draft.awaitingWrite === true) lines.push("The last large response was cut off and discarded. Keep the staged files. Use write for one small complete module or a short exact edit. Break up large files and save the remaining steps in next.")
   }
@@ -1058,7 +1059,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" | "journey" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" | "journey" | "visitor" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1093,7 +1094,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       unresolved: !part ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
       planReview: draft?.planReview,
-      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" ? plan.kind :
+      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" || plan.kind === "visitor" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
       next: !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
@@ -1313,6 +1314,10 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
         return stopped("A file is too large to review. Split it into smaller modules. No partial changes were published.")
       }
       return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "review", files, reviewed }, base, paths, omitted)
+    }
+    const check = files.find(file => file.path === "server/check.mjs")?.content
+    if (check && Chat.revisitSharing(!!job.shared, !/\b(?:from\s*|import\s*\(?\s*)["'`]\./.test(check), /\bopen\b/.test(check), !!draft.awaitingWrite)) {
+      return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "visitor" }, base, paths, omitted)
     }
   }
   const locked = job.planBase !== undefined || job.repairs

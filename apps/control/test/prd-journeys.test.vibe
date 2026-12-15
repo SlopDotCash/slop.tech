@@ -625,6 +625,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const prompts = history.messages.map(row => row.prompt)
+    const revisited = prompts.filter(text => text.includes("The staged check never opens the second browser"))
+    try check(revisited.length > 0 && revisited.every(text => text.includes("Missing browser check") && text.includes("const other = await site.open()")),
+      "retain the draft and catch the missing visitor before the first submission")
     try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)
     try same(prompts.filter(text => text.includes("Still to write: server/migrations/0001_jobs.sql.")).length, 2)
     try check(prompts.at(-2)?.includes("Still to write: server/resources.json.") === true &&

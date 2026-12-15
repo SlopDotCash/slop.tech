@@ -562,6 +562,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   affected checks in Plan and include them together in the same repair.
   When a control stays disabled, trace the step to its required inputs.
   Preserve the form's validation and the original acceptance checks.
+  Before submitting a new shared app, have the agent revisit a check
+  that forgot the other visitor. Keep the work in Chat. The running
+  browser check still has to show the saved change across sessions.
   Explain when a save failed because the database and the application
   disagree. Guide the agent to the query and migrations, preserving
   existing records. Keep private database details out of Build.

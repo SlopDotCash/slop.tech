@@ -452,6 +452,14 @@ Use the existing single retry before progress. Keep the earlier modules
 and every planned check. Never use this to rewrite an existing test.
 A successful wait already verifies visibility. Check values directly
 when order matters.
+Before submitting a new app where people share changes, look at the
+completed check. If it is self-contained and never opens a second
+browser, return the draft to the agent once. Keep the first visitor's
+steps and all assertions. Ask it to read back the saved value through
+the other visitor's screen. Do not use this hint for imports, checks
+that delegate to a helper module or a second recovery without progress.
+Only the running application can establish whether the browsers share
+a saved change.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -797,6 +805,14 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
+  shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
+  (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
+    (shared and standalone and not(mentionsOpen) and not(retrying))) and
+  revisitSharing(true, true, false, false)
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

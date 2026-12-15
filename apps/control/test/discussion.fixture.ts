@@ -322,6 +322,7 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },
+    { kind: "tool_use", name: "build", input: { summary: "Submit without a second browser." } },
     { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx", "server/check.mjs", "server/index.mjs"] } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
