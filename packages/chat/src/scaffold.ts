@@ -487,6 +487,19 @@ function closingRepair(files: Readonly<Record<string, string>>, path: string | u
   return [result]
 }
 
+function loadingAction(code: string): Array<[string, string]> | undefined {
+  const match = /\{\s*((?:is)?[Ll]oading)\s*\?\s*\([^()]{1,720}(\)\s*:\s*\()\s*(<(div|section)\b[\s\S]{1,7800}<\/\4>)\s*\)\s*\}/.exec(code)
+  if (!match || code.match(/<button\b/g)?.length !== 1 || /<form\b/.test(code)) return
+  const [, loading, boundary, view] = match
+  const button = view.match(/<button\b[^>]{1,1024}>/)?.[0]
+  if (!button || !/\bonClick=\{\w+\}/.test(button) || !/<(?:input|select|textarea)\b/.test(view)) return
+  const guard = button.match(/\bdisabled=\{([^{}\n]{1,256})\}/)
+  if (!guard || guard[1].includes(loading)) return
+  const ready = new Set([...code.matchAll(/\bconst\s*\[\s*(\w+)\s*,\s*\w+\s*\]\s*=\s*(?:React\.)?useState(?:<[^>\n]{1,144}>)?\(\s*\[\s*\]\s*\)/g)].map(item => item[1]))
+  if ([...view.matchAll(/\b(\w+)\.map\(/g)].some(item => !ready.has(item[1]))) return
+  return [[boundary, ") : null}{("], [guard[0], "disabled={" + loading + " || (" + guard[1] + ")}"]]
+}
+
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
   if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
@@ -512,6 +525,9 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
       if (loading && code.indexOf("<form") === code.lastIndexOf("<form") &&
           /<button\s+[^>]*type="submit"[^>]*>/.test(loading[2]) && !/\bdisabled\b/.test(loading[2])) {
         propose([") : (", ") : null}{("], ['type="submit"', 'type="submit" disabled={' + loading[1] + "}"])
+      } else {
+        const action = loadingAction(code)
+        if (action) propose(...action)
       }
     }
     if (multiline && fields.length === 1 && fields[0][0] === path && code.indexOf("<input") === code.lastIndexOf("<input") &&

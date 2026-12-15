@@ -547,9 +547,11 @@ a reported failure and the visible source point to them. Include both
 sides of a list ordering mismatch when identifiable. Never suggest a
 duplicate sort key. Skip ambiguous controls and leave the check's
 expectations intact.
-A loading-state suggestion must concern the form hidden during the
+A loading-state suggestion must concern controls hidden during the
 read. Let people type while it loads and guard submitting a change
-before the initial read finishes. Group dependent replacements under
+before the initial read finishes. Preserve every earlier reason the
+button was disabled. For a standalone action, require one named handler
+and no form. Never reveal a list that depends on a missing initial row. Group dependent replacements under
 one number so the model cannot choose just part of a control change.
 Offer a numbered choice in the build tool. Keep the write tool for
 custom edits and keep accepting exact repairs from earlier clients.

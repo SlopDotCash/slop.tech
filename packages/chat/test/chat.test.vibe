@@ -1749,6 +1749,28 @@ export default function App() {
     try same(connected.text, disconnected.replace("<main>", "<main>\n" + form))
     const preservedSteps = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
     try same(preservedSteps.text, picked.text)
+
+    const standalone = filtered.replace("  return <main>", '  const [loading, setLoading] = useState(false)\n' +
+      '  const load = async () => { setLoading(true); try { list(await (await fetch("/api/plants")).json()) } finally { setLoading(false) } }\n' +
+      '  return <main>{loading ? (<p>Reading</p>) : (<section>{!plants.length && (<div>Choose a category</div>)}')
+      .replace(/onClick=\{async[^\n]+?\}>/, "onClick={load}>").replace("</main>", "</section>)}</main>")
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Display reading progress.", files: [{ path: screen.path, content: standalone }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Show the loading state beside the controls." }, ids.make("IdemKey")), "Show loading progress")
+    try fresh.cells.deliverAll()
+    const loadingState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Read loading screen")
+    const loadingKey = loadingState.buildState.runKey as InstanceKey
+    const hidden = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: loadingKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 43)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Keep the category selection visible and protect the initial request.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...hidden, cause: { cell: from, area: "checks", key: loadingKey, seq: 43 } } })
+    try fresh.cells.deliverAll()
+    const mounted = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(mounted.text, standalone.replace(") : (", ") : null}{(").replace("disabled={!category}", "disabled={loading || (!category)}"))
   }
 })
 
