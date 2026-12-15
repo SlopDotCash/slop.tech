@@ -990,6 +990,7 @@ async function startLoopbackServer(options: LoopbackOptions = {}) {
             available: true, month, asOf: Date.now(),
             usage: [
               { project: "prj_harbor", meter: "boat", receipts: 123, charged: 45 },
+              { project: "prj_harbor", meter: "cache", receipts: 24, charged: 0 },
               { project: '=SUM(1,2)"', meter: "surplus", receipts: 4, charged: 60 },
             ],
             invoices: [{ kind: "planInvoice", id: "in_test", periodStart, periodEnd,
@@ -1778,7 +1779,7 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     const usage = await download("usage")
     assert.deepStrictEqual(calls("billing_readInvoices").at(-1)?.input, { org, reportMonth: "2025-01" })
     assert.deepStrictEqual(usage.map((row) => row.split(",").slice(2).join(",")), [
-      '"prj_harbor","Boat containers",123,1.5', `"'=SUM(1,2)""","Model usage",4,2`,
+      '"prj_harbor","Boat containers",123,1.5', '"prj_harbor","Cache storage",24,0', `"'=SUM(1,2)""","Model usage",4,2`,
     ])
     assert.deepStrictEqual((await download("invoices")).map((row) => row.slice(row.indexOf(",") + 1)), [
       '"in_test","2025-01-01T00:00:00.000Z","2025-02-01T00:00:00.000Z","Partially refunded",50,12.5,75',
@@ -3130,6 +3131,8 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
       providerMilli: 2000, creditTicks: 6480000, providerTicks: 3600000 },
     { ...detail, id: "compute", meter: "boat", seconds: 500, platform: "Boat",
       providerMilli: 500, creditTicks: 1750000, providerTicks: 900000 },
+    { ...detail, id: "storage", meter: "cache", byteHours: 24 * 1024 ** 3, readings: 24,
+      providerMilli: 50, creditTicks: 162000, providerTicks: 90000 },
   ]))
   const receipts = () => [...document.querySelectorAll('table[aria-label="Recent usage receipts"] tbody tr')].map((row) => {
     const [project, resource, ...prices] = row.querySelectorAll("td")
@@ -3141,7 +3144,9 @@ it(`Journey 8 — The bill: public pricing, itemized provider vs markup table, S
     [when, [321, 88], "$0.001999", "0.01665833 points", "0.00 points"],
     [when, [15], "$0.020000", "0.12 points", "0.10 points"],
     [when, [500], "$0.005000", "0.03240741 points", "0.00 points"],
+    [when, [24, 24], "$0.000500", "0.003 points", "0.00 points"],
   ]))
+  assert.include(page.text(), "24 GB-hours · 24 hourly readings")
   assert.deepStrictEqual(invoiceAmounts(), [["$38.00", "$1.00", "185.00 points"]])
   await waitForUi(() => assert.deepStrictEqual(amounts(), [
     ["116.67 points", "23.33 points", "140.00 points"], ["0.10 points", "0.07 points", "0.17 points"],

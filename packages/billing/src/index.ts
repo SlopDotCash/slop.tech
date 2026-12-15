@@ -5,6 +5,7 @@ export {
   reversedGrant,
   inferenceMarkupPercent,
   ticksPerHundredth,
+  cacheGbBytes,
   meterMarkupPercent,
   machineCarry,
   migrateMachineCarry,

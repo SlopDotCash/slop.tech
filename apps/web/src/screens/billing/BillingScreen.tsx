@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -221,9 +221,11 @@ const receiptAmount = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2,
 
 function resourceUsed(item: UsageReceipt) {
   if (item.meter === "cache") {
+    const gbHours = item.byteHours / cacheGbBytes
+    const quantity = gbHours < 0.001 ? "<0.001" : gbHours.toLocaleString("en-US", { maximumFractionDigits: 3 })
     return {
       name: "Cache storage",
-      detail: `${item.byteHours.toLocaleString()} byte-hours · ${item.readings} hourly ${item.readings === 1 ? "reading" : "readings"}`,
+      detail: `${quantity} GB-hours · ${item.readings} hourly ${item.readings === 1 ? "reading" : "readings"}`,
     }
   }
   if (item.meter === "surplus") {

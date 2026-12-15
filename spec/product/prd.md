@@ -1080,12 +1080,13 @@ Spec: [billing](../billing/). Prototype: `#usage`, `#pricing`.
   a deleted project.
 - Machine seconds accrue by project and rate across sandboxes. Other costs
   accrue in thousandths of a cent per reading. A GB-month row accrues
-  once an hour: the gigabytes held × 1/720 of the GB-month price. Cache
-  entries VibeCloud fetched or shares are billed to no organization; a
-  project's Cache meter counts only entries charged to its organization's
-  quota. A bill line is one meter
-  for one day, rounded to whole cents when the day closes; the running month
-  total shows unrounded to the cent.
+  once an hour at the gigabytes held × 1/720 of the GB-month price. Each
+  project's Cache meter sums private bytes across keys once per UTC hour.
+  Shared and unattributed entries never debit a project. Cache charges
+  carry fractions forward before rounding and appear as a single line per
+  project and UTC settlement day, with GB-hours and the reading count.
+  Other daily lines close in whole cents. The running month total retains
+  fractions.
 - A charge is never larger than the usage it is for, and every line traces to
   a meter reading.
 - The page is called Billing; a past month's invoice is that month's receipt.

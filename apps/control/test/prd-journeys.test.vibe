@@ -2616,9 +2616,9 @@ it.live(`Meter private uploads through a lost wallet acknowledgement (spec/cache
       for (const [orgId, key, body] of [[org, "alpha", "first"], [org, "beta", "second"], [other, "gamma", "unowned"]] as const) {
         const status = try promise(async () => {
           const token = await mintCacheToken(env.AUTH_SECRET, { kind: "run", orgId, projectId: project, trusted: false, exp: at + 60_000 })
-          const result = await cacheRequest(new Request("https://cache.example/v1/entries/" + key, {
+          const result = await sendTo((request) => cacheRequest(request, env), "https://cache.example/v1/entries/" + key, {
             method: "PUT", headers: { authorization: "Bearer " + token }, body,
-          }), env)
+          })
           return result.status
         })
         try same(status, 201)
