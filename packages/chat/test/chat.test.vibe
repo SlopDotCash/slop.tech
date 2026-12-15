@@ -1425,6 +1425,8 @@ export default function App() {
       kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
+    const catalogCheck = { path: "server/check.mjs", content: 'import assert from "assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' }
+    const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' }
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: {
@@ -1445,14 +1447,16 @@ export default function App() {
         sourceCode: "server/check.mjs", files: [{ path: "server/discarded.mjs", content: "export const invalid = true" }],
       } },
       { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/check.mjs", content: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' },
+        { path: catalogCheck.path, content: 'import "missing-test-runner"\n' + catalogCheck.content },
       ] } },
       submitReview(),
       { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' },
+        { path: handler.path, content: 'import "@plants/unavailable/database"\n' + handler.content },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [catalogPage("Load")] } },
       { kind: "tool_use", name: "write", input: { files: [{ path: "src/theme/index.ts", content: "export const page = 'catalog'" }] } },
+      { kind: "tool_use", name: "write", input: { files: [catalogCheck] } },
+      { kind: "tool_use", name: "write", input: { files: [handler] } },
       submitReview(), submitReview("Show plants"), submitReview(),
     )
     try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
@@ -1464,7 +1468,10 @@ export default function App() {
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
-    try same(corrections.length, 4)
+    try same(corrections.length, 6)
+    try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
+      corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
+      "resolve missing test and service packages before review while accepting built-in Node modules")
     try check(calls.messages.some(({ prompt }) => prompt.includes("That whole batch was discarded")) &&
       !calls.messages.some(({ prompt }) => prompt.includes("server/discarded.mjs")), "a path cannot replace source or stage sibling files")
     try check(corrections[3]?.prompt.includes("src/theme") && corrections[3]?.prompt.includes("declaration"), "check extensionless imports against directory entry points")

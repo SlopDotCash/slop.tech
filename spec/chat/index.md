@@ -418,6 +418,11 @@ the page and its checks. For an ordered list, save distinct records.
 Assert their relative positions immediately, after reloading and in the
 second browser when they should be shared. Finding each record somewhere
 on the page does not establish their order.
+When only one person can claim something, put that constraint in the
+storage operation. Two browsers can both see an item as available.
+Try competing writes and check that the losing request leaves the
+first person's data intact. Compare saved fields and returned identifiers,
+never a guessed time or identifier.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -444,7 +449,8 @@ assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
 inspections, existing server modules, review, repairs and imports.
 When one part needs several batches, the agent can name the modules
-it still needs to write for that part. Stay on the same part until
+it still needs to write for that part. Omit the supplied runtime and
+the next part's work from that list. Stay on the same part until
 each named file is staged. Keep outstanding paths across inspections,
 interrupted replies and discarded edits. A later batch can add work
 but cannot clear a path by omitting it. A submission that supplies the
@@ -454,7 +460,9 @@ without asking them to manage files.
 
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
-needs work. Give the agent the importing file and the missing name. It
+needs work. Include the Worker and its checks as well as the browser.
+A server or test can use built-in Node modules through either common
+spelling. Give the agent the importing file and the missing name. It
 can write the dependency, change the import or use the installed runtime.
 When a relative import omits the extension, check the possible source and
 directory index files first. Show the agent the import declaration so it can
