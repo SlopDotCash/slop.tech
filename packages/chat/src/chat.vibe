@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -525,7 +525,6 @@ function threadAt(input: { readonly org: string; readonly project: string; reado
   }
 }
 
-const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
 const Submission = Schema.Struct({
   ...BuildRequester.fields, tier: Schema.optional(SurplusTier), runKey: Schema.String,
   focus: Schema.optional(RepairFocus),
@@ -1656,7 +1655,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (origin?.retryChecks) {
     try writeBuildState(key, {
       ...buildState, phase: "provisioning", currentStep: "Preparing to retry checks",
-      error: undefined, setupFailure: undefined, runKey: undefined, previewUrl: undefined, updatedAt: now,
+      error: undefined, setupFailure: undefined, failedExpectation: undefined, runKey: undefined, previewUrl: undefined, updatedAt: now,
       steps: updateBuildStep(buildState, "checks", { status: "pending", detail: undefined, finishedAt: undefined }),
     })
   }
@@ -1665,6 +1664,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
       ...buildState,
       phase: "writing",
       currentStep: "Rebasing on main",
+      failedExpectation: undefined,
       mergeError: undefined,
       runKey: undefined,
       updatedAt: Date.now(),
@@ -1866,6 +1866,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           currentStep: "Build failed",
           previewUrl: undefined,
           sha,
+          failedExpectation: unchangedRepair && sha ? current.failedExpectation : undefined,
           runKey: sha ? checksRunKey(`refs/heads/${job.branch}`, sha) : undefined,
           steps: failedSteps,
           error: result.message,
@@ -1897,6 +1898,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         diffFiles: job.retryChecks ? current.diffFiles : result.diffFiles,
         diff: job.retryChecks ? current.diff : result.diff,
         setupFailure: undefined,
+        failedExpectation: undefined,
         repairable: undefined,
         phase: "checking",
         runKey,
@@ -2754,7 +2756,9 @@ const chatAccepts = [
       const current = try readThreadState(key)
       if (current.checksPassed || !Chat.canRecordChecks(current, "Checks")) return []
       const now = Date.now()
-      const story = msg.expectation && build.apiChecks?.[msg.expectation - 1]?.story
+      const failedExpectation = Chat.marksOutcome(msg.passed, !!msg.setupFailure, msg.expectation ?? 0, build.apiChecks?.length ?? 0)
+        ? msg.expectation : undefined
+      const story = failedExpectation && build.apiChecks?.[failedExpectation - 1]?.story
       const problem = msg.passed ? undefined : msg.setupFailure ? msg.diagnostic || "Setup stopped before checks ran." : [
         story && build.requirements?.includes(story) ? `“${story}” needs attention.`
           : msg.failedStage ? `${msg.failedStage} failed.` : "Checks failed for this revision.",
@@ -2763,7 +2767,7 @@ const chatAccepts = [
       const submission = try readRowJson<unknown>("submission", key)
       const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
       const repairable = !msg.setupFailure && msg.repairable && submitted !== undefined && !submitted.checkpointId
-      if (repairable && msg.focus) try writeRowJson("submission", key, { ...submitted, focus: msg.focus, expectation: msg.expectation })
+      if (repairable && msg.focus) try writeRowJson("submission", key, { ...submitted, focus: msg.focus, expectation: failedExpectation })
       const progress = repairable ? Chat.afterRepairCheck(build.furthestRepairStage ?? 0, build.repairs ?? 0, msg.failedStage ?? "") : undefined
       if (problem) {
         try appendTurn(key, {
@@ -2782,6 +2786,7 @@ const chatAccepts = [
         ...(progress && { furthestRepairStage: progress.furthest, repairs: progress.attempts }),
         repairable,
         setupFailure: msg.setupFailure,
+        failedExpectation,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
         steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),

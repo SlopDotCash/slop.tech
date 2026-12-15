@@ -62,6 +62,7 @@ export interface ThreadBuildState {
   readonly server?: boolean
   readonly shared?: true
   readonly apiChecks?: typeof ApiChecks.Type
+  readonly failedExpectation?: number
   readonly planBase?: string | null
   readonly threadSha?: string
   readonly listing?: typeof ListingSchema.Type

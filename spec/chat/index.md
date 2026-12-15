@@ -532,7 +532,11 @@ Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
 
 If a required API result is missing, identify its method, route and
-status from the submitted plan for this attempt. Begin with the server
+status from the submitted plan for this attempt. Keep the result's
+position for Plan only when the current revision failed its checks and
+the position is in that submission. A setup problem cannot implicate
+a requirement. Clear the position when checking again or submitting
+a new revision. Begin with the server
 and its journey. Include the person's requests and the current failure.
 Keep earlier repair guesses out of the instructions. Check whether the
 journey made the request with the right inputs before changing the
@@ -1363,6 +1367,14 @@ pure def repairStage(stage: str): int =
   else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
 
 type RepairProgress = { furthest: int, attempts: int }
+
+pure def marksOutcome(passed: bool, setup: bool, position: int, count: int): bool =
+  not(passed) and not(setup) and position > 0 and position <= count
+
+pure def lawOnlyFailedPlanOutcomes(passed: bool, setup: bool, position: int, count: int): bool =
+  (marksOutcome(passed, setup, position, count) implies
+    (not(passed) and not(setup) and 1 <= position and position <= count)) and
+  (count > 0 implies marksOutcome(false, false, count, count))
 
 pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
   val reached = repairStage(stage)

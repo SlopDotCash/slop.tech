@@ -40,7 +40,7 @@ import { attempt } from "../../run.ts"
 import { Settle } from "../../Settle.tsx"
 import { may } from "../../shell/may.ts"
 import { refreshFrame, threadsOf, useFrame, valueOf } from "../../shell/watches.ts"
-import { outline } from "../../headings.ts"
+import { outline, storyIndex } from "../../headings.ts"
 import { studioFocus, studioThread, to, type Where } from "../../shell/where.ts"
 import { launchTool } from "../../transport.vibe"
 import { SourceHistoryPanel } from "../settings/SourceHistoryPanel.tsx"
@@ -61,6 +61,7 @@ import {
   retryFor,
   modelName,
   projectThreads,
+  failedOutcome,
   planReady,
   projectStateOf,
   reconcileMessages,
@@ -921,6 +922,8 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
   const problem = branchChanged ? undefined : projectLive?.importError ?? failure
   const outstanding = branchChanged ? undefined : remainingWork(active.buildState?.requirements)
   const backend = !branchChanged && (!source || active.merged) && active.buildState?.apiChecks?.length
+  const unmet = backend && !active.merged ? failedOutcome(active) : undefined
+  const linked = unmet && active.buildState?.requirements ? storyIndex(outline(active.buildState.requirements))(unmet.story) : undefined
   const failed = checks.stages.find(step => step.state === "fail")
   const failedRevision = !workspace.stale && workspace.projectActive && canBuild && checks.result === "Failed" ? source : undefined
   const head = valueOf(useFrame(where.runtime, revisionChecks(where.org, projectId, failedRevision, "branch"), "missing"))
@@ -968,8 +971,9 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
           {projectLive?.importRepo ? <p className="text-sm break-all text-muted-foreground">{projectLive.importRepo}</p> : null}
         </div>
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
-        {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id)}>
-          {backend} backend {backend === 1 ? "check" : "checks"} in Plan
+        {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id,
+          linked ? { section: linked.section.id, story: linked.story.id } : undefined)}>
+          {unmet ? "Review failed check in Plan" : `${backend} backend ${backend === 1 ? "check" : "checks"} in Plan`}
         </Link> : null}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {access ? <ConnectionRequest request={access} /> : problem ? <Alert variant="destructive">{problem}</Alert> : null}

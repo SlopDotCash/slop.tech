@@ -180,7 +180,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   For a backend plan, Build links the number of expected API outcomes to
   Plan. Each proposed story shows the responses it expects, including
   denied actions. Approval covers those outcomes and the proposed wording.
-  A missing outcome identifies the affected story in Chat. The agent
+  A missing outcome identifies the affected story in Chat. While the
+  submission is failed, Build links to that story in Plan and the affected
+  outcome says “Needs attention”. If the story is missing or ambiguous,
+  link to the full PRD. A new submission clears the warning. The agent
   repairs the implementation against the approved criteria. The app's
   generated request lifecycle and its tested product stories are separate.
   A server build opens the compiled app on a fresh private hostname in
