@@ -284,6 +284,8 @@ task's branch started, as for any thread
 ([Chat](../chat/index.md#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)).
 The task is not merged and stays ready for review, marked Can't merge, and
 neither I nor the chat can merge it while it is marked; I may still drop it.
+An automatic merge can conflict after checks pass. A task in conflict
+still counts toward review, and can no longer merge as a passed task.
 When I ask, its agent rebases it on main: the task takes a place under the
 parallel limit again, as a running task on its first attempt, the mark is
 cleared, and it is handed in and checked again like any other. The rebase
@@ -313,6 +315,14 @@ pure def sometimesCantMerge(g: Goal): bool = g.phase == Running and g.cantMerge 
 pure val eval_witness_sometimesCantMerge =
   (("planGoal", 1, 1, 8, Chat), ("dispatch", Chat), ("handIn", First, Chat),
    ("conflictWithMain", Unchecked, Person))
+
+pure def sometimesCheckedTaskConflicts(g: Goal): bool =
+  sometimesCantMerge(g) and g.autoMerge and g.review == 1 and g.reviewPassed == 0 and g.merged == 0
+
+pure val eval_witness_sometimesCheckedTaskConflicts =
+  (("planGoal", 1, 1, 8, Chat), ("setAutoMerge", true, Person), ("dispatch", Chat),
+   ("handIn", First, Chat), ("passTask", Checks), ("autoConflictWithMain", Passed, Chat))
+
 pure val eval_witness_canRebase =
   (("planGoal", 1, 1, 8, Chat), ("dispatch", Chat), ("handIn", First, Chat),
    ("conflictWithMain", Unchecked, Person), ("rebase", Person))
