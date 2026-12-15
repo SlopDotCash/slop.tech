@@ -26,7 +26,7 @@ import dispatchWorker, {
 module node {
   import { rejects } from "node:assert/strict"
   import { DatabaseSync } from "node:sqlite"
-  import { chromium } from "playwright"
+  import { chromium, type Browser } from "playwright"
   import {
     analyticsEngineSink,
     d1ReleaseRouteStore,
@@ -205,10 +205,13 @@ module node {
     return { kvStore, d1Store: d1RouteStore(db), db }
   }
 
-  export async function openTenant(origin: string, serve: (request: Request) => Promise<Response>) {
-    const browser = await chromium.launch()
+  export function launchBrowser() {
+    return chromium.launch()
+  }
+
+  export async function openTenant(browser: Browser, origin: string, serve: (request: Request) => Promise<Response>) {
+    const page = await browser.newPage()
     try {
-      const page = await browser.newPage()
       let external = 0
       await page.route("**/*", async (route) => {
         const request = route.request()
@@ -228,7 +231,7 @@ module node {
       })`)
       return { active, isolated: await page.evaluate("self.origin") === "null", blocked, external, navigated: page.url() !== new URL(origin).href }
     } finally {
-      await browser.close()
+      await page.close()
     }
   }
 
@@ -324,6 +327,7 @@ import {
   makeTextRes,
   makeTimedDispatcher,
   makeWaitCollector,
+  launchBrowser,
   openTenant,
   readHeader,
   readWsId,
@@ -653,7 +657,8 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
   const page = try promise(() => serve(makeReq(origin, { cookie: "private=1", authorization: "Bearer secret", "x-api-key": "private", referer: "https://slop.tech/" })))
   try same([page.status, readHeader(page, "x-slop-revision"), readHeader(page, "set-cookie")], [200, sha, null])
   try same(["cookie", "authorization", "x-api-key", "referer"].map((name) => readHeader(calls[0], name)), [null, null, null, null])
-  const rendered = try promise(() => openTenant(origin, serve))
+  const browser = try acquireRelease(promise(() => launchBrowser()), (instance) => promise(() => instance.close()))
+  const rendered = try promise(() => openTenant(browser, origin, serve))
   const isolated = { active: true, isolated: true, blocked: "form-action", external: 0, navigated: false }
   try same(rendered, isolated)
   const exact = try promise(() => serve(makeReq("https://tenant-stage.slop.tech/")))
@@ -697,10 +702,10 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     try same(try promise(() => store.releases.activate(intent, record)), undefined)
     try projectPolicy(2, true)
     try promise(() => store.releases.activate(intent, record))
-    try same(try promise(() => openTenant(address, serveDomain)), isolated)
+    try same(try promise(() => openTenant(browser, address, serveDomain)), isolated)
     const stage = `https://tenant-stage.slop.tech/_slop/app/${orgSlug}--${projectSlug}/`
     const staged = (req: Request) => dispatchWorker.fetch(req, { ...env, STATIC_PRODUCTION_DOMAIN: undefined, ROUTES_DB: store.db, CLOCK_NOW: () => now })
-    try same(try promise(() => openTenant(stage, staged)), isolated)
+    try same(try promise(() => openTenant(browser, stage, staged)), isolated)
     const stagedAsset = try promise(() => staged(makeReq(stage + "app.js?foo=1", { cookie: "private=1", authorization: "Bearer secret" })))
     try same([stagedAsset.status, readHeader(stagedAsset, "x-slop-revision"), readHeader(stagedAsset, "set-cookie"),
       calls.at(-1)?.url, readHeader(calls.at(-1), "cookie"), readHeader(calls.at(-1), "authorization")],
@@ -785,7 +790,7 @@ it.live(`Ship to production safely: the published D1 revision serves its interac
     const registration = try promise(() => registerPrivatePreview(store.db, ingress, preview, now))
     const target = { ...preview, registration }
     const url = try promise(() => issuePrivatePreview(store.db, ingress, target, now))
-    try same(try promise(() => openTenant(url, serveDomain)), isolated)
+    try same(try promise(() => openTenant(browser, url, serveDomain)), isolated)
     const linked = { org: preview.org, project: preview.project, registration, sha, active: true, seq: 1, linkHash: "d".repeat(64) }
     const revoke = { ...linked, active: false, revoked: true }
     try promise(() => storeReviewPublication(store.db, linked))
