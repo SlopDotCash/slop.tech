@@ -141,6 +141,10 @@ export const AppResources = Schema.Struct({
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   readOnly: Schema.optionalKey(Schema.Literal(true)),
   sessionCookie: Schema.optionalKey(AppCookie),
+  previewRead: Schema.optionalKey(Schema.Struct({
+    path: Schema.String.check(Schema.isPattern(/^\/api(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/), Schema.isMaxLength(180)),
+    status: Schema.Union([Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })), Schema.Literals([401, 403])]),
+  })),
   migrations: Schema.optionalKey(Schema.Literal(true)),
 })
 
@@ -191,7 +195,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 
 export const RevisionServerIssue = Schema.Literals([
   "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
-  "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
+  "serverPreviewPage", "serverPreviewRead", "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
@@ -210,7 +214,7 @@ export const RevisionActivity = Schema.Struct({
   runKey: Schema.NonEmptyString,
   step: Schema.Union([Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]), VerificationPhase]),
 })
-export const RepairFocus = Schema.Union([CompilerFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector"])])
+export const RepairFocus = Schema.Union([CompilerFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector", "reload"])])
 const Observation = Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -229,7 +233,7 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
-export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout"])
+export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload"])
 const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved",

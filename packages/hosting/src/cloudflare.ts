@@ -11,12 +11,19 @@ export interface CloudflareConfig {
   readonly namespace?: string;
 }
 
+export interface PreviewInvocation {
+  readonly path: string;
+  readonly sha: string;
+  readonly status: number;
+  readonly signal: AbortSignal;
+}
+
 export type DispatchConfig = Omit<CloudflareConfig, "zoneId"> & {
   readonly r2ApiUrl?: string;
   readonly storageToken?: string;
   readonly connections?: string;
   readonly signingKey?: string;
-  readonly invoke?: (script: string, headers: Record<string, string>) => Promise<number>;
+  readonly invoke?: (script: string, headers: Record<string, string>, preview?: PreviewInvocation) => Promise<number>;
 };
 
 export interface WorkerModule {

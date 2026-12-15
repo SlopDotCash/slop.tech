@@ -10,7 +10,7 @@ export const applicationPackSource = workflow.slice(pack, workflow.indexOf("    
 export { checks, checksForRevision, leasedChecks, ChecksRunner, ChecksRunnerError, makeChecksRunner, summarizeRun } from "./checks.vibe";
 export type { ActionsBinding, ExternalChecks, ChecksDetailRow, ChecksStageDetail, ChecksSummary, StageStatus } from "./checks.vibe";
 export { checksRunKey } from "@vc/kit";
-export { mayProbePreview } from "../gen/checks.ts";
+export { matchesPreviewResponse, mayProbePreview } from "../gen/checks.ts";
 export {
   cacheObjectKey,
   commandForStage,
