@@ -427,6 +427,10 @@ For a list, match the records returned by the server to the array the
 interface renders. A D1 query also returns execution metadata. Keep it
 out of the records. A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
+Give the agent instructions specific to the reported problem. For
+a list repair, read the page and its endpoint first. Prefer a small
+edit to the mismatched field. Keep the existing assertions and make
+tests and project files available for inspection by path.
 Exercise rejected inputs as well as successes, including values just
 outside any specified limits. Check the saved result in a fresh browser
 when the plan calls for sharing across browsers.

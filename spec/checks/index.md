@@ -230,6 +230,9 @@ Open the packaged homepage in Chromium before the journey, using those
 same public files, Worker, storage and host. Leave the page connected
 through the journey. Keep cookies isolated between browser contexts.
 Deliver live response bodies as a stream and close them with the reader.
+For the discussion journey, subscribe before the writer publishes. Verify
+that the other browser receives that post on the open stream and can
+still read it from the board after a reload.
 Finish the interactive journey within three minutes of opening the page.
 A stalled request or stream fails the interaction and releases the browser.
 Count completed API outcomes from the browser and direct checks together.

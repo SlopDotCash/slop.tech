@@ -119,11 +119,30 @@ export default function App() {
       }
       if (path === "mode") return new Response(RUN_MODE)
       if (path === "ticks") return Response.json((await DB.prepare("SELECT * FROM jobs ORDER BY minute").all()).results)
-      if (path === "events") return new Response(new ReadableStream({
-        start(controller) { controller.enqueue(new TextEncoder().encode("data: connected\\n\\n")) }
-      }), { headers: { "content-type": "text/event-stream" } })
       await DB.batch(schema.map(sql => DB.prepare(sql)))
       const sql = (text,...values) => DB.prepare(text).bind(...values)
+      if (path === "events") {
+        const cursor = await sql("SELECT COALESCE(MAX(id),0) AS cursor FROM posts").first("cursor")
+        const encode = text => new TextEncoder().encode("data: " + text + "\\n\\n")
+        let closed = false
+        return new Response(new ReadableStream({
+          async start(controller) {
+            controller.enqueue(encode("connected"))
+            for (let i = 0; i < 40; i++) {
+              await new Promise(resolve => setTimeout(resolve, 300))
+              if (closed) return
+              const post = await sql("SELECT id,text FROM posts WHERE id>? AND parent IS NULL ORDER BY id LIMIT 1", cursor).first()
+              if (closed) return
+              if (post) {
+                controller.enqueue(encode(JSON.stringify(post)))
+                break
+              }
+            }
+            controller.close()
+          },
+          cancel() { closed = true }
+        }), { headers: { "content-type": "text/event-stream" } })
+      }
       if (path === "join" && request.method === "POST") {
         const token = crypto.randomUUID()
         const member = await sql("INSERT INTO members(token) VALUES (?) RETURNING id", token).first()
@@ -226,12 +245,17 @@ export default function App() {
           events.onerror = () => reject(new Error("Could not subscribe"))
         })
         if (first !== "connected") throw new Error("Unexpected subscriber response")
-        return events
+        const update = new Promise(resolve => {
+          events.onmessage = event => { events.close(); resolve(event.data) }
+          events.onerror = () => { events.close(); resolve(null) }
+        })
+        return { update }
       })
       await site.page.getByRole("textbox", {name:"Message"}).fill("First post")
       await site.page.getByRole("button", {name:"Publish"}).click()
       await site.page.getByText("First post", {exact:true}).waitFor()
-      await subscription.evaluate(events => events.close())
+      const update = await subscription.evaluate(subscription => subscription.update)
+      assert.equal(JSON.parse(update)?.text, "First post")
       await visitor.reload()
       await visitor.getByRole("button", {name:"Read"}).click()
       await visitor.getByText("First post", {exact:true}).waitFor()
