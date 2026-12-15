@@ -586,6 +586,7 @@ interface ProjectDraft {
   readonly step: number
   readonly awaitingWrite?: true | "unchanged" | "runtime" | "format"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
+  readonly reviewed?: readonly number[]
   readonly planReview?: "classify" | "write"
   readonly files: PreparedChanges["files"]
   readonly next?: string
@@ -770,7 +771,9 @@ function visibleSource(previous: SourceFiles, draft?: ProjectDraft) {
   const staged = Object.fromEntries((draft?.files ?? []).map(({ path, content }) => [path, content]))
   const visible = { ...previous, ...staged }
   const focused: Record<string, string> = {}
-  for (const path of draft?.query?.paths ?? Object.keys(staged).reverse()) {
+  const reviewed = new Set(draft?.reviewed)
+  const due = draft?.reviewed ? draft.files.filter((_, index) => !reviewed.has(index)).map(file => file.path) : undefined
+  for (const path of draft?.query?.paths ?? due ?? Object.keys(staged).reverse()) {
     if (visible[path] !== undefined) focused[path] = visible[path]
   }
   return sourceWindow(focused, visible)
@@ -869,6 +872,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (part === "AppJourney") lines.push(
     "Use write for server/check.mjs only. Exercise each planned success and rejection. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, verify the result in the page returned by await site.open().")
   if (part === "AppReview") lines.push(
+    "Review only the source shown in this batch. Use inspect for related modules. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
     "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Match the response fields. Ensure the journey tests each required status including refusals. Correct any errors. Call build with a short summary, server: true and only corrected files, or files: [] if ready.")
   return lines.join("\n\n")
 }
@@ -879,7 +883,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -891,7 +895,8 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   const retry = "The edit did not match exactly once. Inspect the file and retry using a unique excerpt."
   const repeated = plan.kind === "write" && edits !== undefined && (Chat.needsRepairEdit(Boolean(job.repairs), candidate.length > 0) ||
     (candidate.length === staged.length && candidate.every((file, index) => file.path === staged[index]?.path && file.content === staged[index]?.content)))
-  const files = repeated ? staged : candidate
+  const files = plan.kind === "review" ? plan.files : repeated ? staged : candidate
+  const reviewed = plan.kind === "review" ? plan.reviewed : draft?.reviewed?.filter(index => files[index]?.content === staged[index]?.content && files[index]?.path === staged[index]?.path)
   if ((!edits && draft?.next === retry) || (repeated && !Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!draft?.awaitingWrite))) {
     return stopped("The agent repeated the same edit without making progress. No partial changes were published.")
   }
@@ -909,12 +914,12 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
   }
   const input: CoordinateJobInput = {
     ...job, draft: {
-      step, base, files, paths, omitted, operation: ids.make("IdemKey"),
+      step, base, files, paths, omitted, reviewed, operation: ids.make("IdemKey"),
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       planReview: draft?.planReview,
       awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
-      next: !edits ? retry : repeated ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
+      next: !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
     },
   }
@@ -1059,6 +1064,22 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
       "Complete the application. Include src/App.tsx, a real server/index.mjs and server/check.mjs exercising the API and the browser. Supply any missing API expectations."
     return continueDraft({ ...job, server, apiChecks, listing: plan.listing ?? job.listing, requirements: job.requirements ?? plan.requirements },
       { kind: "write", batch: { files: plan.files, next } }, base, paths, omitted)
+  }
+  if (base === null && part === "AppReview" && job.draft) {
+    const draft = job.draft
+    const prior = new Set(draft.reviewed)
+    const visible = visibleSource(job.previousFiles, draft)
+    const reviewed = files.flatMap(({ path, content }, index) => {
+      const previous = draft.files[index]
+      const unchanged = previous?.path === path && previous.content === content
+      return Chat.moduleReviewed(unchanged, visible[path] === content, prior.has(index)) ? [index] : []
+    })
+    if (!Chat.reviewComplete(files.length, reviewed.length)) {
+      if (!draft.query && reviewed.length === prior.size && files.every((file, i) => file.content === draft.files[i]?.content)) {
+        return stopped("A file is too large to review. Split it into smaller modules. No partial changes were published.")
+      }
+      return continueDraft({ ...job, listing: plan.listing ?? job.listing }, { kind: "review", files, reviewed }, base, paths, omitted)
+    }
   }
   const locked = job.planBase !== undefined || job.repairs
   const changes = { ...plan, files, server: server || undefined, apiChecks, requirements: locked ? job.requirements ?? plan.requirements : plan.requirements,

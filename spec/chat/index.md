@@ -423,6 +423,14 @@ but cannot clear a path by omitting it. A submission that supplies the
 last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
+
+Before submitting a new server app, review the exact content of every
+staged file. When the draft exceeds one prompt, bring the modules still
+due for review to the front of the next prompt. A submission confirms
+only unchanged files shown to that review or confirmed earlier. Writing
+a new version cancels that module's confirmation. Reading files alone
+cannot confirm a review. Continue automatically under the same approval
+and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project
 provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
@@ -595,6 +603,16 @@ pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool,
 
 pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool, pending: bool): bool =
   maySubmitDraft(complete, true, reviewing, pending) implies (complete and reviewing and not(pending))
+
+pure def moduleReviewed(unchanged: bool, shown: bool, prior: bool): bool =
+  unchanged and (shown or prior)
+
+pure def reviewComplete(total: int, reviewed: int): bool =
+  total > 0 and reviewed == total
+
+pure def lawReviewCoversEveryModule(total: int, reviewed: int, shown: bool, prior: bool): bool =
+  not(moduleReviewed(false, shown, prior)) and not(moduleReviewed(true, false, false)) and
+    (reviewComplete(total, reviewed) implies (total > 0 and reviewed == total))
 
 pure def lawFinishNamedModules(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): bool =
   if (pending) activePart(nextPart, writing, true) == writing and not(maySubmitDraft(true, true, true, true))

@@ -469,6 +469,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   attention. A failed thread check starts up to three automatic repairs
   per instruction. A repeated failure asks the person for direction.
   The agent looks up the failing module at the checked revision.
+  While checks run, Chat and Build show the current activity on the
+  assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
   To exercise this from an empty project, run
@@ -478,7 +480,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   membership and usage rules as a hosted build. Approve a plan with
   ten API outcomes and start with a partial response. The plan covers
   both the followed feed and the board that displays saved posts and
-  approvals. Verify that the browser reads the board after a change.
+  approvals. Verify delivery to a subscribed reader and a fresh read
+  from the board after reloading.
   When the model repeats its screen, guide it to the backend. Cut off a response
   between writing the schema and its migration. Keep named modules
   outstanding through a read or an interruption. Recover with a smaller
@@ -487,8 +490,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the server, connecting the interface and checking the user journey.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
-  Give the model the complete draft for a final review before the first
-  server build. The same approval covers this review and its corrections.
+  Review every module before the first server build. A draft larger
+  than one prompt continues through successive reviews. After an edit,
+  include the changed module again. The same approval covers this work.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.

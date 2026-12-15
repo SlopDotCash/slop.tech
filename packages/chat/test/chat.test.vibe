@@ -1399,6 +1399,57 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
       ["Waiting", "failed", goal, undefined])
     try same(try head(repo, `thread/${repeat.thread}`), undefined)
     try same(try head(repo, "main"), unmerged.buildState.sha)
+
+    const fresh = try editorSession()
+    const catalog = { org: fresh.org, project: fresh.project, thread: ids.make("ThreadId") }
+    const brief = "Read the plant catalog."
+    const apiChecks = [{ method: "GET", path: "/api/plants", status: 200, story: brief }]
+    const catalogPage = (title: string) => ({
+      path: "src/App.tsx",
+      content: `import names from "./names.json"
+import { useState } from "react"
+export default function App() {
+  const [plants, list] = useState<string[]>([])
+  return <main><button onClick={async () => list(await (await fetch("/api/plants")).json())}>${title}</button>
+    {plants.map(name => <p key={name}>{names[name as keyof typeof names] ?? name}</p>)}</main>
+}`,
+    })
+    const submitReview = (title?: string) => ({
+      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", files: title ? [catalogPage(title)] : [] },
+    })
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants) } }' },
+        { path: "server/resources.json", content: '{"readOnly":true}' },
+        { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
+      ] } },
+      { kind: "tool_use", name: "write", input: { files: [
+        catalogPage("Load"),
+        { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
+      ] } },
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: "server/check.mjs", content: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' },
+      ] } },
+      submitReview(), submitReview("Show plants"), submitReview(),
+    )
+    try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
+    try fresh.cells.deliverAll()
+    try done(try fresh.transport.tool("chat_answer", { ...catalog, approvePlan: true, answer: "Build it", expectedPlan: brief, expectedChecks: apiChecks }, ids.make("IdemKey")), "approve the catalog once")
+    try fresh.cells.deliverAll()
+    const catalogState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the submitted catalog")
+    try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
+    const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
+    const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
+    try same(reviews.length, 3)
+    try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&
+      reviews[1]?.prompt.includes("server-catalog") && reviews[2]?.prompt.includes("Show plants"),
+      "a submission confirms only visible modules, and an edited module returns for review")
+    const branch = "thread/" + catalog.thread
+    const published = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=src/App.tsx`, { headers: repoHeaders }))
+    try same(published.text, catalogPage("Show plants").content)
+    try same((try tip(fresh.repo, branch))?.parents, [])
   }
 })
 
