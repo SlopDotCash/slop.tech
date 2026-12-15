@@ -306,7 +306,7 @@ export function discussionCreation(server = discussionProject.server, ...modules
       files: [{ path: "server/index.mjs", content: server }, ...modules],
       remaining: ["server/schema.mjs", "server/migrations/0001_jobs.sql"],
     } },
-    { kind: "tool_use", name: "inspect", input: { paths: ["server/index.mjs"] } },
+    { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "write", input: { files: [{ path: "server/schema.mjs", content: schema }] } },
     { kind: "blocks", stopReason: "max_tokens", content: [{ type: "tool_use", name: "write", input: {
       files: [{ path: "server/index.mjs", content: "export default {}" }], next: "Submit an incomplete server.",
@@ -314,7 +314,6 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "write", input: { files: [
       { path: "server/migrations/0001_jobs.sql", content: migration },
     ], next: "Wire the UI and check approvals." } },
-    { kind: "tool_use", name: "write", input: { files: [{ path: "src/App.tsx", content: client }] } },
     { kind: "tool_use", name: "write", input: { files: [
       { path: "src/discarded.ts", content: "throw new Error('Unexpected module')" },
       { path: "/server/check.mjs", content: journey },
@@ -322,7 +321,6 @@ export function discussionCreation(server = discussionProject.server, ...modules
     { kind: "tool_use", name: "build", input: { summary: "Added the journey.", files: [
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },
-    { kind: "tool_use", name: "inspect", input: { paths: ["src/App.tsx", "server/check.mjs", "server/index.mjs"] } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
     } },

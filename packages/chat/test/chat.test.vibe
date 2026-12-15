@@ -1449,6 +1449,8 @@ export default function App() {
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
       } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/plants.json", "server/index.mjs"] } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["src/names.json", "src/App.tsx"] } },
       { kind: "tool_use", name: "write", input: {
         sourceCode: "server/check.mjs", files: [{ path: "server/discarded.mjs", content: "export const invalid = true" }],
       } },
@@ -1486,6 +1488,10 @@ export default function App() {
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
       prompt: Schema.String, tools: Schema.Array(Schema.String),
     })) }))(delivered.json)
+    const inspections = calls.messages.filter(({ prompt }) => prompt.includes("Use the results above"))
+    try check(inspections.length === 2 && inspections[0]?.prompt.includes("server-catalog") &&
+      !inspections[0]?.prompt.includes("plant-labels") && inspections[1]?.prompt.includes("plant-labels") &&
+      !inspections[1]?.prompt.includes("server-catalog"), "each inspection brings an omitted application module into the prompt")
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
     try same(corrections.length, 6)
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&

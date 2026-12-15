@@ -623,8 +623,12 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const first = try submit("create")
     const { endpoints } = try Twins
     const log = try promise(() => sendHttp("GET", endpoints.llm + "/__twin/messages"))
-    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
+    const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(log.json)
     const prompts = history.messages.map(row => row.prompt)
+    try check(history.messages.filter(row => row.prompt.includes("Staged paths:")).every(row => !row.tools.includes("inspect")),
+      "the entire draft is available without asking for an additional source read")
     try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)
     try same(prompts.filter(text => text.includes("Still to write: server/migrations/0001_jobs.sql.")).length, 2)
     try check(prompts.at(-2)?.includes("Still to write: server/resources.json.") === true &&
