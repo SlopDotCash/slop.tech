@@ -516,11 +516,13 @@ agent no new permission to read or change files.
 If the browser reports an uncaught error while applying a list operation
 to another kind of value, identify the data mismatch without exposing a
 variable, URL, stack trace or response body. Show the agent the server
-and the page together. A timeout capturing the page alone is different.
-When all failures are capture timeouts, repeat the frozen check once on
-the same checkout within the same deadline. Count both attempts. Require
-the full passing report before advancing. A repeated capture timeout
-cannot trigger a source repair.
+and the page together. Give each frozen check a short private temporary
+directory. A deeply nested workspace can prevent the browser from
+opening its local socket. Remove the directory on success or failure.
+When the only failures are timeouts starting Chromium or capturing the
+page, repeat the frozen check once on the same checkout within the same
+deadline. Count both attempts. Require the full passing report before
+advancing. A repeated browser timeout cannot trigger a source repair.
 
 ```quint
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =

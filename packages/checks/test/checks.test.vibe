@@ -607,7 +607,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           if (issue === "listResponse") try check(report.diagnostic.includes("expected a list") && report.focus === "list", "trace a list error to the response")
-          if (issue === "explorerTimeout") try check(report.diagnostic.includes("capturing the page"), "a stalled browser needs a retry without changing source")
+          if (issue === "explorerTimeout") try check(report.diagnostic.includes("starting") && report.diagnostic.includes("capturing the page"), "a stalled browser needs a retry without changing source")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
           if (issue === "serverBinding") {
             try check(report.diagnostic.includes("WEATHER") && report.diagnostic.includes("PIPELINE"), "list all missing grants without credentials")

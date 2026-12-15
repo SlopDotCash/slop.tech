@@ -380,7 +380,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
   listResponse: "A screen expected a list and received a different value. Check what the server returns and which field the screen displays.",
-  explorerTimeout: "The browser stopped responding while capturing the page. Retry the build on a fresh machine.",
+  explorerTimeout: "The browser timed out while starting or capturing the page. Retry the build on a fresh machine.",
 }
 
 const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {

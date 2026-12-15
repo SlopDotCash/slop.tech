@@ -1406,7 +1406,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const revisionSub = `container:${srv.orgId}/${projectId}/${machine}/containers/${machine}`
   const activity = (step: string, runKey = retryKey) => srv.publish(revisionSub, { phase: "Busy" },
     [{ kind: "container_detail", activity: { step, runKey }, currentCommand: "private command", lastOutput: "private output" }])
-  act(() => advanceChecks(0, machine))
+  act(() => {
+    srv.publish(revisionSub, { phase: "Cold" }, [])
+    advanceChecks(0, machine)
+  })
+  await waitForUi(() => assert.include(srv.watchRequests, revisionSub))
   await retryProgress("Starting the build")
   act(() => activity("Package", retryKey + ":previous"))
   await retryProgress("Starting the build")
