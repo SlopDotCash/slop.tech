@@ -66,7 +66,9 @@ export function useStudioProgress(where: Where) {
     prd: hasChat ? undefined : "Send a message in Chat to start a plan.",
     design: design || recoverable || reviewLink || review?.share.on ? undefined : "Design opens when your preview is ready.",
     build: design || recoverable || checking || active?.merged || details?.importRepo || error || release || changed ? undefined : "Build opens when your design is ready.",
-    ship: release ? undefined : "Publish opens after your build passes checks.",
+    ship: release ? undefined : checked && !active?.merged
+      ? "Review the preview, then merge in Build. Publish opens when checks pass on main."
+      : "Publish opens when checks pass on main.",
   }
   return { notice: blocked.build ? undefined : notice, blocked }
 }

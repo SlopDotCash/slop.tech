@@ -304,6 +304,34 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const d1Base = `${api}/accounts/acc_1/d1/database`
       const db = try call("POST", d1Base, { name: "app-db" })
       const dbId = String(asObj(asObj(db.json).result).uuid)
+      const other = try call("POST", d1Base, { name: "other-branch" })
+      const otherId = String(asObj(asObj(other.json).result).uuid)
+      const scripts = `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts`
+      const branch = `${cf}/__control/serve/acc_1/prod`
+      for (const revision of ["first", "next", "other"]) {
+        const bindings = [{ type: "d1", name: "DB", database_id: revision === "other" ? otherId : dbId }]
+        const deployed = try promise(() => multipart("PUT", `${scripts}/${revision}`, [
+          { name: "metadata", content: JSON.stringify({ main_module: "worker.js", bindings }), type: "application/json" },
+          { name: "worker.js", content: `export default { async fetch(request, { DB }) {
+            await DB.prepare("CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY)").run()
+            if (request.method === "POST") {
+              await DB.prepare("INSERT INTO posts VALUES (?)").bind(Number(new URL(request.url).pathname.slice(1))).run()
+              return new Response(null, { status: 204 })
+            }
+            return Response.json(await DB.prepare("SELECT id FROM posts ORDER BY id").raw())
+          } }`, type: "application/javascript+module", filename: "worker.js" },
+        ], auth))
+        try same(deployed.status, 200)
+      }
+      try same((try promise(() => http("POST", branch + "/first/1"))).status, 204)
+      try same((try promise(() => http("GET", branch + "/next"))).json, [[1]])
+      const writes = try promise(() => Promise.all([2, 3, 4, 5].map(id => http("POST", `${branch}/${id % 2 ? "first" : "next"}/${id}`))))
+      try same(writes.map(row => row.status), [204, 204, 204, 204])
+      const posts = [[1], [2], [3], [4], [5]]
+      try same((try promise(() => http("GET", branch + "/next"))).json, posts)
+      try same((try promise(() => http("GET", branch + "/other"))).json, [])
+      try same((try call("DELETE", scripts + "/next")).status, 200)
+      try same((try promise(() => http("GET", branch + "/first"))).json, posts)
       const bm2 = try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "CREATE TABLE items (id INT);\nINSERT INTO items VALUES (1);" } }))
       const bm2Id = String(asObj(bm2.json).bookmark)
       try promise(() => http("POST", `${origin}/__control/cloudflare/d1`, { body: { uuid: dbId, sql: "DROP TABLE items;" } }))
