@@ -510,7 +510,10 @@ failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
 For an unknown name, show the missing identifier from the verified
-source and ask for its import or declaration in the same repair.
+source and ask for its import or declaration in the same repair. Group
+the related locations in this file. Resolve their names against the
+submitted source and correct them together. Never infer a missing
+declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
 For a missing property, compare the field with the declared type. In a

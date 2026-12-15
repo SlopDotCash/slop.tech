@@ -195,11 +195,15 @@ export const RevisionServerIssue = Schema.Literals([
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
-export const CompilerFinding = Schema.Struct({
-  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+const Diagnostic = Schema.Struct({
   code: Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)),
   line: coordinate,
   column: coordinate,
+})
+export const CompilerFinding = Schema.Struct({
+  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  ...Diagnostic.fields,
+  related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
 })
 export const VerificationPhase = Schema.Literals(["Models", "Simulation", "Types", "Proofs", "Tests", "Stories", "Browser", "Review", "Replay"])
 export const RevisionActivity = Schema.Struct({

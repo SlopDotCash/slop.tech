@@ -1672,7 +1672,7 @@ it.live(`Edit an imported application across packages without replacing the fron
       expectation: 2, diagnostic: "The rejection was missing.",
     }, 32)
     const component = "apps/app/src/Limit.tsx"
-    const limit = "export function Limit() { const [total] = useState(30); return <span>{total}</span> }"
+    const limit = "export function Limit() { const [total] = useState<Count>(30); return <span>{total}</span> }"
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Check a refused limit.", files: [{ path: component, content: limit }, { path: "server/check.mjs", content:
         'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200); assert.equal((await request("/api/messages?limit=-1")).status, 400) }' }],
@@ -1690,9 +1690,11 @@ it.live(`Edit an imported application across packages without replacing the fron
     const latestKey = second.buildState.runKey as InstanceKey
     const regression = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: latestKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
-      focus: { file: fingerprint([component]), code: "TS2304", line: 1, column: limit.indexOf("useState") + 1 },
+      focus: { file: fingerprint([component]), code: "TS2304", line: 1, column: limit.indexOf("useState") + 1, related: [
+        { code: "TS2304", line: 1, column: limit.indexOf("Count") + 1 }, { code: "TS2304", line: 999, column: 1 },
+      ] },
     }, 33)
-    const imported = 'import { useState } from "react"\n' + limit
+    const imported = 'import { useState } from "react"\ntype Count = number\n' + limit
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Import the missing hook.", files: [{ path: component, content: imported }],
     } })
@@ -1703,7 +1705,9 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(component)).text, imported)
     const retried = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(retried.json)
-    try check(prompts.messages.at(-1)?.prompt.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
+    const location = prompts.messages.at(-1)?.prompt ?? ""
+    try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
+    try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },

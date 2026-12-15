@@ -537,7 +537,10 @@ options. Leave the checkout and custom configurations untouched.
 
 When Types fails on a source file, the two runners can report the
 compiler's diagnostic number, line and column with a digest of a tracked
-file name at the checked commit. Never pass through compiler text,
+file name at the checked commit. Attach up to eleven other distinct
+diagnostic locations from the same reported file in their original
+order. Each has only the diagnostic number, line and column. Skip
+malformed coordinates and other files. Never pass through compiler text,
 absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
