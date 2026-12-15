@@ -1,0 +1,31 @@
+name: Check public Slop examples on staging cc2e2bb1
+on:
+  push:
+    branches: [codex/slop-public-stage68a]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter vibecloud-monorepo
+      - name: Check home, plans, the three studios, downloads and video at three widths
+        run: |
+          mkdir receipts
+          pnpm exec node verify-public.mjs --host=staging --tag=stage68a --sha=cc2e2bb194b1ee90059f237835c239867ba1de0a --shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: public-stage68a
+          path: receipts/
+          if-no-files-found: error
+          retention-days: 1
