@@ -3720,16 +3720,16 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const resumed = try readTask(first.thread)
       try same([resumed.group, resumed.running.agents, resumed.buildState.branch, resumed.messages.filter((m) => m.kind === "ack").length], ["Working", 1, branch, 1])
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-old-receipt", body: { attempt: "Second", ...first } })
-      const reportChecks = (revision: typeof source, branchThread: string, passed = true) => effect {
-        const key = checksRunKey(revision.ref, revision.sha)
-        try projRt.command({ kind: "outside", type: "repo.pushed", id: revision.id, body: { ...revision, thread: branchThread, via: "edge" } })
+      const reportChecks = (revision: typeof source, branchThread: string, passed = true, attempt?: InstanceKey) => effect {
+        const key = attempt ?? checksRunKey(revision.ref, revision.sha)
+        if (!attempt) try projRt.command({ kind: "outside", type: "repo.pushed", id: revision.id, body: { ...revision, thread: branchThread, via: "edge" } })
         const runningChecks = try firstFrame(projRt.watch("checks", key, releaseOwner(org, owner)))
         const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(runningChecks?.rows?.[0])
         const container = ids.parse("ContainerId", assigned.container)
         if (!container) return try Effect.die("Missing checker for the current revision")
         const box = { kind: "container" as const, org, project, container }
         try projRt.command({ kind: "signal", signal: {
-          id: `j7-checked-${revision.id}`, from: box, to: projRef, key,
+          id: `j7-checked-${key}`, from: box, to: projRef, key,
           cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
           body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
             source: revision, outcome: passed
@@ -3826,7 +3826,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       } })
       const pause = (paused: boolean, seq: number) => effect {
         try projRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, projRef, goalKey, "billingPauseSwarm", { paused }, seq) })
-        try env.stack.cells.settle()
+        if (!paused) try env.stack.cells.settle()
       }
       const followUpState = () => effect {
         const frame = try firstFrame(projRt.watch("swarm", goalKey, releaseOwner(org, owner)))
@@ -3835,13 +3835,35 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         }))(frame?.state)
       }
       try pause(true, 1)
-      const beforeResume = try reportChecks(main, "main")
+      const original = checksRunKey(main.ref, main.sha)
+      const failedMain = try reportChecks(main, "main", false)
+      try same(try followUpState(), { phase: "Running", merged: 1, paused: true, checked: false })
+      try pause(false, 2)
+      const opened = { ...failedMain, seq: failedMain.seq + 1 }
+      try same(try checked(original, false), opened)
+      const retry = try projRt.command({
+        kind: "tool", tool: "checks_retryRevision", idem: ids.make("IdemKey"),
+        acting: { ...releaseOwner(org, owner), owner: { person: owner, tenure: "active" } },
+        input: { org, project, expectedRun: original },
+      })
+      if (retry.kind !== "done") return try Effect.die("A builder can retry the failed main checks")
+      const attempt = (try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(retry.value)).runKey as InstanceKey
+      try check(attempt.startsWith(original + ":"), "the retry has its own run for the same merge")
+      try projRt.command({ kind: "signal", signal: {
+        id: "j7-late-main", from: projRef, to: projRef, key: original,
+        cause: { cell: projRef, area: "checks", key: original, seq: opened.seq },
+        body: { kind: "wire", wire: "checksFinalSwarm", msg: { runKey: original, source: main, passed: true } },
+      } })
+      try same(try followUpState(), { phase: "Running", merged: 1, paused: false, checked: false })
+      try pause(true, 3)
+      const beforeResume = try reportChecks(main, "main", true, attempt)
       try same(try followUpState(), { phase: "Running", merged: 1, paused: true, checked: false })
       const usage = env.stack.cells.usageReadings()
-      try pause(false, 2)
+      try pause(false, 4)
       try same(try followUpState(), { phase: "Done", merged: 1, paused: false, checked: true })
-      try pause(false, 3)
-      try same(try checked(checksRunKey(main.ref, main.sha)), { ...beforeResume, seq: beforeResume.seq + 1 })
+      try pause(false, 5)
+      try same(try checked(attempt), { ...beforeResume, seq: beforeResume.seq + 1 })
+      try same(try checked(original, false), opened)
       try same(try workers(), handoffs)
       try same(env.stack.cells.usageReadings(), usage)
 

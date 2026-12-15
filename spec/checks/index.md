@@ -941,7 +941,9 @@ retrieve the result for that exact commit while it is still the latest
 push to the task's thread. When the final task is merged or dropped,
 the goal can likewise retrieve the result for its latest merge while
 that commit is still current on main. A goal that missed the result
-during a pause asks for it again on resume. A failure is available once it
+during a pause asks for it again on resume. If the builder retried the
+same merge, only the newest attempt can report the result or answer
+that request. A failure is available once it
 has opened in chat. When a slot opens for a task waiting on that failure,
 return permission to reopen only for the same failed push to its thread.
 The receipt leaves the run unchanged. No stage

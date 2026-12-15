@@ -51,9 +51,19 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
     const model = { LLM_API_KEY: "sk-ant-twin" }
     let pauseWhenPaid: UsageSink | undefined
+    let delayed: { goal: string; legacy: boolean } | undefined
     const cells = try inCells([swarm], {
       schedule: "manual", secrets: { ...model, ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" },
       usage: (reading) => pauseWhenPaid ? pauseWhenPaid(reading) : Effect.succeed(undefined),
+      bindHosts: (ref, db, hosts) => {
+        if (ref.kind === "project" && delayed) {
+          db.run(`UPDATE outbox SET due = due + 60000 WHERE kind = 'job' AND json_extract(target, '$.input.ticket') =
+            (SELECT json_extract(body, '$[1].ticket') FROM row WHERE area = 'swarm' AND kind = 'assignments' AND id = ?)`, delayed.goal)
+          if (delayed.legacy) db.run(`UPDATE row SET body = json_remove(body, '$[0].delivery', '$[1].delivery')
+            WHERE area = 'swarm' AND kind = 'assignments' AND id = ?`, delayed.goal)
+        }
+        return hosts
+      },
     })
     const project = ids.make("ProjectId")
     const goal = ""
@@ -595,6 +605,37 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try cells.settle()
       const refused = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", { ...base, goal: name }, ids.make("IdemKey")), name)
       try same([refused.state.running, refused.state.waiting, try workers(name)], [0, 2, []])
+      try same(cells.usageReadings().length, before + 1)
+    }
+    for (const legacy of [false, true]) {
+      try cells.deliverAll()
+      const goal = legacy ? "delayed-legacy" : "delayed"
+      const target = { ...base, goal }
+      const before = cells.usageReadings().length
+      try reject("/llm/anthropic/v1/messages", 400)
+      try (try cells.at(projectCell)).command({ kind: "outside", type: "swarm.plan", key: goal as InstanceKey, id: goal,
+        body: { person, owner, instruction, tasks: 2, startable: 2, limit: 2 } })
+      try cells.settle()
+      delayed = { goal, legacy }
+      try cells.crash(projectCell)
+      delayed = undefined
+      try cells.settle()
+      const counts = () => effect {
+        const { state } = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", target, ids.make("IdemKey")), goal)
+        return [state.running, state.retrying, state.waiting, state.branches]
+      }
+      try same(try counts(), [1, 0, 1, 2])
+      try planReply(calendar.slice(0, 2))
+      try cells.transport({ ...acting, owner }).tool("swarm_retryTask", target, ids.make("IdemKey"))
+      try cells.settle()
+      try cells.settle()
+      const accepted = try workers(goal)
+      try same(accepted.map(({ prompt }) => prompt.split(" ")[3]), [`${goal}-t1`])
+      try same(try counts(), [1, 1, 0, 2])
+      try cells.advance(60_000)
+      try cells.settle()
+      try same(try counts(), [0, 1, 1, 2])
+      try same(try workers(goal), accepted)
       try same(cells.usageReadings().length, before + 1)
     }
     try cells.close()

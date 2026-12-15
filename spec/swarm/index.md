@@ -35,7 +35,11 @@ with their loopback services. A test worker cannot trigger live planning.
 
 The scheduler reserves a separate branch, thread identifier and delivery
 for each task it starts. A retry after a lost response uses the same
-delivery key. A worker that has already accepted that key returns its
+delivery key. Settling a plan queues only reservations still waiting for
+that plan. A delayed refusal from a failed plan stays a refusal even if
+another task gets a new plan first. Once a receipt is recorded, the
+scheduler ignores further deliveries for that attempt.
+A worker that has already accepted that key returns its
 original receipt for the same branch and instructions and rejects a
 different request using that key. A refused start releases only that
 task's place. Trying it again keeps its branch and thread, even when

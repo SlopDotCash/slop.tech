@@ -1,6 +1,6 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"
 import {
-  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, pushId, wholeState,
+  BuildRequester, CellStore, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, checksRunKey, defineArea, emit, host, ids, matchesCheckRun, pushId, revisionChecksKey, wholeState,
 } from "@vc/kit"
 import type {
   BuildOwner, CellRef, GenerationAdmission, GenMachine, InstanceKey, Job, LogPosition, OrgId, ProjectId, SourceRevision, ThreadId,
@@ -131,6 +131,7 @@ const Slot = Schema.Struct({
   ticket: Schema.NonEmptyString,
   phase: Schema.Literals(phases),
   accepted: Schema.Boolean,
+  delivery: Schema.optional(Schema.Literals(["launch", "defer"])),
   instruction: Schema.optional(Schema.NonEmptyString),
   handoff: Schema.optional(Handoff),
   source: Schema.optional(SourceRevisionSchema),
@@ -218,11 +219,17 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       return batch([], slots.flatMap((item) => activePhase(item.phase) ? reportFor(item, "Stopped", tier)
         : reportFor(item, survivorReport(item.phase), tier, item.source).map((report) => ({ ...report, released: true }))))
     }
-    if (event.type === "settlePlan") return batch(slots.filter((s) => activePhase(s.phase) && !s.accepted).map(worker))
+    const delivery = saved?.phase === "ready" ? "launch" as const : "defer" as const
+    if (event.type === "settlePlan") {
+      const waiting = slots.filter((s) => activePhase(s.phase) && !s.accepted && !s.delivery)
+      if (waiting.length) try saveSlots(key, slots.map((s) => waiting.includes(s) ? { ...s, delivery } : s))
+      return batch(waiting.map(worker))
+    }
     if (event.type === "dispatch") {
       if (!builder.person) throw { kind: "Rejected" as const, event: event.type }
       const added = Array.from({ length: accepted.branches - previous.branches }, (_, index) => ({
         ...builder, number: previous.branches + index + 1, phase: "Working" as const, accepted: false,
+        delivery: saved?.phase === "planning" ? undefined : delivery,
         thread: ids.make("ThreadId"), ticket: ids.make("IdemKey"),
       }))
       try saveSlots(key, [...slots, ...added])
@@ -271,9 +278,12 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       : event.type === "steerTask" ? origin?.message?.trim() || undefined : selected.instruction
     const launch = {
       ...selected, ...(origin?.person && requester), instruction, phase: to, ticket: ids.make("IdemKey"), accepted: false, source: undefined,
+      delivery: saved?.phase === "ready" ? delivery : undefined,
     }
     const inputs = saved?.phase === "ready" ? [worker(launch)] : saved?.phase === "planning" ? [] : [try plan]
-    try saveSlots(key, [...others, launch])
+    const retained = saved?.phase === "failed" ? others.map((s) =>
+      activePhase(s.phase) && !s.accepted && !s.delivery ? { ...s, delivery: "defer" as const } : s) : others
+    try saveSlots(key, [...retained, launch])
     return batch(inputs, reportFor(launch, "Retrying", tier))
   },
   readForDelivery: (key) => effect {
@@ -288,7 +298,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       const current = try context.currentState
       if (!Schema.is(Delivery)(current) || !current.running) return undefined
       const { paused, plan } = current
-      const slot = current.slots.find((item) => item.ticket === request.ticket && activePhase(item.phase))
+      const slot = current.slots.find((item) => item.ticket === request.ticket && !item.accepted && activePhase(item.phase))
       if (request.kind === "plan" ? plan?.phase !== "planning" || plan.ticket !== request.ticket : !slot) return undefined
       return { slot, paused, plan }
     }
@@ -296,6 +306,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     if (!active) return []
     const launched = try Effect.result(effect {
       if (!active.plan?.person || !active.plan.instruction || active.paused || context.cell.kind !== "project") throw { retryable: false }
+      if (request.kind === "worker" && (active.plan.phase !== "ready" || active.slot?.delivery === "defer")) throw { retryable: false }
       try admit({ ...context.cell, queuedAt: active.plan.queuedAt ?? 0 }, request.person, request.owner)
       const fresh = try pending
       if (!fresh?.plan || fresh.paused) throw { retryable: false }
@@ -316,7 +327,9 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       if (fresh.plan.assignments && !assignment) throw { retryable: false }
       const work = assignment ? `${fresh.plan.text}\n\nYour assignment:\n${assignment}` : fresh.plan.text
       const prompt = fresh.slot.instruction ? `${work}\n\nNew task instruction:\n${fresh.slot.instruction}` : work
-      const worker = try providers.dispatchWorker("codex", task, branch, idem, prompt)
+      const keyForAttempt = fresh.slot.delivery === "launch" ? ids.parse("IdemKey", fresh.slot.ticket) : idem
+      if (!keyForAttempt) throw { retryable: false }
+      const worker = try providers.dispatchWorker("codex", task, branch, keyForAttempt, prompt)
       return { ...worker, task, branch }
     })
     if (Result.isSuccess(launched)) return { events: [], result: launched.success }
@@ -525,7 +538,8 @@ function checked(msg: typeof CheckReceipt.Type, cause: LogPosition, key: Instanc
   const from = cause.cell
   return cause.area === "checks" && from.kind === "project" && target.kind === "project" &&
     from.org === target.org && from.project === target.project && cause.key === key && msg.runKey === key &&
-    key === checksRunKey(msg.source.ref, msg.source.sha) && confirmed(msg.source, target, msg.source.ref)
+    (msg.source.ref === "refs/heads/main" ? matchesCheckRun(key, msg.source.ref, msg.source.sha)
+      : key === checksRunKey(msg.source.ref, msg.source.sha)) && confirmed(msg.source, target, msg.source.ref)
 }
 
 function checkedTask(type: "passTask" | "failChecks" | "reopen") {
@@ -556,8 +570,13 @@ const swarmEmits = [
   ),
   emit<Goal, SwarmDetail | undefined, { thread?: string; source: SourceRevision; runKey: InstanceKey; reopen?: true }>(
     Swarm.emitSwarmReviewChecks.instance,
-    (after, _before, detail) => detail?.source && (detail.source.ref !== "refs/heads/main" || Swarm.canRecordChecks(after, "Checks"))
-      ? { thread: detail.thread, source: detail.source, runKey: checksRunKey(detail.source.ref, detail.source.sha), ...(detail.reopen && { reopen: true as const }) } : undefined,
+    (after, _before, detail) => {
+      if (!detail?.source) return undefined
+      const { ref, sha } = detail.source
+      if (ref === "refs/heads/main" && !Swarm.canRecordChecks(after, "Checks")) return undefined
+      const runKey = ref === "refs/heads/main" ? revisionChecksKey(ref, sha) : checksRunKey(ref, sha)
+      return { thread: detail.thread, source: detail.source, runKey, ...(detail.reopen && { reopen: true as const }) }
+    },
     (msg, from) => ({ cell: from, key: msg.runKey }),
   ),
   emit<Goal, { readonly thread?: string } | undefined, { readonly thread: string }>(
@@ -658,6 +677,10 @@ const swarmAccepts = [
     ChecksFinalMsg,
     (msg, cause, key, target) => effect {
       if (!checked(msg, cause, key, target) || msg.source.ref !== "refs/heads/main") return []
+      const [head] = (try CellStore).rows<{ body: string }>(
+        "select body from row where area='checks' and kind='latestRun' and id=?", msg.source.ref,
+      )
+      if ((head?.body ?? checksRunKey(msg.source.ref, msg.source.sha)) !== key) return []
       const goals = (try CellStore).rows<{ id: InstanceKey }>(
         "select id from row where area='swarm' and kind='main' and json_extract(body,'$.id')=?", msg.source.id,
       )
