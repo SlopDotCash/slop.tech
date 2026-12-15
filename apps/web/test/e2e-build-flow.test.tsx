@@ -439,7 +439,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       runKey: id,
       thread: main ? "main" : owner,
       sha: revision,
-      stages: completedStages(),,
+      stages: completedStages(),
       checkLog: "All 10 stages passed in 19s",
       previewUrl,
       ...fields,

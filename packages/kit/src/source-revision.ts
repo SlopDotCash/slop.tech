@@ -3,7 +3,7 @@ import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
 import { fingerprint } from "./store.ts"
-import { coordinate, ServerProbe } from "@repo/check-report"
+import { AdditionalExpectations, coordinate, ServerProbe } from "@repo/check-report"
 
 export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
 export const ApiChecks = Schema.Array(Schema.Struct({
