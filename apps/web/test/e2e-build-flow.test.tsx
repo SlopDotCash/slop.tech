@@ -372,6 +372,19 @@ function mountRealApp(initialPath: string, baseUrl: string, clock = false) {
   return { shows, close, advance: (ms: number) => act(() => runtime.runPromise(TestClock.adjust(ms))) }
 }
 
+const completedStages = () => [
+  { name: "Restore", label: "Set up", status: "ok", cached: true, secs: 1 },
+  { name: "Generate", label: "Generate", status: "ok", secs: 2 },
+  { name: "Model", label: "Model", status: "ok", cached: true, secs: 1 },
+  { name: "Simulate", label: "Simulate", status: "ok", secs: 1 },
+  { name: "Replay", label: "Replay", status: "ok", secs: 1 },
+  { name: "Types", label: "Types", status: "ok", secs: 2 },
+  { name: "Proofs", label: "Proofs", status: "ok", secs: 3 },
+  { name: "Tests", label: "Tests", status: "ok", secs: 4 },
+  { name: "Exploration", label: "Click-through", status: "ok", secs: 2 },
+  { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
+]
+
 it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage checks -> embedded preview -> follow-up steer -> merge -> new thread (spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
@@ -426,18 +439,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
       runKey: id,
       thread: main ? "main" : owner,
       sha: revision,
-      stages: [
-        { name: "Restore", label: "Set up", status: "ok", cached: true, secs: 1 },
-        { name: "Generate", label: "Generate", status: "ok", secs: 2 },
-        { name: "Model", label: "Model", status: "ok", cached: true, secs: 1 },
-        { name: "Simulate", label: "Simulate", status: "ok", secs: 1 },
-        { name: "Replay", label: "Replay", status: "ok", secs: 1 },
-        { name: "Types", label: "Types", status: "ok", secs: 2 },
-        { name: "Proofs", label: "Proofs", status: "ok", secs: 3 },
-        { name: "Tests", label: "Tests", status: "ok", secs: 4 },
-        { name: "Exploration", label: "Click-through", status: "ok", secs: 2 },
-        { name: "Preview", label: "Deploy preview", status: "ok", secs: 2 },
-      ],
+      stages: completedStages(),,
       checkLog: "All 10 stages passed in 19s",
       previewUrl,
       ...fields,
@@ -1292,10 +1294,10 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
-  const reportAt = (revision: string, result: "Passed" | "Running" = "Passed") => act(() =>
+  const reportAt = (revision: string, result: "Passed" | "Running" = "Passed", stages = completedStages()) => act(() =>
     srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${threadId}`,
       { trigger: "Push", result, position: result === "Passed" ? 10 : 2 },
-      [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision }]))
+      [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision, stages }]))
   reportAt(sha)
   const receipt = checkedApiKey(sha, revised, apiChecks)
   const passedPlan = (checkedApi?: string, threadSha = sha) => act(() => srv.publish(chatSub,
@@ -1313,7 +1315,9 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   }
   reportAt(otherSha)
   await expectedOnly()
-  reportAt(sha, "Running")
+  reportAt(sha, "Running", [])
+  await expectedOnly()
+  reportAt(sha, "Passed", completedStages().slice(0, -1))
   await expectedOnly()
   reportAt(sha)
   await page.shows("Backend checks passed")
