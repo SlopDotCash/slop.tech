@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import type { ApplicationPart, Mode } from "../gen/chat.ts"
+import { serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -108,7 +108,7 @@ const Write = Schema.Struct({
   files: Schema.Array(SourceFile),
   edits: Schema.optional(Schema.Array(Edit).check(Schema.isMaxLength(50))),
   remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))).annotate({
-    description: "Only extra modules still to write for this part. Omit if complete. Exclude supplied files, other parts and setup files.",
+    description: "Omit or use [] unless you need another turn to write more modules for this part. Never list setup, staged files, or work for later parts.",
   }),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
@@ -121,7 +121,7 @@ const Entry = Schema.Struct({
   next: Write.fields.next,
 })
 const WorkerEntry = Schema.Struct({
-  initialSql: Schema.NullOr(SourceCode).annotate({ description: "SQL to create the initial SQLite tables or null if none. Never give a file name." }),
+  initialSql: Schema.NullOr(SourceCode).annotate({ description: "SQL to create tables, or null without SQLite. Enforce any exclusive claims with a PRIMARY KEY or UNIQUE constraint." }),
   ...Entry.fields,
   files: Schema.optional(Write.fields.files).annotate({ description: "Extra backend modules or migrations only, under server/. Omit if none." }),
   sourceCode: SourceCode.annotate({
@@ -207,10 +207,10 @@ export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftI
         if (/\.jsx?$/.test(target) && [".ts", ".tsx"].some(ext => names.has(target.replace(/\.jsx?$/, ext)))) continue
         return { file: path, name, target, declaration: content.slice(ss, Math.min(se, ss + 384)) }
       }
-      if (!path.startsWith("src/") || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
+      if (serverBuiltin(path.startsWith("src/"), name) || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
       const dependency = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/")
       if (!Object.hasOwn(runtime.dependencies, dependency) && !Object.hasOwn(runtime.devDependencies, dependency)) {
-        return { file: path, name }
+        return { file: path, name, declaration: content.slice(ss, Math.min(se, ss + 384)) }
       }
     }
   }
@@ -248,7 +248,7 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly choices?: boolean
-  readonly repair?: "list" | "backend" | "sharing" | "selector" | "reload" | "assertion" | "compiler"
+  readonly repair?: "list" | "backend" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
 }
 
 /** @throws {never} */
@@ -438,6 +438,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
+      : repair === "test" ? "Trace the reported test through the code it exercises. Use inspect to read that implementation. Fix the cause and keep every existing check."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
       : repair === "reload" ? "Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
@@ -467,7 +468,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
   return [
     "Build the requested application end to end. Send one tool call per turn. Each response fits 8192 tokens. Split large files into modules.",
     part ? guard + " Implement the approved plan in batches. Keep files already staged. Omit the approved PRD and API outcomes from tool calls. Never claim verification before checks run." : context,
-    ...(part ? ["For a large part, split routes, components or journeys into modules. In write.remaining list the paths still needed for this part only. Write those files in later batches. The build waits for every listed file."] : []),
+    ...(part ? ["Implement only the current part. If complete omit remaining and next. If this part needs another write, list only its unfinished source paths in remaining. Slop supplies all startup and test setup files."] : []),
     ...(!part ? [
       phase === "start" ? "Use plan for planning and design only for view edits. Ask a blocking question before writing."
         : phase === "staged" ? "Continue the staged work until all requested behaviors work." : "Implement the requested changes. Ask a blocking question before writing.",
@@ -483,7 +484,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : "To submit staged changes without further edits, call build with files: [].",
     ...(!committed ? [
       `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply.`,
-      part === "AppBackend" ? "Use the standard Worker runtime and platform bindings. D1 and HTTP need no library imports. Write the server before the interface."
+      part === "AppBackend" ? "Start with export default { async fetch(request, env) { ... } }. Use Web APIs and Worker bindings. Never import a router or HTTP server for ordinary fetch and D1 handlers."
         : "Tailwind v4 is loaded already. The app mounts your default export. Leave src/Screen.tsx, src/workspace.vibe, src/main.tsx and tooling intact.",
     ] : []),
     ...(complete || part === "AppInterface" ? [
@@ -498,6 +499,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs with export default { async fetch(request, env, ctx) { ... } }. Implement the actual fetch body here with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
       "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING * to get the saved row. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
       "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. When the project already has migrations, append to its existing folder after the last numbered file. Never edit a migration in Git. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. When accounts are required, authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
+      "For exclusive claims, enforce uniqueness in the database. Validate the chosen item, then INSERT ... ON CONFLICT (...) DO NOTHING RETURNING * using .first(). An empty result means another user won. Return the planned conflict status. Never overwrite a winner or rely on a separate read to reserve an item.",
       "For an ordinary D1 app omit server/resources.json. Do not request optional settings, secrets or services unless required by the approved plan.",
       'When the app needs uploads add server/resources.json with {"buckets":["UPLOADS"]}. Up to eight distinct uppercase bucket names. Each is a private R2 store, e.g. env.UPLOADS.put(key, bytes) and .get(key). Validate size and content, check ownership, keep metadata in DB, and test uploading and reading the file.',
       'For background jobs declare schedules like ["*/5 * * * *"] in server/resources.json and implement scheduled({cron,scheduledTime}, env, ctx) next to fetch. Use ctx.waitUntil for deferred work. Make each run idempotent.',
@@ -507,11 +509,11 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     'Use fetch("/api/...") with the default same-origin credentials so private previews work. Use JSON or FormData. For sign-in declare {"sessionCookie":"__Host-app-session"} in server/resources.json and issue this one HttpOnly, Secure, Path=/ cookie, or use X-App-Token. Never put tokens in URLs. Dispatch strips Authorization and other cookies. No external browser requests or native form submissions.',
     ...(complete || part === "AppJourney" ? [
       'In server/check.mjs, exported testWorkers may connect a declared HTTP service to a real private module, for example {SEARCH:{entry:"server/search.ts",database:"SEARCH_DB",bindings:{MODE:"test"}}}. Use only isolated test values. The named database shares the temporary SQLite store. Export testRows as [{table:"categories",values:{name:"Music"}}] only when setup requires initial rows. Always test actual requests after setup. These helpers never configure live connections.',
-      'For every server create server/check.mjs. It runs directly in Node with a fresh database, no test runner. Use exactly this signature and real routes and data in place of placeholders:',
-      'import assert from "node:assert/strict"\nexport default async function check(request, site) {\n  const response = await request("/api/...", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)})\n  assert.equal(response.status, 201)\n  const page = site.page\n  await page.getByRole("textbox").fill(value)\n  await page.getByRole("button", {name:label}).click()\n  await page.getByText(value, { exact: true }).waitFor()\n  await page.reload()\n  await page.getByText(value, { exact: true }).waitFor()\n}',
+      'Write server/check.mjs for Node on a fresh database. Use this signature. Adapt this example to the real paths, fields, labels and responses. Use helpers for repeated requests. Do not assume generated IDs or dates.',
+      'import assert from "node:assert/strict"\nexport default async function check(request, site) {\n  const path = "/api/notes", value = "Green lantern", label = "Save"\n  const post = body => request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })\n  const page = site.page\n  await page.getByRole("textbox").fill(value)\n  await page.getByRole("button", {name: label}).click()\n  await page.getByText(value, { exact: true }).waitFor()\n  await page.reload()\n  await page.getByText(value, { exact: true }).waitFor()\n  assert.equal((await post({ text: "  " })).status, 400)\n  const response = await request(path)\n  assert.equal(response.status, 200)\n  assert.ok((await response.json()).some(row => row.text === value))\n}',
       serverCheckGuide,
       'Match the staged source. Await request("/api/...", init) for a Response. Exercise a real mutation then verify persistence with a successful GET and assert forbidden or invalid cases. Check persisted results in another browser when changes are shared. Only for an entirely read-only API declare readOnly:true, which disables writes, and test two reads. Do not import the server into the browser.',
-      'The compiled app opens automatically in Playwright at site.page. Exercise a successful API write from the interface with a different value, or a read for a read-only app. Use the real controls, assert the visible result and verify it again after reload. Never rely on networkidle. Each await site.open() returns a separate signed-out page. For live updates keep a second reader connected through a write and assert delivery. Never retain a response stream or request-scoped runtime globally across Worker requests.',
+      'The compiled app opens automatically in Playwright at site.page. Exercise a successful API write from the interface before sending other writes, or a read for a read-only app. Use the real controls, assert the visible result and verify it again after reload. Never rely on networkidle. Each await site.open() returns a separate signed-out page. For live updates keep a second reader connected through a write and assert delivery. Never retain a response stream or request-scoped runtime globally across Worker requests.',
     ] : []),
   ].join("\n")
 }

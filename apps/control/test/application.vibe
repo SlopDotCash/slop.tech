@@ -1,13 +1,13 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"
 import { billing, BuilderPlanSchema } from "@vc/billing"
 import { chat, chatWithAdmission } from "@vc/chat"
-import { leasedChecks, mayProbePreview, orderedStages } from "@vc/checks"
+import { leasedChecks, matchesObservedRead, orderedStages } from "@vc/checks"
 import { leasedContainers, makeBoatProviderLayer, type LeasedRevisionWork } from "@vc/containers"
 import { issuePrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { inCells, sendHttp } from "@vc/harness"
 import { ensureDispatchNamespace, hostingWithPublication, uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type RevisionServer, type ThreadId } from "@vc/kit"
 import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
 import { activeBuilds } from "../src/active-builds.vibe"
@@ -395,8 +395,9 @@ type Attempt = { readonly sha: string; readonly result: Checked }
 
 function summary(checked: Checked) {
   if (checked.kind === "failed") {
-    const { kind, seconds, failedSeconds, issue, probe, compiler } = checked
+    const { kind, seconds, failedSeconds, issue, probe, compiler, testFinding } = checked
     return { kind, seconds, failedSeconds, stage: orderedStages[seconds.length], issue, probe,
+      ...(testFinding ? { testFinding: { reason: testFinding.reason, line: testFinding.line } } : {}),
       ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column, related: compiler.related } } : {}) }
   }
   const { assets, server } = checked.bundle
@@ -467,7 +468,7 @@ const PreviewChallenge = Schema.Struct({ challengeId: Schema.NonEmptyString })
 type PreviewApp = "project" | "feed" | "cash"
 
 export effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: string, grant: string, sha: string,
-  name: PreviewApp, checks: typeof ApiChecks.Type = [], sessionCookie = false) {
+  name: PreviewApp, checks: typeof ApiChecks.Type = [], sessionCookie = false, observed?: RevisionServer["previewRead"]) {
   const send = (path: string, status: number, body?: unknown, session?: string) => effect {
     const response = try Effect.tryPromise(signal => serve(origin + path, {
       signal, method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
@@ -479,8 +480,10 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
   }
   const json = (response: Response) => Effect.tryPromise(() => response.json())
   if (name === "project") {
-    const read = checks.find(row => mayProbePreview(row.method, row.status, !row.path.includes(":"), sessionCookie))
-    if (!read) return "page" as const
+    if (!observed) return "page" as const
+    const read = checks.find(row => matchesObservedRead(row.method, !row.path.includes(":"), sessionCookie,
+      row.path, row.status, observed.path, observed.status))
+    if (!read) throw "Unexpected preview read"
     const response = try send(read.path, read.status)
     if (response.body) try Effect.tryPromise(() => response.body?.cancel() ?? Promise.resolve())
     if (response.headers.has("set-cookie") || response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw "Expected a signed-out API response"
@@ -578,7 +581,7 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     if ((try request(origin + path)).status !== 404 ||
         (try Effect.tryPromise(() => expired(entry))).status !== 404 ||
         (try Effect.tryPromise(() => expired(origin + path, { headers: { cookie: grant } }))).status !== 404) throw "previewAccess"
-    const api = try Effect.mapError(Effect.scoped(Effect.timeout(previewApi(serve, origin, grant, sha, name, checks, !!server?.sessionCookie), "60 seconds")), () => "previewApi")
+    const api = try Effect.mapError(Effect.scoped(Effect.timeout(previewApi(serve, origin, grant, sha, name, checks, !!server?.sessionCookie, server?.previewRead), "60 seconds")), () => "previewApi")
     return { sha, private: true, api, providers: "simulated" } as const
   }
 }

@@ -687,7 +687,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "staleSpec" | "unproved" | "staleLockfile";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -960,6 +960,13 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
+        if (observations.failure === "testFinding" || observations.failure === "wrongTestStage") {
+          const index = observations.failure === "testFinding" ? 5 : 3;
+          const testFinding = { file: "a".repeat(64), line: 26, reason: "generatedOnly" };
+          return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
+            ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
+          }) });
+        }
         if (observations.failure === "staleSpec" || observations.failure === "unproved" ||
             observations.failure === "listResponse" || observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
           const index = observations.failure === "unproved" ? 4 : 6;
@@ -1060,6 +1067,8 @@ export async function checksInstallation(endpoints: { readonly github: string; r
     await git("branch", "thread/two");
     await git("branch", "thread/three");
     await git("branch", "thread/review");
+    await git("branch", "thread/test");
+    await git("branch", "thread/invalid-test");
     await git("branch", "thread/invalid");
     await git("branch", "thread/timeout");
     const basic = Buffer.from("x-access-token:" + token).toString("base64");

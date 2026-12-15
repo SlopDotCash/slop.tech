@@ -418,6 +418,11 @@ the page and its checks. For an ordered list, save distinct records.
 Assert their relative positions immediately, after reloading and in the
 second browser when they should be shared. Finding each record somewhere
 on the page does not establish their order.
+When only one person can claim something, put that constraint in the
+storage operation. Two browsers can both see an item as available.
+Try competing writes and check that the losing request leaves the
+first person's data intact. Compare saved fields and returned identifiers,
+never a guessed time or identifier.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -444,7 +449,8 @@ assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
 inspections, existing server modules, review, repairs and imports.
 When one part needs several batches, the agent can name the modules
-it still needs to write for that part. Stay on the same part until
+it still needs to write for that part. Omit the supplied runtime and
+the next part's work from that list. Stay on the same part until
 each named file is staged. Keep outstanding paths across inspections,
 interrupted replies and discarded edits. A later batch can add work
 but cannot clear a path by omitting it. A submission that supplies the
@@ -454,7 +460,11 @@ without asking them to manage files.
 
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
-needs work. Give the agent the importing file and the missing name. It
+needs work. Include the Worker and its checks as well as the browser.
+Server and test imports may use Node 26's built-in modules with or
+without the node prefix. Check bare module names against the same Node
+release that builds the application. Give the agent the importing file
+and the missing name. It
 can write the dependency, change the import or use the installed runtime.
 When a relative import omits the extension, check the possible source and
 directory index files first. Show the agent the import declaration so it can
@@ -567,6 +577,16 @@ submitted revision, even if the saved files left it out. For backend
 failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
+For a test failure resolve its location only in the exact submitted
+revision. Show the agent the relevant test and ask for the implementation
+it exercises. When the file exceeds the file or prompt limit, offer a read-only
+excerpt around the matched line. Bound this read to a tracked test of
+at most two MiB and the existing prompt budget. A partial read never
+counts as permission to replace a file. Keep the tests and their
+expectations unchanged during an automatic repair. If a test exercises
+only generated code, allow adding coverage to that test without removing
+or changing existing lines. Rerun every check on the new revision.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Resolve their names against the
@@ -612,10 +632,10 @@ already staged. Ask for one smaller module under the same turn, subject
 to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
-the same conditions. A settled write or build call with invalid input
-also discards its entire batch. Ask for a corrected call using relative
-source paths. Never infer a destination or save the other files from
-that call. Cutoffs, invalid calls, repeated writes and conflicts with the
+the same conditions. Discard the entire input of an invalid inspect, write
+or build call. Ask for a corrected call using relative source paths. For
+an invalid inspection, repeat the path and search limits. Never infer
+a destination or save the other files from that call. Cutoffs, invalid calls, repeated writes and conflicts with the
 supplied runtime share one recovery. A provider refusal or a question
 is never a request to retry a write.
 A second interruption before a successful change stops the attempt.
@@ -681,6 +701,12 @@ pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
 
+pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
+  not(testFailure and testFile) or (coverageOnly and keptLines)
+
+pure def lawTestRepairKeepsExpectations(coverageOnly: bool, keptLines: bool): bool =
+  mayRepairTest(true, true, coverageOnly, keptLines) implies (coverageOnly and keptLines)
+
 pure def lawFirstRevisionKeepsRuntime(existing: bool): bool =
   (mayWriteSource(existing, "src/main.tsx") == existing) and
     (mayWriteSource(existing, "src/Screen.tsx") == existing) and
@@ -714,6 +740,19 @@ pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJo
 
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart
+
+pure def serverBuiltin(browser: bool, moduleName: str): bool =
+  not(browser) and Set(
+    "_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing",
+    "_http_server", "_tls_common", "_tls_wrap", "assert", "assert/strict", "async_hooks", "buffer",
+    "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel",
+    "dns", "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2", "https",
+    "inspector", "inspector/promises", "module", "net", "os", "path", "path/posix", "path/win32",
+    "perf_hooks", "process", "punycode", "querystring", "readline", "readline/promises", "repl",
+    "stream", "stream/consumers", "stream/promises", "stream/web", "string_decoder", "sys",
+    "timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8",
+    "vm", "wasi", "worker_threads", "zlib"
+  ).contains(moduleName)
 
 pure def pendingModules(named: bool, unresolved: bool): bool =
   named or unresolved

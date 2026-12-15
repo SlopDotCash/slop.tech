@@ -489,7 +489,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   from the board after reloading.
   When the model repeats its screen, guide it to the backend. Cut off a response
   between writing the schema and its migration. Keep named modules
-  outstanding through a read or an interruption. Recover with a smaller
+  outstanding through a read or an interruption. Look for missing
+  dependencies in both the interface and the backend, including the
+  browser journey. If two people can act on the last available item,
+  test that only one can claim it. Recover with a smaller
   batch without committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
@@ -544,9 +547,13 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the imported code. Verify its frontend and protected API on the same
   revision. Show which real services still need authorization. Confirm that
   a post arrives live in The Feed before reloading the preview.
-  An ordinary checkout also opens its own private preview. Check a
-  planned API read where possible, and distinguish a successful read,
-  a protected route and a page verified without an API call.
+  For a failed test, explain what went wrong in plain language. The
+  agent can find the failing test in the submitted revision and repair
+  the code it exercises. Keep private test data out of the report.
+  An ordinary checkout also opens its own private preview. Repeat
+  the same approved read that worked on empty storage. Distinguish a
+  successful read, a protected route and a page verified without an
+  API call. A later read can depend on data created by the test.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.

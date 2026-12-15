@@ -294,7 +294,9 @@ Keep private modules outside both the public site and the native package.
 For a backend preview, confirm the uploaded Worker answers for this
 commit before reporting a pass. The home page must serve nonempty
 HTML with status 200. During the isolated journey remember at most one
-planned literal GET observed before any write, without fixtures,
+planned literal GET. Prefer the first eligible read in plan order, even
+when requests finish out of order. Require a response before any write,
+without fixtures,
 credentials, query values, range requests or a live stream. Only include
 its path and expected status in the private package. For an app with
 sessions, only a declared 401 or 403 can be replayed. Otherwise a
@@ -315,9 +317,10 @@ stand in for this run.
 For an ordinary checkout, check the same commit on a disposable preview
 branch. Upload the verified bytes and open the private page through the
 dispatcher. Check the revision and deny anonymous and expired preview
-access. For a backend, use the first concrete GET in the approved plan
-that can be tested signed out. Check a declared refusal, or a successful
-read for an app without a session cookie. Never invent path parameters or
+access. Use only the read recorded during the isolated journey. Require
+its path, method and result to match an approved check. With no such
+observation, verify only the page. An approved read that succeeds on a
+populated database can fail on the fresh preview. Never invent path parameters or
 perform a write to discover a route. A page-only check makes no claim
 about a signed-in API. Use isolated storage. Report any required external
 connections before claiming the private preview works. Name the failed
@@ -415,6 +418,13 @@ pure def mayProbePreview(method: str, status: int, literal: bool, session: bool)
 pure def lawProbeOnlySignedOutReads(method: str, status: int, literal: bool, session: bool): bool =
   mayProbePreview(method, status, literal, session) implies
     (method == "GET" and literal and (not(session) or status == 401 or status == 403))
+
+pure def matchesObservedRead(method: str, literal: bool, session: bool, path: str, status: int, observedPath: str, observedStatus: int): bool =
+  mayProbePreview(method, status, literal, session) and path == observedPath and status == observedStatus
+
+pure def lawReplayOnlyObservedReads(method: str, literal: bool, session: bool, path: str, status: int, observedPath: str, observedStatus: int): bool =
+  matchesObservedRead(method, literal, session, path, status, observedPath, observedStatus) implies
+    (method == "GET" and literal and path == observedPath and status == observedStatus)
 
 pure def matchesPreviewResponse(sameRevision: bool, page: bool, html: bool, content: bool, status: int, expected: int): bool =
   sameRevision and status == expected and
@@ -605,6 +615,17 @@ absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
 
+When Tests fails, identify a failing application test in the checked
+commit. The isolated runner and GitHub Actions may return one path digest,
+one line and a category. Distinguish a failed expectation, a timeout, an
+exception and a test that exercises only generated code. Prefer the unique
+test declaration over a shared assertion helper. Resolve a suite's relative
+path inside its workspace. Ignore ambiguous files, symbolic links and
+invalid locations. Never send a test name, failure message, stack trace,
+expected value or actual value from the runner to the user or the model.
+When no safe location is available, keep reporting the failed stage.
+Only accept a test location on a failed Tests result.
+
 If the browser reports an uncaught error while applying a list operation
 to another kind of value, identify the data mismatch without exposing a
 variable, URL, stack trace or response body. Show the agent the server
@@ -622,6 +643,12 @@ keep disappearing after a reload, have the agent check the page's
 loading, empty and error states without hiding a failing assertion.
 
 ```quint
+pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
+  failed and s == Tests and located
+
+pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
+  useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)
 

@@ -707,16 +707,25 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same([access.status, access.headers.get("location")], [303, root + "/"])
     try same(try previewApi(serve, root, grant, first.sha, "project",
       discussionProject.apiChecks.filter(row => row.path !== "/api/me"), true), "page")
+    try same(try previewApi(serve, root, grant, first.sha, "project", discussionProject.apiChecks, true), "page")
+    const unplanned = try Effect.result(previewApi(serve, root, grant, first.sha, "project",
+      discussionProject.apiChecks.filter(row => row.path !== "/api/me"), true, first.bundle.server?.previewRead))
+    try same(Result.isFailure(unplanned), true)
     try same(try previewApi(serve, root, grant, first.sha, "project", [
       { story: "Keep member data private", method: "GET", path: "/api/member/:id", status: 403 },
+      { story: "Only after joining", method: "GET", path: "/api/after-join", status: 401 },
       ...discussionProject.apiChecks,
-    ], true), "protected")
+    ], true, first.bundle.server?.previewRead), "protected")
     try same(try previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
-    ]), "read")
+    ], false, { path: "/api/board", status: 200 }), "read")
+    const changedStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
+      { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
+    ], false, { path: "/api/board", status: 401 }))
+    try same(Result.isFailure(changedStatus), true)
     const wrongStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 401 },
-    ]))
+    ], false, { path: "/api/board", status: 401 }))
     try same(Result.isFailure(wrongStatus), true)
     const later = Date.now() + 3_600_001
     const afterExpiry = publishedRoute(db, "production", ingress, prefix, dispatch.namespace, () => later)
@@ -978,7 +987,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
         const retry = (expectedRun: InstanceKey) => cells.transport(owner).tool(
           "checks_retryRevision", { org, project, expectedRun }, ids.make("IdemKey"))
         const requests = new Set<string>()
-        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/invalid", "thread/timeout", "thread/three"]) {
+        for (const scenario of ["first", "main", "thread/one", "thread/two", "thread/review", "thread/test", "thread/invalid-test", "thread/invalid", "thread/timeout", "thread/three"]) {
           const branch = scenario === "first" ? "main" : scenario
           const sha = branch === "main" ? installation.main : installation.branch
           const source = { org, project, ref: "refs/heads/" + branch, sha }
@@ -1025,9 +1034,12 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           try same(try read(), { external: true, position: 0, billed: 0, result: "Running" })
           const compiler = scenario === "first" || branch === "thread/two"
           const review = branch === "thread/review"
-          const fails = compiler || review || branch === "thread/invalid"
-          const receipt = { sha, request, branch, seconds: Array.from({ length: review ? 8 : fails ? 5 : 10 }, () => 2),
+          const testFailure = branch === "thread/test"
+          const testLocation = testFailure || branch === "thread/invalid-test"
+          const fails = compiler || review || testLocation || branch === "thread/invalid"
+          const receipt = { sha, request, branch, seconds: Array.from({ length: review ? 8 : testFailure ? 7 : fails ? 5 : 10 }, () => 2),
             ...(compiler ? { failedSeconds: 3, compiler: { file: "b".repeat(64), line: 27, column: 3, code: "TS2339" } }
+              : testLocation ? { failedSeconds: 3, testFinding: { file: "c".repeat(64), line: 793, reason: "assertion", detail: "private-value" } }
               : fails ? { failedSeconds: 3, issue: "staleSpec" } : {}) }
           const manifest = try Effect.try(() => encodeManifest(branch === "thread/one" ? installation.main : sha,
             [{ path: "/index.html", content: new TextEncoder().encode("Ship") }]))
@@ -1040,7 +1052,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
           }))
           if (branch === "thread/three") try connect("two")
           try cells.advance(15_000)
-          try same(try read(), { external: true, position: scenario === "main" ? 10 : compiler ? 5 : review ? 8 : 0,
+          try same(try read(), { external: true, position: scenario === "main" ? 10 : compiler ? 5 : review ? 8 : testFailure ? 7 : 0,
             billed: 0, result: scenario === "main" ? "Passed" : "Failed" })
           if (scenario === "main") {
             try same(try read(original), { external: true, position: 5, billed: 0, result: "Failed" })
@@ -1058,6 +1070,11 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             try same(timed.stages[0]?.setupFailure, "deadline")
             try check(timed.checkLog.includes("ran out of time"), "a timeout explains why a matching artifact cannot be accepted")
           }
+          if (testFailure) {
+            const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
+            try same([checkLog.includes("different result"), checkLog.includes("line 793"),
+              checkLog.includes("c".repeat(64)), checkLog.includes("private-value")], [true, true, false, false])
+          }
           if (compiler) {
             const { checkLog } = try Schema.decodeUnknownEffect(Schema.Struct({ checkLog: Schema.NonEmptyString }))(result?.rows?.[0])
             try same([checkLog.includes("TS2339"), checkLog.includes("b".repeat(64))], [true, false])
@@ -1068,7 +1085,7 @@ it.live(`spec/checks/index.md, "GitHub Actions checks the selected commit withou
             })) }),
           }))(result?.rows?.[0])
           try same([detail.github.runId, detail.github.mainSha, !!detail.github.evidence],
-            [run.id, installation.main, branch === "main" || compiler || review])
+            [run.id, installation.main, branch === "main" || compiler || review || testFailure])
         }
         try same(cells.usageReadings(), [])
         try same(deliveries.filter(({ wire }) => wire === "checksBuildRevision" || wire === "checksStoreCache"), [])
@@ -2278,7 +2295,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "testFinding", "wrongTestStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2289,7 +2306,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
-              if (fault === "contradiction") {
+              if (fault === "testFinding") {
+                try same([outcome.seconds.length, "testFinding" in outcome ? outcome.testFinding : undefined],
+                  [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
+                continue
+              }
+              if (fault === "contradiction" || fault === "wrongTestStage") {
                 try same([outcome.seconds.length, "issue" in outcome ? outcome.issue : undefined], [2, "invalidReport"])
                 continue
               }
