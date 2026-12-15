@@ -1523,10 +1523,21 @@ export default function App() {
       try same([before.buildState.repairs, before.buildState.phase], [seq - 33, "checking"])
       const reason = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
         runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: seq === 35 ? "Types" : "Preview", repairable: true,
+        ...(seq === 34 ? { focus: "selector" as const } : {}),
       }, seq)
-      if (seq < 36) try scriptReplies(fresh.endpoints.llm, submitReview(seq === 34 ? "View plants" : "Display catalog"))
+      if (seq === 34) try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+        summary: "Match only the saved plant name.", edits: [
+          { path: "server/check.mjs", before: 'getByText("Fern")', after: 'getByText("Fern", { exact: true })' },
+        ],
+      } })
+      if (seq === 35) try scriptReplies(fresh.endpoints.llm, submitReview("Display catalog"))
       try runtime.command({ kind: "signal", signal: { ...reason, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
       try fresh.cells.deliverAll()
+      if (seq === 34) {
+        const saved = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/check.mjs`, { headers: repoHeaders }))
+        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")'),
+          "narrow the browser match without dropping the approved API check")
+      }
       if (seq === 36) {
         const last = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Stop on the repeated preview failure")
         try same([last.state.stage, last.buildState.phase, try head(fresh.repo, branch)], ["Waiting", "failed", before.buildState.sha])
