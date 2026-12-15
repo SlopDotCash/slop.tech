@@ -62,7 +62,9 @@ the work. Review links appear when the current turn finishes. Build holds
 the check details and release controls. Show the current build activity
 in Chat and Build while waiting for results. Follow the project, run
 and container together, including after a retry. For an external run,
-name GitHub Actions. Until results arrive, avoid fabricated stage counts.
+name GitHub Actions. For a hosted check, update the same line as the
+runner moves through model checks, proofs, tests and browser checks.
+Until results arrive, avoid fabricated stage counts.
 Version History holds source export.
 Neither a file list nor a commit identifier belongs in the conversation.
 The batch merge operation remains available to authorized API clients.
@@ -437,7 +439,8 @@ can write the dependency, change the import or use the installed runtime.
 Keep named work outstanding even if an import changes. Check the revised
 source again before review. Unrecognized syntax still goes through the
 compiler and the Worker bundler. Do not execute the draft to inspect it.
-Review the exact content of every staged file. When the draft exceeds one prompt, bring the modules still
+Review the exact content of every staged file. When the draft exceeds
+one prompt, bring the modules still
 due for review to the front of the next prompt. A submission confirms
 only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Reading files alone

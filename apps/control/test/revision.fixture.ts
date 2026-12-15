@@ -614,6 +614,7 @@ export function stubBoatRevision(
     failNextCommand: boolean;
     generations: number;
     generating?: boolean;
+    verifying?: string | undefined;
     loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
@@ -813,11 +814,13 @@ export function stubBoatRevision(
     if (box && processId) {
       const current = processes.get(processId);
       if (!current || current.sandboxId !== id) return Response.json({}, { status: 404 });
-      const running = Boolean(current.generation && observations.generating);
+      const verify = current.command.includes("check --frozen --json --timings");
+      const running = Boolean(current.generation && observations.generating) || (verify && observations.verifying !== undefined);
       const started = Date.now() - (current.generation && observations.generating === false ? 46 * 60_000 : 500);
       return Response.json({
         type: "command.status", known: true, processId, command: current.command, startedAt: new Date(started).toISOString(),
-        status: running ? "running" : "exited", running, success: true, stdout: "", stderr: "",
+        status: running ? "running" : "exited", running, success: true, stdout: "",
+        stderr: running ? (verify ? observations.verifying : "SLOP_PHASE Browser\n") : "",
         ...running ? { exitCode: null } : { exitCode: 0, finishedAt: new Date().toISOString(), ...current.output },
       });
     }

@@ -1,8 +1,8 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, VerificationPhase, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
-import { revisionStep } from "../gen/containers.ts"
+import { activeRevisionStep } from "../gen/containers.ts"
 import { emitContainersReportRevisionChecks } from "../gen/containers.effect.vibe"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
@@ -38,6 +38,7 @@ const Progress = Schema.Struct({
   kind: Schema.Literal("running"),
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(9)),
   processId: ProcessId,
+  phase: Schema.optional(VerificationPhase),
 })
 
 export type RevisionProgress = typeof Progress.Type
@@ -112,7 +113,12 @@ export function revisionCommand(request: BoatRequest) {
     const status = Option.getOrUndefined(Schema.decodeUnknownOption(CommandStatus)(current.data))
     if (!status || status.known === false || status.processId !== processId || !status.command.startsWith(prefix) ||
         status.running !== (status.status === "running")) throw invalid
-    if (status.running) return { kind: "running", processId, seconds }
+    if (status.running) {
+      const last = status.stderr.trimEnd().split("\n").at(-1)
+      const marker = last && /^SLOP_PHASE ([A-Za-z]+)$/.exec(last)?.[1]
+      const phase = Option.getOrUndefined(Schema.decodeUnknownOption(VerificationPhase)(marker))
+      return { kind: "running", processId, seconds, phase }
+    }
     const elapsed = Date.parse(status.finishedAt ?? "") - Date.parse(status.startedAt)
     if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed > revisionWindowSeconds * 1000 || status.oomKilled) throw invalid
     return {
@@ -307,7 +313,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const { source, runKey, sandbox } = revision.value
         const progress = Option.getOrUndefined(Schema.decodeUnknownOption(Progress)(result))
         if (progress) {
-          const step = revisionStep(progress.seconds.length)
+          const step = activeRevisionStep(progress.seconds.length, progress.phase ?? "Verify")
           try writeContainerDetail(key, { sandboxId: sandbox.sandboxId, ...(runKey ? { activity: { runKey, step } } : {}) })
           return { kind: "accepted" as const, detail: undefined, next: { afterMs: 15_000, input: { ...revision.value, progress } } }
         }

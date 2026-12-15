@@ -1320,6 +1320,15 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         const progress = try read(box, "containers", box.container as unknown as InstanceKey, owner)
         try same(progress?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Generate" } }])
         observations.generating = false
+        observations.verifying = "private output\nSLOP_PHASE Proofs\nSLOP_PHASE Tests\n"
+        try cells.advance(minuteMs)
+        const activity = () => read(box, "containers", box.container as unknown as InstanceKey, owner)
+        try same((try activity())?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Tests" } }])
+        observations.verifying = "SLOP_PHASE Package\n"
+        try cells.advance(minuteMs)
+        try same((try activity())?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Verify" } }])
+        try same([(try status(next)).result, try tenants()], ["Running", []])
+        observations.verifying = undefined
         try cells.advance(minuteMs)
         const resumed = try status(next)
         try same(resumed.result, "Passed")

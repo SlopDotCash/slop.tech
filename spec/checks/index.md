@@ -331,6 +331,10 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
+Report the active verification phase during long checks. The pinned
+runner can announce overlapping work. Track start and finish together
+and show only a recognized activity, never a path, log or claimed pass.
+A phase announcement has no bearing on the final receipt.
 Give a large revision up to six hours to run, including generation,
 verification and packaging. Stop the machine as soon as work finishes.
 Use the same limit for the leased machine, the GitHub job and the

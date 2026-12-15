@@ -201,9 +201,10 @@ export const CompilerFinding = Schema.Struct({
   line: coordinate,
   column: coordinate,
 })
+export const VerificationPhase = Schema.Literals(["Models", "Simulation", "Types", "Proofs", "Tests", "Stories", "Browser", "Review", "Replay"])
 export const RevisionActivity = Schema.Struct({
   runKey: Schema.NonEmptyString,
-  step: Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]),
+  step: Schema.Union([Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]), VerificationPhase]),
 })
 export const RepairFocus = Schema.Union([CompilerFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing"])])
 const Observation = Schema.Struct({
