@@ -552,6 +552,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   For a failed test, explain what went wrong in plain language. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
+  Explain when a save failed because the database and the application
+  disagree. Guide the agent to the query and migrations, preserving
+  existing records. Keep private database details out of Build.
   An ordinary checkout also opens its own private preview. Repeat
   the same approved read that worked on empty storage. Distinguish a
   successful read, a protected route and a page verified without an

@@ -1885,6 +1885,26 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     try same((try read(actions)).text, [publish, rename].map(line => line.slice(0, -1) + "})").join("\n"))
     try same((try tip(repo, branch))?.parents, [submitted.buildState.sha])
+    const parsed = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review syntax")
+    const dbKey = parsed.buildState.runKey as InstanceKey
+    const storage = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: dbKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "database",
+      diagnostic: "The app asked for a field that does not exist in the database. Request 1 (POST, HTTP 500).",
+    }, 36)
+    const addition = { path: "migrations/0003_created.sql", content: "ALTER TABLE replies ADD COLUMN created INTEGER;" }
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "write", input: { files: [addition], next: "Check the reply fields." } },
+      { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field.", files: [] } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...storage, cause: { cell: from, area: "checks", key: dbKey, seq: 36 } } })
+    try cells.deliverAll()
+    try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
+    try same((try read(addition.path)).text, addition.content)
+    try same((try tip(repo, branch))?.parents, [parsed.buildState.sha])
+    const dataHistory = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const dataPrompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(dataHistory.json)
+    const dataRepair = dataPrompts.messages.at(-2)?.prompt ?? ""
+    try check(dataRepair.includes("Trace the failed request") && dataRepair.includes("0002_author.sql"), "repair a missing database field from the latest schema")
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },

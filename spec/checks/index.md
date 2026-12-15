@@ -201,6 +201,14 @@ syntax, an undefined name and calling an unsupported method. Include a
 line and column only from the actual journey module. Keep an API failure
 ahead of any secondary error in the test. Never report a successful
 response as the cause of a runtime error in the test.
+When a backend call stops on a known SQLite error, identify the class
+of failure. Distinguish a missing table or column, a missing uniqueness
+rule, duplicate values, a missing required value, a broken reference,
+a parameter count mismatch and invalid SQL. Only diagnose an actual
+HTTP 500 from the isolated worker. Keep the request number and method,
+but never forward SQL, schema names, values or the engine's message.
+The test harness must not give the application check access to the
+diagnostic channel. Other failures keep their existing explanation.
 Never copy a URL, credentials, request body or a stack trace from the app
 into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
@@ -658,6 +666,12 @@ pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def useDatabaseFailure(s: Stage, started: bool, status: int): bool =
+  s == Preview and started and status == 500
+
+pure def lawDatabaseFailureNeedsRequest(s: Stage, started: bool, status: int): bool =
+  useDatabaseFailure(s, started, status) implies (s == Preview and started and status == 500)
 
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)

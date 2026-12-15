@@ -374,7 +374,7 @@ const snapshot = () => {
     (focus?.order || focus === "reload") && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
     (focus === "sharing" || focus === "selector" || focus?.assertion) && (name === "server/check.mjs" || name === "apps/app/server/check.mjs") ? -1 :
     focus === "list" && /^(?:apps\\/app\\/)?(?:src\\/App\\.tsx|server\\/index\\.(?:mjs|ts))$/.test(name) ? -1 :
-    (focus === "backend" || focus?.assertion) && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
+    (focus === "backend" || focus === "database" || focus?.assertion) && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :
     requested.includes(name) ? 0 : match && name.toLowerCase().includes(match) ? 1 :
     hits.has(name) ? 2 : name === lastMigration || primary.test(name) ? 3 : /^(?:server|src|apps\\/app\\/src)\\//.test(name) ? 4 : 5;
   names.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "en"));

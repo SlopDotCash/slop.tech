@@ -616,6 +616,10 @@ For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
 Refuse a change to a migration already in Git before writing the branch.
+For a database error, show the relevant server modules and latest
+migration first. Compare the operation with the saved schema. Fix
+the query, or add a migration when the approved data rules need one.
+Do not drop records or relax a constraint to make a failing write pass.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
 connections that the project still needs.

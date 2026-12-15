@@ -951,6 +951,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.mode === "Build" && focus === "sharing" && !input.draft?.files.length) {
     lines.push("A second browser never read the saved change. In server/check.mjs, after the first page shows the saved result, add const other = await site.open() and wait for that same saved value on other. Follow any required sign-in steps there. This must trigger a planned read. Keep all earlier steps and assertions. If the second page already checks this, inspect how the page loads data.")
   }
+  if (input.mode === "Build" && input.focus === "database") {
+    lines.push("Trace the failed request to its database operation. Compare table and column names, bound parameters and constraints with all migrations. For ON CONFLICT, match the unique key. For competing writes, keep the winning row and handle a losing insert. Do not drop data, loosen constraints or change the test.",
+      "Correct the query in place. For a necessary schema change, use write with a new numbered SQL migration after the last one in the same folder. Never edit a committed migration.")
+  }
   if (input.mode === "Build" && input.focus === "backend") {
     if (!expected) lines.push("Compare server/check.mjs with the actual routes and approved outcomes. Preserve their coverage.", serverCheckGuide)
     else lines.push(

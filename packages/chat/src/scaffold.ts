@@ -248,7 +248,7 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly choices?: boolean
-  readonly repair?: "list" | "backend" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
+  readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
 }
 
 /** @throws {never} */
@@ -470,6 +470,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
+      : repair === "database" ? "Compare the failing operation with the actual schema. Preserve stored records and existing test expectations. Use inspect to read any migrations or handlers you need."
       : repair === "test" ? "Trace the reported test through the code it exercises. Use inspect to read that implementation. Fix the cause and keep every existing check."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
       : repair === "reload" ? "Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."

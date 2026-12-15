@@ -937,6 +937,13 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
           try same(observations.disposed, 9)
+          observations.serverFailure = web.conflict
+          const conflict = try Effect.result(buildRevision(config, pinned, checkout))
+          if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
+          try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
+            request: 1, method: "POST", status: 500, database: "conflictKey",
+          }])
+          try same(observations.disposed, 10)
         },
         Effect.sync(() => restore()),
       )
