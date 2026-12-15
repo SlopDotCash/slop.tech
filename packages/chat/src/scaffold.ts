@@ -357,10 +357,10 @@ export function updateBuildStep(
   return state.steps.map((step) => (step.id === id ? { ...step, ...patch } : step))
 }
 
-function listRepairExamples(files: Readonly<Record<string, string>>) {
+function listRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
   const examples: Array<typeof Edit.Type> = []
-  for (const [path, code] of Object.entries(files)) {
-    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) || path.endsWith("/check.mjs") || !code.includes("env.DB")) continue
+  for (const [path, code] of modules) {
+    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) || !code.includes("env.DB")) continue
     for (const [before, name] of code.matchAll(/\bconst (\w+) = await [^;\n]{1,148}\.all\(\)/g)) {
       if (examples.length >= 4) break
       if (code.includes(name + ".results") || code.indexOf(before) !== code.lastIndexOf(before)) continue
@@ -408,28 +408,26 @@ function closingRepair(files: Readonly<Record<string, string>>, path: string | u
 
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
   if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
-  if (focus === "list") return listRepairExamples(files).map(edit => [edit])
+  const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
+  const modules = Object.entries(files).filter(([path]) => !checks.test(path))
+  if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
   const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
   if (!assertion && focus !== "reload") return edits
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
   const multiline = assertion && /\b(?:tagName|nodeName|localName)\b.*\btextarea\b/i.test(journey?.split("\n")[assertion.assertion - 1] ?? "")
-  const modules = Object.entries(files)
   const numeric = modules.some(([path, code]) => migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
   const fields = modules.filter(([path, code]) => path.endsWith(".tsx") && /<input\b/.test(code))
   for (const [path, code] of modules) {
-    if (path.endsWith("/check.mjs")) continue
     const propose = (...parts: Array<[string, string]>) => {
       if (edits.length < 6 && parts.every(([before]) => code.includes(before) && code.indexOf(before) === code.lastIndexOf(before))) {
         edits.push(parts.map(([before, after]) => ({ path, before, after })))
       }
     }
     if (path.endsWith(".tsx") && focus === "reload") {
-      const loading = /\{\s*((?:is)?loading)\s*\?\s*\([^)]{1,720}\) : \(\s*<[^()]{0,200}\bform\b/i.exec(code)
-      const form = /<form\b[^>]*>[\s\S]{1,4000}?<\/form>/.exec(code)
-      if (loading && form && code.indexOf("<form") === code.lastIndexOf("<form") &&
-          form.index >= loading.index && form.index < loading.index + loading[0].length &&
-          /<button\s+[^>]*type="submit"[^>]*>/.test(form[0]) && !/\bdisabled\b/.test(form[0])) {
+      const loading = /\{\s*((?:is)?[Ll]oading)\s*\?\s*\([^)]{1,720}\) : \(\s*(<form\b[^>]*>[\s\S]{1,4000}?<\/form>)\s*\)\s*\}/.exec(code)
+      if (loading && code.indexOf("<form") === code.lastIndexOf("<form") &&
+          /<button\s+[^>]*type="submit"[^>]*>/.test(loading[2]) && !/\bdisabled\b/.test(loading[2])) {
         propose([") : (", ") : null}{("], ['type="submit"', 'type="submit" disabled={' + loading[1] + "}"])
       }
     }
@@ -441,8 +439,11 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
     }
     if (!assertion?.order) continue
     if (path.endsWith(".tsx")) {
-      const insert = /\[\.\.\.(\w+),\s*(\{[^\n[\]{}]{1,200}\}|\w+)\]/.exec(code)
-      if (insert) propose([insert[0], "[" + insert[2] + ", ..." + insert[1] + "]"])
+      const setters = new Map<string, string>()
+      for (const [, state, setter] of code.matchAll(/\bconst\s*\[\s*(\w+)\s*,\s*(\w+)\s*\]\s*=\s*(?:React\.)?useState\b/g)) setters.set(setter, state)
+      for (const [, setter, prior, insert, list, item] of code.matchAll(/\b(\w+)\s*\(\s*(?:\(?(\w+)\)?\s*=>\s*)?(\[\.\.\.(\w+),\s*(\{[^\n[\]{}]{1,200}\}|\w+)\])\s*\)/g)) {
+        if (setters.has(setter) && list === (prior ?? setters.get(setter))) propose([insert, "[" + item + ", ..." + list + "]"])
+      }
     } else if (numeric && /(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) && /\bselect\s+(?:id\b|\*)/i.test(code)) {
       const by = /\bORDER BY (?:created_?at|updated_?at|posted_?at|timestamp|date) (DESC|ASC)\b(?!\s*,)/i.exec(code)
       if (by) propose([by[0], by[0] + ", id " + by[1]])

@@ -8,7 +8,8 @@ import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { checksWorkflow } from "@vc/checks";
-import type { DispatchConfig } from "@vc/hosting";
+import type { DispatchNamespaceBinding } from "@vc/dispatch";
+import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
 import { ApiChecks, type CompilerFinding } from "@vc/kit";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,10 +17,11 @@ import { assert, expect, vi } from "vitest";
 import { Schema } from "effect";
 import { chromium } from "playwright";
 import { build } from "esbuild";
+import { tenantInvoker } from "../src/revision.platform.ts";
 import { discussionProject } from "./discussion.fixture.ts";
 
 // spec/hosting/index.md, "Story: Preview every change"
-export async function checkPreviewStorageInWorker(registry: DatabaseSync, dispatch: DispatchConfig, branch: string) {
+export async function checkPreviewStorageInWorker(registry: DatabaseSync, dispatch: DispatchConfig, branch: string, dispatcher: DispatchNamespaceBinding) {
   const { Miniflare, Response: WorkerResponse, convertV4MiniflareOptions, fetch: toTwin } = await import("miniflare");
   const resource = Schema.Struct({ name: Schema.NonEmptyString, resource_id: Schema.NonEmptyString });
   const [database, bucket] = Schema.decodeUnknownSync(Schema.Tuple([resource, resource]))(
@@ -70,6 +72,46 @@ export async function checkPreviewStorageInWorker(registry: DatabaseSync, dispat
     assert.deepStrictEqual(requests, ["GET", "GET", "GET"]);
   } finally {
     await worker.dispose();
+  }
+  await checkPreviewRequests(dispatch, dispatcher);
+}
+
+async function checkPreviewRequests(dispatch: DispatchConfig, dispatcher: DispatchNamespaceBinding) {
+  const sha = "a".repeat(40);
+  const { scriptName } = await uploadDispatchWorker(dispatch, {
+    scriptName: "preview-probe-test", mainModule: "index.mjs",
+    modules: [{ name: "index.mjs", content: `export default { fetch(request) {
+      const path = new URL(request.url).pathname;
+      const headers = { "x-slop-revision": "${sha}" };
+      if (path === "/") return new Response("<main>Preview</main>", { headers: { ...headers, "content-type": "text/html" } });
+      if (path === "/api/redirect") return new Response(null, { status: 302, headers: { ...headers, location: "read" } });
+      if (path === "/api/me") return new Response(null, { status: 401, headers: { ...headers, "set-cookie": "session=unexpected; Secure" } });
+      return Response.json([], { headers });
+    } }` }],
+  });
+  try {
+    const invoke = tenantInvoker({ get: (name: string) => {
+      const target = dispatcher.get(name);
+      return { fetch: async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        assert.equal(request.method, "GET");
+        assert.equal(request.headers.get("sec-fetch-mode"), path === "/" ? "navigate" : null);
+        assert.isFalse(request.headers.has("x-slop-navigate"));
+        const response = await target.fetch(request);
+        if (path === "/api/redirect") assert.equal(response.status, 302);
+        if (path === "/api/me") assert.isTrue(response.headers.has("set-cookie"));
+        return response;
+      } };
+    } });
+    if (!invoke) throw new Error("Missing preview dispatcher");
+    const signal = new AbortController().signal;
+    const probe = (path: string, status: number) => invoke(scriptName, {}, { sha, path, status, signal });
+    assert.equal(await probe("/", 200), 200);
+    assert.equal(await probe("/api/read", 200), 200);
+    assert.equal(await probe("/api/redirect", 200), 0);
+    assert.equal(await probe("/api/me", 401), 0);
+  } finally {
+    await deleteDispatchWorker(dispatch, scriptName);
   }
 }
 
@@ -240,6 +282,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       export default { async fetch(request, { DB, ASSETS }) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
+        if (new URL(request.url).pathname === "/api/visits") await publish(DB, "Visited");
         if (new URL(request.url).searchParams.has("unavailable")) return new Response("private-message", { status: 500 });
         if (new URL(request.url).searchParams.has("reserve")) {
           await DB.prepare("INSERT INTO posts(body) VALUES (?) ON CONFLICT(body) DO NOTHING").bind(await request.text()).run();
@@ -364,6 +407,23 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
+      { story: "Record visits", method: "GET", path: "/api/visits", status: 200 },
+      { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
+    ] }));
+    writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict"
+      export default async (request, site) => {
+        await request("/api/posts", { headers: { "accept-language": "fr" } })
+        await request("/api/visits")
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Visited"}])
+        const posts = await site.page.evaluate(async () => {
+          await fetch("/api/posts", {method:"POST", body:"Published"})
+          return (await fetch("/api/posts")).json()
+        })
+        assert.deepEqual(posts, [{body:"Visited"},{body:"Published"}])
+      }`);
+    execFileSync("sh", ["-ec", pack("visits.bin", import.meta.dirname)], { cwd, env });
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
@@ -419,6 +479,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
     return {
       sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
+      visits: readFileSync(join(cwd, "visits.bin")),
       postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,
     };
   } finally {

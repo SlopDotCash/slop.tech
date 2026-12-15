@@ -61,7 +61,7 @@ module local {
           headers.set("x-vibestack-same-origin", "1")
         }
         return fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
-          headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
+          headers, method: request.method, redirect: request.redirect, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
         })
       },
     }) }
@@ -485,8 +485,8 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
       row.path, row.status, observed.path, observed.status))
     if (!read) throw "Unexpected preview read"
     const response = try send(read.path, read.status)
-    if (response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw "Expected an API response"
     if (response.body) try Effect.tryPromise(() => response.body?.cancel() ?? Promise.resolve())
+    if (response.headers.has("set-cookie") || response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw "Expected a signed-out API response"
     return response.ok ? "read" as const : "protected" as const
   }
   if (name === "cash") {
