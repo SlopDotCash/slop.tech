@@ -23,6 +23,7 @@ import dispatchWorker, {
 } from "../src/index.ts"
 
 module node {
+  import { rejects } from "node:assert/strict"
   import { DatabaseSync } from "node:sqlite"
   import { chromium } from "playwright"
   import {
@@ -138,6 +139,37 @@ module node {
       }),
     }
     return { binding, calls }
+  }
+
+  /** @throws {never} */
+  export function makeLiveDispatcher() {
+    const state = { reads: 0, cancelled: 0 }
+    const binding: DispatchNamespaceBinding = {
+      get: () => ({
+        fetch: async () => {
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              state.reads++
+              if (state.reads === 1) controller.enqueue(new TextEncoder().encode("data: café\n\n"))
+              else controller.error(new Error("Stream ended unexpectedly"))
+            },
+            cancel() { state.cancelled++ },
+          }, { highWaterMark: 0 })
+          return new Response(body, { headers: { "content-type": "text/event-stream" } })
+        },
+      }),
+    }
+    return { binding, state }
+  }
+
+  export async function readEvent(response: Response, disconnect: boolean) {
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error("Missing event stream")
+    const first = await reader.read()
+    const event = new TextDecoder().decode(first.value)
+    if (disconnect) await reader.cancel()
+    else await rejects(reader.read(), /Stream ended unexpectedly/)
+    return event
   }
 
   /** @throws {never} */
@@ -285,6 +317,8 @@ import {
   makeHeaderAndWsDispatcher,
   makeHttpSinkCapture,
   makeKvAndD1Stores,
+  makeLiveDispatcher,
+  readEvent,
   makeReq,
   makeTextRes,
   makeTimedDispatcher,
@@ -406,7 +440,6 @@ it.live(`Use my own domain: WfP dispatch routes preview, production, custom doma
   const rPending = try promise(() => dispatchWorker.fetch(makeReq("https://pending.acme.example/", { accept: "application/json" }), env, waits.ctx))
   const rMissing = try promise(() => dispatchWorker.fetch(makeReq("https://unknown.example.com/"), env, waits.ctx))
   const rSpoofed = try promise(() => dispatchWorker.fetch(makeReq("https://evil.acme--shop.slop.tech/"), env, waits.ctx))
-  try promise(() => waits.flush())
 
   const { kvStore, d1Store } = makeKvAndD1Stores([
     [customDomainKey("kv.acme.example"), customActive],
@@ -440,6 +473,8 @@ it.live(`Use my own domain: WfP dispatch routes preview, production, custom doma
       d1Script: "vc-prod-acme--shop",
     },
   )
+  try promise(() => Promise.all([rMissing.text(), rSpoofed.text()]))
+  try promise(() => waits.flush())
 })
 
 it.live(`Preview every change: previews expire after 7 days with 410 Gone and revive on a fresh deploy (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
@@ -485,10 +520,10 @@ it.live(`Preview every change: previews expire after 7 days with 410 Gone and re
     deployedAt: clock.now,
   })
   const revivedRes = try promise(() => dispatchWorker.fetch(makeReq("https://tidewater--notes--t3.preview.slop.tech/"), env, waits.ctx))
-  try promise(() => waits.flush())
-
+  try promise(() => Promise.all([liveRes.text(), revivedRes.text()]))
   const htmlBody = try promise(() => expiredHtml.text())
   const jsonBody = try promise(() => expiredJson.json()) as { readonly error: string }
+  try promise(() => waits.flush())
   try same(
     {
       live: liveRes.status,
@@ -540,11 +575,11 @@ it.live(`Ship to production safely: stopped production, suspended orgs, deleted 
   const rMissing = try promise(() => dispatchWorker.fetch(makeReq("https://org-err--missing.slop.tech/"), env, waits.ctx))
   const rLimit = try promise(() => dispatchWorker.fetch(makeReq("https://org-err--limit.slop.tech/"), env, waits.ctx))
   const rBoom = try promise(() => dispatchWorker.fetch(makeReq("https://org-err--boom.slop.tech/"), env, waits.ctx))
-  try promise(() => waits.flush())
-
+  try promise(() => Promise.all([rDel.text(), rMissing.text(), rLimit.text()]))
   const stopBody = try promise(() => rStop.text())
   const boomBody = try promise(() => rBoom.text())
   const suspJson = try promise(() => rSusp.json()) as { readonly error: string }
+  try promise(() => waits.flush())
   try same(
     {
       stopped: [rStop.status, readHeader(rStop, "retry-after"), !stopBody.includes("secret-script-stopped"), !stopBody.includes("org_1")],
@@ -930,24 +965,26 @@ it.live(`Ship to production safely: dispatch meters usage and 7-day logs via wai
 
   const ae = makeAeCapture()
   const aeWaits = makeWaitCollector()
-  try promise(() =>
+  const analyzed = try promise(() =>
     dispatchWorker.fetch(
       makeReq("https://acme--api.slop.tech/v1/ae"),
       { DISPATCHER: dispatcher.binding, ROUTE_STORE: store, METERING_SINK: ae.sink, CLOCK_NOW: () => clock.now },
       aeWaits.ctx,
     ),
   )
+  try promise(() => analyzed.text())
   try promise(() => aeWaits.flush())
 
   const httpCap = makeHttpSinkCapture()
   const httpWaits = makeWaitCollector()
-  try promise(() =>
+  const posted = try promise(() =>
     dispatchWorker.fetch(
       makeReq("https://acme--api.slop.tech/v1/http-sink"),
       { DISPATCHER: dispatcher.binding, ROUTE_STORE: store, METERING_SINK: httpCap.sink, CLOCK_NOW: () => clock.now },
       httpWaits.ctx,
     ),
   )
+  try promise(() => posted.text())
   try promise(() => httpWaits.flush())
 
   const failWaits = makeWaitCollector()
@@ -958,8 +995,25 @@ it.live(`Ship to production safely: dispatch meters usage and 7-day logs via wai
       failWaits.ctx,
     ),
   )
+  try promise(() => resilient.text())
   try promise(() => failWaits.flush())
 
+  for (const disconnect of [true, false]) {
+    const live = makeLiveDispatcher()
+    const events = memoryMeteringSink()
+    const pending = makeWaitCollector()
+    const response = try promise(() => dispatchWorker.fetch(makeReq("https://acme--api.slop.tech/events"),
+      { ...env, DISPATCHER: live.binding, METERING_SINK: events }, pending.ctx))
+    try same([live.state.reads, events.usage.length, readHeader(response, "content-type")], [0, 0, "text/event-stream"])
+    try same(try promise(() => readEvent(response, disconnect)), "data: café\n\n")
+    try promise(() => pending.flush())
+    try same([live.state.reads, live.state.cancelled, events.usage.map(event => event.egressBytes)], [disconnect ? 1 : 2, disconnect ? 1 : 0, [13]])
+  }
+  const live = makeLiveDispatcher()
+  const unmetered = try promise(() => dispatchWorker.fetch(makeReq("https://acme--api.slop.tech/events"),
+    { DISPATCHER: live.binding, ROUTE_STORE: store, CLOCK_NOW: () => clock.now }))
+  try same(try promise(() => readEvent(unmetered, true)), "data: café\n\n")
+  try same(live.state, { reads: 1, cancelled: 1 })
   const firstEvent = sink.usage[0]
   const firstLog = sink.logs[0]
   const prunedBefore = sink.pruneExpired((firstLog?.timestamp ?? 0) + LOG_RETENTION_MS - 1)
@@ -1025,9 +1079,9 @@ it.live(`Keep secrets in their environment: strips Better Auth cookies and slop.
     authorization: "Bearer customer_app_jwt_123",
   })
 
-  try promise(() => dispatchWorker.fetch(reqWithVcAuth, env, waits.ctx))
-  try promise(() => dispatchWorker.fetch(reqWithStaffAuth, env, waits.ctx))
-  try promise(() => dispatchWorker.fetch(reqWithAppAuth, env, waits.ctx))
+  try promise(() => dispatchWorker.fetch(reqWithVcAuth, env, waits.ctx).then(response => response.text()))
+  try promise(() => dispatchWorker.fetch(reqWithStaffAuth, env, waits.ctx).then(response => response.text()))
+  try promise(() => dispatchWorker.fetch(reqWithAppAuth, env, waits.ctx).then(response => response.text()))
   try promise(() => waits.flush())
 
   try same(

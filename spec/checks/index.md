@@ -212,8 +212,9 @@ Run probes with the same restricted headers and response visibility as
 the deployed app. Test separately signed-in users with isolated sessions.
 Read Worker requirements from the project and its deployment manifest.
 Build compatible Node modules for the Worker runtime. Use disposable
-PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
-requested schedules where present. Use isolated test values for credentials.
+PostgreSQL for a Hyperdrive project. Allow up to 32 local connections
+so several browsers can read concurrently during live updates. Verify
+SQLite migrations and requested schedules where present. Use isolated test values for credentials.
 A check may supply local values for its declared settings and secret bindings,
 for example to route test delivery to an offline email inbox.
 For a declared HTTP service the check can link a Worker from the same
@@ -299,6 +300,17 @@ Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.
 
+For an ordinary checkout, check the same commit on a disposable preview
+branch. Upload the verified bytes and open the private page through the
+dispatcher. Check the revision and deny anonymous and expired preview
+access. For a backend, use the first concrete GET in the approved plan
+that can be tested signed out. Check a declared refusal, or a successful
+read for an app without a session cookie. Never invent path parameters or
+perform a write to discover a route. A page-only check makes no claim
+about a signed-in API. Use isolated storage. Report any required external
+connections before claiming the private preview works. Name the failed
+preview step without printing URLs, response bodies, keys or cookies.
+
 With `--case feed` or `--case cash` start at the recorded source commit
 for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
@@ -306,11 +318,29 @@ using scripted model replies. Build the commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
 In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.
+Deny a non-author's deletion and a visitor's reaction. Retry a member's
+like, check the shared count and per-account selection, then undo it.
+While the like is active, twelve simultaneous visitors must each see
+one like and no personal selection.
+After a reload, check that markets are public and positions are personal.
 Use the published slop.cash repository’s main branch at the recorded
 revision. Run its release evidence tests as shipped with that revision.
 Verify session isolation, reject a replayed assertion and
 check the wallet sign-in preference from a second sign-in to the account.
 Use disposable credentials and leave real login providers disconnected.
+
+For both examples, take the verified asset and Worker bytes through
+tenant upload and registration against isolated services. Scope the
+test connections to the exact preview branch. Refuse missing grants,
+unknown databases, anonymous access to the preview and an expired link.
+Open the private address, check its revision, then exercise the API
+through the same address. For The Feed use loopback sign-in and verify
+that a saved post appears in an already open event stream and survives
+another request to the deployed Worker. Close the stream afterwards. For
+slop.cash read the projects and people lists and check that private
+settings still require an application session. A private preview grant
+does not sign the visitor into the app. Do not advertise a verified
+preview if upload, migration, registration or the API check fails.
 Report both revisions, the verified tree, the workflow and artifact
 digests, the API expectations and the provider names still needed.
 This exercise covers the editor, the application and disposable services.
@@ -365,6 +395,14 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def mayProbePreview(method: str, status: int, literal: bool, session: bool): bool =
+  method == "GET" and literal and
+    (status == 401 or status == 403 or (not(session) and status >= 200 and status < 300))
+
+pure def lawProbeOnlySignedOutReads(method: str, status: int, literal: bool, session: bool): bool =
+  mayProbePreview(method, status, literal, session) implies
+    (method == "GET" and literal and (not(session) or status == 401 or status == 403))
 
 pure def mayWatchRevision(r: Run): bool =
   not(r.external) and arrived(r) and r.result == Running and r.position == 0

@@ -66,29 +66,41 @@ export function estimateCpuMs(durationMs: number, status: number, websocket: boo
 }
 
 /** @throws {never} */
-export function prepareEgressMeasure(response: Response, method: string, websocket: boolean): () => Promise<number> {
-  if (method === "HEAD" || response.status === 204 || response.status === 304 || (websocket && response.status === 101)) {
-    return () => Promise.resolve(0)
+export function prepareEgressMeasure(response: Response, method: string, websocket: boolean) {
+  const body: ReadableStream<Uint8Array> | null = response.body
+  if (method === "HEAD" || !body || response.status === 204 || response.status === 304 || (websocket && response.status === 101)) {
+    return { response, bytes: Promise.resolve(0) }
   }
   const declared = response.headers.get("content-length")
-  if (declared !== null) {
-    const parsed = Number(declared)
-    if (Number.isFinite(parsed) && parsed >= 0) return () => Promise.resolve(parsed)
+  if (declared !== null && /^\d+$/.test(declared) && Number.isSafeInteger(Number(declared))) {
+    return { response, bytes: Promise.resolve(Number(declared)) }
   }
-  let cloned: Response | undefined
-  try {
-    cloned = response.clone()
-  } catch {
-    return () => Promise.resolve(0)
-  }
-  return async () => {
-    try {
-      const buf = await cloned.arrayBuffer()
-      return buf.byteLength
-    } catch {
-      return 0
-    }
-  }
+  if (body.locked || response.bodyUsed) return { response, bytes: Promise.resolve(0) }
+  const reader = body.getReader()
+  const bytes = Promise.withResolvers<number>()
+  let delivered = 0
+  const measured = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const chunk = await reader.read()
+        if (chunk.done) {
+          bytes.resolve(delivered)
+          controller.close()
+        } else {
+          controller.enqueue(chunk.value)
+          delivered += chunk.value.byteLength
+        }
+      } catch (error) {
+        bytes.resolve(delivered)
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      bytes.resolve(delivered)
+      return reader.cancel(reason)
+    },
+  }, { highWaterMark: 0 })
+  return { response: new Response(measured, response), bytes: bytes.promise }
 }
 
 /** @throws {never} */

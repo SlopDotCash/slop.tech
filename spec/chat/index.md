@@ -432,6 +432,10 @@ For the first write of each missing part, the agent can give the source
 directly. Place it at the Worker, page or journey entry point. With the
 first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
+For the first interface, ask for imports and type declarations before
+the component. Join them in that order in the same module. A complete
+module also works on its own. Reject a file name or blank text in
+place of code, including in separately supplied declarations.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -459,8 +463,11 @@ Review the exact content of every staged file. When the draft exceeds
 one prompt, bring the modules still
 due for review to the front of the next prompt. A submission confirms
 only unchanged files shown to that review or confirmed earlier. Writing
-a new version cancels that module's confirmation. Reading files alone
-cannot confirm a review. Continue automatically under the same approval
+a new version cancels that module's confirmation. Ask for just a short
+summary to confirm a review and a separate write to correct a file.
+Accept a summary alone only during a staged application review.
+If a submission includes edits, check and review them as usual.
+Reading files alone cannot confirm a review. Continue automatically under the same approval
 and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project
 provides. Use the Worker bindings directly. When connecting the user
@@ -472,8 +479,19 @@ out of the records. A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
 Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
-edit to the mismatched field. Keep the existing assertions and make
+edit to the mismatched field. When the submitted Worker assigns an
+entire D1 result to a list or reads an insert ID from the wrong field,
+point out the matching expression for the agent to review. Never change
+source on a guess. Keep the existing assertions and make
 tests and project files available for inspection by path.
+
+For a targeted repair on a submitted revision, let the agent submit a
+summary and exact replacements together. Apply them only to the files
+shown for the repair, in order. If any excerpt is absent, repeated or
+unchanged, discard all replacements and ask for a corrected batch.
+Continue to accept whole corrected files and staged edits. No repair
+may submit an unchanged revision.
+
 If a required API result is missing, identify its method, route and
 status from the submitted plan for this attempt. Begin with the server
 and its journey. Include the person's requests and the current failure.
@@ -487,11 +505,15 @@ and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
 When a browser step matches multiple elements, start with the journey,
-clarify the data and narrow the lookup to its intended target. Never
-select an arbitrary match to make a check pass. When an assertion
+clarify the data and narrow the lookup to its intended target. If an
+earlier setup request created a second match, distinguish the setup
+value and retain the original browser interactions. Never select an arbitrary match to make a check pass. When an assertion
 fails, show the agent its exact location and the immediately preceding
 steps from the submitted journey. If the assertion points to a planned
-response, prioritize that endpoint and its required status. When only
+response, prioritize that endpoint and its required status. Check the
+actual input against the requirement before editing a handler. For a
+length limit, test strings of the boundary length and one over it.
+Keep the expected status when correcting a mistaken input. When only
 the order of the records differs, look first at how the page refreshes
 the list after a change. Inspect the server query when the fresh data
 is in the wrong order too. Compare the result with the approved behavior

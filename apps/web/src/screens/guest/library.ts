@@ -1,6 +1,7 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import { clean, slug } from "../../headings.ts"
 import links from "../../../links.json" with { type: "json" }
+import feedBuild from "./feed-build.json" with { type: "json" }
 import { Schema } from "effect"
 import { createContext, use } from "react"
 
@@ -100,8 +101,11 @@ const terms = (text: string) =>
 
 export function library(value: unknown, id: Project) {
   const { item, audit } = bundle(value)
-  const record = Schema.decodeUnknownSync(Struct({ audit: Schema.Unknown }))(value).audit
+  const record = Schema.decodeUnknownSync(Struct({ audit: Schema.Record(text, Schema.Unknown) }))(value).audit
   if (audit.sha !== item.sha || item.id !== id) throw Error("The imported build and plan differ.")
+  const applicationCheck = item.id === feedBuild.scenario && item.sha === feedBuild.source && item.repo === feedBuild.repository &&
+    feedBuild.kind === "passed" && feedBuild.preview.private && feedBuild.preview.sha === feedBuild.sha &&
+    feedBuild.preview.api === "post" && feedBuild.expectations === feedBuild.apiChecks.length ? feedBuild : undefined
   const url = "https://github.com/" + item.repo
   const file = (path: string, line?: number) => url + "/blob/" + item.sha + "/" + path + (line ? "#L" + line : "")
   const live = links[item.id]
@@ -281,7 +285,8 @@ export function library(value: unknown, id: Project) {
   return {
     item,
     audit,
-    record,
+    applicationCheck,
+    record: applicationCheck ? { ...record, applicationCheck } : record,
     docs,
     stories,
     colors,
