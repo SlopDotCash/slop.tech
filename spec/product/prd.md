@@ -537,7 +537,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   tested service behavior and hosted delivery. For The Feed and slop.cash
   require a private preview on the isolated dispatcher after checking
   the imported code. Verify its frontend and protected API on the same
-  revision. Show which real services still need authorization.
+  revision. Show which real services still need authorization. Confirm that
+  a post arrives live in The Feed before reloading the preview.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.

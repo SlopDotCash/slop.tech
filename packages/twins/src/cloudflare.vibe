@@ -45,7 +45,7 @@ module node {
 
   export interface Runtime {
     readonly port: number
-    readonly dispatch?: (url: string, init: { method: string; headers: Record<string, string>; body?: Uint8Array<ArrayBuffer>; redirect: "manual" }) => Promise<Forwarded>
+    readonly dispatch?: (url: string, init: { method: string; headers: Record<string, string>; body?: Uint8Array<ArrayBuffer>; redirect: "manual" }) => Promise<Response>
     readonly state: { log: string; exited: boolean }
     readonly kill: () => void
   }
@@ -124,7 +124,7 @@ module node {
       const state = { log: "", exited: false }
       return { port: Number(address.port), state, dispatch: async (url, init) => {
         const response = await worker.dispatchFetch(url, init)
-        return { status: response.status, headers: [...response.headers.entries()].filter(([name]) => name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding"), body: new Uint8Array(await response.arrayBuffer()) }
+        return outgoing(response)
       }, kill: () => {
         state.exited = true
         void worker.dispose().catch(() => undefined)
@@ -169,13 +169,19 @@ module node {
     runtime?.kill()
   }
 
-  export interface Forwarded {
+  function outgoing(response: {
     readonly status: number
-    readonly headers: ReadonlyArray<readonly [string, string]>
-    readonly body: Uint8Array
+    readonly headers: Iterable<[string, string]>
+    readonly body: ReadableStream<Uint8Array> | null
+  }): Response {
+    const headers = new Headers([...response.headers])
+    headers.delete("content-encoding")
+    headers.delete("content-length")
+    headers.delete("transfer-encoding")
+    return new Response(response.body, { status: response.status, headers })
   }
 
-  export async function forward(runtime: Runtime, path: string, method: string, headers: Record<string, string>, body: Uint8Array): Promise<Forwarded> {
+  export async function forward(runtime: Runtime, path: string, method: string, headers: Record<string, string>, body: Uint8Array): Promise<Response> {
     const init = { method, headers, ...(method === "GET" || method === "HEAD" ? {} : { body: new Uint8Array(body) }), redirect: "manual" as const }
     if (runtime.dispatch) {
       const origin = headers["x-vibestack-app-origin"] ?? "https://app.invalid"
@@ -185,7 +191,7 @@ module node {
       return runtime.dispatch(origin + path, init)
     }
     const response = await fetch(`http://127.0.0.1:${runtime.port}${path}`, init)
-    return { status: response.status, headers: [...response.headers.entries()].filter(([name]) => name !== "content-encoding" && name !== "content-length" && name !== "transfer-encoding"), body: new Uint8Array(await response.arrayBuffer()) }
+    return outgoing(response)
   }
 
   /** @throws {never} */
@@ -1448,9 +1454,9 @@ effect function cfServed(w: CfWorld, request: HttpServerRequest.HttpServerReques
   const headers = Object.fromEntries(Object.entries(request.headers).filter(([k]) => k !== "host" && k !== "connection" && k !== "content-length"))
   const body = try bodyBytes(request)
   const host = header(request, "x-forwarded-host") ?? `${script.name}.twin.workers.dev`
-  const answered = (tryPromise(() => forward(runtime, path, request.method, { ...headers, "x-forwarded-host": host }, body)) catch () => ({ status: 502, headers: [] as ReadonlyArray<readonly [string, string]>, body: new TextEncoder().encode(runtime.state.log) }))
-  try record(answered.status)
-  return HttpServerResponse.uint8Array(answered.body, { status: answered.status, headers: Object.fromEntries(answered.headers) })
+  const answered = (tryPromise(() => forward(runtime, path, request.method, { ...headers, "x-forwarded-host": host }, body)) catch () => undefined)
+  try record(answered?.status ?? 502)
+  return answered ? HttpServerResponse.fromWeb(answered) : HttpServerResponse.text("Worker unavailable", { status: 502 })
 }
 
 effect function cfControl(w: CfWorld, request: HttpServerRequest.HttpServerRequest, parts: ReadonlyArray<string>) {

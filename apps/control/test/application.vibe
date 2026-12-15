@@ -36,6 +36,18 @@ module local {
   import { checksWorkflow } from "@vc/checks"
   import { assetLimits, readCheckArtifact } from "../src/revision.platform.ts"
 
+  export async function expectEvent(reader: ReadableStreamDefaultReader<Uint8Array>, parts: readonly string[]) {
+    const decoder = new TextDecoder()
+    let text = ""
+    while (text.length < 65_536) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      text += decoder.decode(chunk.value, { stream: true })
+      if (text.split(/\r?\n\r?\n/).some(frame => parts.every(part => frame.includes(part)))) return
+    }
+    throw new Error("Expected event missing")
+  }
+
   /** @throws {never} */
   export function publishedDispatcher(prefix: string, namespace: string) {
     return { get: (script: string) => ({
@@ -48,10 +60,9 @@ module local {
           headers.delete("origin")
           headers.set("x-vibestack-same-origin", "1")
         }
-        const response = await fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
+        return fetch(`${prefix}/${script}${target.pathname}${target.search}`, {
           headers, method: request.method, body: request.body ? await request.arrayBuffer() : undefined, signal: request.signal,
         })
-        return new Response(response.body === null ? null : await response.arrayBuffer(), response)
       },
     }) }
   }
@@ -110,7 +121,7 @@ module local {
   }
   export const digest = (content: Uint8Array) => createHash("sha256").update(content).digest("hex")
 }
-import { checkedCommit, digest, publishedDispatcher, publishedRoute, submittedPlan, transfer } from local
+import { checkedCommit, digest, expectEvent, publishedDispatcher, publishedRoute, submittedPlan, transfer } from local
 export { publishedRoute }
 
 const service = { accountId: "00000000000000000000000000000001", token: "cf_twin_token" }
@@ -433,14 +444,16 @@ effect function openPrivatePreview(serve: ReturnType<typeof publishedRoute>, ent
 const PreviewStart = Schema.Struct({ devToken: Schema.optional(Schema.NonEmptyString) })
 const PreviewLink = Schema.Struct({ token: Schema.NonEmptyString })
 const PreviewPending = Schema.Struct({ pendingToken: Schema.NonEmptyString })
-const PreviewPosts = Schema.Struct({ items: Schema.Array(Schema.Struct({ content: Schema.String })) })
+const PreviewPost = Schema.Struct({ id: Schema.NonEmptyString, content: Schema.String })
+const PreviewPosts = Schema.Struct({ items: Schema.Array(PreviewPost) })
 const PreviewChallenge = Schema.Struct({ challengeId: Schema.NonEmptyString })
 
 effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: string, grant: string, sha: string, name: "feed" | "cash") {
   const send = (path: string, status: number, body?: unknown, session?: string) => effect {
-    const response = try Effect.tryPromise(() => serve(origin + path, {
-      method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
-      headers: { origin, cookie: session ? grant + "; " + session : grant, accept: "application/json", "content-type": "application/json" },
+    const response = try Effect.tryPromise(signal => serve(origin + path, {
+      signal, method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { origin, cookie: session ? grant + "; " + session : grant,
+        accept: path === "/api/events" ? "text/event-stream" : "application/json", "content-type": "application/json" },
     }))
     if (response.status !== status || response.headers.get("x-slop-revision") !== sha) throw "Unexpected preview response"
     return response
@@ -466,9 +479,15 @@ effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: str
   const onBoarded = try send("/api/auth/email/onboard", 201, { pendingToken, username: "preview725", accepted18Plus: true, acceptedTerms: true })
   const cookie = onBoarded.headers.get("set-cookie")?.split(";")[0]
   if (!cookie?.startsWith("__Host-app-")) throw "Missing app session"
-  try send("/api/posts", 201, { content }, cookie)
+  const events = try send("/api/events", 200, undefined, cookie)
+  if (!events.headers.get("content-type")?.startsWith("text/event-stream") || !events.body) throw "Missing event stream"
+  const body = events.body
+  const reader = try Effect.acquireRelease(Effect.try(() => body.getReader()), stream => Effect.ignore(Effect.tryPromise(() => stream.cancel())))
+  try Effect.tryPromise(() => expectEvent(reader, [": connected"]))
+  const posted = try Schema.decodeUnknownEffect(PreviewPost)(try json(try send("/api/posts", 201, { content }, cookie)))
+  try Effect.tryPromise(() => expectEvent(reader, ["post.created", posted.id]))
   const saved = try Schema.decodeUnknownEffect(PreviewPosts)(try json(try send("/api/feed", 200, undefined, cookie)))
-  if (!saved.items.some(post => post.content === content)) throw "No saved post"
+  if (!saved.items.some(post => post.id === posted.id && post.content === content)) throw "No saved post"
   return "post" as const
 }
 
@@ -528,7 +547,7 @@ export effect function verifyImportedPreview(checked: Extract<Checked, { kind: "
     if ((try request(origin + path)).status !== 404 ||
         (try Effect.tryPromise(() => expired(entry))).status !== 404 ||
         (try Effect.tryPromise(() => expired(origin + path, { headers: { cookie: grant } }))).status !== 404) throw "Preview isolation failed"
-    const api = try previewApi(serve, origin, grant, sha, name)
+    const api = try Effect.scoped(Effect.timeout(previewApi(serve, origin, grant, sha, name), "60 seconds"))
     return { sha, private: true, api, providers: "simulated" } as const
   }
 }

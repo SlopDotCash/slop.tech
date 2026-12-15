@@ -1,5 +1,4 @@
 // spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"; spec/hosting/index.md, "Story: Use my own domain"
-import { prepareEgressMeasure } from "./metering.ts"
 import {
   classifyDispatchFailure,
   clockNow,
@@ -60,19 +59,17 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   if (!guard.allowed && guard.refusal !== undefined) {
     const refused = refusalResponse(request, guard.refusal)
     const durationMs = Math.max(0, clockNow(env) - startedAt)
-    flushTelemetry(sink, ctx, route, {
+    return flushTelemetry(sink, ctx, route, {
       timestamp: startedAt,
       host: parsed.host,
       method,
       path,
-      status: refused.status,
+      response: refused,
       durationMs,
       websocket,
       outcome: guard.outcome ?? "refused",
-      readEgress: prepareEgressMeasure(refused, method, false),
       message: guard.refusal.code,
     })
-    return refused
   }
 
   if (parsed.mode === "application" && parsed.entry) return openApplication(parsed)
@@ -111,20 +108,19 @@ export effect function dispatchEffect(request: WebRequest, env: DispatchEnv, ctx
   }
 
   const durationMs = Math.max(0, clockNow(env) - startedAt)
-  flushTelemetry(sink, ctx, route, {
+  const response = flushTelemetry(sink, ctx, route, {
     timestamp: startedAt,
     host: parsed.host,
     method,
     path,
-    status: result.response.status,
+    response: result.response,
     durationMs,
     websocket,
     outcome: result.failed || result.response.status >= 500 ? "error" : "ok",
-    readEgress: prepareEgressMeasure(result.response, method, result.failed ? false : websocket),
     ...(result.logMessage !== undefined ? { message: result.logMessage } : {}),
   })
-  if (parsed.mode === "exact") return isolatedStaticResponse(result.response)
-  return route.env === "preview" ? previewEmbeddableResponse(result.response) : result.response
+  if (parsed.mode === "exact") return isolatedStaticResponse(response)
+  return route.env === "preview" ? previewEmbeddableResponse(response) : response
 }
 
 export function handleDispatch(request: WebRequest, env: DispatchEnv, ctx?: ExecutionContextLike): Promise<WebResponse> {

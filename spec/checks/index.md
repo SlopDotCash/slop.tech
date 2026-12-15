@@ -324,7 +324,8 @@ test connections to the exact preview branch. Refuse missing grants,
 unknown databases, anonymous access to the preview and an expired link.
 Open the private address, check its revision, then exercise the API
 through the same address. For The Feed use loopback sign-in and verify
-that a saved post survives another request to the deployed Worker. For
+that a saved post appears in an already open event stream and survives
+another request to the deployed Worker. Close the stream afterwards. For
 slop.cash read the projects and people lists and check that private
 settings still require an application session. A private preview grant
 does not sign the visitor into the app. Do not advertise a verified

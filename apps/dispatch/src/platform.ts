@@ -4,6 +4,7 @@ import {
   analyticsEngineSink,
   buildLogEntry,
   estimateCpuMs,
+  prepareEgressMeasure,
   httpMeteringSink,
   type AnalyticsEngineLike,
   type MeteringSink,
@@ -317,17 +318,17 @@ export function flushTelemetry(
     readonly host: string
     readonly method: string
     readonly path: string
-    readonly status: number
+    readonly response: Response
     readonly durationMs: number
     readonly websocket: boolean
     readonly outcome: UsageOutcome
-    readonly readEgress: () => Promise<number>
     readonly message?: string
   },
-): void {
-  if (sink === undefined) return
+): Response {
+  if (sink === undefined) return meta.response
+  const { response, bytes } = prepareEgressMeasure(meta.response, meta.method, meta.websocket)
   const work = async () => {
-    const egressBytes = await meta.readEgress()
+    const egressBytes = await bytes
     const event: UsageEvent = {
       timestamp: meta.timestamp,
       orgId: route.orgId,
@@ -337,9 +338,9 @@ export function flushTelemetry(
       host: meta.host,
       method: meta.method,
       path: meta.path,
-      status: meta.status,
+      status: response.status,
       durationMs: meta.durationMs,
-      estimatedCpuMs: estimateCpuMs(meta.durationMs, meta.status, meta.websocket),
+      estimatedCpuMs: estimateCpuMs(meta.durationMs, response.status, meta.websocket),
       egressBytes,
       websocket: meta.websocket,
       outcome: meta.outcome,
@@ -351,4 +352,5 @@ export function flushTelemetry(
   }
   const safePromise = work().catch(() => undefined)
   if (ctx !== undefined) ctx.waitUntil(safePromise)
+  return response
 }
