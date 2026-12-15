@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "da09f9420b06",
-        "2714a7517e14",
+        "cee62cd0036c",
+        "e6d67e96e6ff",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1612,7 +1612,7 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "2c81b6f60660",
+        "43fed36f6848",
         "439c4c4794f5",
         "74a1d395d6ee"
       ],
@@ -1667,8 +1667,8 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "d0a4a06632e7",
-        "a1f04172e604",
+        "e45cdbccd05b",
+        "33a80fbf04f0",
         "05362f5f4e73"
       ],
       "Story: Check every change / A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state": [
@@ -2446,7 +2446,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / A live preview opens only for a signed-in member whose role holds Preview": [
-        "51058cf6ae1b",
+        "b27ab470156f",
         "4a2aa28e99ab",
         "c2c92b07b7a3"
       ],
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "67f23962d4cb"
+        "d40f7aa106f5"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
@@ -3016,7 +3016,7 @@
         "949af2394a34"
       ],
       "## Story: See whether each rule holds": [
-        "0ffb548a6d75"
+        "597eb3668029"
       ],
       "Story: See whether each rule holds / Each rule shows one state: proved, tested, failing or not checked": [
         "819ab01a8f61",
