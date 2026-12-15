@@ -91,7 +91,7 @@ export function tenantInvoker(dispatcher: unknown) {
     const reply: unknown = await worker.fetch(new Request(url, {
       method: preview ? "GET" : "POST", redirect: "manual",
       signal: preview ? AbortSignal.any([preview.signal, AbortSignal.timeout(30_000)]) : invocation?.signal,
-      headers: preview ? page ? { accept: "text/html", "x-slop-navigate": "1" } : { accept: "application/json" } : headers,
+      headers: preview ? page ? { accept: "text/html", "sec-fetch-mode": "navigate" } : { accept: "application/json" } : headers,
     }));
     if (!(reply instanceof Response)) throw new Error("Missing application response");
     const reader = reply.body?.getReader();
@@ -100,7 +100,7 @@ export function tenantInvoker(dispatcher: unknown) {
       const type = reply.headers.get("content-type") ?? "";
       const html = /^\s*text\/html(?:\s*;|\s*$)/i.test(type);
       if (reply.status >= 500) throw new Error("Preview temporarily unavailable");
-      if (/^\s*text\/event-stream\b/i.test(type)) return 0;
+      if ((!page && reply.headers.has("set-cookie")) || /^\s*text\/event-stream\b/i.test(type)) return 0;
       const chunk: unknown = page && html && reply.status === 200 ? (await reader?.read())?.value : undefined;
       const content = chunk instanceof Uint8Array && chunk.byteLength > 0;
       const current = reply.headers.get("x-slop-revision") === preview.sha;
