@@ -136,15 +136,16 @@ const schedulingNotice = (
 function failedChecksByReply(messages: ReadonlyArray<ChatMessage>) {
   const history = new Map<ChatMessage, Array<ChatMessage>>()
   let reply: ChatMessage | undefined
-  for (const msg of messages.toReversed()) {
-    if (msg.from === "user") reply = undefined
-    else if (!reply && msg.from === "agent" && msg.kind === "summary") reply = msg
-    else if (reply && msg.from === "system" && msg.kind === "progress" && msg.failedCheck) {
-      const checks = history.get(reply)
-      if (checks) checks.unshift(msg)
-      else history.set(reply, [msg])
-    }
+  let checks: Array<ChatMessage> = []
+  for (const msg of messages) {
+    if (msg.from === "user") {
+      if (reply && checks.length) history.set(reply, checks)
+      reply = undefined
+      checks = []
+    } else if (msg.from === "agent" && msg.kind === "summary") reply = msg
+    else if (msg.from === "system" && msg.kind === "progress" && msg.failedCheck) checks.push(msg)
   }
+  if (reply && checks.length) history.set(reply, checks)
   return history
 }
 
