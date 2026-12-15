@@ -416,10 +416,10 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order.",
     part === "AppReview" ? "Confirm reviewed files with build using only a summary. Use write for any corrections."
       : "To submit staged changes without further edits, call build with files: [].",
-    ...(!committed && part === "AppBackend" ? [
-      "Use the standard Worker runtime and platform bindings. D1 and HTTP need no library imports. Write the server before the interface.",
-    ] : !committed ? [
-      `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply. Tailwind v4 is loaded already. The app mounts your default export. Leave src/Screen.tsx, src/workspace.vibe, src/main.tsx and tooling intact.`,
+    ...(!committed ? [
+      `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply.`,
+      part === "AppBackend" ? "Use the standard Worker runtime and platform bindings. D1 and HTTP need no library imports. Write the server before the interface."
+        : "Tailwind v4 is loaded already. The app mounts your default export. Leave src/Screen.tsx, src/workspace.vibe, src/main.tsx and tooling intact.",
     ] : []),
     ...(complete || part === "AppInterface" ? [
       'Use React 19 and strict TypeScript. Import the hooks you use from "react". Define each data type before use, e.g. type Row = { id: number } with useState<Row[]>([]). Never import a file you have not supplied. In a catch use error instanceof Error before reading error.message.',
