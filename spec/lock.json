@@ -1344,7 +1344,7 @@
         "87747c9c7c26"
       ],
       "Story: Talk to one chat per project / A swarm thread follows the latest worker report for its own task": [
-        "031668eba7ac",
+        "aa60073b5e39",
         "affaeef6715e",
         "5428a025df54"
       ],
@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "bac360afb8f1",
+        "95fdab4e4fe8",
         "5a48e810db08",
         "39d527e405bc"
       ],
@@ -1745,7 +1745,7 @@
         "05362f5f4e73"
       ],
       "Story: Stop paying for stale runs / A late task hand-in can retrieve its own completed checks": [
-        "4e454a91f968",
+        "97491ac9b86f",
         "0b5f74f6cd50",
         "05362f5f4e73"
       ],
@@ -1784,7 +1784,7 @@
       ],
       "Story: Wire and tool bindings for checks / Checks declares its cross-area wires and read tool": [
         "64858a42b679",
-        "a9d90c076ac5",
+        "ab0c9976b6f0",
         "678a048cc563"
       ]
     },
@@ -3421,7 +3421,7 @@
         "0874ec478e95"
       ],
       "Story: Give a goal and let it run / A goal is done only when no task is left and the checks pass on the result": [
-        "e3b0c44298fc",
+        "8d1bcfcc2198",
         "e9d33888d821",
         "e10f95d3f79e"
       ],
@@ -3499,7 +3499,7 @@
         "e10f95d3f79e"
       ],
       "Story: Work in parallel, always / VibeCloud pauses and resumes a project, and what runs goes on": [
-        "0d0018104bdb",
+        "f3a491696c6d",
         "7a7299aa91b6",
         "e10f95d3f79e"
       ],
@@ -3553,7 +3553,7 @@
       ],
       "Story: Wire and tool bindings for goals and swarm / Swarm declares its cross-area wires and external tools": [
         "e3b0c44298fc",
-        "a555644fc387",
+        "948375e82778",
         "678a048cc563"
       ]
     },
