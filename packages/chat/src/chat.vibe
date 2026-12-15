@@ -1101,6 +1101,11 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   return { events: [], result: { kind: "prepared" as const, input } }
 }
 
+function projectPlan(source?: Pick<ThreadBuildState, "requirements" | "server" | "shared" | "apiChecks" | "listing">) {
+  const { requirements, server, shared, apiChecks, listing } = source ?? {}
+  return { requirements, server, shared, apiChecks, listing }
+}
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
@@ -1154,11 +1159,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         kind: "coded",
         summary: recovery.action === "undo" ? "I undid the selected change." : "I restored the selected version.",
         files: workspace?.files ?? {},
-        requirements: workspace?.project?.requirements,
-        server: workspace?.project?.server,
-        shared: workspace?.project?.shared,
-        apiChecks: workspace?.project?.apiChecks,
-        listing: workspace?.project?.listing,
+        ...projectPlan(workspace?.project),
         diffFiles: [],
         diff: result.diff ?? "",
         diffSummary: result.stats ?? "",
@@ -1172,7 +1173,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (!result?.pushed) return stopped(result?.message ?? "Could not reach the repository. Try checking again.", { retirePreview: result?.changed })
       const checked: CoordinateJobResult = {
         kind: "coded", summary: "Running checks again on the same files.",
-        files: jobInput.previousFiles, requirements: jobInput.requirements, listing: jobInput.listing, server: jobInput.server, shared: jobInput.shared, apiChecks: jobInput.apiChecks,
+        files: jobInput.previousFiles, ...projectPlan(jobInput),
         diffFiles: [], diff: "", diffSummary: "", sandboxId: result.sandboxId, sha: result.sha,
       }
       return { events: [{ type: "handIn" as const }], result: checked }
@@ -1196,11 +1197,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         kind: "coded",
         summary: "Rebased the thread on main and submitted the new revision for checks.",
         files: refreshed.files,
-        requirements: refreshed.project?.requirements,
-        server: refreshed.project?.server,
-        shared: refreshed.project?.shared,
-        apiChecks: refreshed.project?.apiChecks,
-        listing: refreshed.project?.listing,
+        ...projectPlan(refreshed.project),
         ...computeUnifiedDiff(jobInput.previousFiles, refreshed.files),
         sandboxId: rebased.sandboxId,
         sha: rebased.sha,
@@ -1250,6 +1247,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const moved = !jobInput.prepared && !draft && jobInput.threadSha !== undefined && jobInput.threadSha !== base
     const requirements = (changed && !draft) || (moved && jobInput.planBase === undefined) ? existing?.requirements : jobInput.requirements ?? existing?.requirements
     const listing = moved ? existing?.listing : jobInput.listing ?? existing?.listing
+    const approved = moved || (changed && !draft) ? existing : jobInput
+    const server = approved?.server ?? existing?.server
+    const shared = approved?.shared ?? existing?.shared
+    const apiChecks = approved?.apiChecks ?? existing?.apiChecks
     let generated: PreparedChanges | undefined = jobInput.prepared
     if (!generated) {
       const attachments = try readPromptFiles(cell, jobInput.attachments, readFile)
@@ -1257,9 +1258,6 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const afterRead = try admission
       if (afterRead === "superseded") return []
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
-      const server = moved || (changed && !draft) ? existing?.server : jobInput.server ?? existing?.server
-      const shared = moved || (changed && !draft) ? existing?.shared : jobInput.shared ?? existing?.shared
-      const apiChecks = moved || (changed && !draft) ? existing?.apiChecks : jobInput.apiChecks ?? existing?.apiChecks
       const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage }
       const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
@@ -1297,9 +1295,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     if (beforePush !== "ready") return try blocked(beforePush)
     const context = {
       format: "slop.tech/1" as const,
-      server: generated.server ?? jobInput.server,
-      shared: generated.shared,
-      apiChecks: generated.apiChecks ?? jobInput.apiChecks,
+      server: generated.server ?? server,
+      shared: generated.shared ?? shared,
+      apiChecks: generated.apiChecks ?? apiChecks,
       listing: generated.listing ?? listing,
       requirements: generated.requirements ?? requirements,
     }
@@ -1338,11 +1336,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     const result: CoordinateJobResult = {
       kind: "coded",
       summary: generated.summary,
-      listing: context.listing,
-      requirements: context.requirements,
-      server: context.server,
-      shared: context.shared,
-      apiChecks: context.apiChecks,
+      ...projectPlan(context),
       files: sourceWindow(nextFiles, {}),
       diffFiles,
       diff,
@@ -1539,11 +1533,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
     latestText: repairing
       ? `The submitted change failed verification. ${buildState.error ?? ""} Explain the cause in plain language in the summary. Correct the files and resubmit. Do not weaken tests. If blocked, ask one specific question.`
       : latest?.text ?? "",
-    requirements: buildState.requirements,
-    server: buildState.server,
-    shared: buildState.shared,
-    apiChecks: buildState.apiChecks,
-    listing: buildState.listing,
+    ...projectPlan(buildState),
     ...pending,
     ...(origin?.checkpoint ? {
       prepared: {
@@ -1710,11 +1700,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         sha: result.sha,
         threadSha: result.sha,
         planBase: undefined,
-        requirements: result.requirements,
-        server: result.server,
-        shared: result.shared,
-        apiChecks: result.apiChecks,
-        listing: result.listing,
+        ...projectPlan(result),
         diffFiles: job.retryChecks ? current.diffFiles : result.diffFiles,
         diff: job.retryChecks ? current.diff : result.diff,
         setupFailure: undefined,
@@ -1978,11 +1964,7 @@ effect function recordUserAndAck(
     const fresh = startingBuildState(now, existing.branch ?? `thread/${key as string}`, mode)
     try writeBuildState(key, {
       ...fresh,
-      requirements: existing.requirements,
-      server: existing.server,
-      shared: existing.shared,
-      apiChecks: existing.apiChecks,
-      listing: existing.listing,
+      ...projectPlan(existing),
       planBase: existing.planBase,
       threadSha: existing.threadSha ?? existing.sha,
       ...(existing.sandboxId === undefined ? {} : { sandboxId: existing.sandboxId }),
