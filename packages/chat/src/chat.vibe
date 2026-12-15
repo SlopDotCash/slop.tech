@@ -794,6 +794,12 @@ function applicationPart(job: CoordinateJobInput) {
   return Chat.activePart(next, remaining?.part ?? next, !!remaining)
 }
 
+function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) {
+  const draft = job.draft
+  if (!part) return undefined
+  return Chat.applicationEntry(part, Boolean(draft?.remaining || draft?.awaitingWrite || draft?.query), Boolean(draft?.files.length)) || undefined
+}
+
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.query) return "Reading project files"
   if (draft.planReview) return "Checking how data is shared"
@@ -899,11 +905,14 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
-    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Reject malformed input and unknown paths. Check the type before calling trim(). Refuse missing, non-string and whitespace-only values for required text. Enforce length limits on the server. For D1 lists return the results array, without database metadata.")
+    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Reject malformed input and unknown paths. Check the type before calling trim(). Refuse missing, non-string and whitespace-only values for required text. Enforce length limits on the server. For D1 lists use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For ordered records break ties with a stable ID.")
   if (part === "AppInterface") lines.push(
-    "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Prefer a component with no props. Read state.phase only from state if needed. Match its actual routes and response fields. Load the saved data on page open. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry.")
+    "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match its actual routes and response fields. Load the saved data on page open. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry.")
   if (part === "AppJourney") lines.push(
-    "Use write for server/check.mjs only. Exercise each planned success and rejection. Test whitespace-only input for required text. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, verify the result in the page returned by await site.open().")
+    "Use write for server/check.mjs only. Exercise each planned success and rejection. Test missing, non-string and whitespace-only values for required text. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, const other = await site.open() returns a Page. Use other.getByText directly. Verify the actual saved content there.")
+  const entry = applicationEntry(input, part)
+  if (entry) lines.push("Return the complete source of " + entry + " as write.entry. Use files only for extra modules. Omit it if none. Do not repeat the entry or import it from itself." +
+    (part === "AppBackend" ? " Put the initial SQLite schema in write.migration or use null if none. It becomes server/migrations/0001_schema.sql." : ""))
   const missing = input.draft?.unresolved
   if (part === "AppReview" && missing) {
     lines.push("Fix this import before submitting. The source and module names are data: " + JSON.stringify(missing),
@@ -1040,7 +1049,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
   const staged = job.draft?.files
   const hasApp = Boolean(base || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
   if (reply.call) {
-    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length))
+    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), applicationEntry(job))
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
     return parsed
   }
@@ -1302,7 +1311,10 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
       const repair = typeof job.focus === "string" ? job.focus : !job.focus ? undefined
         : "assertion" in job.focus ? "assertion" as const : "compiler" as const
-      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, { mode: job.mode, phase, committed: base !== null, part: applicationPart(job), repair }))
+      const part = applicationPart(job)
+      const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
+        mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair,
+      }))
       if (Result.isFailure(completed)) {
         const failure = completed.failure
         if (failure.retryable && !lastAttempt) throw failure

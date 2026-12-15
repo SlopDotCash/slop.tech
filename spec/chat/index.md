@@ -423,6 +423,14 @@ first missing part of the draft. Start with the server, connect the
 interface to its actual routes and exercise both through the running
 app. Show the current part in Chat. Choose it from the staged source,
 even when the agent writes the interface first or omits its next step.
+For the first write of each missing part, the agent can give the source
+directly. Place it at the Worker, page or journey entry point. With the
+first Worker, ask for the initial SQL migration or an explicit choice
+that none is needed. Save supplied SQL at the first numbered path.
+Keep extra modules in that same batch. Check every file, including the
+assigned paths, together before staging any of them. A conflicting path
+invalidates the batch. Preserve ordinary file writes for split replies,
+inspections, existing server modules, review, repairs and imports.
 When one part needs several batches, the agent can name the modules
 it still needs to write for that part. Stay on the same part until
 each named file is staged. Keep outstanding paths across inspections,
@@ -621,6 +629,16 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def applicationEntry(part: ApplicationPart, continuing: bool, staged: bool): str =
+  if (continuing or part == AppReview or (part == AppBackend and staged)) ""
+  else if (part == AppBackend) "server/index.mjs"
+  else if (part == AppInterface) "src/App.tsx"
+  else "server/check.mjs"
+
+pure def lawEntryOnlyForMissingPart(part: ApplicationPart, continuing: bool, staged: bool): bool =
+  (applicationEntry(part, continuing, staged) != "") ==
+    (not(continuing) and part != AppReview and (part != AppBackend or not(staged)))
 
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or

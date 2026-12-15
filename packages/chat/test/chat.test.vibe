@@ -1422,20 +1422,26 @@ export default function App() {
     const submitReview = (title?: string) => ({
       kind: "tool_use", name: "build", input: { summary: "Check the catalog.", files: title ? [catalogPage(title)] : [] },
     })
+    const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
-      { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/index.mjs", content: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }' },
-        { path: "server/resources.json", content: '{"readOnly":true}' },
-        { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
-      ] } },
-      { kind: "tool_use", name: "write", input: { files: [
-        { path: "src/App.tsx", content: 'import "missing-router"\n' + catalogPage("Load").content },
-        { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
-      ] } },
-      { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/check.mjs", content: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' },
-      ] } },
+      { kind: "tool_use", name: "write", input: {
+        entry: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
+        migration,
+        files: [
+          { path: "server/resources.json", content: '{"readOnly":true}' },
+          { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
+        ],
+      } },
+      { kind: "tool_use", name: "write", input: {
+        entry: 'import "missing-router"\n' + catalogPage("Load").content,
+        files: [
+          { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
+        ],
+      } },
+      { kind: "tool_use", name: "write", input: {
+        entry: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }',
+      } },
       submitReview(),
       { kind: "tool_use", name: "write", input: { files: [
         { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' },
@@ -1463,6 +1469,11 @@ export default function App() {
     const branch = "thread/" + catalog.thread
     const published = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=src/App.tsx`, { headers: repoHeaders }))
     try same(published.text, catalogPage("Show plants").content)
+    const sql = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/migrations/0001_schema.sql`, { headers: repoHeaders }))
+    try same(sql.text, migration)
+    for (const path of ["server/index.mjs", "src/App.tsx", "server/check.mjs"]) {
+      try check(calls.messages.some(({ prompt }) => prompt.includes("Return the complete source of " + path + " as write.entry")), "each initial write has a single destination")
+    }
     try same((try tip(fresh.repo, branch))?.parents, [])
     const target: CellRef = { kind: "thread", ...catalog }
     const from: CellRef = { kind: "project", org: catalog.org, project: catalog.project }

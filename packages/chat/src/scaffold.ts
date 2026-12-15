@@ -106,6 +106,13 @@ const Write = Schema.Struct({
   remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
+const Entry = Schema.Struct({
+  entry: SourceFile.fields.content,
+  files: Schema.optional(Write.fields.files),
+  remaining: Write.fields.remaining,
+  next: Write.fields.next,
+})
+const WorkerEntry = Schema.Struct({ migration: Schema.NullOr(SourceFile.fields.content), ...Entry.fields })
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
 const DataFlow = Schema.Literals(["static", "thisBrowser", "serverRead", "sharedChanges"])
@@ -180,13 +187,20 @@ export interface CoordinatorContext {
   readonly phase: "start" | "implement" | "staged"
   readonly committed: boolean
   readonly part?: ApplicationPart
+  readonly entry?: string
   readonly repair?: "list" | "backend" | "sharing" | "assertion" | "compiler"
 }
 
 /** @throws {never} */
-export function coordinatorTools({ mode, phase, committed }: CoordinatorContext) {
+export function coordinatorTools({ mode, phase, committed, entry }: CoordinatorContext) {
+  const stage = entry ? {
+    name: write.name,
+    description: "Provide entry as the full source of " + entry + ". Use files only for additional modules." +
+      (entry === "server/index.mjs" ? " Provide migration as initial SQLite statements or null if none are needed." : ""),
+    input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry : Entry, strict).schema,
+  } : write
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
-    : phase === "staged" ? [write, build] : [write, build, question]
+    : phase === "staged" ? [stage, build] : [stage, build, question]
   return committed || phase === "staged" ? [...tools, inspect] : tools
 }
 
@@ -395,7 +409,7 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 }
 
 /** @throws {never} */
-export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false): ParsedCodePlan | undefined {
+export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false, entry?: string): ParsedCodePlan | undefined {
   if (call.name === question.name) {
     const text = Option.getOrUndefined(Schema.decodeUnknownOption(Question)(call.input, strict))?.question.trim()
     return text ? { kind: "question", text } : undefined
@@ -405,7 +419,18 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return query && (query.paths.length || query.match?.trim()) ? { kind: "inspect", query } : undefined
   }
   if (call.name === write.name) {
-    const batch = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Write))(call.input, strict))
+    let batch = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Write))(call.input, strict))
+    if (!batch && entry) {
+      const format = entry === "server/index.mjs" ? WorkerEntry : Entry
+      const result = Schema.decodeUnknownOption(Schema.toCodecJson(format))(call.input, strict)
+      if (Option.isNone(result)) return undefined
+      const source = result.value
+      const files = [{ path: entry, content: source.entry }]
+      if ("migration" in source && typeof source.migration === "string") {
+        files.push({ path: "server/migrations/0001_schema.sql", content: source.migration })
+      }
+      batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
+    }
     return batch && (batch.files.length || batch.edits?.length) && validFiles(batch.files, sourcePath) ? { kind: "write", batch } : undefined
   }
   if (call.name === plan.name) {
