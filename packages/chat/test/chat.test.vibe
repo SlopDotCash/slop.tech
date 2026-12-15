@@ -1512,6 +1512,8 @@ export default function App() {
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
     try same(reviews.length, 5)
+    try check(reviews.every(({ tools }) => tools[0] === "build" && tools.includes("write")),
+      "lead with confirmation in review and keep file corrections available")
     try check(calls.messages.some(({ prompt, tools }) => prompt.includes("Return the complete source of src/App.tsx") && !tools.includes("inspect")) &&
       reviews[0]?.tools.includes("inspect"), "offer inspection only while more source can be read")
     try check(reviews[0]?.prompt.includes("D1 first()") && reviews[1]?.prompt.includes("Never put the same path in files and edits") &&

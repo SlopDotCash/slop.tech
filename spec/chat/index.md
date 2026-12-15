@@ -459,7 +459,9 @@ steps and all assertions. Ask it to read back the saved value through
 the other visitor's screen. Do not use this hint for imports, checks
 that delegate to a helper module or a second recovery without progress.
 Only the running application can establish whether the browsers share
-a saved change.
+a saved change. At review, lead with confirmation for complete work.
+Ask for a specific correction when the source and plan disagree. Do
+not start generation over or request duplicate files.
 For a new self-contained check that uses a browser request client with
 a relative API URL, keep the staged source and return it once for
 correction. The page is already open. Direct calls go through the

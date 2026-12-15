@@ -291,7 +291,8 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
   const submit = !committed || !repair ? build : repair === "form" ? formRepair
     : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
-    : phase === "staged" ? [stage, part === "AppReview" || (committed && repair) ? review : build] : [stage, submit, question]
+    : phase === "staged" && part === "AppReview" ? [review, stage]
+    : phase === "staged" ? [stage, committed && repair ? review : build] : [stage, submit, question]
   return offerInspection(committed, phase === "staged", !!allShown) ? [...tools, inspect] : tools
 }
 
@@ -572,7 +573,16 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       "Keep it brief and specific. Before submitting, consider the original request again. Preserve requested order and permissions consistently, including in Remaining work. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
     ].join(" ")
   }
-  const complete = part === undefined || part === "AppReview"
+  if (part === "AppReview") return [
+    guard,
+    "Review one batch of the app already written. Check it against the approved plan. Keep all working code and checks. Call one tool.",
+    "Confirm with build and a short summary when the files agree. Checks run after submission. Never claim success before they run.",
+    choices ? "Select correct suggestions by number in build.edits for another review. Omit edits to confirm." : "",
+    "Use write only to fix a specific defect. For small corrections send files: [] and edits with path, before and after. Match each excerpt exactly once. Do not resend unchanged files. Leave startup and tooling intact.",
+    `Installed runtime packages: ${runtimePackages}. Use these, platform APIs or your own modules. Preserve bindings, permissions, migration history and tests.`,
+    "Trace a first visit through save, reload and display. Verify controls and route parameters, validation, response fields, permissions, ordering and empty states. Check the actual browser journey uses request(path, init) for direct HTTP calls.",
+  ].join("\n")
+  const complete = part === undefined
   return [
     "Build the requested application end to end. Send one tool call per turn. Each response fits 8192 tokens. Split large files into modules.",
     part ? guard + " Implement the approved plan in batches. Keep files already staged. Omit the approved PRD and API outcomes from tool calls. Never claim verification before checks run." : context,
@@ -589,9 +599,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     "Use relative paths without a leading slash. Do not repeat unchanged files. Use write to stage each batch, then build to submit them all together.",
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
     "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. Never give both a whole file and an edit for the same path.",
-    part === "AppReview" && choices ? "Check the numbered suggestions. Select the correct numbers in build.edits for another review or omit edits to confirm this batch. Use write for custom fixes."
-      : part === "AppReview" ? "Confirm reviewed files with build using only a summary. Use write for any corrections."
-      : "To submit staged changes without further edits, call build with files: [].",
+    "To submit staged changes without further edits, call build with files: [].",
     ...(!committed ? [
       `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply.`,
       part === "AppBackend" ? "Start with export default { async fetch(request, env) { ... } }. Use Web APIs and Worker bindings. Never import a router or HTTP server for ordinary fetch and D1 handlers."
