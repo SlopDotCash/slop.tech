@@ -168,7 +168,7 @@ export function makeLeasedRevisionWork(
         if (revision.retry) try checkRetryHead(revision, org, project)
         const uploaded = try Effect.result(uploadRevision(dispatch, bundle.success))
         if (Result.isFailure(uploaded)) {
-          if (!uploaded.failure.issue && uploaded.failure.retryable && !lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
+          if (uploaded.failure.retryable && !lastAttempt) throw { retryable: true, setupFailure: "upload" as const }
           try syncMirror(revision, { state: "failure" }, requester)
           return { source: revision, outcome: {
             kind: "failed" as const, seconds: checks.seconds, failedSeconds: checks.duration, issue: uploaded.failure.issue ?? "previewUpload" as const,

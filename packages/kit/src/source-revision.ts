@@ -141,6 +141,10 @@ export const AppResources = Schema.Struct({
   origins: Schema.optionalKey(Schema.Array(AppBinding).check(Schema.isMaxLength(8))),
   readOnly: Schema.optionalKey(Schema.Literal(true)),
   sessionCookie: Schema.optionalKey(AppCookie),
+  previewRead: Schema.optionalKey(Schema.Struct({
+    path: Schema.String.check(Schema.isPattern(/^\/api(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/), Schema.isMaxLength(180)),
+    status: Schema.Union([Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 299 })), Schema.Literals([401, 403])]),
+  })),
   migrations: Schema.optionalKey(Schema.Literal(true)),
 })
 
@@ -191,7 +195,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 
 export const RevisionServerIssue = Schema.Literals([
   "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
-  "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
+  "serverPreviewPage", "serverPreviewRead", "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))

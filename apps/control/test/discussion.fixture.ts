@@ -14,6 +14,7 @@ export const discussionProject = {
     { story: "Submit work", method: "POST", path: "/api/submit", status: 200 },
     { story: "Refuse self-approval", method: "POST", path: "/api/approve", status: 409 },
     { story: "Approve work", method: "POST", path: "/api/approve", status: 200 },
+    { story: "Keep member data private", method: "GET", path: "/api/me", status: 401 },
   ] satisfies typeof ApiChecks.Type,
   resources: JSON.stringify({ buckets: ["EVIDENCE"], schedules: ["*/2 * * * *"], secrets: ["APP_KEY"], origins: ["SITE"],
     generatedKeys: ["SESSION_KEY"], settings: ["RUN_MODE"], sessionCookie: "__Host-discussion" }),
@@ -202,6 +203,7 @@ export default function App() {
   check: `import assert from "node:assert/strict"
     export const testBindings = { RUN_MODE: "discussion" }
     export default async function check(request, site) {
+      assert.equal((await request("/api/me")).status, 401)
       assert.equal(await (await request("/api/mode")).text(), "discussion")
       assert.deepEqual(await (await request("/api/ticks")).json(), [])
       const post = (name, token, value) => request("/api/"+name,{ method: "POST", headers: { "x-app-token": token ?? "" }, body: JSON.stringify(value) })

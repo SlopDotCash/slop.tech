@@ -561,6 +561,8 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["serverClient", 9, "Preview", true],
           ["serverInteraction", 9, "Preview", true],
           ["serverBrowserSetup", 9, "Preview", false],
+          ["serverPreviewPage", 9, "Preview", false],
+          ["serverPreviewRead", 9, "Preview", false],
           ["network", 9, "Preview", false],
           [undefined, 9, "Preview", true],
           [undefined, 0, "Restore", false],

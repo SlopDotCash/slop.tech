@@ -368,6 +368,8 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   serverMail: "Email is not connected for this environment. Ask an owner to approve the sender and recipients.",
   serverService: "A Worker service or its required entrypoint is not connected for this environment. Check the project’s approved services.",
   serverSchedule: "The scheduled job could not run. Check the scheduled handler and the declared times.",
+  serverPreviewPage: "The app passed in isolation, but the uploaded preview did not serve this version’s home page. Retry checks. The previous preview is unchanged.",
+  serverPreviewRead: "The uploaded preview’s API did not match the signed-out check. Review the preview connections and retry checks.",
   serverMigration: "The database could not apply the migration. Check the order and SQL. Keep previously applied migrations unchanged.",
   serverJourney: "The backend check failed. Exercise the API in server/check.mjs and verify the result with a second request against a fresh database.",
   serverBrowserSetup: "The build machine could not start Chromium. Retry the check on a fresh machine.",

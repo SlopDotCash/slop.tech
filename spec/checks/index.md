@@ -291,6 +291,18 @@ other grants, provider identifiers, secrets, request bodies or raw logs.
 Do not suggest editing the code to fix the connection.
 Keep private modules outside both the public site and the native package.
 
+For a backend preview, confirm the uploaded Worker answers for this
+commit before reporting a pass. The home page must serve nonempty
+HTML with status 200. During the isolated journey remember at most one
+planned literal GET observed before any write, without fixtures,
+credentials, query values, range requests or a live stream. Only include
+its path and expected status in the private package. For an app with
+sessions, only a declared 401 or 403 can be replayed. Otherwise a
+successful read is also eligible. Require that exact non-HTML result
+from the uploaded preview. Never guess a parameter, start a session,
+follow a redirect or replay a write. Without an eligible read, check
+just the uploaded page. Keep the full isolated journey mandatory.
+
 To reproduce a check on a trusted checkout, run
 `pnpm cli app-check --directory <checkout> --json` on an isolated builder
 with Node 26, pnpm, Git and Chromium's system dependencies. Use the
@@ -403,6 +415,14 @@ pure def mayProbePreview(method: str, status: int, literal: bool, session: bool)
 pure def lawProbeOnlySignedOutReads(method: str, status: int, literal: bool, session: bool): bool =
   mayProbePreview(method, status, literal, session) implies
     (method == "GET" and literal and (not(session) or status == 401 or status == 403))
+
+pure def matchesPreviewResponse(sameRevision: bool, page: bool, html: bool, content: bool, status: int, expected: int): bool =
+  sameRevision and status == expected and
+    (if (page) html and content and status == 200 else not(html))
+
+pure def lawPreviewNeedsMatchingRevision(sameRevision: bool, page: bool, html: bool, content: bool, status: int, expected: int): bool =
+  matchesPreviewResponse(sameRevision, page, html, content, status, expected) implies
+    (sameRevision and status == expected and html == page and (not(page) or content))
 
 pure def mayWatchRevision(r: Run): bool =
   not(r.external) and arrived(r) and r.result == Running and r.position == 0
