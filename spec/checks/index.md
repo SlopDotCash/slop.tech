@@ -605,6 +605,17 @@ absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
 
+When Tests fails, identify a failing application test in the checked
+commit. The isolated runner and GitHub Actions may return one path digest,
+one line and a category. Distinguish a failed expectation, a timeout, an
+exception and a test that exercises only generated code. Prefer the unique
+test declaration over a shared assertion helper. Resolve a suite's relative
+path inside its workspace. Ignore ambiguous files, symbolic links and
+invalid locations. Never send a test name, failure message, stack trace,
+expected value or actual value from the runner to the user or the model.
+When no safe location is available, keep reporting the failed stage.
+Only accept a test location on a failed Tests result.
+
 If the browser reports an uncaught error while applying a list operation
 to another kind of value, identify the data mismatch without exposing a
 variable, URL, stack trace or response body. Show the agent the server
@@ -622,6 +633,12 @@ keep disappearing after a reload, have the agent check the page's
 loading, empty and error states without hiding a failing assertion.
 
 ```quint
+pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
+  failed and s == Tests and located
+
+pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
+  useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)
 

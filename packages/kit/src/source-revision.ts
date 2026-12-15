@@ -209,12 +209,17 @@ export const CompilerFinding = Schema.Struct({
   ...Diagnostic.fields,
   related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
 })
+export const TestFinding = Schema.Struct({
+  file: CompilerFinding.fields.file,
+  line: coordinate,
+  reason: Schema.Literals(["assertion", "timeout", "exception", "generatedOnly"]),
+})
 export const VerificationPhase = Schema.Literals(["Models", "Simulation", "Types", "Proofs", "Tests", "Stories", "Browser", "Review", "Replay"])
 export const RevisionActivity = Schema.Struct({
   runKey: Schema.NonEmptyString,
   step: Schema.Union([Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]), VerificationPhase]),
 })
-export const RepairFocus = Schema.Union([CompilerFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector", "reload"])])
+export const RepairFocus = Schema.Union([CompilerFinding, TestFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector", "reload"])])
 const Observation = Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -254,6 +259,7 @@ export const RevisionChecksSchema = Schema.Struct({
       failedSeconds: stageSeconds,
       issue: Schema.optionalKey(revisionIssue),
       compiler: Schema.optionalKey(CompilerFinding),
+      testFinding: Schema.optionalKey(TestFinding),
       probe: Schema.optionalKey(ServerProbe),
       missing: Schema.optionalKey(AppRequirements),
     }),

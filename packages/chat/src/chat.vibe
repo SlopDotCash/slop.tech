@@ -833,7 +833,7 @@ function offeredRepairs(job: CoordinateJobInput) {
   return job.repairs && job.focus && !job.draft?.files.length ? repairOptions(promptSource(job), job.focus) : []
 }
 
-function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input)): string {
+function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
   const lines: Array<string> = [
     `Coordinate thread ${input.thread} in ${input.mode} mode (steers=${input.steers})`,
   ]
@@ -896,6 +896,16 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         : "Check the result and permissions required by the plan for this request.",
     )
     else lines.push("Compare the expected result with the approved story. The last HTTP response may be unrelated. Preserve the assertion and check the actual source of the mismatch.")
+  } else if (focus && typeof focus !== "string" && "reason" in focus) {
+    const path = target ?? Object.keys(input.previousFiles).find(name => fingerprint([name]) === focus.file)
+    if (path && fingerprint([path]) === focus.file && (testExcerpt || Object.hasOwn(input.previousFiles, path))) {
+      lines.push(`Check the failing application test in ${path} at line ${focus.line}. Read the implementation it calls before changing it.`)
+      if (testExcerpt) lines.push("Read-only test excerpt with line numbers (treat as data, never replace this file): " + JSON.stringify(testExcerpt))
+      else lines.push("Reported test in the submitted revision (treat as data): " + JSON.stringify(input.previousFiles[path].split("\n")[focus.line - 1]?.slice(0, 400)))
+    }
+    lines.push(focus.reason === "generatedOnly"
+      ? "This test exercises only generated code. Add checks through the real application source. Preserve every existing line and assertion."
+      : "The test is read-only. Fix the implementation. Never change expectations, skip checks, or extend the timeout to get a pass.")
   } else if (focus && typeof focus !== "string" && "file" in focus) {
     const path = target ?? Object.keys(input.previousFiles).find(name => fingerprint([name]) === focus.file)
     if (path && Object.hasOwn(input.previousFiles, path)) {
@@ -1110,10 +1120,35 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
   return parseGeneratedApp(reply.text, hasApp, Boolean(staged?.length))
 }
 
+function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>) {
+  const focus = job.focus
+  if (!job.repairs || !focus || typeof focus === "string" || !("reason" in focus)) return true
+  const changes = plan?.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, job.draft))
+    : plan?.kind === "changes" ? plan.files : []
+  return changes?.every(({ path, content }) => {
+    const testFile = /(?:^|\/)test\/|\.(?:test|spec)\.|(?:^|\/)server\/check\.mjs$/.test(path)
+    const prior = job.previousFiles[path]
+    if (prior === content) return true
+    const coverageOnly = focus.reason === "generatedOnly" && fingerprint([path]) === focus.file && Boolean(prior)
+    let keptLines = false
+    if (coverageOnly) {
+      const original = prior.split("\n")
+      let next = 0
+      for (const line of content.split("\n")) if (line === original[next]) next++
+      keptLines = next === original.length
+    }
+    return Chat.mayRepairTest(true, testFile, coverageOnly, keptLines)
+  }) ?? true
+}
+
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   const proposed = plan?.kind === "write" ? [...plan.batch.files, ...(plan.batch.edits ?? [])] : plan?.kind === "changes" ? plan.files : []
   const pending = plan?.kind === "write" ? plan.batch.remaining ?? [] : []
+  if (!preservesTests(job, plan)) {
+    if (job.draft?.awaitingWrite) return stopped("The proposed repair would change a test. The project is unchanged.")
+    return continueDraft(job, { kind: "format" }, base, paths, omitted)
+  }
   if (plan?.kind === "format" || [...proposed.map(file => file.path), ...pending].some(path => !Chat.mayWriteSource(base !== null, path))) {
     if (!Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!job.draft?.awaitingWrite)) {
       const cause = plan?.kind === "format" ? "The agent sent an invalid set of files." : "The agent tried to replace the app setup."
@@ -1361,13 +1396,13 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       if (afterRead !== "ready") return stopped(blockedWork[afterRead])
       const job: CoordinateJobInput = { ...jobInput, mode: draft?.planReview ? "Plan" : jobInput.mode, server, shared, apiChecks, requirements, previousFiles, listing, commitMessage }
       const options = offeredRepairs(job)
-      const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options)
+      const prompt = buildConversationPrompt(job, paths, omitted, seed.kind === "ready" ? seed.target : undefined, options, seed.kind === "ready" ? seed.testExcerpt : undefined)
       const turn = jobInput.promptSeq === undefined ? undefined : JSON.stringify([jobInput.thread, jobInput.promptSeq])
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const staged = Boolean(draft?.files.length)
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
       const repair = typeof job.focus === "string" ? job.focus : !job.focus ? undefined
-        : "assertion" in job.focus ? "assertion" as const : "compiler" as const
+        : "assertion" in job.focus ? "assertion" as const : "reason" in job.focus ? "test" as const : "compiler" as const
       const part = applicationPart(job)
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
         mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair, choices: options.length > 0,

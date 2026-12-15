@@ -2,7 +2,7 @@
 import { matchesPreviewResponse, mayProbePreview } from "@vc/checks";
 import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { fetchWithoutRedirect, AppResources, CompilerFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { digest } from "./edge.web.ts";
@@ -40,6 +40,7 @@ const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   issue: Schema.optional(Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "unproved"])])),
   probe: Schema.optional(ServerProbe),
   compiler: Schema.optional(CompilerFinding),
+  testFinding: Schema.optional(TestFinding),
 }));
 
 export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected: {
@@ -48,7 +49,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   const end = bytes.indexOf(10);
   if (end < 1 || end > 4096) throw new InvalidManifest("Invalid check receipt size");
   const receipt = Schema.decodeUnknownSync(CheckReceipt)(new TextDecoder().decode(bytes.subarray(0, end)));
-  const { seconds, failedSeconds, issue, probe, compiler } = receipt;
+  const { seconds, failedSeconds, issue, probe, compiler, testFinding } = receipt;
   if (receipt.request !== expected.request || receipt.sha !== expected.sha || receipt.branch !== expected.branch) {
     throw new InvalidManifest("Unexpected check revision");
   }
@@ -56,12 +57,12 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
         ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
         (issue === "unproved" && seconds.length !== 6) || (Schema.is(ExplorationIssue)(issue) && seconds.length !== 8) ||
-        (compiler && (seconds.length !== 5 || issue))) {
+        (compiler && (seconds.length !== 5 || issue)) || (testFinding && (seconds.length !== 7 || issue))) {
       throw new InvalidManifest("Invalid failure report");
     }
-    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}) };
+    return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}) };
   }
-  if (issue || probe || compiler || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
+  if (issue || probe || compiler || testFinding || seconds.length !== 10 || expected.conclusion !== "success") throw new InvalidManifest("Unverified build");
   const manifest = bytes.subarray(end + 1);
   const bundle = await readManifest(new ReadableStream<Uint8Array<ArrayBuffer>>({ start(controller) {
     controller.enqueue(manifest);

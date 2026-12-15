@@ -54,6 +54,7 @@ type WorkspaceRead = Workspace & EditorOperation & {
 const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
   files: Schema.Record(Schema.String.check(Schema.isPattern(readablePath)), Schema.String),
   target: Schema.optionalKey(Schema.String.check(Schema.isPattern(sourcePath))),
+  testExcerpt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(24576))),
   paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))),
   omitted: Schema.Int,
   project: Schema.optionalKey(StudioContext),
@@ -61,7 +62,7 @@ const EditorSnapshot = Schema.fromJsonString(Schema.Struct({
 type WorkspaceSeed =
   | { readonly kind: "empty" }
   | { readonly kind: "blocked"; readonly message: string }
-  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number; readonly target?: string }
+  | { readonly kind: "ready"; readonly sha: string; readonly files: Readonly<Record<string, string>>; readonly project?: typeof StudioContext.Type; readonly paths?: readonly string[]; readonly omitted?: number; readonly target?: string; readonly testExcerpt?: string }
 
 export interface WorkspaceExecInput extends Workspace {
   readonly batched?: true
@@ -393,6 +394,21 @@ const snapshot = () => {
   }) : Buffer.alloc(0);
   const candidates = paths.slice(0, 60).filter(name => !query || rank(name) <= 2);
   const sizes = batch(candidates, "--batch-check=%(objectsize)").toString().split("\\n").map(Number);
+  let testExcerpt;
+  const targetSize = sizes[candidates.indexOf(target)];
+  if (focus?.reason && target && /(?:^|\\/)test\\//.test(target) && targetSize > 128 * 1024 && targetSize <= 2 * 1024 * 1024) {
+    const source = git("show", ":" + target);
+    const rows = source.split("\\n");
+    const begin = Math.max(0, focus.line - 5);
+    if (rows[focus.line - 1] && !source.includes("\\0") && !source.includes("\\ufffd")) {
+      const block = rows.slice(begin, begin + 48).map((line, i) => (i + begin + 1) + " " + line.slice(0, 480)).join("\\n");
+      const size = Buffer.byteLength(JSON.stringify({ testExcerpt: block }));
+      if (bytes + size <= 168 * 1024) {
+        testExcerpt = block;
+        bytes += size;
+      }
+    }
+  }
   const readable = candidates.filter((_, i) => sizes[i] <= 128 * 1024);
   const content = batch(readable, "--batch");
   let offset = 0;
@@ -409,7 +425,7 @@ const snapshot = () => {
     files[name] = text;
     bytes += size;
   }
-  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length, target: target && Object.hasOwn(files, target) ? target : undefined });
+  return JSON.stringify({ files, project, paths, omitted: names.length - paths.length, target: target && (testExcerpt || Object.hasOwn(files, target)) ? target : undefined, testExcerpt });
 };`
 
 const readSnapshotScript = [

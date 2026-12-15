@@ -544,6 +544,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   the imported code. Verify its frontend and protected API on the same
   revision. Show which real services still need authorization. Confirm that
   a post arrives live in The Feed before reloading the preview.
+  For a failed test, explain what went wrong in plain language. The
+  agent can find the failing test in the submitted revision and repair
+  the code it exercises. Keep private test data out of the report.
   An ordinary checkout also opens its own private preview. Check a
   planned API read where possible, and distinguish a successful read,
   a protected route and a page verified without an API call.

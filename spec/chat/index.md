@@ -567,6 +567,16 @@ submitted revision, even if the saved files left it out. For backend
 failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
+For a test failure resolve its location only in the exact submitted
+revision. Show the agent the relevant test and ask for the implementation
+it exercises. When the file is too large to include, offer a read-only
+excerpt around the matched line. Bound this read to a tracked test of
+at most two MiB and the existing prompt budget. A partial read never
+counts as permission to replace a file. Keep the tests and their
+expectations unchanged during an automatic repair. If a test exercises
+only generated code, allow adding coverage to that test without removing
+or changing existing lines. Rerun every check on the new revision.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Resolve their names against the
@@ -680,6 +690,12 @@ pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused:
 pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
+
+pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
+  not(testFailure and testFile) or (coverageOnly and keptLines)
+
+pure def lawTestRepairKeepsExpectations(coverageOnly: bool, keptLines: bool): bool =
+  mayRepairTest(true, true, coverageOnly, keptLines) implies (coverageOnly and keptLines)
 
 pure def lawFirstRevisionKeepsRuntime(existing: bool): bool =
   (mayWriteSource(existing, "src/main.tsx") == existing) and
