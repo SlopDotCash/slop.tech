@@ -3,6 +3,7 @@ import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
 
+export const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -207,6 +208,7 @@ const Diagnostic = Schema.Struct({
 export const CompilerFinding = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   ...Diagnostic.fields,
+  closing: Schema.optionalKey(Schema.Struct({ token: Schema.Literals([")", "]", "}"]), replace: Schema.Boolean })),
   related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
 })
 export const TestFinding = Schema.Struct({
@@ -219,8 +221,9 @@ export const RevisionActivity = Schema.Struct({
   runKey: Schema.NonEmptyString,
   step: Schema.Union([Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]), VerificationPhase]),
 })
-export const RepairFocus = Schema.Union([CompilerFinding, TestFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector", "reload"])])
+export const RepairFocus = Schema.Union([CompilerFinding, TestFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload"])])
 const Observation = Schema.Struct({
+  database: Schema.optionalKey(Schema.Literals(["conflictKey", "column", "table", "bindings", "duplicate", "required", "reference", "syntax"])),
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
@@ -229,9 +232,9 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literals(["assertion", "order"]),
   at: Schema.Struct({ line: coordinate, column: coordinate }),
   last: Schema.optionalKey(Observation),
-  expectation: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))),
+  expectation: Schema.optionalKey(ExpectationIndex),
 }), Schema.Struct({
-  expectation: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })),
+  expectation: ExpectationIndex,
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 }), Schema.Struct({

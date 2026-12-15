@@ -201,6 +201,14 @@ syntax, an undefined name and calling an unsupported method. Include a
 line and column only from the actual journey module. Keep an API failure
 ahead of any secondary error in the test. Never report a successful
 response as the cause of a runtime error in the test.
+When a backend call stops on a known SQLite error, identify the class
+of failure. Distinguish a missing table or column, a missing uniqueness
+rule, duplicate values, a missing required value, a broken reference,
+a parameter count mismatch and invalid SQL. Only diagnose an actual
+HTTP 500 from the isolated worker. Keep the request number and method,
+but never forward SQL, schema names, values or the engine's message.
+The test harness must not give the application check access to the
+diagnostic channel. Other failures keep their existing explanation.
 Never copy a URL, credentials, request body or a stack trace from the app
 into the chat. Require a successful write followed by a separate read
 against the same disposable storage. Verify an actual row change in the
@@ -617,6 +625,16 @@ absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
 
+For a missing token (TS1005), the verifier can also report a closing
+parenthesis, square bracket or brace and whether to insert it or replace
+an existing closing character. Only consider a tracked JavaScript or
+TypeScript file of at most 128 KiB with up to four such locations. Parse
+the original file and trial changes in memory without running them or
+writing to disk. If the original parses, or zero or multiple corrections
+parse, omit the hint. Apply the same trial to every reported TS1005 in
+the file. Never send a source excerpt or arbitrary replacement. A parse
+does not establish correctness. Keep the check failed.
+
 When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an
@@ -654,6 +672,12 @@ pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def useDatabaseFailure(s: Stage, started: bool, status: int): bool =
+  s == Preview and started and status == 500
+
+pure def lawDatabaseFailureNeedsRequest(s: Stage, started: bool, status: int): bool =
+  useDatabaseFailure(s, started, status) implies (s == Preview and started and status == 500)
 
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
   started and sourceFailure and (s == Types or s == Tests or s == Exploration or s == Preview)

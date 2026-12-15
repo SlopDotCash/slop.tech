@@ -290,6 +290,9 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
           await publish(DB, "Visited");
         }
         if (new URL(request.url).searchParams.has("unavailable")) return new Response("private-message", { status: 500 });
+        if (new URL(request.url).searchParams.has("reserve")) {
+          await DB.prepare("INSERT INTO posts(body) VALUES (?) ON CONFLICT(body) DO NOTHING").bind(await request.text()).run();
+        }
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
       } }`);
@@ -329,6 +332,13 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       }`);
     assert.match(crashed, /"last":\{"request":1,"method":"POST","status":500\},"expectation":1\}/);
     assert.ok(!/private-message|private-assertion|unavailable/.test(crashed));
+    const conflict = failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?reserve", { method: "POST", body: "private-post" })
+        assert.ok(![...response.headers.keys()].some(name => name.startsWith("x-slop-")))
+        assert.equal(response.status, 201)
+      }`);
+    assert.ok(!/private-post|reserve|SQLITE|D1_ERROR|ON CONFLICT/.test(conflict));
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const ambiguous = mismatch();
     assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
@@ -499,7 +509,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
       visits: readFileSync(join(cwd, "visits.bin")),
       ordered: readFileSync(join(cwd, "ordered.bin")),
-      postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic,
+      postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,
     };
   } finally {
     rmSync(cwd, { force: true, recursive: true });

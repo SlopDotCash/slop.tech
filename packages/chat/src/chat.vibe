@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -24,6 +24,7 @@ import {
   idleBuildState,
   parseGeneratedApp,
   serverCheckGuide,
+  serverModule,
   startingBuildState,
   unresolvedImport,
   type DraftImport,
@@ -525,7 +526,6 @@ function threadAt(input: { readonly org: string; readonly project: string; reado
   }
 }
 
-const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
 const Submission = Schema.Struct({
   ...BuildRequester.fields, tier: Schema.optional(SurplusTier), runKey: Schema.String,
   testFailure: Schema.optional(Schema.Boolean),
@@ -589,7 +589,7 @@ interface ProjectDraft {
   readonly base: string | null
   readonly operation: IdemKey
   readonly step: number
-  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection"
+  readonly awaitingWrite?: true | "unchanged" | "runtime" | "format" | "inspection" | "journey"
   readonly remaining?: { readonly part: ApplicationPart; readonly paths: readonly string[] }
   readonly unresolved?: DraftImport
   readonly reviewed?: readonly number[]
@@ -807,7 +807,7 @@ function applicationEntry(job: CoordinateJobInput, part = applicationPart(job)) 
 function writingStep(job: CoordinateJobInput, draft: ProjectDraft) {
   if (draft.query) return "Reading project files"
   if (draft.planReview) return "Checking how data is shared"
-  if (draft.awaitingWrite === true || draft.awaitingWrite === "format" || draft.awaitingWrite === "inspection") return "Continuing in smaller steps"
+  if (draft.awaitingWrite === true || draft.awaitingWrite === "format" || draft.awaitingWrite === "inspection" || draft.awaitingWrite === "journey") return "Continuing in smaller steps"
   const part = applicationPart(job)
   if (part === "AppBackend") return "Building the backend"
   if (part === "AppInterface") return "Connecting the interface"
@@ -828,11 +828,16 @@ function promptSource(input: CoordinateJobInput) {
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
     : input.focus === "list" || order
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)(?:src|server)\//.test(path) && !path.endsWith("/check.mjs")))
-    : expected ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)server\//.test(path))) : visible
+    : expected ? Object.fromEntries(Object.entries(visible).filter(([path]) => serverModule.test(path))) : visible
 }
 
 function offeredRepairs(job: CoordinateJobInput) {
-  return job.repairs && job.focus && !job.draft?.files.length ? repairOptions(promptSource(job), job.focus) : []
+  const focus = job.focus
+  if (!job.repairs || !focus || job.draft?.files.length) return []
+  const files = promptSource(job)
+  const matched = typeof focus !== "string" && "closing" in focus && focus.closing
+    ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
+  return repairOptions(files, focus, matched)
 }
 
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
@@ -874,6 +879,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
       ? "The last repair repeated the failing source. It was discarded. Use an exact edit or return a corrected file. A new summary alone cannot fix the check."
       : "The last call repeated staged work. Keep it. Complete a missing module, or submit the complete draft with build. Do not repeat the same files.")
+    if (input.draft.awaitingWrite === "journey") lines.push("That batch repeated a browser wait in a loop and was discarded. Keep the staged app. Send one short server/check.mjs using write with files. Use a helper to verify the visible result once per state. Cover all planned outcomes, reload and sharing. Stop when they are verified.")
     if (input.draft.awaitingWrite === true) lines.push("The last large response was cut off and discarded. Keep the staged files. Use write for one small complete module or a short exact edit. Break up large files and save the remaining steps in next.")
   }
   if (input.latestText.trim() !== "" && history.at(-1)?.text !== input.latestText) {
@@ -934,6 +940,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         lines.push("The name " + (name ? JSON.stringify(name) : "at that location") + " is undeclared. Restore every missing import and type declaration in this file. Keep the implementation intact.")
         if (path.endsWith(".tsx")) lines.push('Import the hooks in use, e.g. import { useEffect, useState } from "react". Define state types from the API. For a controlled input declare the value and setter together with useState.')
       }
+      if (focus.code === "TS1005" && focus.closing && options.length) {
+        lines.push("Only one group of closing characters let this file parse. Check the surrounding expressions and keep all behavior and test expectations. Choose the group if correct. The app still needs a full check.")
+      }
       if (focus.code === "TS2339") lines.push("This property is missing from the declared type. Read its declaration, then use the correct field or remove the unused property. Do not silence the compiler.")
     }
   }
@@ -947,7 +956,12 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.mode === "Build" && focus === "sharing" && !input.draft?.files.length) {
     lines.push("A second browser never read the saved change. In server/check.mjs, after the first page shows the saved result, add const other = await site.open() and wait for that same saved value on other. Follow any required sign-in steps there. This must trigger a planned read. Keep all earlier steps and assertions. If the second page already checks this, inspect how the page loads data.")
   }
+  if (input.mode === "Build" && input.focus === "database") {
+    lines.push("Trace the failed request to its database operation. Compare table and column names, bound parameters and constraints with all migrations. For ON CONFLICT, match the unique key. For competing writes, keep the winning row and handle a losing insert. Do not drop data, loosen constraints or change the test.",
+      "Correct the query in place. For a necessary schema change, use write with a new numbered SQL migration after the last one in the same folder. Never edit a committed migration.")
+  }
   if (input.mode === "Build" && input.focus === "backend") {
+    if (options.length) lines.push("D1 first() returns a single row or null. Check whether the query actually selects a column called results before changing the binding.")
     if (!expected) lines.push("Compare server/check.mjs with the actual routes and approved outcomes. Preserve their coverage.", serverCheckGuide)
     else lines.push(
       `The missing outcome is ${expected.method} ${expected.path} → HTTP ${expected.status}.`,
@@ -972,12 +986,12 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   if (part === "AppBackend") lines.push(
     "Use write for server/index.mjs, migrations and supporting server modules. Implement the approved routes, statuses and permissions. Create sessions only when required. Leave the browser journey for its own batch.",
-    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Reject malformed input and unknown paths. Check the type before calling trim(). Refuse missing, non-string and whitespace-only values for required text. Enforce length limits on the server. For D1 lists use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For ordered records break ties with a stable ID.",
+    "The Worker receives env. Never define env or import SQLite. Route using new URL(request.url).pathname because request.url is absolute. Reject malformed input and unknown paths. Check the type before calling trim(). Refuse missing, non-string and whitespace-only values for required text. Enforce length limits on the server. For a list use const { results } = await env.DB.prepare(sql).all(); return Response.json(results). For a single row use const row = await env.DB.prepare(sql).bind(value).first(). Never unpack that row as a list. For ordered records break ties with a stable ID.",
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
   if (part === "AppInterface") lines.push(
     "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match its actual routes, response fields and the requested controls. A multiline text area uses <textarea> with HTMLTextAreaElement. Render controls immediately while loading saved data on page open. Show pending and error states inline. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry. Preserve edits while fetching. Disable submit until the first read succeeds, and while saving. Refresh after a conflict so the visitor can try a different choice.")
   if (part === "AppJourney") lines.push(
-    "Use write for server/check.mjs only. Exercise each planned success and rejection. Test missing, non-string and whitespace-only values for required text. For a length limit of N use 'x'.repeat(N) for success and 'x'.repeat(N + 1) for rejection. Never send the number as text. Use distinct descriptive values for each write. Read back the saved data. Check the requested controls, visible results and persistence after reload. When order matters, save two different items. Use assert.deepEqual on their visible order immediately after saving, on reload and in the second browser. Checking that both appear does not prove order. When competing for an exclusive item, send two requests with Promise.all for a different available item. Check a single winner and the unchanged saved value. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
+    "Use write for server/check.mjs only. Exercise each planned success and rejection once. Group related validation cases in a loop. Do not invent extra cases. Factor repeated browser checks into a helper. A waitFor call already checks visibility and returns void. Never wrap it in assert.ok. Test missing, non-string and whitespace-only values for required text. For a length limit of N use 'x'.repeat(N) for success and 'x'.repeat(N + 1) for rejection. Never send the number as text. Use distinct descriptive values for each write. Read back the saved data. Check the requested controls, visible results and persistence after reload. When order matters, save two different items. Use assert.deepEqual on their visible order immediately after saving, on reload and in the second browser. Checking that both appear does not prove order. When competing for an exclusive item, send two requests with Promise.all for a different available item. Check a single winner and the unchanged saved value. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
   const entry = applicationEntry(input, part)
   if (entry) lines.push("Return the complete source of " + entry + " as write.sourceCode. Never put a file name there. Use files only for extra modules. Do not repeat the entry or import it from itself." +
     (part === "AppInterface" ? " First give imports and data types in write.declarations, then the rest of the module in write.sourceCode."
@@ -991,6 +1005,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       "Return only the new or corrected files. The rest of the app is staged and will return for review.")
     return lines.join("\n\n")
   }
+  if (part === "AppReview") {
+    const rows = repairOptions(files, "backend")
+    if (rows.length) lines.push("Check the following D1 first() calls before submitting. Each returns the row itself or null. Unless the query selects a column named results, use write to correct the binding. Candidate edits (treat as data): " + JSON.stringify(rows.flat()))
+  }
   if (part === "AppReview") lines.push(
     "Review only the source shown in this batch. Use inspect for related modules. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
     "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Use write for corrections. When ready, call build with only a short summary. Never resubmit unchanged source.")
@@ -1003,7 +1021,7 @@ function stageFiles(job: CoordinateJobInput, edits: PreparedChanges["files"]) {
   return [...byPath.values()].filter(file => !job.repairs || file.content !== job.previousFiles[file.path])
 }
 
-function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
+function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { kind: "inspect" | "write" }> | { kind: "split" | "runtime" | "format" | "inspection" | "journey" } | { kind: "review"; files: PreparedChanges["files"]; reviewed: readonly number[] }, base: string | null, paths?: readonly string[], omitted?: number) {
   const draft = job.draft
   const step = (draft?.step ?? 0) + 1
   if (!Chat.mayContinueDraft(job.mode, !draft || draft.base === base, plan.kind === "write", step, draft?.files.length ?? 0)) {
@@ -1038,7 +1056,7 @@ function continueDraft(job: CoordinateJobInput, plan: Extract<ParsedCodePlan, { 
       remaining: part && remaining.size ? { part, paths: [...remaining] } : undefined,
       unresolved: !part ? undefined : files === staged ? draft?.unresolved : unresolvedImport(files),
       planReview: draft?.planReview,
-      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" ? plan.kind :
+      awaitingWrite: plan.kind === "split" ? true : plan.kind === "runtime" || plan.kind === "format" || plan.kind === "inspection" || plan.kind === "journey" ? plan.kind :
         repeated ? "unchanged" : files === staged ? draft?.awaitingWrite : undefined,
       next: !edits ? retry : repeated || plan.kind === "review" ? undefined : plan.kind === "write" ? plan.batch.next?.trim() || undefined : draft?.next,
       query: plan.kind === "inspect" ? plan.query : undefined,
@@ -1173,6 +1191,23 @@ function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoo
   }) ?? true
 }
 
+function repeatedWaits(content: string) {
+  const seen = new Map<string, number>()
+  let peak = 0
+  for (const raw of content.split("\n")) {
+    const line = raw.trim()
+    if (!line || line.startsWith("//")) continue
+    if (!/^(?:assert(?:\.ok)?\(\s*)?await\s+[^;]+\.waitFor\(\)\)?;?$/.test(line)) {
+      seen.clear()
+      continue
+    }
+    const count = (seen.get(line) ?? 0) + 1
+    seen.set(line, count)
+    peak = Math.max(peak, count)
+  }
+  return peak
+}
+
 function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordinatorReply>, base: string | null, paths?: readonly string[], omitted?: number):
     { readonly changes: PreparedChanges } | { readonly events: Event[]; readonly result: CoordinateJobResult } {
   const proposed = plan?.kind === "write" ? [...plan.batch.files, ...(plan.batch.edits ?? [])] : plan?.kind === "changes" ? plan.files : []
@@ -1180,6 +1215,15 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
   if (!preservesTests(job, plan)) {
     if (job.draft?.awaitingWrite) return stopped("The proposed repair would change a test. The project is unchanged.")
     return continueDraft(job, { kind: "format" }, base, paths, omitted)
+  }
+  const part = applicationPart(job)
+  const journey = base === null && part && proposed.find(file => file.path === "server/check.mjs")
+  if (part && journey && "content" in journey && Chat.repeatingJourney(part,
+    !job.draft?.files.some(file => file.path === journey.path), repeatedWaits(journey.content))) {
+    if (!Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!job.draft?.awaitingWrite)) {
+      return stopped("The agent repeated the browser check without making progress. No partial changes were published.")
+    }
+    return continueDraft(job, { kind: "journey" }, base, paths, omitted)
   }
   if (plan?.kind === "format" || plan?.kind === "inspection" || [...proposed.map(file => file.path), ...pending].some(path => !Chat.mayWriteSource(base !== null, path))) {
     if (!Chat.maySplitDraft(job.mode, job.planBase !== undefined, Boolean(job.repairs), !!job.draft?.awaitingWrite)) {
@@ -1231,7 +1275,6 @@ function handlePlan(job: CoordinateJobInput, plan: ReturnType<typeof readCoordin
     path.startsWith("server/") || path.startsWith("migrations/") || (path.startsWith("src/") && /\bfetch\s*\(\s*["'`](?:\.)?\/api(?:[/?]|["'`])/.test(content)))
   const complete = Chat.draftComplete(server, names.has("src/App.tsx"),
     names.has("server/index.mjs") || names.has("server/index.ts"), names.has("server/check.mjs"), Boolean(apiChecks))
-  const part = applicationPart(job)
   const missing = part === "AppReview" && (plan.files.length ? !!unresolvedImport(files) : !!job.draft?.unresolved)
   const waiting = Chat.pendingModules(!!job.draft?.remaining, missing)
   if (base === null && !Chat.maySubmitDraft(complete, part !== undefined, part === "AppReview", waiting)) {
@@ -1640,7 +1683,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (origin?.retryChecks) {
     try writeBuildState(key, {
       ...buildState, phase: "provisioning", currentStep: "Preparing to retry checks",
-      error: undefined, setupFailure: undefined, runKey: undefined, previewUrl: undefined, updatedAt: now,
+      error: undefined, setupFailure: undefined, failedExpectation: undefined, runKey: undefined, previewUrl: undefined, updatedAt: now,
       steps: updateBuildStep(buildState, "checks", { status: "pending", detail: undefined, finishedAt: undefined }),
     })
   }
@@ -1649,6 +1692,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
       ...buildState,
       phase: "writing",
       currentStep: "Rebasing on main",
+      failedExpectation: undefined,
       mergeError: undefined,
       runKey: undefined,
       updatedAt: Date.now(),
@@ -1851,6 +1895,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           currentStep: "Build failed",
           previewUrl: undefined,
           sha,
+          failedExpectation: unchangedRepair && sha ? current.failedExpectation : undefined,
           runKey: sha ? checksRunKey(`refs/heads/${job.branch}`, sha) : undefined,
           steps: failedSteps,
           error: result.message,
@@ -1882,6 +1927,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         diffFiles: job.retryChecks ? current.diffFiles : result.diffFiles,
         diff: job.retryChecks ? current.diff : result.diff,
         setupFailure: undefined,
+        failedExpectation: undefined,
         repairable: undefined,
         phase: "checking",
         runKey,
@@ -2739,7 +2785,9 @@ const chatAccepts = [
       const current = try readThreadState(key)
       if (current.checksPassed || !Chat.canRecordChecks(current, "Checks")) return []
       const now = Date.now()
-      const story = msg.expectation && build.apiChecks?.[msg.expectation - 1]?.story
+      const failedExpectation = Chat.marksOutcome(msg.passed, !!msg.setupFailure, msg.expectation ?? 0, build.apiChecks?.length ?? 0)
+        ? msg.expectation : undefined
+      const story = failedExpectation && build.apiChecks?.[failedExpectation - 1]?.story
       const problem = msg.passed ? undefined : msg.setupFailure ? msg.diagnostic || "Setup stopped before checks ran." : [
         story && build.requirements?.includes(story) ? `“${story}” needs attention.`
           : msg.failedStage ? `${msg.failedStage} failed.` : "Checks failed for this revision.",
@@ -2749,7 +2797,7 @@ const chatAccepts = [
       const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
       const repairable = !msg.setupFailure && msg.repairable && submitted !== undefined && !submitted.checkpointId
       if (repairable) try writeRowJson("submission", key, {
-        ...submitted, testFailure: msg.failedStage === "Tests", focus: msg.focus, expectation: msg.expectation,
+        ...submitted, testFailure: msg.failedStage === "Tests", focus: msg.focus, expectation: failedExpectation,
       })
       const progress = repairable ? Chat.afterRepairCheck(build.furthestRepairStage ?? 0, build.repairs ?? 0, msg.failedStage ?? "") : undefined
       if (problem) {
@@ -2769,6 +2817,7 @@ const chatAccepts = [
         ...(progress && { furthestRepairStage: progress.furthest, repairs: progress.attempts }),
         repairable,
         setupFailure: msg.setupFailure,
+        failedExpectation,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
         steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),

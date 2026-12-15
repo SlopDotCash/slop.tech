@@ -11,6 +11,7 @@ import {
   acceptProjectsStopChecks,
   acceptSwarmReviewChecks,
   mayRepairSource,
+  useDatabaseFailure,
   useTestLocation,
   mayRetryRevision,
   emitChecksFailSwarm,
@@ -405,6 +406,17 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
   workflow: "Ask a project admin to download slop-checks.yml from Settings → Code → Configure GitHub Actions. Review any custom changes, commit the current file in .github/workflows on main and retry.",
 }
 
+const databaseGuidance = {
+  conflictKey: "The app tries to prevent duplicate records, but the database has no matching uniqueness rule.",
+  column: "The app asked for a field that does not exist in the database.",
+  table: "The app tried to use a table that has not been created.",
+  bindings: "The app sent the wrong number of values for a database operation.",
+  duplicate: "A value that must be unique is already in use. Handle the conflict without overwriting the saved record.",
+  required: "The app left out a required value when saving a record.",
+  reference: "The app tried to save a link to a record that does not exist.",
+  syntax: "The database could not understand the query.",
+}
+
 const journeyGuidance = {
   assertion: "The app returned a different result than the check expected. Compare the behavior with the plan.",
   order: "The list has all the expected items but they appear in a different order.",
@@ -454,7 +466,10 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const testFinding = useTestLocation(stage, started && !issue, Boolean(hint)) ? hint : undefined
   const fault = probe && "check" in probe ? probe : undefined
   const last = fault?.check === "assertion" || fault?.check === "order" ? fault.last : undefined
-  const diagnostic = testFinding?.reason === "assertion" ? "The app returned a different result than expected. Check the action and the data it saved."
+  const storage = probe && "request" in probe && useDatabaseFailure(stage, started, probe.status) ? probe.database : undefined
+  const diagnostic = storage && probe && "request" in probe
+    ? `${databaseGuidance[storage]} Request ${probe.request} (${probe.method}, HTTP ${probe.status}).`
+    : testFinding?.reason === "assertion" ? "The app returned a different result than expected. Check the action and the data it saved."
     : testFinding?.reason === "timeout" ? "An application test took too long. Check which action never finished."
     : testFinding?.reason === "generatedOnly" ? "A test checks only generated code. Exercise the actual app and keep the existing checks."
     : testFinding ? "An application test stopped with an error. Check the setup and the action it runs."
@@ -470,7 +485,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
-  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
+  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerReload" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)

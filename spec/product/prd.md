@@ -180,7 +180,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   For a backend plan, Build links the number of expected API outcomes to
   Plan. Each proposed story shows the responses it expects, including
   denied actions. Approval covers those outcomes and the proposed wording.
-  A missing outcome identifies the affected story in Chat. The agent
+  A missing outcome identifies the affected story in Chat. While the
+  submission is failed, Build links to that story in Plan and the affected
+  outcome says “Needs attention”. If the story is missing or ambiguous,
+  link to the full PRD. A new submission clears the warning. The agent
   repairs the implementation against the approved criteria. The app's
   generated request lifecycle and its tested product stories are separate.
   A server build opens the compiled app on a fresh private hostname in
@@ -496,6 +499,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   batch without committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
+  If the model repeats the same browser check in a loop, ask it once
+  to cover the same steps concisely. Check that a successful save
+  returns the intended record and that other readers can see it.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger
@@ -506,7 +512,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.
-  A repair can replace exact excerpts of submitted files. A single
+  A repair can replace exact excerpts of submitted files. The compiler
+  can identify a small group of missing closing characters. Let the agent
+  review the one correction the verifier could parse. A single
   mismatch discards the entire edit. Check that the corrected child
   retains the other files and the approved API and browser assertions.
   Without another user message, check the repaired child
@@ -550,6 +558,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   For a failed test, explain what went wrong in plain language. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
+  Explain when a save failed because the database and the application
+  disagree. Guide the agent to the query and migrations, preserving
+  existing records. Keep private database details out of Build.
   An ordinary checkout also opens its own private preview. Repeat
   the same approved read that worked on empty storage. Distinguish a
   successful read, a protected route and a page verified without an

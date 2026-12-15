@@ -1486,7 +1486,7 @@
       ],
       "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
         "e69b417c1762",
-        "e20098d43d9c"
+        "9bc43cd8ff6e"
       ],
       "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
         "00f9f9af93dc",
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "b84db34de436"
+        "67f23962d4cb"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",

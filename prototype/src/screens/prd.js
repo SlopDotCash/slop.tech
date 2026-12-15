@@ -195,9 +195,18 @@
     items: [...extra, { label: "Remove story", act: "open-dialog", data: { name: "prd-remove-story", arg: key }, danger: true }],
   });
 
+  VC.failedStoryRoute = (s, title) => {
+    const matches = s.prd.flatMap((sec) => linked(s, sec).filter(({ story }) => story.title.trim() === title.trim()).map(() => sec.id));
+    return matches.length === 1 ? "prd/" + matches[0] + "?story=" + encodeURIComponent(title) : "prd";
+  };
   const checksByStory = (s) => {
     const stories = Map.groupBy(s.prd.flatMap((sec) => linked(s, sec)), ({ story }) => story.title.trim());
-    const expected = s.threads.flatMap((t) => (t.apiChecks || []).map(([result, request]) => ({ story: t.checkStory, result, request })));
+    const expected = s.threads.flatMap((t) => {
+      const latest = s.runs.find((run) => !run.cancelled && run.thread === t.id);
+      return (t.apiChecks || []).map(([result, request], i) => ({
+        story: t.checkStory, result, request, failed: latest?.state === "fail" && latest.failedExpectation === i + 1,
+      }));
+    });
     return Map.groupBy(expected, (check) => {
       const matches = stories.get(check.story.trim());
       return matches?.length === 1 ? matches[0].story : undefined;
@@ -210,7 +219,7 @@
     return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
       ${Array.from(outcomes.values(), (rows) => {
         const [{ story, result, request }] = rows;
-        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}</li>`;
+        return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}${rows.some((row) => row.failed) ? "<b>Needs attention</b>" : ""}</li>`;
       }).join("")}
     </ul></div>`;
   };
