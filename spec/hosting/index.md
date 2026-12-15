@@ -302,10 +302,15 @@ Validate the grant, revision, project, lifecycle and hostname on every
 request. Closing the share or replacing the preview revokes that access
 even in an open browser. Keep the grant out of app code and telemetry.
 
+Keep a preview open while another thread changes or its entry link
+renews in the background. Use the new link for opening and copying.
+Unsent input in the running app survives until the builder refreshes,
+the origin, registration or revision changes, or access ends.
 Refresh in Design asks for the current preview again. If the entry link
 has expired, Studio opens the newly authorized link for that revision.
 If Studio cannot get a link for a live preview, hide the old link and
-let the builder refresh access without running the build again.
+let the builder refresh access in Build or Design without running the
+build again. Wait for a valid link before offering to merge.
 Renewing access keeps the viewport and any mark on the same preview.
 If the project or preview is no longer available, discard the old link.
 
