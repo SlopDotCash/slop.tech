@@ -431,7 +431,12 @@ Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
 edit to the mismatched field. Keep the existing assertions and make
 tests and project files available for inspection by path.
-Exercise rejected inputs as well as successes, including values just
+If a required API result is missing, identify its method, route and
+status from the submitted plan for this attempt. Begin with the server
+and its journey. Include the person's requests and the current failure.
+Keep earlier repair guesses out of the instructions. Check whether the
+journey made the request with the right inputs before changing the
+endpoint. Exercise rejected inputs as well as successes, including values just
 outside any specified limits. Check the saved result in a fresh browser
 when the plan calls for sharing across browsers.
 When all three are present, review them together against the plan and

@@ -1477,7 +1477,11 @@ it.live(`Edit an imported application across packages without replacing the fron
       ...batches.map((files, index) => ({ kind: "tool_use", name: "write", input: { files, next: `Continue at group ${index + 2}` } })),
       { kind: "tool_use", name: "inspect", input: { paths: [path] } },
       { kind: "tool_use", name: "write", input: { files: [], edits: [{ path, before: "maximumReplies = 25", after: "maximumReplies = 30" }], next: "Submit." } },
-      { kind: "tool_use", name: "build", input: { server: true, requirements: "Add filters and raise the limit.", summary: "Added the filters.", files: [] } },
+      { kind: "tool_use", name: "build", input: { server: true, requirements: "Add filters and raise the limit.", summary: "Added the filters.", files: [],
+        apiChecks: [
+          { story: "Add filters", method: "GET", path: "/api/messages", status: 200 },
+          { story: "Add filters", method: "GET", path: "/api/messages", status: 400 },
+        ] } },
     )
     try done(try transport.tool("chat_steer", { ...address, note: "Add all topic filters and show 30 replies" }, ids.make("IdemKey")), "Request filter modules")
     try cells.deliverAll()
@@ -1536,6 +1540,24 @@ it.live(`Edit an imported application across packages without replacing the fron
       try check(prompt.includes("Cache-Control is unavailable") && prompt.includes("fresh GET") && prompt.includes("reload"), "verify saved content through HTTP and the UI")
       try check(prompt.includes("separate accounts only when the plan requires them"), "public workflows need no invented accounts")
     }
+    const journey = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the journey")
+    const journeyKey = journey.buildState.runKey as InstanceKey
+    const missing = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: journeyKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
+      expectation: 2, diagnostic: "The rejection was missing.",
+    }, 32)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Check a refused limit.", files: [{ path: "server/check.mjs", content:
+        'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200); assert.equal((await request("/api/messages?limit=-1")).status, 400) }' }],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...missing, cause: { cell: from, area: "checks", key: journeyKey, seq: 32 } } })
+    try cells.deliverAll()
+    const requests = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const latest = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(requests.json)
+    const outcome = latest.messages.at(-1)?.prompt ?? ""
+    try check(outcome.includes("GET /api/messages → HTTP 400") && outcome.includes("Keep all other requests") &&
+      !outcome.includes("The topic ID is a number.") && !outcome.includes("D1 .all()"), "the missing API result takes priority over earlier repairs")
+    try check((try read("server/check.mjs")).text.includes("limit=-1"), "the correction exercises a refused request")
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },
