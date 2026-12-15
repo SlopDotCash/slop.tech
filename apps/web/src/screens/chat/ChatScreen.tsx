@@ -856,7 +856,8 @@ function useThreadWorkspace(where: Where) {
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
     here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
-    checks, checkFrame, revision, branchChanged, preview, hostingLive, handoffLive, buildSteps, activeTitle,
+    checks, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
+    refreshPreview: () => refreshFrame(where.runtime, hostingOf(where.org, projectId)),
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   }
@@ -956,6 +957,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
             </>
           ) : null}
           {reviewingPlan ? <Button asChild><Link to={go("prd")}>Review plan</Link></Button> : null}
+          {preview.state === "NeedsLink" ? <Button type="button" variant="outline" onClick={workspace.refreshPreview}>Refresh access</Button> : null}
           {canMerge ? <Button asChild variant="outline"><Link to={go("design")}>Review design</Link></Button> : null}
           {working && canBuild && !managed && (active.agents ?? 0) > 0 ? <Button variant="outline" disabled={busy} onClick={() => void runAction("chat_stopAgent", { thread: active.id }, "Stopped active agent")}>Stop</Button> : null}
           {!setup && <Button asChild variant="ghost"><Link to={go("chat")} kept={problem || checks.failedStage ? { prompt: `Explain why ${checks.failedStage ?? "the build"} failed in plain English, which requirement is affected, and how to fix it. Check the result after fixing it.` } : undefined}>{problem || checks.failedStage ? "Discuss in Chat" : "Open chat"}</Link></Button>}
@@ -970,7 +972,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const workspace = useThreadWorkspace(where)
   const {
     here, projectId, canBuild, design, build, active, threads, live, projectActive,
-    checks, preview, hostingLive, handoffLive, buildSteps, activeTitle,
+    checks, preview, handoffLive, buildSteps, activeTitle,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   } = workspace
   const [localMessages, setLocalMessages] = useState<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>({})
@@ -1060,10 +1062,10 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "min-h-full max-w-screen-2xl items-start xl:grid-cols-[minmax(0,1fr)_24rem]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
       {design ? (
         <DesignPreview key={active.id} preview={preview}
-          onRefresh={() => refreshFrame(where.runtime, hostingOf(where.org, projectId))}
+          onRefresh={workspace.refreshPreview}
           point={changedPreview ? undefined : mark?.point}
           onPoint={target && !busy && !draftFiles.retry ? (point) => draftFiles.update({ mark: { ...target, point } }) : undefined}
-          previewVersion={`${active.steers ?? 0}-${hostingLive?.pushed ?? 0}-${checks.result}-${active.buildState?.sha ?? ""}`} />
+          registration={registration} />
       ) : null}
       <section aria-label={activeTitle} className="flex min-h-0 min-w-0 flex-col gap-4">
         {!design ? (

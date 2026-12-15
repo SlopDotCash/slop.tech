@@ -446,6 +446,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
     if (!main) srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${owner}`, state, detail)
   }
   act(() => {
+    srv.publish(`project:${srv.orgId}/${projectId}/projects/${projectId}`, { name: "Simple todo app", phase: "Active", provisioned: 4, running: 1, waiting: 0, mirrored: false })
     srv.publish(containerSub, { phase: "Busy", restored: true, runs: 1, stopped: false }, [{ kind: "container_detail", sandboxId: "sbx_todo_1", currentCommand: "pnpm test" }])
     checked(sha)
     hosting("Live", previewUrl, sha, "other-thread")
@@ -596,6 +597,16 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.include(iframe.className, "w-[375px]")
   const hostingReads = () => srv.watchRequests.filter((sub) => sub === hostingSub).length
   const beforeRefresh = hostingReads()
+  const replacement = previewUrl.replace("f".repeat(64), "f".repeat(32) + "d".repeat(32))
+  const livePreview = { thread, threadId, sha, scriptName: "prev-todo-t1", previewUrl, state: "Live" }
+  act(() => publishPrevious([livePreview, { ...livePreview, thread: thread + 1, threadId: "other-thread" }]))
+  assert.isTrue(iframe.isConnected)
+  act(() => publishPrevious([{ ...livePreview, previewUrl: replacement }]))
+  await waitForUi(() => assert.isNotNull(document.querySelector(`a[href="${replacement}"]`)))
+  assert.isTrue(iframe.isConnected)
+  assert.strictEqual(iframe.getAttribute("src"), previewUrl)
+  assert.isNull(document.querySelector(`a[href="${previewUrl}"]`))
+  assert.strictEqual(hostingReads(), beforeRefresh)
   const refreshPreview = async (state: string, url: string, button = "Refresh") => {
     srv.cells.set(hostingSub, { state: { pushed: 1, production: 0, paused: false, stopped: false }, rows: [{
       kind: "hosting_detail", previews: [{ thread, threadId, sha, scriptName: "prev-todo-t1", previewUrl: url, state }],
@@ -614,7 +625,6 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await refreshPreview("Live", "")
   await page.shows("Could not load the preview link.")
   noPreview(true)
-  const replacement = previewUrl.replace("f".repeat(64), "f".repeat(32) + "d".repeat(32))
   await refreshPreview("Live", replacement, "Refresh access")
   await waitForUi(() => {
     const current = document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("Missing renewed preview")
@@ -624,6 +634,9 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   })
   assert.strictEqual(hostingReads(), beforeRefresh + 3)
   assert.strictEqual(srv.toolCalls.length, actionsBeforeRetry)
+  const registration = previewUrl.replace("f".repeat(64), "a".repeat(64))
+  act(() => hosting("Live", registration))
+  await waitForUi(() => assert.strictEqual(document.querySelector('iframe[title="Live preview"]')?.getAttribute("src"), registration))
   await refreshPreview("Lapsed", "")
   await page.shows("This preview has expired.")
   noPreview()
@@ -633,6 +646,19 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   await page.shows("This preview has expired.")
   noPreview()
   visit("Build")
+  await page.shows("Preview expired")
+  noPreview()
+  act(() => hosting("Live", ""))
+  await waitForUi(() => assert.strictEqual(document.querySelector('main [role="status"] h2')?.textContent, "Preview access unavailable"), { timeout: 4000 })
+  noPreview(true)
+  const buildReads = hostingReads()
+  const buildActions = srv.toolCalls.length
+  await refreshPreview("Live", replacement, "Refresh access")
+  await page.shows("Review design")
+  await page.shows("Merge for release")
+  assert.strictEqual(hostingReads(), buildReads + 1)
+  assert.strictEqual(srv.toolCalls.length, buildActions)
+  act(() => hosting("Lapsed"))
   await page.shows("Preview expired")
   const backToChat = await waitForUi(() => {
     const link = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((item) => item.textContent === "Open chat") ?? assert.fail("Missing chat recovery")
