@@ -632,7 +632,9 @@ TypeScript file of at most 128 KiB with up to four such locations. Parse
 the original file and trial changes in memory without running them or
 writing to disk. If the original parses, or zero or multiple corrections
 parse, omit the hint. Apply the same trial to every reported TS1005 in
-the file. Never send a source excerpt or arbitrary replacement. A parse
+the file. If either the captured log or the list of related locations
+was truncated, omit the closing suggestion. Never send a source excerpt
+or arbitrary replacement. A parse
 does not establish correctness. Keep the check failed.
 
 When Tests fails, identify a failing application test in the checked

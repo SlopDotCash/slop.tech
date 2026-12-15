@@ -1941,11 +1941,11 @@ it.live(`Edit an imported application across packages without replacing the fron
       runKey: syntaxKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
       focus: { file: fingerprint([actions]), code: "TS1005", line: 1, column: publish.length,
         closing: { token: "}", replace: false }, related: [{ line: 2, column: rename.length, code: "TS1005" }] },
-    }, 35)
+    }, 37)
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Close both request options before calling fetch.", edits: [1],
     } })
-    try runtime.command({ kind: "signal", signal: { ...syntax, cause: { cell: from, area: "checks", key: syntaxKey, seq: 35 } } })
+    try runtime.command({ kind: "signal", signal: { ...syntax, cause: { cell: from, area: "checks", key: syntaxKey, seq: 37 } } })
     try cells.deliverAll()
     try same((try read(actions)).text, [publish, rename].map(line => line.slice(0, -1) + "})").join("\n"))
     try same((try tip(repo, branch))?.parents, [submitted.buildState.sha])
@@ -1954,13 +1954,13 @@ it.live(`Edit an imported application across packages without replacing the fron
     const storage = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: dbKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "database",
       diagnostic: "The app asked for a field that does not exist in the database. Request 1 (POST, HTTP 500).",
-    }, 36)
+    }, 38)
     const addition = { path: "migrations/0003_created.sql", content: "ALTER TABLE replies ADD COLUMN created INTEGER;" }
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [addition], next: "Check the reply fields." } },
       { kind: "tool_use", name: "build", input: { summary: "The app saves reply times. Add the missing timestamp field.", files: [] } },
     )
-    try runtime.command({ kind: "signal", signal: { ...storage, cause: { cell: from, area: "checks", key: dbKey, seq: 36 } } })
+    try runtime.command({ kind: "signal", signal: { ...storage, cause: { cell: from, area: "checks", key: dbKey, seq: 38 } } })
     try cells.deliverAll()
     try same((try read("migrations/0002_author.sql")).text, "ALTER TABLE replies ADD COLUMN author TEXT;")
     try same((try read(addition.path)).text, addition.content)
@@ -1974,11 +1974,11 @@ it.live(`Edit an imported application across packages without replacing the fron
     const rowIssue = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: rowKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
       diagnostic: "The app returned HTTP 500 on request 2.",
-    }, 37)
+    }, 39)
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
       summary: "Read the latest reply directly from the single database row.", edits: [1],
     } })
-    try runtime.command({ kind: "signal", signal: { ...rowIssue, cause: { cell: from, area: "checks", key: rowKey, seq: 37 } } })
+    try runtime.command({ kind: "signal", signal: { ...rowIssue, cause: { cell: from, area: "checks", key: rowKey, seq: 39 } } })
     try cells.deliverAll()
     const rowAfter = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the database repair")
     try same([rowAfter.buildState.phase, rowAfter.buildState.repairs, rowAfter.buildState.diffFiles?.map(file => file.path)], ["checking", 2, [latestReply.path]])

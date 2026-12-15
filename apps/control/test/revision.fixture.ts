@@ -294,7 +294,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
           await DB.prepare("INSERT INTO posts(body) VALUES (?) ON CONFLICT(body) DO NOTHING").bind(await request.text()).run();
         }
         if (request.method === "POST") await publish(DB, await request.text());
-        return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
+        const headers = { ["x-slop-check-" + crypto.randomUUID()]: "fixture" };
+        return Response.json((await DB.prepare("SELECT body FROM posts").all()).results, { headers });
       } }`);
     writeFileSync(join(dist, "notify.js"), `export const publish = (db, text) => db.prepare("INSERT INTO posts VALUES (?)").bind(text).run()`);
     mkdirSync(join(cwd, "server"));
@@ -443,11 +444,16 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       export default async (request, site) => {
         assert.deepEqual(await (await request("/api/history")).json(), [])
         const [activity, summary] = await Promise.all([request("/api/activity"), request("/api/summary")])
+        assert.ok(summary.headers.get("content-type")?.startsWith("application/json"))
+        assert.ok(![...summary.headers.keys()].some(name => name.startsWith("x-slop-check-")))
         assert.deepEqual(await activity.json(), [])
         assert.deepEqual(await summary.json(), [])
         const posts = await site.page.evaluate(async () => {
           await fetch("/api/posts", {method:"POST", body:"Published"})
-          return (await fetch("/api/posts")).json()
+          const response = await fetch("/api/posts")
+          if (!response.headers.get("content-type")?.startsWith("application/json") ||
+              [...response.headers.keys()].some(name => name.startsWith("x-slop-check-"))) throw new Error("Unexpected browser response headers")
+          return response.json()
         })
         assert.deepEqual(posts, [{body:"Published"}])
       }`);
