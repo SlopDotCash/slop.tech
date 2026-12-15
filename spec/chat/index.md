@@ -797,7 +797,8 @@ pure def alwaysCountsAreNotNegative(t: Thread): bool =
 pure def sometimesAllKindsRun(t: Thread): bool = t.agents == 1 and t.subagents >= 1 and t.commands >= 1
 
 pure val eval_witness_sometimesAllKindsRun =
-  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("runCommand", Agent))
+  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("runCommand", Agent),
+   ("runCommand", Agent), ("stopCommand", Person))
 ```
 
 ### Everything under a working thread can be stopped while the thread stays open

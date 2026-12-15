@@ -5,17 +5,25 @@ import { library, type Project } from "./library.ts"
 
 export type Preview = "app" | "components" | "prototype" | "states"
 
+const transient = { retryable: true }
+
 effect function pack(project: Project, kind: Preview | "workspace") {
-  const failed = "Unable to open this example."
-  const value: unknown = try Effect.tryPromise({
-    try: async (signal) => {
-      const response = await defaultFetch("/guest/" + project + "/" + kind + ".pack", { credentials: "omit", signal })
-      if (!response.ok || !response.body) throw new Error(failed)
-      return unpack(response.body)
-    },
-    catch: () => failed,
-  })
-  return value
+  const request = effect {
+    const response = try Effect.timeoutOrElse(Effect.tryPromise({
+      try: (signal) => defaultFetch("/guest/" + project + "/" + kind + ".pack", { credentials: "omit", signal }),
+      catch: () => transient,
+    }), { duration: "6 seconds", orElse: () => Effect.fail(transient) })
+    const body = response.body
+    if (!response.ok || !body) throw { retryable: response.status >= 500 || response.status === 408 }
+    const value: unknown = try Effect.timeoutOrElse(Effect.tryPromise({
+      try: (signal) => unpack(body, signal),
+      catch: (cause) => ({ retryable: cause instanceof TypeError }),
+    }), { duration: "30 seconds", orElse: () => Effect.fail(transient) })
+    return value
+  }
+  const primary = kind === "workspace" || kind === "app" || kind === "prototype"
+  const read = primary ? Effect.retry(request, { times: 1, while: (failure) => failure.retryable }) : request
+  return try Effect.mapError(read, () => "Unable to open this example.")
 }
 
 export effect function loadWorkspace(project: Project) {
