@@ -485,6 +485,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   assigned machine. Ignore a late update from an earlier attempt.
   Build explains the type of failure without exposing private logs.
   Remaining requirements stay visible through release review.
+  If the journey stops early, distinguish steps it did not reach from
+  steps that failed. Keep the original actions and expected results.
+  When the plan calls for shared data, finish the repair by checking
+  what a second visitor can see.
   To exercise this from an empty project, run
   `pnpm cli app-check --case discussion --json` on an isolated builder.
   Start a workspace with a verified owner, a paid builder seat through

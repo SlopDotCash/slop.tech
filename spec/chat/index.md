@@ -635,7 +635,16 @@ expected results were seen, give the agent the remaining positions as
 a checklist. Review the first proposed correction against these remaining
 outcomes before resubmitting. Preserve prior assertions. Verify shared
 data in a second browser. Only checks can confirm which results failed.
-Keep this review inside the same repair attempt.
+Keep this review inside the same repair attempt. A self-contained
+journey with one clear end and no second visitor can add steps there.
+Keep every preceding line, including the first visitor's actions.
+Take one response expression per remaining position in order, or an
+empty slot for an existing step. Compare each new response with the
+status from the approved plan. Open an independent page and let the
+agent check the original saved value there. Return the extended check
+for review. Decline partial lists and steps with no second-page check.
+For a journey that delegates or already opens another page, let the
+agent inspect and correct the actual source.
 For a rendered control, start with its element and component
 types. For small corrections prefer a few unique tokens over a copy of
 a long indented block. If the assertion points to a planned
@@ -888,6 +897,16 @@ pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: b
   (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
     (shared and standalone and not(mentionsOpen) and not(retrying))) and
   revisitSharing(true, true, false, false)
+
+pure def canAddJourneySteps(remaining: int, planned: int, responses: int, otherPage: bool): bool =
+  remaining > 0 and remaining < planned and responses == remaining and otherPage
+
+pure def lawPreserveJourneyOutcomes(remaining: int, planned: int, responses: int, otherPage: bool): bool =
+  (canAddJourneySteps(remaining, planned, responses, otherPage) implies
+    (0 < responses and responses < planned and responses == remaining and otherPage)) and
+  canAddJourneySteps(1, 2, 1, true) and
+  not(canAddJourneySteps(2, 3, 1, true)) and
+  not(canAddJourneySteps(1, 2, 1, false))
 
 pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool =
   standalone and relative and not(retrying)
