@@ -306,11 +306,26 @@ using scripted model replies. Build the commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
 In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.
+Deny a non-author's deletion and a visitor's reaction. Retry a member's
+like, check the shared count and per-account selection, then undo it.
+After a reload, check that markets are public and positions are personal.
 Use the published slop.cash repository’s main branch at the recorded
 revision. Run its release evidence tests as shipped with that revision.
 Verify session isolation, reject a replayed assertion and
 check the wallet sign-in preference from a second sign-in to the account.
 Use disposable credentials and leave real login providers disconnected.
+
+For both examples, take the verified asset and Worker bytes through
+tenant upload and registration against isolated services. Scope the
+test connections to the exact preview branch. Refuse missing grants,
+unknown databases, anonymous access to the preview and an expired link.
+Open the private address, check its revision, then exercise the API
+through the same address. For The Feed use loopback sign-in and verify
+that a saved post survives another request to the deployed Worker. For
+slop.cash read the projects and people lists and check that private
+settings still require an application session. A private preview grant
+does not sign the visitor into the app. Do not advertise a verified
+preview if upload, migration, registration or the API check fails.
 Report both revisions, the verified tree, the workflow and artifact
 digests, the API expectations and the provider names still needed.
 This exercise covers the editor, the application and disposable services.

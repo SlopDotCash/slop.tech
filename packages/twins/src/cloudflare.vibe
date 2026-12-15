@@ -50,6 +50,42 @@ module node {
     readonly kill: () => void
   }
 
+  async function startDatabase() {
+    const { PGlite } = await import("@electric-sql/pglite")
+    const { PGLiteSocketServer } = await import("@electric-sql/pglite-socket")
+    const db = new PGlite()
+    const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 0, maxConnections: 8 })
+    const close = async () => {
+      try { await socket.stop() } finally { await db.close() }
+    }
+    try {
+      await db.waitReady
+      await socket.start()
+      return { url: "postgresql://postgres:postgres@" + socket.getServerConn() + "/postgres", close }
+    } catch (error) {
+      await close()
+      throw error
+    }
+  }
+
+  /** @throws {never} */
+  export function localDatabases() {
+    const stores = new Map<string, ReturnType<typeof startDatabase>>()
+    return {
+      url: async (id: string) => {
+        const db = stores.get(id) ?? startDatabase()
+        stores.set(id, db)
+        return (await db).url
+      },
+      close: async () => {
+        await Promise.all(Array.from(stores.values(), async pending => {
+          const db = await pending.catch(() => undefined)
+          if (db) await db.close()
+        }))
+      },
+    }
+  }
+
   export async function serveApplication(root: string, script: {
     readonly name: string
     readonly main: string
@@ -57,7 +93,7 @@ module node {
     readonly compatibilityDate: string
     readonly compatibilityFlags: ReadonlyArray<string>
     readonly bindings: ReadonlyArray<Readonly<Record<string, unknown>>>
-  }, assets: string): Promise<Runtime> {
+  }, assets: string, stores: ReturnType<typeof localDatabases>): Promise<Runtime> {
     const { Miniflare, convertV4MiniflareOptions } = await import("miniflare")
     const modules = [script.main, ...script.modules.map(m => m.name).filter(name => name !== script.main)].map(path => {
       const mod = script.modules.find(m => m.name === path)
@@ -66,13 +102,19 @@ module node {
     })
     const databases = script.bindings.filter(b => b.type === "d1").map(b => [String(b.name), String(b.database_id)])
     const buckets = script.bindings.filter(b => b.type === "r2_bucket").map(b => [String(b.name), String(b.bucket_name)])
+    const hyperdrives: Record<string, string> = {}
+    for (const binding of script.bindings) {
+      if (binding.type === "hyperdrive") hyperdrives[String(binding.name)] = await stores.url(String(binding.id))
+    }
+    const offline = () => new Response(null, { status: 503 })
+    const links = Object.fromEntries(script.bindings.filter(b => b.type === "service").map(b => [String(b.name), offline]))
     const worker = new Miniflare(convertV4MiniflareOptions({
       cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
       workers: [{
         name: script.name, modules, compatibilityDate: script.compatibilityDate, compatibilityFlags: [...script.compatibilityFlags],
         bindings: Object.fromEntries(script.bindings.filter(b => b.type === "secret_text" || b.type === "plain_text").map(b => [String(b.name), String(b.text)])),
-        d1Databases: Object.fromEntries(databases), r2Buckets: Object.fromEntries(buckets), serviceBindings: { ASSETS: "assets" },
-        outboundService: () => new Response(null, { status: 503 }),
+        hyperdrives, d1Databases: Object.fromEntries(databases), r2Buckets: Object.fromEntries(buckets),
+        serviceBindings: { ...links, ASSETS: "assets" }, outboundService: offline,
       }, { name: "assets", modules: true, script: assets, compatibilityDate: script.compatibilityDate }],
     }))
     try {
@@ -163,7 +205,7 @@ module node {
     return [...found]
   }
 }
-import { answers, extractExportedClasses, forward, freePort, halt, serve, serveApplication, unstarted, workerd } from node
+import { answers, extractExportedClasses, forward, freePort, halt, localDatabases, serve, serveApplication, unstarted, workerd } from node
 import type { Runtime, Workerd } from node
 
 const workerName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/
@@ -565,6 +607,8 @@ effect function cloudflareWorld(controls: Controls) {
   const zones = new Map<string, Zone>()
   const dnsRecords = new Map<string, DnsRecord>()
   const hyperdrives = new Map<string, HyperdriveConfig>()
+  const stores = localDatabases()
+  try addFinalizer(() => promise(() => stores.close()))
   const kvNamespaces = new Map<string, KvNamespace>()
   const d1Databases = new Map<string, D1Database>()
   const d1Dumps = new Map<string, { readonly filename: string; readonly sql: string }>()
@@ -635,7 +679,7 @@ effect function cloudflareWorld(controls: Controls) {
     script.ready = undefined
   }
 
-  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, registrations, zones, dnsRecords, hyperdrives, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
+  return { controls, root, namespaces, scripts, sessions, completions, stored, hostnames, registrations, zones, dnsRecords, hyperdrives, stores, kvNamespaces, d1Databases, d1Dumps, invocations, doMetrics, r2Metrics, logMetrics, apiCalls, settings, refused, tokens, ok, fail, limited, key, scriptView, versionView, deploymentView, stop }
 }
 
 type CfWorld = Effect.Success<ReturnType<typeof cloudflareWorld>>
@@ -1338,9 +1382,11 @@ function assetsModule(w: CfWorld, script: Script) {
 
 effect function cfBoot(w: CfWorld, script: Script) {
   const databases = script.bindings.filter(binding => binding.type === "d1")
-  if (databases.length > 0) {
+  const postgres = script.bindings.filter(binding => binding.type === "hyperdrive")
+  if (databases.length > 0 || postgres.length > 0) {
+    if (!postgres.every(binding => w.hyperdrives.get(String(binding.id))?.account === script.account)) return unstarted("Database unavailable")
     if (!databases.every(binding => w.d1Databases.get(String(binding.database_id))?.account === script.account)) return unstarted("Database unavailable")
-    const runtime = tryPromise(() => serveApplication(w.root, script, assetsModule(w, script))) catch (error) => unstarted(String(error))
+    const runtime = tryPromise(() => serveApplication(w.root, script, assetsModule(w, script), w.stores)) catch (error) => unstarted(String(error))
     script.runtime = runtime
     return runtime
   }
