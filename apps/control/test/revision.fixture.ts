@@ -725,12 +725,20 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "importFinding" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
       stage: "explore", ok: false, summary: "Bombadil could not explore the page (exit 1)",
       detail: fault === "explorerTimeout" ? "timed out waiting for response for Page.captureScreenshot" :
+        fault === "explorerEmpty" ? "00:00.000 Reloading page\n00:00.493 Waiting\nError: no actions available" :
+        fault === "importFinding" ? [
+          'server/index.mjs:1:20: ERROR: No matching export in "private-source" for import "private-name"',
+          'server/index.mjs:1:20: ERROR: No matching export in "private-source" for import "private-name"',
+          'server/index.mjs:1:999: ERROR: No matching export in "private-source"',
+          'server/index.mjs:4:2: ERROR: No matching export in "private-source"',
+          'server/index.mjs:2:7: ERROR: Could not resolve "private-dependency"',
+        ].join("\n") :
         "00:04.233 Clicking button\n00:05.444 Reloading page\n[2026 WARN bombadil_browser::browser] quiescence timer fired\n00:05.446 Waiting\nError: no actions available\n",
     };
     const violation = { stage: "explore", ok: false, summary: "noUncaughtExceptions", detail: "Uncaught TypeError: response.map is not a function" };
@@ -743,9 +751,18 @@ function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" 
         'it("wait for messages", async () => await receive())',
         'it("list the rooms", () => expect(rooms).toHaveLength(2))',
       ].join("\n"));
+    }
+    if (fault === "importFinding") {
+      mkdirSync(join(cwd, "server"));
+      writeFileSync(join(cwd, "server/index.mjs"), [
+        '/* 🎉 */ import { createClient } from "local-module";',
+        'import "missing-dependency";',
+      ].join("\n"));
+    }
+    if (testFailure || fault === "importFinding") {
       const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
       git("init", "-q");
-      git("add", "test/board.test.ts");
+      git("add", testFailure ? "test/board.test.ts" : "server/index.mjs");
       git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Board");
     }
     const detail = [
@@ -774,8 +791,9 @@ function verifyInBoat(fault: "mixedTest" | "noTestLocation" | "explorerTimeout" 
         if (!report.ok) process.exitCode = 1`,
     });
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || failures.includes(violation) ? "+" : "++");
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "importFinding" || fault === "explorerEmpty" || failures.includes(violation) ? "+" : "++");
     assert.notInclude(run.stdout, "private expected value");
+    assert.notInclude(run.stdout, "private-");
     return { success: false, exitCode: 1, stdout: run.stdout };
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -808,7 +826,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1081,8 +1099,8 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
-        if (observations.failure === "importFinding" || observations.failure === "wrongImportStage") {
-          const index = observations.failure === "importFinding" ? 6 : 3;
+        if (observations.failure === "wrongImportStage") {
+          const index = 3;
           const compiler = {
             file: "b".repeat(64), line: 1, column: 10, code: "ESBUILD_EXPORT",
             related: [{ line: 2, column: 10, code: "ESBUILD_EXPORT" }],
@@ -1098,7 +1116,8 @@ export function stubBoatRevision(
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
           }) });
         }
-        if (observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
+        if (observations.failure === "importFinding" || observations.failure === "explorerEmpty" ||
+            observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
             observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
           assert.include(command.command, applicationVerificationSource);

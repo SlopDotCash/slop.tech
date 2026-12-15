@@ -532,7 +532,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : repair === "database" ? "Compare the failing operation with the actual schema. Preserve stored records and existing test expectations. Read the migrations and handlers."
       : repair === "test" ? "Trace the reported test through the code it exercises. Read that implementation. Fix the cause and keep every existing check."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
-      : repair === "reload" ? "Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
+      : repair === "reload" ? "Keep the first action visible even when the list is empty. Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "control" ? "Trace the stalled browser step to the actual form and its events. Use the same controls as a person. Preserve the checks and the validation."
       : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."

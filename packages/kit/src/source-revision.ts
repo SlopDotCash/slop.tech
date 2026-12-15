@@ -254,7 +254,7 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
-export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload"])
+export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty"])
 const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved",

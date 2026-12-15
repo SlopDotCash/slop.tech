@@ -984,7 +984,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     }
   }
   if (input.mode === "Build" && focus === "reload") {
-    lines.push("The browser found no controls on reload. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
+    lines.push("The browser found no controls. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
+    if (input.shared) lines.push("Start with an empty database. Find the handler for creating the first record. Render its labeled inputs and submit button above the list, outside map(), before any records exist. Wire them to the existing state and handler. Keep child actions attached to the correct row. Always end loading on failure. Use short exact edits in the component.")
   }
   if (input.mode === "Build" && focus === "selector" && !input.draft?.files.length) {
     lines.push("In server/check.mjs use a different, descriptive value for every independent write through the API or the UI. Match the same saved value on reload and in the other browser. Use getByText(value, { exact: true }) or a locator scoped to the right item. Do not pick the first of multiple matches. Keep every assertion. Use const other = await site.open() and other.getByText directly.",

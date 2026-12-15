@@ -575,6 +575,11 @@ For an import that prevents the browser from starting, read the
 reported lines in the submitted module. Correct the imports against
 available exports. A Worker gets its bindings from the handler. Keep
 the implementation, tests and runtime dependencies intact.
+Read the first screen on an empty database. When a visitor can create
+the first record, that action has to be reachable without any records
+already present. Connect the form to its handler and make failures
+recoverable. A child action must use the selected parent. A route
+parameter in the plan stands for the actual ID returned by the app.
 For a new journey, derive the input fields, actions and persisted data
 from the staged app. Never copy values or fields from an example.
 When a browser step matches multiple elements, start with the journey,

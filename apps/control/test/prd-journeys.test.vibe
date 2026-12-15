@@ -2327,7 +2327,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2351,8 +2351,8 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (fault === "importFinding") {
                 const location = "compiler" in outcome ? outcome.compiler : undefined
-                try same([outcome.seconds.length, location?.code, location?.line, location?.related?.[0]?.line],
-                  [8, "ESBUILD_EXPORT", 1, 2])
+                try same([outcome.seconds.length, location?.code, location?.line, location?.column, location?.related],
+                  [8, "ESBUILD_EXPORT", 1, 19, [{ line: 2, column: 8, code: "ESBUILD_RESOLVE" }]])
                 continue
               }
               if (fault === "contradiction" || fault === "wrongTestStage" || fault === "wrongImportStage") {
@@ -2367,9 +2367,10 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 2, "listResponse"])
                 continue
               }
+              if (fault === "explorerEmpty") try same(outcome.failedSeconds, 2)
               if (fault === "explorerReload" || fault === "explorerTimeout") try same(outcome.failedSeconds, 7)
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, network: 9, source: 9 }[fault])
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, explorerEmpty: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)

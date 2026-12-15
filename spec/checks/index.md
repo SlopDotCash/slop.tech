@@ -685,6 +685,11 @@ Count both attempts. Require the full passing report before advancing.
 A repeated browser timeout cannot trigger a source repair. If controls
 keep disappearing after a reload, have the agent check the page's
 loading, empty and error states without hiding a failing assertion.
+If the explorer only reloaded the initial page and found no actions
+before a single click, diagnose the first screen. The agent must check
+how a new visitor starts with an empty account or database. This is
+different from a transient reload after a click. Do not rerun the same
+build automatically for an empty screen.
 
 ```quint
 pure def useCompilerLocation(s: Stage, failed: bool, bundler: bool): bool =

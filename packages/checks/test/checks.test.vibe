@@ -544,6 +544,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["listResponse", 8, "Exploration", true],
           ["explorerTimeout", 8, "Exploration", false],
           ["explorerReload", 8, "Exploration", true],
+          ["explorerEmpty", 8, "Exploration", true],
           ["missingDependency", 5, "Types", true],
           ["incompatibleTypes", 5, "Types", true],
           [undefined, 7, "Tests", true],
@@ -621,6 +622,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           try same([notice.target, report.runKey, report.passed, report.failedStage, report.repairable], [thread, key, false, failedStage, repairable])
           if (issue === "missingDependency") try check(report.diagnostic.includes("dependency"), "identify the missing dependency")
           if (issue === "listResponse") try check(report.diagnostic.includes("expected a list") && report.focus === "list", "trace a list error to the response")
+          if (issue === "explorerEmpty") try check(report.focus === "reload" && report.diagnostic.includes("first screen"), "open a project that has no saved records")
           if (issue === "explorerReload") try check(report.focus === "reload" && report.diagnostic.includes("controls"), "keep the controls available during a reload")
           if (issue === "explorerTimeout") try check(report.diagnostic.includes("starting") && report.diagnostic.includes("capturing the page"), "a stalled browser needs a retry without changing source")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
