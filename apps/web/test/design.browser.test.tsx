@@ -43,6 +43,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
         { id: "first", from: "user", text: first },
         { id: "failure", from: "agent", kind: "error", text: "The provider was unavailable." },
         { id: "again", from: "user", text: "Try again and include all available dates. ".repeat(80) },
+        { id: "preview-failed", from: "agent", kind: "error", text: "The build could not save the preview." },
         { id: "last", from: "agent", kind: "summary", text: last },
       ],
     }] } },
@@ -58,6 +59,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   await app.shows("Versions and client comments")
   await app.shows("Open preview")
   await app.shows(last)
+  await app.shows("Checks passed. Preview ready.")
   await act(async () => { await document.fonts.ready })
   const history = page.getByRole("region", { name: "Conversation history" }).element()
   const composer = page.getByRole("textbox", { name: "Message coordinator" }).element().closest("form") ?? assert.fail("Missing composer")
@@ -73,11 +75,19 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   assert.isAtMost(canvas.right, transcript.left)
   assert.isAtMost(transcript.bottom, input.top)
   assert.isAtMost(visible(latest).bottom, transcript.bottom)
+  const recovered = page.getByText("Checks passed. Preview ready.", { exact: true }).element()
+  assert.isAtMost(visible(recovered).bottom, transcript.bottom)
+  const earlier = page.getByText("Earlier attempt failed", { exact: true }).elements()
+  assert.lengthOf(earlier, 2)
+  const [initialError, retryError] = earlier
+  assert.ok(initialError && retryError)
+  visible(retryError)
+  assert.include(retryError.parentElement?.textContent ?? "", "The build could not save the preview.")
   assert.isBelow(earliest.getBoundingClientRect().bottom, transcript.top)
   earliest.scrollIntoView({ block: "nearest" })
   await waitForUi(() => {
     visible(earliest)
-    visible(page.getByText("Earlier attempt failed").element())
+    visible(initialError)
     assert.equal(visible(composer).top, input.top)
     assert.equal(preview.getBoundingClientRect().top, canvas.top)
   })

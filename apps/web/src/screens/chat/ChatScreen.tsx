@@ -131,17 +131,21 @@ const schedulingNotice = (
   </p>
 )
 
-function Conversation({ messages, active, undo }: {
+function Conversation({ messages, active, undo, verified }: {
+  readonly verified: boolean
   readonly messages: ReadonlyArray<ChatMessage>
   readonly active: Thread
   readonly undo: ReactNode
 }) {
   const lastRequest = messages.findLastIndex((message) => message.from === "user")
+  const lastReply = messages.findLastIndex((message) => message.from === "agent" && message.kind === "summary")
   const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
+  const retried = verified && messages.some((msg, index) =>
+    msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
   return messages.map((msg, index) => {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
     if (msg.kind === "error" && currentErrors.includes(msg.text)) return null
-    const earlierFailure = msg.kind === "error" && index < lastRequest
+    const earlierFailure = msg.kind === "error" && (index < lastRequest || (retried && index < lastReply))
     const user = msg.from === "user"
     const plan = !user && msg.mode === "plan" && msg.text === active.buildState?.requirements
     return (
@@ -154,6 +158,7 @@ function Conversation({ messages, active, undo }: {
           {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
           {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
+          {retried && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
           {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
         {index === lastRequest ? undo : null}
@@ -1109,7 +1114,8 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             design ? "max-xl:max-h-[60dvh] xl:overscroll-contain" : "overscroll-contain",
           )}>
             <div className="flex shrink-0 flex-col gap-5 px-1 py-2">
-              <Conversation active={active} messages={messages} undo={undo} />
+              <Conversation active={active} messages={messages} undo={undo}
+                verified={Boolean(settled && !failure && canMerge && active.checksPassed && checks.result === "Passed")} />
               {active.applyingCheckpoint ? (
                 <p role="status" className="text-sm text-muted-foreground">Applying edits from a paired computer. Stop leaves the original files on the computer.</p>
               ) : null}
