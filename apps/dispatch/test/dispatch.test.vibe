@@ -440,8 +440,6 @@ it.live(`Use my own domain: WfP dispatch routes preview, production, custom doma
   const rPending = try promise(() => dispatchWorker.fetch(makeReq("https://pending.acme.example/", { accept: "application/json" }), env, waits.ctx))
   const rMissing = try promise(() => dispatchWorker.fetch(makeReq("https://unknown.example.com/"), env, waits.ctx))
   const rSpoofed = try promise(() => dispatchWorker.fetch(makeReq("https://evil.acme--shop.slop.tech/"), env, waits.ctx))
-  const [previewBody, productionBody, customBody] = try promise(() => Promise.all([rPrev.text(), rProd.text(), rCustom.text()]))
-  try promise(() => waits.flush())
 
   const { kvStore, d1Store } = makeKvAndD1Stores([
     [customDomainKey("kv.acme.example"), customActive],
@@ -453,9 +451,9 @@ it.live(`Use my own domain: WfP dispatch routes preview, production, custom doma
 
   try same(
     {
-      prev: [rPrev.status, previewBody, dispatcher.calls[0]?.limits],
-      prod: [rProd.status, productionBody, dispatcher.calls[1]?.limits],
-      custom: [rCustom.status, customBody],
+      prev: [rPrev.status, try promise(() => rPrev.text()), dispatcher.calls[0]?.limits],
+      prod: [rProd.status, try promise(() => rProd.text()), dispatcher.calls[1]?.limits],
+      custom: [rCustom.status, try promise(() => rCustom.text())],
       pending: [rPending.status, (try promise(() => rPending.json()) as { readonly error: string }).error],
       missing: rMissing.status,
       spoofed: rSpoofed.status,
@@ -475,6 +473,8 @@ it.live(`Use my own domain: WfP dispatch routes preview, production, custom doma
       d1Script: "vc-prod-acme--shop",
     },
   )
+  try promise(() => Promise.all([rMissing.text(), rSpoofed.text()]))
+  try promise(() => waits.flush())
 })
 
 it.live(`Preview every change: previews expire after 7 days with 410 Gone and revive on a fresh deploy (spec/hosting/index.md, "Story: Preview every change")`, () => effect {
