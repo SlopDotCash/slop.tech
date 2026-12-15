@@ -550,9 +550,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   For a failed test, explain what went wrong in plain language. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
-  An ordinary checkout also opens its own private preview. Check a
-  planned API read where possible, and distinguish a successful read,
-  a protected route and a page verified without an API call.
+  An ordinary checkout also opens its own private preview. Repeat
+  the same approved read that worked on empty storage. Distinguish a
+  successful read, a protected route and a page verified without an
+  API call. A later read can depend on data created by the test.
 
 - Every push to a thread's branch is checked: set up, generate, model,
   simulate, replay, types, proofs, tests, click-through, deploy preview.

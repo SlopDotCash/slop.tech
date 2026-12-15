@@ -294,7 +294,9 @@ Keep private modules outside both the public site and the native package.
 For a backend preview, confirm the uploaded Worker answers for this
 commit before reporting a pass. The home page must serve nonempty
 HTML with status 200. During the isolated journey remember at most one
-planned literal GET observed before any write, without fixtures,
+planned literal GET. Prefer the first eligible read in plan order, even
+when requests finish out of order. Require a response before any write,
+without fixtures,
 credentials, query values, range requests or a live stream. Only include
 its path and expected status in the private package. For an app with
 sessions, only a declared 401 or 403 can be replayed. Otherwise a
@@ -315,9 +317,10 @@ stand in for this run.
 For an ordinary checkout, check the same commit on a disposable preview
 branch. Upload the verified bytes and open the private page through the
 dispatcher. Check the revision and deny anonymous and expired preview
-access. For a backend, use the first concrete GET in the approved plan
-that can be tested signed out. Check a declared refusal, or a successful
-read for an app without a session cookie. Never invent path parameters or
+access. Use only the read recorded during the isolated journey. Require
+its path, method and result to match an approved check. With no such
+observation, verify only the page. An approved read that succeeds on a
+populated database can fail on the fresh preview. Never invent path parameters or
 perform a write to discover a route. A page-only check makes no claim
 about a signed-in API. Use isolated storage. Report any required external
 connections before claiming the private preview works. Name the failed
@@ -415,6 +418,13 @@ pure def mayProbePreview(method: str, status: int, literal: bool, session: bool)
 pure def lawProbeOnlySignedOutReads(method: str, status: int, literal: bool, session: bool): bool =
   mayProbePreview(method, status, literal, session) implies
     (method == "GET" and literal and (not(session) or status == 401 or status == 403))
+
+pure def matchesObservedRead(method: str, literal: bool, session: bool, path: str, status: int, observedPath: str, observedStatus: int): bool =
+  mayProbePreview(method, status, literal, session) and path == observedPath and status == observedStatus
+
+pure def lawReplayOnlyObservedReads(method: str, literal: bool, session: bool, path: str, status: int, observedPath: str, observedStatus: int): bool =
+  matchesObservedRead(method, literal, session, path, status, observedPath, observedStatus) implies
+    (method == "GET" and literal and path == observedPath and status == observedStatus)
 
 pure def matchesPreviewResponse(sameRevision: bool, page: bool, html: bool, content: bool, status: int, expected: int): bool =
   sameRevision and status == expected and
