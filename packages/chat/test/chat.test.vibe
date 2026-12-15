@@ -1987,7 +1987,7 @@ it.live(`Edit an imported application across packages without replacing the fron
     const dataHistory = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const dataPrompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(dataHistory.json)
     const dataRepair = dataPrompts.messages.at(-2)?.prompt ?? ""
-    try check(dataRepair.includes("Leave tests unchanged") && dataPrompts.messages.at(-1)?.prompt.includes("already saved"),
+    try check(dataRepair.includes("Leave tests unchanged") && dataPrompts.messages.at(-1)?.prompt.includes("already saved") === true,
       "keep the checks during a schema repair and confirm the staged migration")
     try check(dataRepair.includes("Trace the failed request") && dataRepair.includes("0002_author.sql"), "repair a missing database field from the latest schema")
     const migrated = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the migrated revision")
