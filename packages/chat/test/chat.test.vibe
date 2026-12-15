@@ -2136,6 +2136,65 @@ it.live(`Edit an imported application across packages without replacing the fron
     try cells.deliverAll()
     const blocked = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Inspect the declined rewrite")
     try same([blocked.buildState.phase, try head(repo, branch)], ["failed", protectedHead])
+
+    const messages = { org, project, thread: ids.make("ThreadId") }
+    const sharing = "A reply is visible in another browser. Prevent a duplicate submission."
+    const results = [201, 200, 409].map(status => ({
+      story: sharing, path: "/api/messages", method: status === 200 ? "GET" : "POST", status,
+    }))
+    const checkFile = "server/check.mjs"
+    const beforeVisit = [
+      'import assert from "node:assert/strict"',
+      "export default async function check(request, site) {",
+      '  const send = text => request("/api/messages", {method:"POST", body:text})',
+      '  const value = "On my way"',
+      '  await site.page.getByLabel("Reply").fill(value)',
+      '  await site.page.getByRole("button", {name:"Send"}).click()',
+      "  await site.page.getByText(value).waitFor()",
+      "  await site.page.reload()",
+      '  const response = await request("/api/messages")',
+      "  assert.ok((await response.json()).some(row => row.name === value))",
+      "}",
+    ].join("\n")
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "plan", input: { dataFlow: "sharedChanges", requirements: sharing, apiChecks: results } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Check shared replies.", files: [{ path: checkFile, content: beforeVisit }],
+      } },
+    )
+    try done(try transport.tool("chat_startThread", { ...messages, prompt: sharing, mode: "Plan" }, ids.make("IdemKey")), "Plan shared replies")
+    try cells.deliverAll()
+    try done(try transport.tool("chat_answer", {
+      ...messages, approvePlan: true, expectedPlan: sharing, expectedChecks: results, answer: "Build it",
+    }, ids.make("IdemKey")), "Approve the shared check")
+    try cells.deliverAll()
+    const sharedSubmission = try done<ThreadSnapshot>(try transport.tool("chat_readThread", messages, ids.make("IdemKey")), "Read the submitted journey")
+    try same([sharedSubmission.buildState.phase, sharedSubmission.buildState.shared], ["checking", true])
+    const submittedKey = sharedSubmission.buildState.runKey as InstanceKey
+    const destination: CellRef = { kind: "thread", ...messages }
+    const unfinished = wireSignal(from, destination, messages.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: submittedKey, threadId: messages.thread, passed: false, failedStage: "Preview", repairable: true,
+      focus: { assertion: 10, unseen: [3] },
+    }, 51)
+    const visit = "await other.getByText(value, { exact: true }).waitFor()"
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "build", input: {
+        summary: "Read the reply text.", edits: [{ path: checkFile, before: "row.name", after: "row.text" }],
+      } },
+      { kind: "tool_use", name: "write", input: { responses: [], visit } },
+      { kind: "tool_use", name: "write", input: { responses: ["send(value)"], visit } },
+      { kind: "tool_use", name: "build", input: { summary: "Check duplicate replies and confirm the original in a second browser." } },
+    )
+    const delivery = try cells.at(destination)
+    try delivery.command({ kind: "signal", signal: { ...unfinished, cause: { cell: from, area: "checks", key: submittedKey, seq: 51 } } })
+    try cells.deliverAll()
+    const next = try done<ThreadSnapshot>(try transport.tool("chat_readThread", messages, ids.make("IdemKey")), "Read the completed journey")
+    const nextBranch = "thread/" + messages.thread
+    const extendedCheck = try Effect.tryPromise(() => sendHttp("GET", `${repo}/file?ref=${nextBranch}&path=${checkFile}`, { headers: repoHeaders }))
+    try same([next.buildState.phase, next.buildState.repairs, (try tip(repo, nextBranch))?.parents], ["checking", 1, [sharedSubmission.buildState.sha]])
+    try same(extendedCheck.text, beforeVisit.replace("row.name", "row.text").slice(0, -1) + [
+      "  assert.equal((await send(value)).status, 409)", "  {", "    const other = await site.open()", "    " + visit, "  }", "}",
+    ].join("\n"))
   }
 }, 180_000)
 

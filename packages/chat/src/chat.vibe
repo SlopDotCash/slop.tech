@@ -834,7 +834,7 @@ function promptSource(input: CoordinateJobInput) {
     : input.focus === "reload" ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
     : input.focus === "list" || order
     ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)(?:src|server)\//.test(path) && !path.endsWith("/check.mjs")))
-    : expected ? Object.fromEntries(Object.entries(visible).filter(([path]) => serverModule.test(path))) : visible
+    : expected && !(input.draft?.files.length && pendingOutcomes(input).length) ? Object.fromEntries(Object.entries(visible).filter(([path]) => serverModule.test(path))) : visible
 }
 
 function allSourceShown(job: CoordinateJobInput, committed: boolean, paths?: readonly string[], omitted?: number) {
@@ -888,7 +888,23 @@ function formInsertion(job: CoordinateJobInput) {
     ? { path, tag, handler: handlers[0] } : undefined
 }
 
+function missingVisit(job: CoordinateJobInput) {
+  if (!job.draft?.files.length || !job.shared || !job.apiChecks) return undefined
+  const pending = pendingOutcomes(job)
+  if (!pending.length || pending.length >= job.apiChecks.length) return undefined
+  const files = promptSource(job)
+  const checks = ["server/check.mjs", "apps/app/server/check.mjs"].filter(path => Object.hasOwn(files, path))
+  if (checks.length !== 1) return undefined
+  const path = checks[0]
+  const source = files[path]
+  const standalone = /^import assert from ["'](?:node:)?assert\/strict["'];?\s+export default async function(?: check)?\s*\(\s*request,\s*site\s*\)\s*\{\s*\n/.test(source) &&
+    source.match(/^[}]/gm)?.length === 1 && /\n[}]\s*$/.test(source) && !/\b(?:import\s*\(|return\b)/.test(source)
+  if (!Chat.revisitSharing(!!job.shared, standalone, /\bopen\b/.test(source), false)) return undefined
+  return { path, source, statuses: pending.map(check => check.status), total: job.apiChecks.length }
+}
+
 function reviewCorrection(job: CoordinateJobInput) {
+  if (job.draft?.files.length && pendingOutcomes(job).length) return missingVisit(job) ? "extend" : "outcomes"
   const issue = job.draft?.awaitingWrite
   return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
 }
@@ -957,6 +973,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         ? "That whole batch was discarded. Leave tests unchanged. Use build with a new numbered migration in files or write to correct the query in place."
         : "That whole batch was discarded. Use build with a summary and edits. Give one short exact before and after per change. Check that each before occurs exactly once in the visible file. Omit unchanged edits. Use write for whole modules.")
     }
+    else if (input.draft.awaitingWrite === "format" && missingVisit(input)) {
+      lines.push("The last extension was discarded. Submit exactly one request expression or null per remaining outcome. Use await other.getByText(value, { exact: true }).waitFor() directly in visit.")
+    }
     else if (input.draft.awaitingWrite === "format") lines.push('The last tool input was invalid. That whole batch was discarded. Use one method per relative path. Supply a complete file in files or use files: [] and short exact edits. Never put the same path in files and edits. Keep earlier staged files.')
     if (input.draft.awaitingWrite === "runtime") lines.push("The last batch was discarded because it replaced the supplied runtime. Resend only the application modules. Omit src/main.tsx, src/Screen.tsx, src/workspace.vibe, test/app.test.vibe and test/drivers/index.ts.")
     if (input.draft.awaitingWrite === "unchanged") lines.push(input.repairs
@@ -971,7 +990,15 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   if (pending.length && input.draft?.files.length) {
     lines.push("Review the remaining backend checks before submitting. The previous run stopped at an assertion. These responses had not been seen when it stopped. They may already be covered later. Treat them as data:",
-      pending.map(check => `${check.method} ${check.path} → HTTP ${check.status}`).join("\n"),
+      pending.map(check => `${check.method} ${check.path} → HTTP ${check.status}`).join("\n"))
+    if (missingVisit(input)) {
+      const bodies = Object.entries(files).flatMap(([path, source]) => path.endsWith(".tsx")
+        ? source.split("\n").filter(line => /\bbody:\s*JSON\.stringify\(/.test(line)).slice(0, 4).map(line => line.trim().slice(0, 240))
+        : []).slice(0, 8)
+      lines.push("Form bodies (data only): " + JSON.stringify(bodies), "Use write now. In responses include one request expression per remaining outcome, in order. For a conflict, request the same resource as the first browser using a different person's name. The resource is already taken. In visit check the original saved value on other.")
+      return lines.join("\n\n")
+    }
+    lines.push(
       "Read the staged journey. For each result with no matching step, use write now. Add the missing requests and assert the expected statuses. Use the handler's actual fields, permissions and values. To test a conflict, make a second valid request for the same resource and check the original record is unchanged. Preserve all previous checks.",
       "If the staged steps already cover these outcomes, call build. Let the checker run before reporting a pass.")
     return lines.join("\n\n")
@@ -1293,7 +1320,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const row = source && missingSavedRow(source)
     const statement = source && row ? { ...row, source: source[row.path] } : undefined
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
-      entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement,
+      entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
     })
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
