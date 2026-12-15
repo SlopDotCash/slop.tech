@@ -101,7 +101,8 @@ export function tenantInvoker(dispatcher: unknown) {
       const html = /^\s*text\/html(?:\s*;|\s*$)/i.test(type);
       if (reply.status >= 500) throw new Error("Preview temporarily unavailable");
       if (/^\s*text\/event-stream\b/i.test(type)) return 0;
-      const content = page && html && reply.status === 200 && !!(await reader?.read())?.value?.byteLength;
+      const chunk: unknown = page && html && reply.status === 200 ? (await reader?.read())?.value : undefined;
+      const content = chunk instanceof Uint8Array && chunk.byteLength > 0;
       const current = reply.headers.get("x-slop-revision") === preview.sha;
       return matchesPreviewResponse(current, page, html, content, reply.status, preview.status) ? reply.status : 0;
     } finally {
