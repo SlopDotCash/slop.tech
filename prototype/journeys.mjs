@@ -720,6 +720,12 @@ const JOURNEYS = [
     at("it can be restored"); await tap('.disclosure summary:has-text("Deleted (1)")'); await see("Restore", "30 days left");
   }],
   ["Change the requirements", "prd", async ({ at, press, toast, see, tap, fill, wait, expect, visible, page, has, open, route }) => {
+    at("open the failed reminder check on the affected stay");
+    await open("build?run=r-478");
+    await press("Review failed check in Plan");
+    await route("prd");
+    await expect('#prd-booking .prd-story[aria-current="true"] li:has-text("Needs attention"):has-text("POST /api/stays/:id/reminders · 409")');
+    await open("prd");
     at("edit a PRD section"); await tap("#prd-booking .prd-text"); await fill("#prd-body", "A stay has an arrival and a departure date. No two stays may occupy the same berth on the same night. Checkout day is free for the next arrival. The harbormaster can move a stay to another berth that fits, and extend it by a night when the berth is free."); await press("Save"); await toast("out of date");
     at("its margin says so"); await see("2 stories out of date");
     at("send it to an agent"); await tap('#prd-booking .prd-note [data-act="prd-start"]'); await toast("Sent to an agent"); await expect("#prd-booking .prd-note", "the note does not show the thread");
@@ -727,19 +733,11 @@ const JOURNEYS = [
     at("the new rule is being checked"); await expect('#prd-booking .prd-story-title:has-text("Move a stay") [aria-label="Checking"]', "the story is not being checked"); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend"):has-text("Checking")', "the new rule is not waiting for its check");
     at("then proved"); await wait(70); await expect('#prd-booking [data-act="prd-rule"]:has-text("extend") [aria-label="proved"]', "the new rule is not proved");
     if (!(await page.evaluate(() => location.hash.startsWith("#prd")))) throw new Error("the route changed");
-    at("find an unmet requirement before it has a story");
+    at("a repaired build retires the earlier failed requirement");
     await open("build?run=r-478");
-    await press("Review failed check in Plan");
-    await route("prd");
-    await expect('.prd-row li:has-text("Reject a second reminder"):has-text("Needs attention")');
-    await tap('#prd-notify .prd-note [data-act="prd-start"]');
-    await toast("Sent to an agent");
-    await wait(60);
-    await expect('#prd-notify .prd-story:has-text("Remind a boater before arrival")');
-    at("open the matching story from the failed build");
-    await open("build?run=r-478");
-    await press("Review failed check in Plan");
-    await expect('#prd-notify .prd-story[aria-current="true"] li:has-text("Needs attention"):has-text("POST /api/stays/:id/reminders · 409")');
+    if (await has('button:has-text("Review failed check in Plan"),a:has-text("Review failed check in Plan")')) throw new Error("An obsolete failure links to a current requirement");
+    await press("2 backend checks in Plan");
+    if (await has('#prd-booking li:has-text("Needs attention")')) throw new Error("The successful retry did not clear the failed outcome");
     at("inspect the daily report's expected backend checks");
     await open("build?run=r-481");
     await press("3 backend checks in Plan");

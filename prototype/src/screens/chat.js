@@ -949,7 +949,7 @@
             ${retry ? ui.btn("Retry checks", "retry-checks", { data: { id: r.id } }) : ""}
             ${publish ? ui.btn("Review release", null, { go: "ship?version=" + encodeURIComponent(s.envs.find((e) => e.id === r.env)?.version || ""), kind: "primary" }) : ""}
             ${merge ? checked.length > 1 ? ui.btn(`Merge all ready (${checked.length})`, "merge-ready", { kind: "primary" }) : VC.mergeButton(s, t, "primary", "sm") : ""}
-            ${ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" })}
+            ${trace || !t?.apiChecks?.length ? ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" }) : ""}
             ${ui.btn(issue ? "Discuss in Chat" : "Open chat", null, { go: t ? "chat/" + t.id : "chat", kind: "ghost", size: "sm" })}
           </div>
           <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>
