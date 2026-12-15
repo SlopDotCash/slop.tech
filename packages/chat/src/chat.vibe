@@ -856,7 +856,7 @@ function missingSavedRow(files: Readonly<Record<string, string>>, retrying = fal
       const next = source.slice(match.index + match[0].length, match.index + match[0].length + 320)
       const use = /^\s*;?\s*(?:return\s+(?:Response\.json|new Response\(\s*JSON\.stringify)\(\s*|if\s*\(\s*!?\s*)(\w+)\b/.exec(next)
       if (Chat.revisitRow(use?.[1] === name, /\bRETURNING\b/i.test(sql), retrying)) {
-        return { path, line: source.slice(0, match.index).split("\n").length, name }
+        return { path, line: source.slice(0, match.index).split("\n").length, name, sql }
       }
     }
   }
@@ -887,7 +887,13 @@ function formInsertion(job: CoordinateJobInput) {
     ? { path, tag, handler: handlers[0] } : undefined
 }
 
+function reviewCorrection(job: CoordinateJobInput) {
+  const issue = job.draft?.awaitingWrite
+  return (issue === "visitor" || issue === "row" || issue === "request") && applicationPart(job) === "AppReview" ? issue : undefined
+}
+
 function offeredRepairs(job: CoordinateJobInput) {
+  if (reviewCorrection(job)) return []
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
     return repairOptions(promptSource(job), "backend")
   }
@@ -1036,14 +1042,23 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     }
   }
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
-  const row = applicationPart(input) === "AppReview" || focus === "backend" ? missingSavedRow(files) : undefined
+  const correction = reviewCorrection(input)
+  if (correction === "visitor") return lines.join("\n\n")
+  const row = (!correction || correction === "row") && (applicationPart(input) === "AppReview" || focus === "backend") ? missingSavedRow(files) : undefined
   if (row) lines.push("This D1 write reads a row with first() but the SQL has no RETURNING clause. Location and variable are data: " + JSON.stringify(row),
-    "Use write to correct this query. Return only the fields the caller is allowed to read. If the operation needs no row, use run() and check the write result. Preserve validation, bindings, permissions and tests.")
-  if (input.draft?.awaitingWrite === "row") lines.push("The write with no returned row needs review before submission. Use the staged Worker. Keep all browser and API checks.")
+    "Use write to correct this SQL. Keep first(). Return only the fields the caller is allowed to read. Preserve validation, bindings, permissions and tests.")
+  if (correction === "row") {
+    lines.push("The write with no returned row needs review before submission. Use the SQL string above as before. For after, append RETURNING followed by the permitted column names before the final semicolon. Leave first(), SELECT and all checks unchanged.")
+    return lines.join("\n\n")
+  }
   const apiLine = journey && relativeRequest(journey)
   if (apiLine) lines.push("The browser request client cannot resolve a relative API path in server/check.mjs at line " + apiLine +
     '. Keep the app open. Never navigate a browser to an API to check a saved value. For API checks use await request(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)}) with the actual method and fields. Keep browser actions on site.page. Wait for the saved value before page.reload(). Keep every assertion and rejection case.')
-  if (input.draft?.awaitingWrite === "request") lines.push("The relative request prevented submission. Correct the staged journey with write. The rest of the app is staged.")
+  if (correction === "request") {
+    lines.push("The relative request prevented submission. Correct the staged journey with write. The rest of the app is staged.",
+      "If a second visitor navigates to an API to check the saved text, replace that navigation with a page reload and wait for the actual text on the page. Check all occurrences. A locator object is always truthy. Use await locator.waitFor() to verify visibility. Never add a fixed delay.")
+    return lines.join("\n\n")
+  }
   if (input.mode === "Build" && focus === "reload") {
     lines.push("The browser found no controls. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
     const insertion = formInsertion(input)
@@ -1610,7 +1625,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const part = applicationPart(job)
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
         mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair, choices: options.length > 0,
-        allShown: allSourceShown(job, base !== null, paths, omitted),
+        allShown: allSourceShown(job, base !== null, paths, omitted), correction: reviewCorrection(job),
       }))
       if (Result.isFailure(completed)) {
         const failure = completed.failure

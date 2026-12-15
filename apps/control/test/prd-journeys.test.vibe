@@ -643,6 +643,9 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try check(prompts.some(text => text.includes("relative API path in server/check.mjs at line 2") &&
       text.includes("The relative request prevented submission") && text.includes("Keep every assertion")),
       "return a relative browser request to the agent with its source line before submission")
+    const corrections = history.messages.filter(row => row.prompt.includes("The write with no returned row needs review") ||
+      row.prompt.includes("The staged check never opens the second browser") || row.prompt.includes("The relative request prevented submission"))
+    try same(corrections.map(row => row.tools), [["write"], ["write"], ["write"]])
     try check(history.messages.filter(row => row.prompt.includes("Staged paths:")).every(row => !row.tools.includes("inspect")),
       "the entire draft is available without asking for an additional source read")
     try same(prompts.filter(text => text.includes("Still to write: server/schema.mjs, server/migrations/0001_jobs.sql.")).length, 2)

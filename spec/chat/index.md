@@ -462,10 +462,12 @@ the other visitor's screen. Do not use this hint for imports, checks
 that delegate to a helper module or a second recovery without progress.
 Only the running application can establish whether the browsers share
 a saved change. At review, lead with confirmation for complete work.
-Ask for a specific correction when the source and plan disagree. Do
-not start generation over or request duplicate files.
+When a database result, browser request or missing visitor returns for
+correction, offer the edit and any needed inspection. Keep confirmation
+for the review after the change. Keep the source and the same plan.
 For a new self-contained check that uses a browser request client with
-a relative API URL or navigates to a relative API address, keep the staged source and return it once for
+a relative API URL or navigates to a relative API address, keep the
+staged source and return it once for
 correction. The page is already open. Direct calls go through the
 provided request function. A journey must still use the controls to
 change data and read it back. Keep each status and assertion.
