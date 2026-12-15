@@ -3,11 +3,11 @@ import { billing, BuilderPlanSchema } from "@vc/billing"
 import { chat, chatWithAdmission } from "@vc/chat"
 import { leasedChecks, orderedStages } from "@vc/checks"
 import { leasedContainers, makeBoatProviderLayer, type LeasedRevisionWork } from "@vc/containers"
-import { storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
+import { issuePrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { inCells, sendHttp } from "@vc/harness"
 import { ensureDispatchNamespace, hostingWithPublication, uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type ThreadId } from "@vc/kit"
 import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
 import { activeBuilds } from "../src/active-builds.vibe"
@@ -190,8 +190,17 @@ export effect function applicationSession() {
 
 type Session = Effect.Success<ReturnType<typeof applicationSession>>
 
-export effect function checkApplication(dir: string, sha: string, branch: string) {
-  return summary(try Effect.tryPromise(() => checkedCommit(dir, sha, branch)))
+export effect function checkApplication(dir: string, sha: string, branch: string, scenario?: string) {
+  const checked = try Effect.tryPromise(() => checkedCommit(dir, sha, branch))
+  if (checked.kind !== "passed" || !scenario) return summary(checked)
+  if (scenario !== "feed" && scenario !== "cash") throw "Unknown imported app"
+  const start = try Clock.currentTimeMillis
+  const preview = try Effect.result(verifyImportedPreview(checked, sha, branch, scenario))
+  if (Result.isFailure(preview)) {
+    const failedSeconds = Math.max(1, Math.ceil(((try Clock.currentTimeMillis) - start) / 1000))
+    return { kind: "failed" as const, seconds: checked.seconds, failedSeconds, stage: "Private preview" as const, issue: "previewVerification" as const }
+  }
+  return { ...summary(checked), preview: preview.success }
 }
 
 effect function approvePlan(session: Session, requirements: string, apiChecks: typeof ApiChecks.Type) {
@@ -409,6 +418,121 @@ function discussionBuild(original: string, directory: string, path: string) {
   return { attempts, check }
 }
 
+effect function openPrivatePreview(serve: ReturnType<typeof publishedRoute>, entry: string, sha: string, rejected: string) {
+  const origin = new URL(entry).origin
+  const request = (url: string, init?: RequestInit) => Effect.tryPromise(() => serve(url, init))
+  if ((try request(origin + "/")).status !== 404 || (try request(entry.replace(sha, rejected))).status !== 404) throw "Preview access failed"
+  const redirect = try request(entry)
+  const grant = redirect.headers.get("set-cookie")?.split(";")[0]
+  if (!grant?.startsWith("__Host-slop-preview=") || redirect.status !== 303 || redirect.headers.get("location") !== origin + "/") throw "No private preview grant"
+  const root = try request(origin + "/", { headers: { cookie: grant } })
+  if (root.status !== 200 || root.headers.get("x-slop-revision") !== sha || !root.headers.get("content-type")?.includes("text/html")) throw "Wrong preview revision"
+  return { origin, grant, request }
+}
+
+const PreviewStart = Schema.Struct({ devToken: Schema.optional(Schema.NonEmptyString) })
+const PreviewLink = Schema.Struct({ token: Schema.NonEmptyString })
+const PreviewPending = Schema.Struct({ pendingToken: Schema.NonEmptyString })
+const PreviewPosts = Schema.Struct({ items: Schema.Array(Schema.Struct({ content: Schema.String })) })
+const PreviewChallenge = Schema.Struct({ challengeId: Schema.NonEmptyString })
+
+effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: string, grant: string, sha: string, name: "feed" | "cash") {
+  const send = (path: string, status: number, body?: unknown, session?: string) => effect {
+    const response = try Effect.tryPromise(() => serve(origin + path, {
+      method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { origin, cookie: session ? grant + "; " + session : grant, accept: "application/json", "content-type": "application/json" },
+    }))
+    if (response.status !== status || response.headers.get("x-slop-revision") !== sha) throw "Unexpected preview response"
+    return response
+  }
+  const json = (response: Response) => Effect.tryPromise(() => response.json())
+  if (name === "cash") {
+    try Schema.decodeUnknownEffect(Schema.Struct({ projects: Schema.Array(Schema.Unknown) }))(try json(try send("/api/v1/projects", 200)))
+    try Schema.decodeUnknownEffect(Schema.Struct({ people: Schema.Array(Schema.Unknown) }))(try json(try send("/api/v1/points/people", 200)))
+    try send("/api/v1/points/wallet-sign-in/setting", 401)
+    const challenge = () => effect {
+      const response = try send("/api/v1/points/wallet-sign-in/challenge", 200, { address: "0x" + "42".repeat(20) })
+      return (try Schema.decodeUnknownEffect(PreviewChallenge)(try json(response))).challengeId
+    }
+    if ((try challenge()) === (try challenge())) throw "Reused sign-in challenge"
+    return "directory" as const
+  }
+  const content = ids.make("IdemKey")
+  try send("/api/posts", 401, { content })
+  const email = "preview@example.org"
+  const start = try Schema.decodeUnknownEffect(PreviewStart)(try json(try send("/api/auth/email/start", 200, { email })))
+  const token = start.devToken ?? (try Schema.decodeUnknownEffect(PreviewLink)(try json(try send("/api/auth/dev/loopback-email-link?email=" + encodeURIComponent(email), 200)))).token
+  const { pendingToken } = try Schema.decodeUnknownEffect(PreviewPending)(try json(try send("/api/auth/email/verify", 200, { token })))
+  const onBoarded = try send("/api/auth/email/onboard", 201, { pendingToken, username: "preview725", accepted18Plus: true, acceptedTerms: true })
+  const cookie = onBoarded.headers.get("set-cookie")?.split(";")[0]
+  if (!cookie?.startsWith("__Host-app-")) throw "Missing app session"
+  try send("/api/posts", 201, { content }, cookie)
+  const saved = try Schema.decodeUnknownEffect(PreviewPosts)(try json(try send("/api/feed", 200, undefined, cookie)))
+  if (!saved.items.some(post => post.content === content)) throw "No saved post"
+  return "post" as const
+}
+
+const IsolatedDatabase = Schema.Struct({ result: Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)) }) })
+
+export effect function verifyImportedPreview(checked: Extract<Checked, { kind: "passed" }>, sha: string, branch: string, name: "feed" | "cash") {
+  provide startTwins(["clock", "cloudflare", "r2"]) {
+    const thread = ids.parse("ThreadId", branch.slice("thread/".length))
+    const server = checked.bundle.server
+    if (!thread || branch !== "thread/" + thread || !server) throw "Missing imported application"
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const ref = "refs/heads/" + branch
+    const revision = { org, project, ref, sha, id: pushId({ org, project }, ref, sha) }
+    const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), store => Effect.sync(store.close))
+    const db = registry.db
+    const { dispatch, ingress, prefix, serve } = try publicationFixture(db, org, project, thread)
+    const { accountId, token, namespace, dispatchNamespace } = dispatch
+    const values: Readonly<Record<string, string>> = name === "feed"
+      ? { DEPLOYMENT_ENV: "localnet", SMS_MODE: "loopback", EMAIL_MODE: "loopback", GAME_START: "paused" }
+      : { SLOP_ENVIRONMENT: "staging" }
+    const bindings: Array<Readonly<Record<string, unknown>>> = []
+    if (server.postgres) {
+      const created = try Effect.tryPromise(() => sendHttp("POST", dispatch.apiUrl + "/client/v4/accounts/" + accountId + "/hyperdrive/configs", {
+        namespace, headers: { authorization: "Bearer " + token }, body: {
+          name: "preview", origin: { scheme: "postgres", host: "isolated.invalid", database: "preview" },
+        },
+      }))
+      const { result } = try Schema.decodeUnknownEffect(IsolatedDatabase)(created.json)
+      bindings.push({ type: "hyperdrive", name: server.postgres, id: result.id })
+    }
+    for (const setting of server.settings ?? []) {
+      const value = values[setting]
+      if (value === undefined) throw "Unknown preview setting"
+      bindings.push({ type: "plain_text", name: setting, text: value })
+    }
+    for (const secret of server.secrets ?? []) bindings.push({ type: "secret_text", name: secret, text: fingerprint([ids.make("IdemKey")]) })
+    for (const service of server.services ?? []) bindings.push({ type: "service", ...service, service: "offline" })
+    if (server.email) bindings.push({ type: "send_email", name: server.email, allowed_sender_addresses: ["from@example.org"], allowed_destination_addresses: ["to@example.org"] })
+    const connections = JSON.stringify([{ accountId, namespace: dispatchNamespace, org, project, ref, bindings }])
+    const config = { ...dispatch, connections }
+    const build = { revision, ...checked.bundle }
+    const denied = try Effect.result(uploadRevision(trackedDispatch(db, { ...config, connections: "[]" }), build))
+    if (!Result.isFailure(denied) || !denied.failure.missing?.length) throw "Missing connections did not block upload"
+    const artifact = try uploadRevision(trackedDispatch(db, config), build)
+    const publication = tenantPublication(db, "production", config)
+    if (!publication.registerPreview) throw "Missing preview registration"
+    const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha, version: 1,
+      orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
+      scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
+    const registration = try publication.registerPreview(preview)
+    if (!registration) throw "Preview registration failed"
+    const entry = try Effect.tryPromise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now()))
+    const { grant, origin, request } = try openPrivatePreview(serve, entry, sha, "0".repeat(40))
+    const path = name === "feed" ? "/api/feed" : "/api/v1/projects"
+    const expired = publishedRoute(db, "production", ingress, prefix, namespace, () => Date.now() + 3_600_001)
+    if ((try request(origin + path)).status !== 404 ||
+        (try Effect.tryPromise(() => expired(entry))).status !== 404 ||
+        (try Effect.tryPromise(() => expired(origin + path, { headers: { cookie: grant } }))).status !== 404) throw "Preview isolation failed"
+    const api = try previewApi(serve, origin, grant, sha, name)
+    return { sha, private: true, api, providers: "simulated" } as const
+  }
+}
+
 effect function checkPreview(session: Session, serve: ReturnType<typeof publishedRoute>, sha: string, rejected: string) {
   const { actor, cells, org, project, thread, tools } = session
   const chat = try tools.tool("chat_readThread", { org, project, thread }, ids.make("IdemKey"))
@@ -423,15 +547,7 @@ effect function checkPreview(session: Session, serve: ReturnType<typeof publishe
   }))(frame?.rows?.[0])
   const preview = previews.find(row => row.threadId === thread)
   if (snapshot.buildState.sha !== sha || preview?.state !== "Live" || preview.sha !== sha) throw "Missing checked preview"
-  const entry = preview.previewUrl
-  const origin = new URL(entry).origin
-  const request = (url: string, init?: RequestInit) => Effect.tryPromise(() => serve(url, init))
-  if ((try request(origin + "/")).status !== 404 || (try request(entry.replace(sha, rejected))).status !== 404) throw "Preview access failed"
-  const redirect = try request(entry)
-  const grant = redirect.headers.get("set-cookie")?.split(";")[0]
-  if (!grant?.startsWith("__Host-slop-preview=") || redirect.status !== 303 || redirect.headers.get("location") !== origin + "/") throw "No private preview grant"
-  const root = try request(origin + "/", { headers: { cookie: grant } })
-  if (root.status !== 200 || root.headers.get("x-slop-revision") !== sha) throw "Wrong preview revision"
+  const { origin, request, grant } = try openPrivatePreview(serve, preview.previewUrl, sha, rejected)
   const joined = try request(origin + "/api/join", { method: "POST", headers: { cookie: grant, origin } })
   const cookie = joined.headers.get("set-cookie")?.split(";")[0]
   if (joined.status !== 200 || !cookie?.startsWith("__Host-app-")) throw "No app session"

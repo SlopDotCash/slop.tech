@@ -35,8 +35,8 @@ process.stdout.write(JSON.stringify(result))
 const receipt = `
 import { Effect } from "effect"
 import { checkApplication } from "./test/application.vibe"
-const [dir, sha, branch] = process.argv.slice(1)
-const checked = await Effect.runPromise(checkApplication(dir, sha, branch))
+const [dir, sha, branch, scenario] = process.argv.slice(1)
+const checked = await Effect.runPromise(Effect.scoped(checkApplication(dir, sha, branch, scenario)))
 process.stdout.write(JSON.stringify(checked))
 `;
 
@@ -66,7 +66,8 @@ const Passed = Schema.Struct({
   worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
   buckets: Schema.optionalKey(names), schedules: Schema.optionalKey(names), generated: Schema.optionalKey(names), connections: Schema.optionalKey(names),
 });
-const Receipt = Schema.fromJsonString(Schema.Union([Failed, Passed]));
+const imported = Schema.Struct({ sha: commit, private: Schema.Literal(true), api: Schema.Literals(["post", "directory"]), providers: Schema.Literal("simulated") });
+const Receipt = Schema.fromJsonString(Schema.Union([Failed, Schema.Struct({ ...Passed.fields, preview: Schema.optionalKey(imported) })]));
 const creation = { ...applied, apiChecks: Schema.Array(Schema.Unknown) };
 const repair = {
   ...creation, repairs: Schema.Literal(1),
@@ -232,8 +233,11 @@ async function verify(context: CliContext, project: Project, scratch: string, st
   } else {
     step("Checking out the application commit");
     git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha);
-    step("Running the application workflow and validating its receipt");
-    checked = Schema.decodeUnknownSync(Receipt)(await prepared.runControl(receipt, prepared.dir, sha, branch));
+    step(scenario ? "Checking the imported app and its isolated private preview" : "Running the application workflow and validating its receipt");
+    checked = Schema.decodeUnknownSync(Receipt)(await prepared.runControl(receipt, prepared.dir, sha, branch, scenario ?? ""));
+    if (scenario && checked.kind === "passed" && (checked.preview?.sha !== sha || checked.preview.api !== (scenario === "feed" ? "post" : "directory"))) {
+      throw new Error("Missing verified preview");
+    }
   }
   const data = {
     ...provenance, sha, tree, workflow: createHash("sha256").update(workflow.join("\n")).digest("hex"),
@@ -248,7 +252,7 @@ async function verify(context: CliContext, project: Project, scratch: string, st
   return { ok: true, data, lines: [
     `Verified ${sha} with ${String(checked.assets)} public files${checked.worker ? " and a private Worker" : ""}.`,
     ...(scenario ? [
-      "source" in prepared ? `Replayed a scripted import of ${prepared.source}.`
+      "source" in prepared ? `Replayed a scripted import of ${prepared.source} and verified the private preview and API with simulated providers.`
         : "Repaired the server type error once and verified a saved post in the private preview with simulated providers.",
       `Checked ${String(expectations)} API outcomes with scripted model replies.`,
     ] : []),
