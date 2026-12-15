@@ -844,7 +844,8 @@ When the worker hands in a task after its push was checked, Swarm can
 retrieve the result for that exact commit while it is still the latest
 push to the task's thread. When the final task is merged or dropped,
 the goal can likewise retrieve the result for its latest merge while
-that commit is still current on main. A failure is available once it
+that commit is still current on main. A goal that missed the result
+during a pause asks for it again on resume. A failure is available once it
 has opened in chat. The receipt leaves the run unchanged. No stage
 runs again, no time is billed and no second preview is published.
 
@@ -976,7 +977,7 @@ pure val emitChecksResultChat: W::Wire = {
 }
 pure val acceptSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Accept, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassSwarm: W::Wire = {

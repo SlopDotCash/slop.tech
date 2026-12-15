@@ -193,6 +193,15 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const skip = { kind: "skip" as const }
     const previous = Swarm.parseState(before)
     if (!previous) return try Effect.die("Missing prior goal for scheduling")
+    const batch = (inputs: ReadonlyArray<typeof ScheduleRequest.Type>, details: ReturnType<typeof reportFor> = [], main?: SourceRevision) => ({
+      kind: "many" as const, inputs, reports: [
+        { wire: Swarm.emitSwarmTaskChat.instance, details },
+        ...(main ? [{ wire: Swarm.emitSwarmReviewChecks.instance, details: [{ source: main }] }] : []),
+      ],
+    })
+    if (event.type === "pauseProject" && !accepted.checked && Swarm.canRecordChecks(accepted, "Checks")) {
+      return batch([], [], try mergedSource(key))
+    }
     const from = phases.find((p) => Swarm.mineOf(p, previous) > Swarm.mineOf(p, accepted))
     const stopping = accepted.phase === "Stopped" && previous.phase === "Running"
     if (!from && !stopping && event.type !== "planGoal" && event.type !== "dispatch" && event.type !== "settlePlan") return skip
@@ -202,12 +211,6 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     const saved = try readPlan(key)
     const tier = saved?.tier ?? origin?.tier ?? "Normal"
     const worker = ({ ticket, person, owner }: Assignment) => ({ kind: "worker" as const, ticket, tier, person, owner })
-    const batch = (inputs: ReadonlyArray<typeof ScheduleRequest.Type>, details: ReturnType<typeof reportFor> = [], main?: SourceRevision) => ({
-      kind: "many" as const, inputs, reports: [
-        { wire: Swarm.emitSwarmTaskChat.instance, details },
-        ...(main ? [{ wire: Swarm.emitSwarmReviewChecks.instance, details: [{ source: main }] }] : []),
-      ],
-    })
     if (stopping) {
       try saveSlots(key, slots.filter((item) => !activePhase(item.phase)))
       return batch([], slots.flatMap((item) => activePhase(item.phase) ? reportFor(item, "Stopped", tier)

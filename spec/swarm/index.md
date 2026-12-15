@@ -661,6 +661,9 @@ back, is steered or is rebased, the checks report nothing and the chat
 merges nothing; the composer's Plan still plans, since it starts nothing. A
 task that already runs may still be handed in or fail, and I may still
 merge, drop or stop.
+When work resumes, a running goal with every task merged or dropped
+and no passing result asks Checks for the result of its last merge.
+Only the exact commit still current on main can finish the goal.
 
 ```quint
 pure def canPauseProject(g: Goal, paused: bool, by: Actor): bool = by == VibeCloud and paused != g.paused
@@ -849,7 +852,7 @@ pure val acceptProjectsMirrorSwarm: W::Wire = {
 }
 pure val emitSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Emit, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChatConflictSwarm: W::Wire = {
