@@ -1778,7 +1778,8 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
     })
     const usage = await download("usage")
     assert.deepStrictEqual(calls("billing_readInvoices").at(-1)?.input, { org, reportMonth: "2025-01" })
-    assert.deepStrictEqual(usage.map((row) => row.split(",").slice(2).join(",")), [
+    const usageDetails = (rows: string[]) => rows.map((row) => row.split(",").slice(2).join(","))
+    assert.deepStrictEqual(usageDetails(usage), [
       '"prj_harbor","Boat containers",123,1.5', '"prj_harbor","Cache storage",24,0', `"'=SUM(1,2)""","Model usage",4,2`,
     ])
     assert.deepStrictEqual((await download("invoices")).map((row) => row.slice(row.indexOf(",") + 1)), [
@@ -1793,14 +1794,14 @@ it(`An Owner subscribes a workspace, upgrades and schedules a tier, restores ren
       await waitForUi(() => assert.isEmpty(page.srv.exportDelays))
       setInput(month, "2025-01")
       await clickButton("View report")
-      assert.lengthOf(await download("usage"), 2)
+      assert.deepStrictEqual(usageDetails(await download("usage")), usageDetails(usage))
     } finally {
       pendingReport.resolve()
     }
     await clickButton("Buy points")
     await page.shows("Business top-ups cost $30.00 per 50 points")
     await clickButton("Cancel")
-    assert.lengthOf(await download("usage"), 2)
+    assert.deepStrictEqual(usageDetails(await download("usage")), usageDetails(usage))
     select("workspace-plan", "Pro")
     select("workspace-points", "100")
     select("workspace-cadence", "month")
