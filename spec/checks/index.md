@@ -640,6 +640,17 @@ parse, omit the hint. Apply the same trial to every reported TS1005 in
 the file. Never send a source excerpt or arbitrary replacement. A parse
 does not establish correctness. Keep the check failed.
 
+When exploration cannot start because the bundler cannot resolve a
+module or find an export, identify the import in the application.
+Resolve the path against the tracked checkout just as for Types.
+Convert the bundler's zero-based byte column to a one-based source
+column. Return only the file digest, coordinates and the fixed category
+for each location. Keep at most eleven related locations in the same
+file. Ignore untracked dependencies, ambiguous paths and the contents
+of the error. A bundler location belongs to a failed Exploration
+result and a TypeScript location to a failed Types result. Do not mix
+the two kinds in one report or accept closing hints from a bundler.
+
 When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an
@@ -668,6 +679,14 @@ keep disappearing after a reload, have the agent check the page's
 loading, empty and error states without hiding a failing assertion.
 
 ```quint
+pure def useCompilerLocation(s: Stage, failed: bool, bundler: bool): bool =
+  failed and (if (bundler) s == Exploration else s == Types)
+
+pure def lawCompilerLocationMatchesStage(s: Stage, failed: bool, bundler: bool): bool =
+  (useCompilerLocation(s, failed, bundler) implies
+    (failed and (s == Types or s == Exploration) and ((s == Exploration) == bundler))) and
+  useCompilerLocation(Types, true, false) and useCompilerLocation(Exploration, true, true)
+
 pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
   failed and s == Tests and located
 

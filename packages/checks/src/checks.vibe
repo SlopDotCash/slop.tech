@@ -1,5 +1,5 @@
 // spec/checks/index.md, "Story: Check every change"; spec/checks/index.md, "Story: Stop paying for stale runs"; spec/checks/index.md, "Story: Wire and tool bindings for checks"; spec/checks/index.md, "A late task hand-in can retrieve its own completed checks"
-import { AppAccessRequest, connectionLabel, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState } from "@vc/kit"
+import { AppAccessRequest, connectionLabel, BuildOwnerSchema, CellStore, revisionWindowSeconds, RevisionChecksSchema, RevisionSetupFailure, SourceRevisionSchema, accept, bindTools, checksRunKey, defineArea, emit, host, ids, isBundleImport, matchesCheckRun, pushId, revisionChecksKey, threadNumberOf, wholeState } from "@vc/kit"
 import type { AreaModule, BoatMeter, CellRef, ContainerId, Endpoints, GenMachine, InstanceKey, Instant, Job, Lens, OrgId, ProjectId, RepairFocus, RevisionChecks, RevisionIssue, SourceRevision, ThreadId, WireInstance } from "@vc/kit"
 import {
   acceptBillingPauseChecks,
@@ -11,6 +11,7 @@ import {
   acceptProjectsStopChecks,
   acceptSwarmReviewChecks,
   mayRepairSource,
+  useCompilerLocation,
   useDatabaseFailure,
   useJourneyStep,
   useTestLocation,
@@ -462,7 +463,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
     issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse" || issue === "explorerReload"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
-  const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
+  const location = outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
+  const compiler = location && useCompilerLocation(stage, started, isBundleImport(location.code)) ? location : undefined
   const hint = outcome?.kind === "failed" && "testFinding" in outcome ? outcome.testFinding : undefined
   const testFinding = useTestLocation(stage, started && !issue, Boolean(hint)) ? hint : undefined
   const fault = probe && "check" in probe ? probe : undefined
@@ -474,6 +476,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     : testFinding?.reason === "timeout" ? "An application test took too long. Check which action never finished."
     : testFinding?.reason === "generatedOnly" ? "A test checks only generated code. Exercise the actual app and keep the existing checks."
     : testFinding ? "An application test stopped with an error. Check the setup and the action it runs."
+    : compiler?.code === "ESBUILD_EXPORT" ? "The app could not start. A file imports a name that the source module does not export."
+    : compiler?.code === "ESBUILD_RESOLVE" ? "The app could not start. An import points to a module the builder could not find."
     : compiler?.code === "TS2307" ? issueGuidance.missingDependency
     : compiler && ["TS2322", "TS2345", "TS2339"].includes(compiler.code) ? issueGuidance.incompatibleTypes
     : compiler && ["TS1002", "TS1003", "TS1005", "TS1109", "TS1128", "TS1136", "TS1160"].includes(compiler.code)
@@ -498,7 +502,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(probe && "alsoMissing" in probe ? { alsoMissing: probe.alsoMissing } : {}),
     ...(testFinding ? { log: `${diagnostic}\nTest · line ${testFinding.line}` } : {}),
-    ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
+    ...(compiler ? { log: `${diagnostic}\n${isBundleImport(compiler.code) ? "Import" : compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
     ...(repairable && focus ? { focus } : {}),
     diagnostic,
     repairable,

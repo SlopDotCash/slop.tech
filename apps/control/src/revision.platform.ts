@@ -2,7 +2,7 @@
 import { matchesPreviewResponse, mayProbePreview } from "@vc/checks";
 import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { fetchWithoutRedirect, AppResources, CompilerFinding, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, isBundleImport, TestFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { digest } from "./edge.web.ts";
@@ -57,7 +57,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
         ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
         (issue === "unproved" && seconds.length !== 6) || (Schema.is(ExplorationIssue)(issue) && seconds.length !== 8) ||
-        (compiler && (seconds.length !== 5 || issue)) || (testFinding && (seconds.length !== 7 || issue))) {
+        (compiler && (seconds.length !== (isBundleImport(compiler.code) ? 8 : 5) || issue)) || (testFinding && (seconds.length !== 7 || issue))) {
       throw new InvalidManifest("Invalid failure report");
     }
     return { kind: "failed" as const, seconds, failedSeconds, ...(issue ? { issue } : {}), ...(probe ? { probe } : {}), ...(compiler ? { compiler } : {}), ...(testFinding ? { testFinding } : {}) };

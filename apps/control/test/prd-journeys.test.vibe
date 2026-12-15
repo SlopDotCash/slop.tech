@@ -2305,7 +2305,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "testFinding", "wrongTestStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2321,7 +2321,13 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                   [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
                 continue
               }
-              if (fault === "contradiction" || fault === "wrongTestStage") {
+              if (fault === "importFinding") {
+                const location = "compiler" in outcome ? outcome.compiler : undefined
+                try same([outcome.seconds.length, location?.code, location?.line, location?.related?.[0]?.line],
+                  [8, "ESBUILD_EXPORT", 1, 2])
+                continue
+              }
+              if (fault === "contradiction" || fault === "wrongTestStage" || fault === "wrongImportStage") {
                 try same([outcome.seconds.length, "issue" in outcome ? outcome.issue : undefined], [2, "invalidReport"])
                 continue
               }

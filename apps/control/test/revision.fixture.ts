@@ -715,7 +715,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -988,6 +988,16 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
+        if (observations.failure === "importFinding" || observations.failure === "wrongImportStage") {
+          const index = observations.failure === "importFinding" ? 6 : 3;
+          const compiler = {
+            file: "b".repeat(64), line: 1, column: 10, code: "ESBUILD_EXPORT",
+            related: [{ line: 2, column: 10, code: "ESBUILD_EXPORT" }],
+          };
+          return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
+            ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, compiler }],
+          }) });
+        }
         if (observations.failure === "testFinding" || observations.failure === "wrongTestStage") {
           const index = observations.failure === "testFinding" ? 5 : 3;
           const testFinding = { file: "a".repeat(64), line: 26, reason: "generatedOnly" };

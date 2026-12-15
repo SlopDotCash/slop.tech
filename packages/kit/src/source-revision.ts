@@ -201,8 +201,10 @@ export const RevisionServerIssue = Schema.Literals([
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
+const ImportError = Schema.Literals(["ESBUILD_EXPORT", "ESBUILD_RESOLVE"])
+export const isBundleImport = Schema.is(ImportError)
 const Diagnostic = Schema.Struct({
-  code: Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)),
+  code: Schema.Union([Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)), ImportError]),
   line: coordinate,
   column: coordinate,
 })
@@ -211,7 +213,8 @@ export const CompilerFinding = Schema.Struct({
   ...Diagnostic.fields,
   closing: Schema.optionalKey(Schema.Struct({ token: Schema.Literals([")", "]", "}"]), replace: Schema.Boolean })),
   related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
-})
+}).check(Schema.makeFilter(finding => (!finding.closing || !isBundleImport(finding.code)) &&
+  !finding.related?.some(row => isBundleImport(row.code) !== isBundleImport(finding.code))))
 export const TestFinding = Schema.Struct({
   file: CompilerFinding.fields.file,
   line: coordinate,

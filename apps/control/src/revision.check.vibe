@@ -1,7 +1,7 @@
 // spec/checks/index.md, "Story: Check every change"
 import { BoatProvider, type BoatCommandResult, type RevisionProgress } from "@vc/containers"
 import { applicationVerificationSource } from "@vc/checks"
-import { CompilerFinding, TestFinding, ExplorationIssue, stageSeconds, type RevisionIssue } from "@vc/kit"
+import { CompilerFinding, isBundleImport, TestFinding, ExplorationIssue, stageSeconds, type RevisionIssue } from "@vc/kit"
 import { RevisionBuildFailed, buildCommand, commandIssue, installApplicationTools, prepareWorkspace, revisionEnvironment } from "./revision.build.vibe"
 
 const phases = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"] as const
@@ -73,7 +73,7 @@ export effect function checkRevisionInSandbox(sandboxId: string, sha: string, pr
     if (!report || report.ok !== outcome.success || report.ok !== report.results.every(row => row.ok) ||
         report.results.length > phases.length || report.results.some((row, index) => row.phase !== phases[index] ||
           row.issue && (row.ok || row.phase !== (row.issue === "unproved" ? "proof" : "explore")) ||
-          row.compiler && (row.ok || row.phase !== "types") || row.testFinding && (row.ok || row.phase !== "tests") ||
+          row.compiler && (row.ok || row.issue || row.phase !== (isBundleImport(row.compiler.code) ? "explore" : "types")) || row.testFinding && (row.ok || row.phase !== "tests") ||
           !row.ok && index !== report.results.length - 1) ||
         report.ok && report.results.length !== phases.length) return failure(outcome, seconds, duration, "invalidReport")
     for (const row of report.results) {

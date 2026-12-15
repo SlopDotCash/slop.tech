@@ -571,6 +571,10 @@ required value or an unfinished load. If a single form has one required
 choice with known options, the agent can select an insertion before the
 failed click. Keep the click and all existing assertions. Never force
 the action, relax validation or lengthen a wait to hide the problem.
+For an import that prevents the browser from starting, read the
+reported lines in the submitted module. Correct the imports against
+available exports. A Worker gets its bindings from the handler. Keep
+the implementation, tests and runtime dependencies intact.
 For a new journey, derive the input fields, actions and persisted data
 from the staged app. Never copy values or fields from an example.
 When a browser step matches multiple elements, start with the journey,

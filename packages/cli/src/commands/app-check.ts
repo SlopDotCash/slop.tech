@@ -44,7 +44,7 @@ const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const names = Schema.Array(Schema.NonEmptyString);
 const seconds = Schema.Array(Schema.Int);
 const compiler = { line: Schema.Int, column: Schema.Int };
-const diagnostic = { ...compiler, code: Schema.String.check(Schema.isPattern(/^TS[1-9]\d{3,4}$/)) };
+const diagnostic = { ...compiler, code: Schema.String.check(Schema.isPattern(/^(?:TS[1-9]\d{3,4}|ESBUILD_(?:EXPORT|RESOLVE))$/)) };
 const related = Schema.optionalKey(Schema.Array(Schema.Struct(diagnostic)).check(Schema.isBetweenLength(1, 11)));
 const Failed = Schema.Struct({
   kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,

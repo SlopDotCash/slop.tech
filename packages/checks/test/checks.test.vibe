@@ -585,6 +585,10 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
                 source, outcome: {
                   kind: "failed", seconds: Array.from({ length: passed }, () => 1), failedSeconds: passed === 0 && !issue ? 0 : 2,
                   ...(issue ? { issue } : {}), ...(setupFailure ? { setupFailure } : {}), stderr: "private-token",
+                  ...(checkFault === "import" ? { compiler: {
+                    file: "a".repeat(64), line: 1, column: 10, code: "ESBUILD_EXPORT", module: "private-token",
+                    related: [{ line: 2, column: 10, code: "ESBUILD_EXPORT" }],
+                  } } : {}),
                   ...(issue === "serverJourney" ? { probe: checkFault === "conflictKey" ? {
                     database: "conflictKey", request: 4, method: "POST", status: 500, query: "private-token",
                   } : checkFault === "missing" ? {
@@ -699,12 +703,23 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         })))(unfinished)
         try same([reportMissing.expectation, ...reportMissing.alsoMissing], [3, 9, 12, 128])
         try check(reportMissing.diagnostic.includes("4 backend checks") && !unfinished.includes("private-token"), "group missing outcomes by position only")
-        const stale = try fail(failures.length + 11, "missingDependency", 5)
+        const unresolved = try fail(failures.length + 11, undefined, 8, undefined, "import")
+        try cells.settle()
+        const importFailure = notices.find(entry => entry.message.includes(unresolved))?.message ?? ""
+        const importNotice = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          diagnostic: Schema.String, failedStage: Schema.String,
+          focus: Schema.Struct({ code: Schema.String, line: Schema.Int, related: Schema.Array(Schema.Struct({ line: Schema.Int })) }),
+        })))(importFailure)
+        try same([importNotice.failedStage, importNotice.focus.code, importNotice.focus.line, importNotice.focus.related[0]?.line],
+          ["Exploration", "ESBUILD_EXPORT", 1, 2])
+        try check(importNotice.diagnostic.includes("does not export") && !importFailure.includes("private-token"),
+          "return both broken imports without copying the module name or error text")
+        const stale = try fail(failures.length + 12, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 12)
+        try push(failures.length + 13)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")
