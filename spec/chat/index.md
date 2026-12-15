@@ -444,6 +444,14 @@ For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
 module also works on its own. Reject a file name or blank text in
 place of code, including in separately supplied declarations.
+While writing a new browser check, a model can get stuck repeating
+waits for the same value. When the identical wait appears at least six
+times in a run of visible checks without an intervening action, discard
+that batch and ask for one short journey covering the same outcomes.
+Use the existing single retry before progress. Keep the earlier modules
+and every planned check. Never use this to rewrite an existing test.
+A successful wait already verifies visibility. Check values directly
+when order matters.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -487,8 +495,11 @@ provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
 For a list, match the records returned by the server to the array the
-interface renders. A D1 query also returns execution metadata. Keep it
-out of the records. A failed render should lead the repair back through
+interface renders. D1 returns the array in `results` for a list query.
+A call to `first()` returns the row itself or null. Keep the query
+metadata out of the records. During review and a failed request, point
+out a single row being unpacked as a list. Let the agent check the
+selected columns and correct the binding. A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
 Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
@@ -742,6 +753,13 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
+  part == AppJourney and newFile and waits >= 6
+
+pure def lawOnlyRetryNewJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
+  (repeatingJourney(part, newFile, waits) implies (newFile and part == AppJourney and waits > 1)) and
+    repeatingJourney(AppJourney, true, 6) and not(repeatingJourney(AppJourney, true, 5))
 
 pure def applicationEntry(part: ApplicationPart, continuing: bool, staged: bool): str =
   if (continuing or part == AppReview or (part == AppBackend and staged)) ""

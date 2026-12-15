@@ -1439,7 +1439,6 @@ export default function App() {
         sourceCode: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
         initialSql: migration,
         files: [
-          { path: "server/resources.json", content: '{"readOnly":true}' },
           { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
         ],
       } },
@@ -1452,6 +1451,12 @@ export default function App() {
       { kind: "tool_use", name: "write", input: {
         sourceCode: "server/check.mjs", files: [{ path: "server/discarded.mjs", content: "export const invalid = true" }],
       } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "server/resources.json", content: '{"readOnly":true}' }] } },
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: catalogCheck.path, content: 'export default async function check(request, site) {\n' +
+          '  await site.page.getByText("Fern").waitFor();\n\n'.repeat(6) + '}' },
+        { path: "server/repeated.mjs", content: "export const repeated = true" },
+      ] } },
       { kind: "tool_use", name: "write", input: { files: [
         { path: catalogCheck.path, content: 'import "missing-test-runner"\n' + catalogCheck.content },
       ] } },
@@ -1480,6 +1485,8 @@ export default function App() {
       "resolve missing test and service packages before review while accepting built-in Node modules")
     try check(calls.messages.some(({ prompt }) => prompt.includes("That whole batch was discarded")) &&
       !calls.messages.some(({ prompt }) => prompt.includes("server/discarded.mjs")), "a path cannot replace source or stage sibling files")
+    try check(calls.messages.filter(({ prompt }) => prompt.includes("repeated a browser wait")).length === 1 &&
+      !calls.messages.some(({ prompt }) => prompt.includes("server/repeated.mjs")), "discard a looping journey batch and request all outcomes once")
     try check(corrections[3]?.prompt.includes("src/theme") && corrections[3]?.prompt.includes("declaration"), "check extensionless imports against directory entry points")
     try check(corrections[0]?.prompt.includes("server/handler.mjs") && corrections[1]?.prompt.includes("server/handler.mjs") &&
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
@@ -1875,11 +1882,12 @@ it.live(`Edit an imported application across packages without replacing the fron
     const location = prompts.messages.at(-1)?.prompt ?? ""
     try check(location.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
     try check(location.includes('"name":"Count"') && !location.includes('"line":999'), "only resolve related locations in the submitted file")
+    const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'
     const rename = 'export const rename = (name: string) => fetch("/api/account", { method: "PATCH", body: JSON.stringify({ name }))'
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Add posting and renaming.", files: [{ path: actions, content: publish + "\n" + rename }],
+      summary: "Add posting and renaming.", files: [{ path: actions, content: publish + "\n" + rename }, latestReply],
     } })
     try done(try transport.tool("chat_steer", { ...address, note: "Add actions for posting and renaming." }, ids.make("IdemKey")), "Add actions")
     try cells.deliverAll()
@@ -1917,6 +1925,19 @@ it.live(`Edit an imported application across packages without replacing the fron
     const dataPrompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(dataHistory.json)
     const dataRepair = dataPrompts.messages.at(-2)?.prompt ?? ""
     try check(dataRepair.includes("Trace the failed request") && dataRepair.includes("0002_author.sql"), "repair a missing database field from the latest schema")
+    const migrated = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the migrated revision")
+    const rowKey = migrated.buildState.runKey as InstanceKey
+    const rowIssue = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: rowKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
+      diagnostic: "The app returned HTTP 500 on request 2.",
+    }, 37)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Read the latest reply directly from the single database row.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...rowIssue, cause: { cell: from, area: "checks", key: rowKey, seq: 37 } } })
+    try cells.deliverAll()
+    try same((try read(latestReply.path)).text, latestReply.content.replace("{ results: row }", "row"))
+    try same((try tip(repo, branch))?.parents, [migrated.buildState.sha])
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },

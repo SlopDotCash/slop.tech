@@ -496,6 +496,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   batch without committing the partial answer or asking for approval again. Chat shows
   the part in progress, from checking how data is shared through writing
   the server, connecting the interface and checking the user journey.
+  If the model repeats the same browser check in a loop, ask it once
+  to cover the same steps concisely. Check that a successful save
+  returns the intended record and that other readers can see it.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger

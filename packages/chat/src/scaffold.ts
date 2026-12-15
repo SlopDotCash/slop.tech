@@ -125,7 +125,7 @@ const WorkerEntry = Schema.Struct({
   ...Entry.fields,
   files: Schema.optional(Write.fields.files).annotate({ description: "Extra backend modules or migrations only, under server/. Omit if none." }),
   sourceCode: SourceCode.annotate({
-    description: "Complete JavaScript Worker. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. For D1 lists use const { results } = await env.DB.prepare(sql).all() and return Response.json(results).",
+    description: "Complete JavaScript Worker. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. For one saved row use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
   }),
 })
 const InterfaceEntry = Schema.Struct({
@@ -374,6 +374,19 @@ function listRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
   return examples
 }
 
+function rowRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
+  const examples: Array<Array<typeof Edit.Type>> = []
+  for (const [path, code] of modules) {
+    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path)) continue
+    for (const [before, pattern, name] of code.matchAll(/\bconst\s+(\{\s*results(?:\s*:\s*([a-zA-Z_$][\w$]*))?\s*\})\s*=\s*await\s+env\.DB\.prepare\([^;\n]{1,320}\.first\(\)/g)) {
+      if (code.indexOf(before) !== code.lastIndexOf(before)) continue
+      examples.push([{ path, before, after: before.replace(pattern, () => name ?? "results") }])
+      if (examples.length === 4) return examples
+    }
+  }
+  return examples
+}
+
 function closingRepair(files: Readonly<Record<string, string>>, path: string | undefined,
   finding: Extract<typeof RepairFocus.Type, { readonly code: string }>) {
   const locations = [finding, ...(finding.related ?? [])].filter(place => place.code === "TS1005")
@@ -410,6 +423,7 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   const modules = Object.entries(files).filter(([path]) => !checks.test(path))
+  if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
   const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
@@ -456,6 +470,7 @@ export const serverCheckGuide = [
   "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
   "In server/check.mjs, site exposes only site.page and site.open(). const other = await site.open() returns a Page directly. Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
+  "Use await locator.waitFor() on its own. It returns no value. To verify order, compare await locator.allTextContents() with the expected sequence after the rows load.",
   "After a write, verify the saved values or uploaded bytes with a fresh GET. Check display order immediately and again after reload. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
   "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
 ].join(" ")
@@ -531,7 +546,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     ...(complete || part === "AppBackend" ? [
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs with export default { async fetch(request, env, ctx) { ... } }. Implement the actual fetch body here with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
-      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING * to get the saved row. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
+      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use const row = await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING *. That returns the saved row itself or null. Return Response.json(row, {status:201}) on success. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
       "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. When the project already has migrations, append to its existing folder after the last numbered file. Never edit a migration in Git. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. When accounts are required, authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
       "For exclusive claims, enforce uniqueness in the database. Validate the chosen item, then INSERT ... ON CONFLICT (...) DO NOTHING RETURNING * using .first(). An empty result means another user won. Return the planned conflict status. Never overwrite a winner or rely on a separate read to reserve an item.",
       "For an ordinary D1 app omit server/resources.json. Do not request optional settings, secrets or services unless required by the approved plan.",
