@@ -81,9 +81,9 @@ const previewStatus = {
   None: "Waiting for a published preview.",
 } as const
 
-export function DesignPreview({ preview, previewVersion, point, onPoint, onRefresh }: {
+export function DesignPreview({ preview, registration, point, onPoint, onRefresh }: {
   readonly preview: ResolvedPreview
-  readonly previewVersion: string
+  readonly registration: string | undefined
   readonly onRefresh: () => void
   readonly point?: PreviewPoint
   readonly onPoint?: (point: PreviewPoint) => void
@@ -93,7 +93,7 @@ export function DesignPreview({ preview, previewVersion, point, onPoint, onRefre
   const marked = point?.viewport === viewport.label ? point : undefined
   const [marking, setMarking] = useState<string>()
   const markButtonRef = useRef<HTMLButtonElement>(null)
-  const frameKey = preview.state === "Live" ? `${preview.url}#${previewVersion}` : undefined
+  const frameKey = preview.state === "Live" ? `${preview.displayUrl}/${registration}/${preview.sha}` : undefined
   const picking = frameKey !== undefined && marking === frameKey
   const cancel = () => {
     setMarking(undefined)
@@ -168,7 +168,6 @@ export function DesignPreview({ preview, previewVersion, point, onPoint, onRefre
               style={marked ? { width: marked.width, height: marked.height } : undefined}
             >
               <PreviewFrame
-                key={frameKey}
                 title="Live preview"
                 url={preview.url}
                 className={cn(
