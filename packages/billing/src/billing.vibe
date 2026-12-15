@@ -26,7 +26,6 @@ import type { Sender } from "../gen/_machine.ts"
 import {
   Schemas,
   acceptBuildsChargeBilling,
-  acceptCacheChargeBilling,
   acceptContainersChargeBilling,
   acceptHostingChargeBilling,
   acceptIdentityDormancyNoticeBilling,
@@ -631,12 +630,6 @@ const billingAccepts = [
     acceptBuildsChargeBilling.instance,
     DeviceReading,
     deviceCharge,
-    () => succeed(staffSender()),
-  ),
-  accept(
-    acceptCacheChargeBilling.instance,
-    Schema.Struct({ ...ChargeWire, meter: Schema.optional(Schema.Literal("Building")) }),
-    (msg) => ({ event: { type: "charge" as const, cost: msg.cost, meter: "Building" as const, inProject: msg.inProject ?? false }, detail: undefined }),
     () => succeed(staffSender()),
   ),
   accept(

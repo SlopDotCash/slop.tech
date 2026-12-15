@@ -435,6 +435,7 @@ export type UsageReading = {
   readonly receipt: string
 } & (
   | { readonly kind: "boat" | "runner"; readonly seconds: number; readonly platform?: string }
+  | { readonly kind: "cache"; readonly hour: number; readonly bytes: number }
   | {
     readonly kind: "surplus"
     readonly operation?: string

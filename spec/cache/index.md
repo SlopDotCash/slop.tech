@@ -277,9 +277,11 @@ pure val fair_expire = "weak"
 
 ### An organization holds at most 20 GB: making room for an entry evicts just enough
 
-Only the organization's own entries count, and a cached one takes at least
-a gigabyte. Making room evicts nothing while the incoming entry fits, and otherwise
-exactly what brings the organization back to its quota.
+Only the organization's own entries count. The bounded model represents capacity
+in whole GB. The gateway uses admitted bytes (one GB is 2^30 bytes), including
+fractions of a GB. Making room evicts nothing while the incoming entry fits,
+and otherwise removes the shortest prefix of least recently used entries
+that brings the organization back within its quota.
 
 ```quint
 pure val quotaGb = 20
@@ -310,13 +312,22 @@ pure def alwaysOwnEntryFitsTheQuota(e: Entry): bool =
 
 ### The organization is billed for the gigabytes its quota counts, and a shared entry for nothing
 
-Once an hour each project's Cache meter reads the gigabytes of its own
-entries that count against its organization's quota, and accrues 1/720 of
-the GB-month price for each of them, in thousandths of a cent, as
-[prices](../billing/prices.md) says; its day lines close like any meter's.
-An entry VibeCloud fetched and shares counts against no quota and is billed
-to no organization, so the organization's readings together are never more
-than its 20 GB.
+Once per UTC hour the scheduled gateway takes one atomic snapshot of the
+private bytes held for each organization and project. It sums actual sizes
+across keys before applying 1/720 of the GB-month [price](../billing/prices.md).
+Retired, expired and shared entries contribute nothing. An upload made after
+the sampling instant cannot be charged for that hour. Unattributed legacy
+entries consume capacity but cannot be billed to a project. A retry cannot
+change a sealed hour, even when the original snapshot was empty. Manual
+sweeps, usage estimates, declared sizes and idle days never authorize debits.
+
+The same transaction queues each nonempty reading for the control worker.
+Control checks project ownership before submitting it as internal usage.
+It removes the pending reading only after wallet acknowledgement. A lost
+reply retries with the same organization, project, hour and byte count.
+The wallet accepts at most one measurement for that project-hour, rejects
+changed replays and carries fractions across hours. Billing uses no runtime
+seconds. Organization totals stay within the 20 GB quota.
 
 ```quint
 pure def billedGb(e: Entry): int = held(e)
@@ -404,12 +415,6 @@ pure val eval_witness_sometimesCachedAgain =
 ```quint
 import wire as W from "../kinds/wire"
 import tool as T from "../kinds/tool"
-
-pure val emitCacheChargeBilling: W::Wire = {
-  name: "cacheChargeBilling", side: W::Emit, from: "cache",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
 
 pure val acceptChecksStoreCache: W::Wire = {
   name: "checksStoreCache", side: W::Accept, from: "checks",

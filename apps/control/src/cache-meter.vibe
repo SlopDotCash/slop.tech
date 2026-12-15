@@ -1,0 +1,51 @@
+// spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing"; spec/billing/index.md, "Internal usage receipts debit only the new work once"
+import { ids, type InstanceKey, type UsageSink } from "@vc/kit"
+import { parseProject } from "@vc/projects"
+import { cacheQuotaBytes } from "../gen/billing__prices.effect.vibe"
+import type { Cells } from "./cells.vibe"
+import type { D1DatabaseLike } from "./db.vibe"
+import { edgeViewer } from "./edge.auth.vibe"
+import { ProjectHistory, removedSince } from "./policies.vibe"
+
+const Reading = Schema.Struct({
+  org: Schema.String, project: Schema.String, hour: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  bytes: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(cacheQuotaBytes)),
+  lease_until: Schema.Int,
+})
+const retry = { retryable: true }
+
+export effect function drainCache(db: D1DatabaseLike, read: Cells.Shape["read"], usage: UsageSink) {
+  const claimed = try Effect.tryPromise({
+    try: async () => {
+      const ready = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cache_usage_outbox'").first()
+      if (!ready) return []
+      const batch = await db.prepare(`UPDATE cache_usage_outbox SET lease_until=unixepoch()+60
+        WHERE rowid IN (
+          SELECT rowid FROM cache_usage_outbox
+          WHERE lease_until <= unixepoch() AND hour <= unixepoch()/3600
+            AND EXISTS (SELECT 1 FROM cache_usage_hours WHERE hour=cache_usage_outbox.hour)
+          ORDER BY lease_until,hour LIMIT 20
+        ) RETURNING org,project,hour,bytes,lease_until`).all()
+      return batch.results
+    },
+    catch: () => retry,
+  })
+  const delivered = try Effect.forEach(claimed, (row) => effect {
+    if (!Schema.is(Reading)(row)) return false
+    const org = ids.parse("OrgId", row.org)
+    const project = ids.parse("ProjectId", row.project)
+    if (!org || !project) return false
+    const frame = try read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
+    const history = frame?.rows?.find(Schema.is(ProjectHistory))
+    if (!frame || frame.seq <= 0 || parseProject(frame.state)?.phase !== "Active" ||
+        (history && removedSince(history, row.hour * 3_600_000))) return false
+    const { hour, bytes } = row
+    const settled = try Effect.result(usage({ kind: "cache", org, project, hour, bytes, receipt: "cache/" + project + "/" + hour }))
+    if (Result.isFailure(settled)) return false
+    const removed = try Effect.result(Effect.tryPromise(() => db.prepare(`DELETE FROM cache_usage_outbox
+      WHERE org=? AND project=? AND hour=? AND bytes=? AND lease_until=? RETURNING hour`)
+      .bind(org, project, hour, bytes, row.lease_until).first()))
+    return Result.isSuccess(removed) && removed.success !== null
+  }, { concurrency: 4 })
+  if (delivered.includes(false)) throw retry
+}

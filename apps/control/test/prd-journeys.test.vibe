@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest"
 import { TestClock } from "effect/testing"
 import { billing, billingWithRegistrar, BuyDomainInput, DomainOrderSchema, graceHours, signStripePayload, trialLength, UsageReceiptSchema, type Registrar, type Wallet } from "@vc/billing"
 import { buildsWithSource, NativeJob, nativeArtifact } from "@vc/builds"
+import { handleFetch as cacheRequest, handleScheduled as cacheSchedule, mintCacheToken } from "@vc/cache-gateway"
 import { archivePath, ChatProviders, chatWithAdmission, makeChatProviders, repositoryCommand } from "@vc/chat"
 import { checksForRevision, checksWorkflow, checksRunKey, leasedChecks } from "@vc/checks"
 import { d1RouteStore, ensureDomainAliases, issuePrivatePreview, lookupReviewPublication, storeProjectPolicy, storeReviewPublication } from "@vc/dispatch"
@@ -28,6 +29,7 @@ import { nativeAuthority, nativeBuilds, publicDownload, signingVault } from "../
 import { sandboxRegistrar } from "../src/registration.vibe"
 import { d1ListsStore, projectAfterPump, projectListHosts } from "../src/lists.vibe"
 import { drainSurplus, surplusTables } from "../src/surplus-meter.vibe"
+import { drainCache } from "../src/cache-meter.vibe"
 import { memoryD1 } from "./d1.ts"
 import { pilotFixture } from "./registrar.fixture.vibe"
 import { d1FromBridge } from "../src/db.vibe"
@@ -2575,6 +2577,71 @@ it.live(`Journey 1: First app from my agent — MCP connect, project create, PRD
     }
   },
 )
+
+it.live(`Meter private uploads through a lost wallet acknowledgement (spec/cache/index.md, "Story: Forget what nobody uses"; spec/billing/index.md, "Internal usage receipts debit only the new work once")`, () => effect {
+  provide startTwins(["clock", "cloudflare", "artifacts", "r2"]) {
+    const org = ids.make("OrgId")
+    const project = ids.make("ProjectId")
+    const other = ids.make("OrgId")
+    const person = ids.make("PersonId")
+    const acting = releaseOwner(org, person)
+    const organization = { kind: "org" as const, org }
+    const control = memoryD1()
+    let loseAck = true
+    const cache = memoryD1(({ sql }) => {
+      if (!loseAck || !sql.startsWith("DELETE FROM cache_usage_outbox")) return false
+      loseAck = false
+      return true
+    })
+    const cells = try inCells([projects, billing, identity], { secrets: {
+      CF_ACCOUNT_ID: "00000000000000000000000000000001", ARTIFACTS_TOKEN: "cf_twin_token", ARTIFACTS_NAMESPACE: "vibecloud",
+    } })
+    try ensuring(effect {
+      const read: Cells.Shape["read"] = (ref, area, key, viewer) => effect {
+        return try firstFrame((try cells.at(ref)).watch(area, key, viewer))
+      }
+      const command: Cells.Shape["command"] = (ref, event) => effect { return try (try cells.at(ref)).command(event) }
+      const drain = () => drainCache(cache.db, read, usageSink(command, control.db))
+      try drain()
+      try command(organization, { kind: "outside", type: "identity.organizationFounded", key: person as unknown as InstanceKey, id: "founder", body: {} })
+      try command(organization, { kind: "outside", type: "billing.makeOrganization", id: "new", body: { hadTrial: false } })
+      const created = try command({ kind: "project", org, project }, {
+        kind: "tool", tool: "projects_create", acting, idem: ids.make("IdemKey"),
+        input: { org, project, origin: "Prompted", name: "Reading room", prompt: "Plan the catalogue" },
+      })
+      try same(created.kind, "done")
+      try cells.settle()
+      const at = 1_767_227_400_000
+      const env = { CACHE_DB: cache.db, AUTH_SECRET: ids.make("IdemKey"), now: () => at }
+      for (const [orgId, key, body] of [[org, "alpha", "first"], [org, "beta", "second"], [other, "gamma", "unowned"]] as const) {
+        const status = try promise(async () => {
+          const token = await mintCacheToken(env.AUTH_SECRET, { kind: "run", orgId, projectId: project, trusted: false, exp: at + 60_000 })
+          const result = await cacheRequest(new Request("https://cache.example/v1/entries/" + key, {
+            method: "PUT", headers: { authorization: "Bearer " + token }, body,
+          }), env)
+          return result.status
+        })
+        try same(status, 201)
+      }
+      const sample = () => promise(() => cacheSchedule({ scheduledTime: at }, env))
+      try sample()
+      const pending = () => promise(() => cache.db.prepare("SELECT count(*) AS n FROM cache_usage_outbox").first<number>("n"))
+      try same(try pending(), 2)
+      assert.isTrue(Result.isFailure(try Effect.result(drain())))
+      assert.isFalse(loseAck)
+      try same(try pending(), 2)
+      try promise(() => cache.db.prepare("UPDATE cache_usage_outbox SET lease_until=0 WHERE org=?").bind(org).run())
+      try drain()
+      try sample()
+      try drain()
+      try same(try pending(), 1)
+      try same(try promise(() => cache.db.prepare("SELECT org FROM cache_usage_outbox").first<string>("org")), other)
+      const statement = try read(organization, "billing", "" as InstanceKey, acting)
+      const lines = statement?.rows?.filter(Schema.is(UsageReceiptSchema))
+      try same(lines?.map((line) => line.meter === "cache" && [line.project, line.byteHours, line.readings, line.charged]), [[project, 11, 1, 0]])
+    }, Effect.ensuring(cells.close(), Effect.sync(() => { cache.close(); control.close() })))
+  }
+})
 
 it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/index.md, "Story: Talk to one chat per project"; spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/index.md, "Free includes ten prompts and two hours of machine builds once")`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2"]) {

@@ -220,6 +220,12 @@ const receiptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", ti
 const receiptAmount = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })
 
 function resourceUsed(item: UsageReceipt) {
+  if (item.meter === "cache") {
+    return {
+      name: "Cache storage",
+      detail: `${item.byteHours.toLocaleString()} byte-hours · ${item.readings} hourly ${item.readings === 1 ? "reading" : "readings"}`,
+    }
+  }
   if (item.meter === "surplus") {
     const tier = item.model === surplusModels.Normal.model ? "Normal" : "High"
     return {
@@ -322,7 +328,7 @@ function InvoiceTable({ label, invoices }: { readonly label: string; readonly in
 
 const services = {
   surplus: "Model usage", boat: "Boat containers", runner: "Slop runners",
-  machine: "Machine time", device: "Device sessions",
+  machine: "Machine time", device: "Device sessions", cache: "Cache storage",
 } satisfies Record<BusinessReport["usage"][number]["meter"], string>
 
 function csv(rows: ReadonlyArray<ReadonlyArray<string | number>>) {

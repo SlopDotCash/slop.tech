@@ -10,6 +10,8 @@ import { checkoutAdjustmentEvents, checkoutEvents, walletRefund, walletRefundRow
 import { builderPlan, invoiceEvents, adjustmentEvents } from "../src/builder-plans.vibe";
 import { PaidInvoice, WorkspacePlan, PlanAdjustment } from "../src/plan.ts";
 import { DeviceReading, decodeWallet, machineCharge } from "../src/wallet.vibe";
+import { usageEvents } from "../src/usage.vibe";
+import { cacheLine } from "../gen/billing__prices.ts";
 import { creditGrant, machineCarry, machineDue, machineHourlyCents, price, reversedGrant } from "../src/index.ts";
 
 async function deposit(account: ReturnType<typeof ledger>, paymentIntent: string, amount: number, domainOnly = false) {
@@ -200,6 +202,41 @@ it('Domain approval binds the USD price and the paid credits taken from each Che
     assert.equal(residual.kind, "run");
     if (residual.kind === "run") assert.deepEqual((residual.input as { legs: unknown }).legs, [{ paymentIntent: "pi_restricted", amount: 180 }]);
     assert.equal(account.wallet().domainCash, 0);
+  } finally {
+    account.db.close();
+  }
+});
+
+it('Cache settles byte-hours across keys and preserves paid fractions during a cap pause (spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Internal usage receipts debit only the new work once"; spec/billing/prices.md, "Cache keeps fractional byte-hour charges for each project")', async () => {
+  const bytes = 20 * 1024 ** 3;
+  let accrued = cacheLine(0, 0, 0);
+  let provider = 0;
+  let debit = 0;
+  for (let hour = 0; hour < 720; hour++) {
+    accrued = cacheLine(bytes, accrued.creditCarry, accrued.costCarry);
+    provider += accrued.providerMilli;
+    debit += accrued.due;
+  }
+  assert.deepEqual([provider, debit, accrued.creditCarry, accrued.costCarry], [30_000, 54, 0, 0]);
+  const account = ledger();
+  try {
+    await account.dispatch({ type: "makeOrganization", hadTrial: false });
+    const project = ids.make("ProjectId");
+    const settle = async (hour: number) => {
+      const [reading] = await account.run(usageEvents({ kind: "cache", org: account.cell.org, project, bytes, hour, receipt: String(hour) }, account.wallet()));
+      assert.ok(reading);
+      await account.dispatch(reading.event, reading.detail, "Staff");
+    };
+    await account.dispatch({ type: "changeProjectCap", cap: 1 });
+    for (let hour = 0; hour < 14; hour++) await settle(hour);
+    assert.deepEqual([account.wallet().spent, account.wallet().projectPaused], [1, true]);
+    for (let hour = 14; hour < 28; hour++) await settle(hour);
+    assert.deepEqual([account.wallet().spent, account.wallet().machineProviderMilli], [1, 1166]);
+    await account.dispatch({ type: "changeProjectCap", cap: 2 });
+    for (let hour = 28; hour < 40; hour++) await settle(hour);
+    assert.equal(account.wallet().spent, 1);
+    await settle(40);
+    assert.deepEqual([account.wallet().spent, account.wallet().machineProviderMilli, account.wallet().freeSecondsUsed], [2, 1708, 0]);
   } finally {
     account.db.close();
   }

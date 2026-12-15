@@ -235,6 +235,10 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
     for (let index = 0; index < 101; index++) {
       try usage({ kind: "surplus", model: "gpt-6.2-sol", buyerCostMicro: 4000, inputTokens: 1, outputTokens: 1 })
     }
+    const cache = { kind: "cache", hour: boundary / 3_600_000 - 2, bytes: 1_073_741_824 }
+    try usage(cache)
+    try usage(cache)
+    try usage({ ...cache, hour: cache.hour + 1 })
     const run = { kind: "runner", receipt: "runner-jan", seconds: 25, platform: "Ios" }
     try usage(run)
     try usage(run)
@@ -269,6 +273,7 @@ it.live('Workspace Business reports: authorized members reconcile all metered us
       assert.deepStrictEqual([recent.length, recent[0]?.meter, recent[1]?.meter, recent.at(-1)?.meter], [100, "boat", "runner", "surplus"])
       assert.deepStrictEqual(owner, jan)
       assert.deepStrictEqual(jan.usage, [
+        { project, meter: "cache", receipts: 2, charged: 0 },
         { project, meter: "device", receipts: 1, charged: 18 },
         { project, meter: "machine", receipts: 2, charged: 7 },
         { project, meter: "runner", receipts: 1, charged: 6 },

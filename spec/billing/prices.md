@@ -182,6 +182,41 @@ pure def lawSettlementConservesFractions(rate: UsageRate, units: int, creditCarr
   }
 ```
 
+### Cache keeps fractional byte-hour charges for each project
+
+The gateway counts 1,073,741,824 bytes per GB, up to 20 GB per organization.
+A GB-month is 720 GB-hours at $0.015 of provider cost. The infrastructure
+markup makes that 0.027 credits or 0.09 points. Each GB-hour therefore costs
+3,750 provider ticks and 6,750 retail ticks. Multiply by the project's
+verified bytes before dividing by the bytes per GB. Carry both remainders
+separately across keys, hours and days, independently of runtime and models.
+Each hourly reading settles only completed provider millicents and wallet
+hundredths. A daily line sums those readings with no further rounding or markup.
+
+```quint
+pure val cacheGbBytes = 1073741824
+pure val cacheQuotaBytes = 20 * cacheGbBytes
+pure val cacheProviderTicks = 1500 * ticksPerMillicent / 720
+pure val cacheRetailTicks = cacheProviderTicks * (100 + markupPercent) / 100
+pure val cacheCreditScale = ticksPerHundredth * cacheGbBytes
+pure val cacheCostScale = ticksPerMillicent * cacheGbBytes
+pure def cacheLine(bytes: int, creditCarry: int, costCarry: int): UsageLine =
+  val retail = bytes * cacheRetailTicks + creditCarry
+  val cost = bytes * cacheProviderTicks + costCarry
+  val creditLeft = ((retail % cacheCreditScale) + cacheCreditScale) % cacheCreditScale
+  val costLeft = ((cost % cacheCostScale) + cacheCostScale) % cacheCostScale
+  { due: (retail - creditLeft) / cacheCreditScale, providerMilli: (cost - costLeft) / cacheCostScale,
+    creditCarry: creditLeft, costCarry: costLeft }
+pure def lawCacheSettlementConservesByteHours(bytes: int, creditCarry: int, costCarry: int): bool =
+  val line = cacheLine(bytes, creditCarry, costCarry)
+  and {
+    line.due * cacheCreditScale + line.creditCarry == bytes * cacheRetailTicks + creditCarry,
+    line.providerMilli * cacheCostScale + line.costCarry == bytes * cacheProviderTicks + costCarry,
+    0 <= line.creditCarry, line.creditCarry < cacheCreditScale,
+    0 <= line.costCarry, line.costCarry < cacheCostScale,
+  }
+```
+
 ### Device sessions pay by the second without rounding each reading
 
 Browser testing uses the small machine at 0.04 credits per hour, with a provider

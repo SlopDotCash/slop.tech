@@ -26,8 +26,8 @@ month. Turning off renewal keeps reports available through the paid term.
 Suspended workspaces cannot generate reports. The report groups all
 metered receipts in that month by project ID and service, counting receipts
 and summing actual debits, including those outside the recent list.
-Reports cover model calls, runner and cloud runtime, machine time and
-device time. Each accepted reading counts once, at the time of settlement,
+Reports cover model calls, runner and cloud runtime, machine time, device
+time and cache storage. Each accepted reading counts once, at the time of settlement,
 for the project that incurred it. The debit is the actual change in spend
 after included seconds, rounding and caps. Lifetime totals without dated
 readings cannot be attributed to a month. Reports do not assign costs to
@@ -190,11 +190,21 @@ pure def alwaysMachineUsageIsAccountedFor(w: Wallet): bool =
 
 ### Internal usage receipts debit only the new work once
 
-Only the platform can settle paid model calls, standalone sandboxes and internal
-runner work. An immutable model receipt identifies one provider charge. Runtime
+Only the platform can settle paid model calls, standalone sandboxes, internal
+runner work and cache storage. An immutable model receipt identifies one provider charge. Runtime
 receipts report cumulative seconds for one resource. Replaying a receipt or
 receiving an older reading adds nothing. Changes to its project, rate or
 model usage are refused. GitHub Actions never submits a wallet receipt.
+The cache gateway reports the sum of verified private bytes across all
+keys for one organization, project and UTC hour. Only the first reading
+for that hour counts. A retry with the same bytes has no effect even with
+a new receipt ID. A different byte count for that hour is refused. Cache
+uses no free build seconds. It settles at the [byte-hour rate](./prices.md#cache-keeps-fractional-byte-hour-charges-for-each-project)
+within the same project and organization limits as other infrastructure.
+Billing combines a project's cache receipts for each UTC settlement day
+into one line showing its byte-hours, provider cost, quote and actual debit.
+The monthly report counts the individual hourly readings.
+
 Each project carries fractional credit and provider cost between readings.
 All accepted seconds and model calls count toward provider cost. Only time
 beyond the remaining free allowance and generation without a free prompt
@@ -1708,11 +1718,6 @@ pure val acceptBuildsChargeBilling: W::Wire = {
   name: "buildsChargeBilling", side: W::Accept, from: "builds",
   after: Set("deviceClosed"), to: "billing",
   does: "chargeDevice", as: "Staff", onRefused: W::Absorb, machine: reflected
-}
-pure val acceptCacheChargeBilling: W::Wire = {
-  name: "cacheChargeBilling", side: W::Accept, from: "cache",
-  after: Set("elapse"), to: "billing",
-  does: "charge", as: "Staff", onRefused: W::Absorb, machine: reflected
 }
 pure val acceptHostingChargeBilling: W::Wire = {
   name: "hostingChargeBilling", side: W::Accept, from: "hosting",

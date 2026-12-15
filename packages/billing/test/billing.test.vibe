@@ -162,7 +162,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     try Effect.try(() => {
       assert.deepEqual(entries.map((entry) => entry.meter === "surplus"
         ? [entry.model, entry.buyerCostMicro, entry.creditTicks, entry.providerTicks, entry.charged]
-        : [entry.platform, entry.seconds, entry.charged]), [
+        : entry.meter === "cache" ? [entry.byteHours, entry.readings, entry.charged] : [entry.platform, entry.seconds, entry.charged]), [
         ["Ios", 600, 144], ["Windows", 600, 14], ["Boat", 3600, 0], ["Boat", 3600, 0],
         ["gpt-6.3-astra", 2001, 900450, 360180, 1], ["gpt-6.2-sol", 1999, 899550, 359820, 0],
       ])
@@ -191,6 +191,33 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     }
     assert.deepEqual(try supportRows(payee, paying), [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
     assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000])
+    const gb = 1024 ** 3
+    const firstHour = Math.floor((try env.clock.now) / 3_600_000) - 15
+    const cache = { org: usageOrg, project: usageProject, kind: "cache", receipt: "storage", hour: firstHour, bytes: 20 * gb }
+    for (let n = 0; n < 13; n++) {
+      assert.strictEqual((try settle("cache/" + n, { ...cache, hour: firstHour + n, receipt: "storage/" + n })).kind, "ack")
+    }
+    assert.strictEqual((try settle("cache-retry", { ...cache, receipt: "retry" })).kind, "ack")
+    assert.strictEqual((try settle("cache-conflict", { ...cache, bytes: 1 })).kind, "refused")
+    assert.strictEqual((try settle("cache-zero", { ...cache, hour: firstHour + 13, bytes: 0 })).kind, "refused")
+    assert.strictEqual((try settle("cache-over", { ...cache, hour: firstHour + 13, bytes: cache.bytes + 1 })).kind, "refused")
+    assert.strictEqual((try settle("cache-org", { ...cache, org, hour: firstHour + 13 })).kind, "refused")
+    const boundaryBytes = Math.ceil(20 * gb / 3)
+    const next = { ...cache, hour: firstHour + 13, bytes: boundaryBytes - 1 }
+    const neighbor = ids.make("ProjectId")
+    assert.strictEqual((try settle("cache-next", next)).kind, "ack")
+    assert.strictEqual((try settle("cache-neighbor", { ...next, project: neighbor, bytes: 10 * gb })).kind, "ack")
+    assert.strictEqual((try wallet(payee, paying)).spent, repaired.spent)
+    assert.strictEqual((try settle("cache-byte", { ...cache, hour: firstHour + 14, bytes: 1 })).kind, "ack")
+    const cached = try wallet(payee, paying)
+    const statement = try (receipts.watch("billing", "" as InstanceKey, paying) |> Stream.take(%, 1) |> Stream.runCollect(%))
+    const storage = statement[0]?.rows?.filter(Schema.is(UsageReceiptSchema)).filter((entry) => entry.meter === "cache") ?? []
+    try Effect.try(() => {
+      assert.deepEqual([cached.spent - repaired.spent, cached.projectSpent - repaired.projectSpent, cached.machineProviderMilli - repaired.machineProviderMilli, cached.freeSecondsUsed - repaired.freeSecondsUsed], [1, 1, 575, 0])
+      assert.deepEqual(storage.map((row) => [row.project, row.readings, row.byteHours, row.quoted, row.charged, row.providerMilli]), [
+        [usageProject, 15, 260 * gb + boundaryBytes, 1, 1, 555], [neighbor, 1, 10 * gb, 0, 0, 20],
+      ])
+    })
     assert.strictEqual((try reserve("trial-build", "trial-turn", org)).kind, "ack")
     const checkoutDelivery = env.receiveWebhook(
       "stripe",
