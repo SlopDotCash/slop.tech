@@ -75,8 +75,8 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       }))(snapshot.json)
       return found.state.twins.harness.handoffs.filter(({ prompt }) => prompt.startsWith(`Execute swarm task ${name}-t`))
     }
-    const starts = (name: string, tier: SurplusTier, owner?: BuildOwner) => effect {
-      const accepted = try workers(name)
+    const starts = (name: string, tier: SurplusTier, owner?: BuildOwner, earlier: ReadonlyArray<{ readonly id: string }> = []) => effect {
+      const accepted = (try workers(name)).filter(({ id }) => !earlier.some((prior) => prior.id === id))
       const messages = cells.inFlight().flatMap(({ body, key, to }) =>
         body.kind === "wire" && body.wire === "swarmDispatchChat" ? [{ msg: body.msg, key, to }] : [])
       try same(messages.length, accepted.length)
@@ -126,7 +126,9 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same(try workers("unconfigured"), [])
 
     const original = try cells.at(projectCell)
-    const planInput = { person, tier: "High", tasks: 3, startable: 2, limit: 2 }
+    const owner = { person, tenure: "first" }
+    const planInput = { person, owner, tier: "High", tasks: 3, startable: 2, limit: 2 }
+    try original.command({ kind: "outside", type: "swarm.plan", body: { ...request, limit: 2 }, id: "no-builder" })
     try original.command({ kind: "outside", type: "swarm.plan", body: planInput, id: "no-instruction" })
     try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, instruction: "   " }, id: "empty-instruction" })
     try cells.settle()
@@ -140,7 +142,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try cells.advance(2_000)
     try cells.advance(2_000)
     try cells.settle()
-    const linked = try starts(project, "High")
+    const linked = try starts(project, "High", owner)
     try same([...linked.keys()].sort(), [`${project}-t1`, `${project}-t2`])
     const first = linked.get(`${project}-t1`)
     const second = linked.get(`${project}-t2`)
@@ -222,6 +224,21 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same(snapMerged.state.blocked, 0)
     try same(snapMerged.state.ready, 1)
     try same([snapMerged.state.running, snapMerged.readyForReview], [1, 0])
+    try rt.command({ kind: "signal", signal: wireSignal(threadCell, projectCell, key, "chatMergeSwarm", merge, 14) })
+    try cells.settle()
+    try cells.settle()
+    const thirdTask = `${project}-t3`
+    const refilled = try starts(project, "High", owner, resumedWorkers)
+    try same([...refilled.keys()], [thirdTask])
+    const third = refilled.get(thirdTask)
+    if (!third) throw new UnexpectedReply({ label: "Missing newly unblocked task" })
+    try same(new Set([first.thread, second.thread, third.thread]).size, 3)
+    const assigned = (try workers(project)).find((worker) => worker.id === third.receipt)
+    try same(calendar.filter((part) => assigned?.prompt.includes(part)), [calendar[2]])
+    const full = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "newly unblocked task started")
+    try same([full.state.running, full.state.ready, full.state.branches], [2, 0, 3])
+    try same(try prompts(), recorded)
+    try same(cells.usageReadings().length, 1)
 
     const toggled = try done<GoalSnapshot>(try transport.tool("swarm_setAutoMerge", { ...base, allowed: true }, ids.make("IdemKey")), "setAutoMerge")
     try check(toggled.state.autoMerge, "autoMerge enabled")
@@ -309,7 +326,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const failedKey = failed.goal as InstanceKey
     try reject("/llm/anthropic/v1/messages", 400)
     const instruction = "Exclude unavailable days from the calendar."
-    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, instruction, tier: "High", tasks: 3, startable: 3, limit: 2 }, id: "fail-planning" })
+    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, owner, instruction, tier: "High", tasks: 3, startable: 3, limit: 2 }, id: "fail-planning" })
     try cells.settle()
     try cells.settle()
     const deferred = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", failed, ids.make("IdemKey")), "read refused planning")
@@ -336,6 +353,25 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const one = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", failed, ids.make("IdemKey")), "only the requested retry")
     try same([one.state.retrying, one.state.waiting, one.state.ready, one.state.branches], [1, 1, 1, 2])
     eligible = person
+    try cells.deliverAll()
+    const beforeRefill = try workers(failed.goal)
+    const retryUsage = cells.usageReadings()
+    const retriedTask = replanned.get("planning-failed-t1")
+    if (!retriedTask) throw new UnexpectedReply({ label: "Missing second builder's retry" })
+    const handoff = { ...retriedTask, attempt: "Second", source: revision(`refs/heads/thread/${retryThread}`, "4".repeat(40)) }
+    try rt.command({ kind: "outside", type: "swarm.handIn", key: failedKey, body: handoff, id: "retry-review" })
+    try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, failedKey, "billingPauseSwarm", { paused: true }, 41) })
+    try cells.settle()
+    try cells.settle()
+    try same(try workers(failed.goal), beforeRefill)
+    try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, failedKey, "billingPauseSwarm", { paused: false }, 42) })
+    try cells.settle()
+    try cells.settle()
+    const resumedGoal = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", failed, ids.make("IdemKey")), "resume after the retry")
+    try same([resumedGoal.state.running, resumedGoal.state.waiting, resumedGoal.state.ready, resumedGoal.state.branches], [1, 1, 0, 3])
+    const sibling = try starts(failed.goal, "High", owner, beforeRefill)
+    try same([...sibling.keys()], ["planning-failed-t3"])
+    try same(cells.usageReadings(), retryUsage)
     try cells.deliverAll()
 
     const mixed = { ...base, goal: ids.make("ThreadId") }
@@ -444,7 +480,6 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const release = { ...base, goal: "released" }
     const releaseKey = release.goal as InstanceKey
-    const owner = { person, tenure: "first" }
     const releasePlan = { kind: "outside" as const, type: "swarm.plan", key: releaseKey, body: { person, owner, ...request, limit: 2 }, id: "release-plan" }
     try planReply(calendar)
     try rt.command(releasePlan)
@@ -473,6 +508,23 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     }
     const final = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", release, ids.make("IdemKey")), "released threads settle once")
     try same([final.state.phase, final.state.merged, final.state.dropped, final.state.ready, final.state.blocked], ["Stopped", 1, 1, 1, 0])
+    try cells.deliverAll()
+    const queued = { ...base, goal: "queued" }
+    const beforeQueue = cells.usageReadings().length
+    try planReply(calendar.slice(0, 2))
+    try reject(harness, 403)
+    try rt.command({ kind: "outside", type: "swarm.plan", key: queued.goal as InstanceKey, id: "queued-plan",
+      body: { person, owner, instruction, tasks: 2, startable: 2, limit: 1 } })
+    try cells.settle()
+    try cells.settle()
+    const refusedStart = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", queued, ids.make("IdemKey")), "preserve the refused task")
+    try same([refusedStart.state.waiting, refusedStart.state.running, refusedStart.state.ready], [1, 0, 1])
+    try cells.settle()
+    const replacement = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", queued, ids.make("IdemKey")), "fill a refused start with the next ready task")
+    try same([replacement.state.waiting, replacement.state.running, replacement.state.ready, replacement.state.branches], [1, 1, 0, 2])
+    try same([...(try starts(queued.goal, "Normal", owner)).keys()], ["queued-t2"])
+    try cells.deliverAll()
+    try same(cells.usageReadings().length, beforeQueue + 1)
     const beforePause = cells.usageReadings()
     for (const name of ["paused", "stopped"]) {
       const address = { ...base, goal: name }

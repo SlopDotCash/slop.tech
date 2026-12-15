@@ -593,6 +593,13 @@ If planning fails, those tasks wait for a retry without calling a worker.
 Retrying the plan for one task preserves the other tasks' reservations
 and never starts a sibling under the person who asked for the retry.
 
+When a place opens, a dependency clears or work resumes, the scheduler
+checks the goal and the free places again. It starts only ready tasks
+from the saved plan, using the original builder and their membership
+tenure for admission. A plan without a recorded builder cannot start
+more workers. A refused task stays waiting. Filling its place with
+another task neither retries it nor pays for another plan.
+
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
