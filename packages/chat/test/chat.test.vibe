@@ -1771,15 +1771,21 @@ it.live(`Edit an imported application across packages without replacing the fron
       runKey: backendKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
       diagnostic: "Check the result of the GET in server/check.mjs.",
     }, 32)
-    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Check the feed response.", files: [{ path: "server/check.mjs", content:
-        'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200) }' }],
-    } })
+    try scriptReplies(endpoints.llm,
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"], match: "check".repeat(21) } },
+      { kind: "tool_use", name: "inspect", input: { paths: ["server/check.mjs"] } },
+      { kind: "tool_use", name: "build", input: {
+        summary: "Check the feed response.", files: [{ path: "server/check.mjs", content:
+          'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200) }' }],
+      } },
+    )
     try runtime.command({ kind: "signal", signal: { ...backend, cause: { cell: from, area: "checks", key: backendKey, seq: 32 } } })
     try cells.deliverAll()
     const log = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
     const history = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(log.json)
     const repair = history.messages.at(-1)?.prompt ?? ""
+    try check(history.messages.some(message => message.prompt.includes("Retry inspect with up to 12 relative paths") &&
+      !message.prompt.includes("check".repeat(21))), "reject an invalid query and ask for one corrected read")
     const excerpt = history.messages.find(message => message.prompt.includes("Read-only test excerpt"))?.prompt ?? ""
     try check(excerpt.includes(testPath + " at line 4") && excerpt.includes("allow a full page") &&
       !excerpt.includes("far from the failing test"), "locate the test in its own package without treating a partial read as editable")

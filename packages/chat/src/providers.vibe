@@ -395,20 +395,26 @@ const snapshot = () => {
   const candidates = paths.slice(0, 60).filter(name => !query || rank(name) <= 2);
   const sizes = batch(candidates, "--batch-check=%(objectsize)").toString().split("\\n").map(Number);
   let testExcerpt;
-  const targetSize = sizes[candidates.indexOf(target)];
-  if (focus?.reason && target && /(?:^|\\/)test\\//.test(target) && targetSize > 128 * 1024 && targetSize <= 2 * 1024 * 1024) {
-    const source = git("show", ":" + target);
+  const excerpt = source => {
     const rows = source.split("\\n");
     const begin = Math.max(0, focus.line - 5);
     if (rows[focus.line - 1] && !source.includes("\\0") && !source.includes("\\ufffd")) {
-      const block = rows.slice(begin, begin + 48).map((line, i) => (i + begin + 1) + " " + line.slice(0, 480)).join("\\n");
-      const size = Buffer.byteLength(JSON.stringify({ testExcerpt: block }));
-      if (bytes + size <= 168 * 1024) {
-        testExcerpt = block;
-        bytes += size;
+      const block = rows.slice(begin, begin + 48).map((line, i) => (i + begin + 1) + " " + line.slice(0, 480));
+      while (block.length >= focus.line - begin) {
+        const part = block.join("\\n");
+        const size = Buffer.byteLength(JSON.stringify({ testExcerpt: part }));
+        if (bytes + size <= 168 * 1024) {
+          testExcerpt = part;
+          bytes += size;
+          break;
+        }
+        block.pop();
       }
     }
-  }
+  };
+  const test = focus?.reason && target && /(?:^|\\/)test\\//.test(target) ? target : undefined;
+  const targetSize = sizes[candidates.indexOf(test)];
+  if (test && targetSize > 128 * 1024 && targetSize <= 2 * 1024 * 1024) excerpt(git("show", ":" + test));
   const readable = candidates.filter((_, i) => sizes[i] <= 128 * 1024);
   const content = batch(readable, "--batch");
   let offset = 0;
@@ -421,7 +427,10 @@ const snapshot = () => {
     offset = start + sizeInGit + 1;
     if (text.includes("\\0") || text.includes("\\ufffd")) continue;
     const size = Buffer.byteLength(JSON.stringify({ [name]: text }));
-    if (bytes + size > 168 * 1024) continue;
+    if (bytes + size > 168 * 1024) {
+      if (name === test) excerpt(text);
+      continue;
+    }
     files[name] = text;
     bytes += size;
   }

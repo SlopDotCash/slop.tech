@@ -569,7 +569,7 @@ ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
 For a test failure resolve its location only in the exact submitted
 revision. Show the agent the relevant test and ask for the implementation
-it exercises. When the file is too large to include, offer a read-only
+it exercises. When the file exceeds the file or prompt limit, offer a read-only
 excerpt around the matched line. Bound this read to a tracked test of
 at most two MiB and the existing prompt budget. A partial read never
 counts as permission to replace a file. Keep the tests and their
@@ -622,10 +622,10 @@ already staged. Ask for one smaller module under the same turn, subject
 to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
-the same conditions. A settled write or build call with invalid input
-also discards its entire batch. Ask for a corrected call using relative
-source paths. Never infer a destination or save the other files from
-that call. Cutoffs, invalid calls, repeated writes and conflicts with the
+the same conditions. Discard the entire input of an invalid inspect, write
+or build call. Ask for a corrected call using relative source paths. For
+an invalid inspection, repeat the path and search limits. Never infer
+a destination or save the other files from that call. Cutoffs, invalid calls, repeated writes and conflicts with the
 supplied runtime share one recovery. A provider refusal or a question
 is never a request to retry a write.
 A second interruption before a successful change stops the attempt.
