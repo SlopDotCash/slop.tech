@@ -1,5 +1,5 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, type RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { revisionStep } from "../gen/containers.ts"
