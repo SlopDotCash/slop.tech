@@ -194,8 +194,9 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
         const signal = AbortSignal.timeout(4000);
         let pid: number | undefined;
         try {
-          const [ready] = await once(job.stdout, "data", { signal });
-          pid = Number(ready);
+          const [ready]: unknown[] = await once(job.stdout, "data", { signal });
+          if (!Buffer.isBuffer(ready)) throw new Error("Missing worker id");
+          pid = Number(ready.toString("utf8"));
           expect(pid).toBeGreaterThan(1);
           const closed = once(job, "close", { signal });
           stopApplicationCheck(job);
