@@ -92,7 +92,8 @@ in for the upload. Keep the last good preview while a new check runs.
 
 Before passing a backend preview, prepare its private database, then
 fetch the page directly from the uploaded Worker. If the isolated
-journey identified a safe signed-out read, check that endpoint too.
+journey identified a safe signed-out read, check that endpoint too
+with the same `Accept: application/json` header used in isolation.
 Use only the preview's own bindings. Never run these requests on main
 or forward visitor credentials. A missing dispatcher, bad response or
 different revision keeps the previous preview in place. Retry a

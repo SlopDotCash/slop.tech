@@ -313,7 +313,9 @@ const JOURNEYS = [
     if (planTiers[0] !== "High" || planTiers.at(-1) !== "Normal") throw new Error("changing the model changed an accepted request or missed the next one");
     if (!await page.evaluate(() => VC.canGenerate(VC.state))) throw new Error("the trial lost access after sending a prompt");
     if (await has('.chat-foot [role="status"]:has-text("Free includes")')) throw new Error("The trial meter is visible in Chat");
-    at("the trial is on the meter"); await nav("usage"); await see("Trial points", "Free prompts left", "Free build time left", "Add a card");
+    at("the trial is on the meter");
+    await expect('[data-go="usage"][aria-label*="monthly cap 166.67 points, 16.67 points left in trial"]', "the meter must distinguish trial points from the monthly cap");
+    await nav("usage"); await see("Trial points", "Free prompts left", "Free build time left", "Add a card");
     if (await visible('[data-go="admin"]').count()) throw new Error("a new person sees the Staff console");
     at("signed-in home carries dropped attachment directly into chat");
     await open("home");

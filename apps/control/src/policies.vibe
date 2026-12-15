@@ -144,11 +144,10 @@ export function usageAdmission(cells: WorkCells): NonNullable<ProviderInputsShap
 }
 
 export function generationAdmission(cells: WorkCells): GenerationAdmission {
+  const admit = projectAdmission(cells)
   return (cell, person, owner) => effect {
-    if (cell.kind !== "project") throw { retryable: false }
-    const status = try Effect.exit(queuedWork(cells, cell.org, cell.project, "generation", person, owner))
-    if (Exit.isFailure(status)) throw { retryable: true }
-    if (status.value !== "ready") throw { retryable: false }
+    const status = try admit(cell, "generation", person, owner)
+    if (status !== "ready") throw { retryable: status === "unavailable" || status === "provisioning" }
   }
 }
 
