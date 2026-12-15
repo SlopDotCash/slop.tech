@@ -929,6 +929,10 @@ pure val eval_witness_sometimesAllKindsRun =
 
 ```quint
 pure def sometimesStoppedButOpen(t: Thread): bool = t.stage == Working and t.agents == 0
+
+pure val eval_witness_sometimesStoppedButOpen =
+  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("stopSubagent", Person),
+   ("runCommand", Agent), ("stopAgent", Person))
 ```
 
 ## Story: Decide what waits on me
