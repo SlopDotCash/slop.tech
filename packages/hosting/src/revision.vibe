@@ -251,7 +251,10 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
   }, signal)
   if (output.scriptName !== scriptName || !output.etag) throw new Error("Cloudflare did not confirm the tenant script")
   await reservation?.confirm(output.etag)
-  if (server?.migrations && scope === "-test") await prepareDatabase(config, scriptName)
+  if (server && scope === "-test") {
+    if (server.migrations) await prepareDatabase(config, scriptName)
+    await checkUploadedPreview(config, scriptName, revision.sha, server, signal)
+  }
   const storage = server?.postgres ? server.buckets.length ? "postgresAndFiles" : "postgres"
     : server?.buckets.length ? "databaseAndFiles" : "database"
   return {
@@ -260,6 +263,21 @@ async function upload(config: RevisionTarget, build: BuiltRevision, signal: Abor
     ...(server?.schedules?.length ? { schedules: server.schedules } : {}),
     ...(server?.sessionCookie ? { sessionCookie: server.sessionCookie } : {}),
     ...(server?.migrations ? { migrations: true } : {}),
+  }
+}
+
+async function checkUploadedPreview(config: DispatchConfig, script: string, sha: string, server: RevisionServer, signal: AbortSignal) {
+  if (!config.invoke) throw new RevisionUploadFailed({ retryable: false, issue: "serverPreviewPage" })
+  const reads = [{ path: "/", status: 200 }, ...(server.previewRead ? [server.previewRead] : [])]
+  for (const { path, status } of reads) {
+    const issue = path === "/" ? "serverPreviewPage" as const : "serverPreviewRead" as const
+    let observed: number
+    try {
+      observed = await config.invoke(script, {}, { sha, path, status, signal })
+    } catch {
+      throw new RevisionUploadFailed({ retryable: true, issue })
+    }
+    if (observed !== status) throw new RevisionUploadFailed({ retryable: false, issue })
   }
 }
 

@@ -413,8 +413,11 @@ Carry the requirement to check another session from the plan through
 corrections, edits and repairs of the same project. Save it with the
 approved checks. Restore it with the source when changing revisions.
 For required text, refuse a value that contains only spaces. Test the
-boundary at the API. When a list changes, check its contents and order
-before and after reloading, then verify what a second person should see.
+boundary at the API. Keep required controls and their semantics in
+the page and its checks. For an ordered list, save distinct records.
+Assert their relative positions immediately, after reloading and in the
+second browser when they should be shared. Finding each record somewhere
+on the page does not establish their order.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -489,6 +492,20 @@ For a targeted repair on a submitted revision, let the agent submit a
 summary and exact replacements together. Apply them only to the files
 shown for the repair, in order. If any excerpt is absent, repeated or
 unchanged, discard all replacements and ask for a corrected batch.
+Offer a small set of exact changes for the model to review when
+a reported failure and the visible source point to them. Include both
+sides of a list ordering mismatch when identifiable. Never suggest a
+duplicate sort key. Skip ambiguous controls and edits to a check itself.
+A loading-state suggestion must concern the form hidden during the
+read. Let people type while it loads and guard submitting a change
+before the initial read finishes. Group dependent replacements under
+one number so the model cannot choose just part of a control change.
+Offer a numbered choice in the build tool. Keep the write tool for
+custom edits and keep accepting exact repairs from earlier clients.
+Never apply a suggestion without a selection. Number the visible
+suggestions from one for this reply alone. Reject a repeated or
+unknown number and the entire batch containing it. Recheck uniqueness
+as each edit applies. Keep test expectations and data access unchanged.
 Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
 
@@ -509,15 +526,25 @@ clarify the data and narrow the lookup to its intended target. If an
 earlier setup request created a second match, distinguish the setup
 value and retain the original browser interactions. Never select an arbitrary match to make a check pass. When an assertion
 fails, show the agent its exact location and the immediately preceding
-steps from the submitted journey. If the assertion points to a planned
+steps from the submitted journey. Separate the failed expression from
+the earlier steps so an unrelated successful assertion cannot misdirect
+the repair. For a rendered control, start with its element and component
+types. For small corrections prefer a few unique tokens over a copy of
+a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
 actual input against the requirement before editing a handler. For a
 length limit, test strings of the boundary length and one over it.
 Keep the expected status when correcting a mistaken input. When only
-the order of the records differs, look first at how the page refreshes
-the list after a change. Inspect the server query when the fresh data
-is in the wrong order too. Compare the result with the approved behavior
+the order of the records differs, show the page and the server query
+together. Check how the page updates and how the query breaks ties.
+Compare both with the approved behavior
 before editing. Preserve every acceptance condition.
+
+Keep the main controls on screen while a new read is pending. When
+the explorer repeatedly loses all actions on reload, start with the
+page. Preserve the request and its outcome. Make loading feedback
+local to the data and protect unsaved input from late responses.
+
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.

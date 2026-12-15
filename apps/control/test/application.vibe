@@ -562,7 +562,8 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     if (server?.email) bindings.push({ type: "send_email", name: server.email, allowed_sender_addresses: ["from@example.org"], allowed_destination_addresses: ["to@example.org"] })
     const connections = JSON.stringify([{ accountId, namespace: dispatchNamespace, org, project, ref, bindings }])
     const config = { ...dispatch, connections }
-    const artifact = try Effect.mapError(uploadRevision(trackedDispatch(db, config), build), () => "previewUpload")
+    const artifact = try Effect.mapError(uploadRevision(trackedDispatch(db, config), build), error =>
+      error.issue === "serverPreviewRead" ? "previewApi" : error.issue === "serverPreviewPage" ? "previewAccess" : "previewUpload")
     const publication = tenantPublication(db, "production", config)
     if (!publication.registerPreview) throw "previewRegistration"
     const preview = { org, project, threadId: thread, thread: threadNumberOf(thread), sha, version: 1,

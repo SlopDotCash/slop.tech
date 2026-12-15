@@ -90,6 +90,15 @@ all ten successful stages and the uploaded revision's Worker name and
 ETag. A version number, HTML or a report for an older push cannot stand
 in for the upload. Keep the last good preview while a new check runs.
 
+Before passing a backend preview, prepare its private database, then
+fetch the page directly from the uploaded Worker. If the isolated
+journey identified a safe signed-out read, check that endpoint too.
+Use only the preview's own bindings. Never run these requests on main
+or forward visitor credentials. A missing dispatcher, bad response or
+different revision keeps the previous preview in place. Retry a
+temporary dispatch failure within the check's existing retry limit.
+Report the failing step without returning tenant headers or bodies.
+
 ```quint
 pure val threadValues = Set(1, 2)
 pure val eval_refuse_canPush = { thread: 0 }

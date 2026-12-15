@@ -44,6 +44,7 @@ export type {
   CloudflareObservabilityResult,
   CustomHostnameResult,
   DispatchConfig,
+  PreviewInvocation,
   DurableObjectMigration,
   HyperdriveResult,
   StaticAsset,

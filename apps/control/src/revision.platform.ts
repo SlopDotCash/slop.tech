@@ -1,4 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
+import { matchesPreviewResponse, mayProbePreview } from "@vc/checks";
+import type { PreviewInvocation } from "@vc/hosting";
 import type { R2ObjectBody } from "@cloudflare/workers-types";
 import { fetchWithoutRedirect, AppResources, CompilerFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
@@ -80,15 +82,32 @@ interface ScheduledInvocation {
 export function tenantInvoker(dispatcher: unknown) {
   if (!dispatcher || typeof dispatcher !== "object" || !("get" in dispatcher) || !callable(dispatcher.get)) return undefined;
   const get = dispatcher.get.bind(dispatcher);
-  return async (script: string, headers: Record<string, string>, schedule?: ScheduledInvocation) => {
+  return async (script: string, headers: Record<string, string>, invocation?: ScheduledInvocation | PreviewInvocation) => {
     const worker = get(script);
     if (!worker || typeof worker !== "object" || !("fetch" in worker) || !callable(worker.fetch)) throw new Error("Missing application handler");
-    const reply: unknown = await worker.fetch(new Request(schedule?.url ?? "https://app.invalid/", {
-      method: "POST", headers, redirect: "manual", signal: schedule?.signal,
+    const preview = invocation && "path" in invocation ? invocation : undefined;
+    const page = preview?.path === "/";
+    const url = invocation && "url" in invocation ? invocation.url : "https://app.invalid" + (preview?.path ?? "/");
+    const reply: unknown = await worker.fetch(new Request(url, {
+      method: preview ? "GET" : "POST", redirect: "manual",
+      signal: preview ? AbortSignal.any([preview.signal, AbortSignal.timeout(30_000)]) : invocation?.signal,
+      headers: preview ? page ? { accept: "text/html", "x-slop-navigate": "1" } : { accept: "application/json" } : headers,
     }));
     if (!(reply instanceof Response)) throw new Error("Missing application response");
-    await reply.body?.cancel();
-    return reply.status;
+    const reader = reply.body?.getReader();
+    try {
+      if (!preview) return reply.status;
+      const type = reply.headers.get("content-type") ?? "";
+      const html = /^\s*text\/html(?:\s*;|\s*$)/i.test(type);
+      if (reply.status >= 500) throw new Error("Preview temporarily unavailable");
+      if (/^\s*text\/event-stream\b/i.test(type)) return 0;
+      const chunk: unknown = page && html && reply.status === 200 ? (await reader?.read())?.value : undefined;
+      const content = chunk instanceof Uint8Array && chunk.byteLength > 0;
+      const current = reply.headers.get("x-slop-revision") === preview.sha;
+      return matchesPreviewResponse(current, page, html, content, reply.status, preview.status) ? reply.status : 0;
+    } finally {
+      await reader?.cancel();
+    }
   };
 }
 
@@ -136,12 +155,14 @@ export async function readManifest(body: NonNullable<Response["body"]> | R2Objec
     if (!server || !code) return { assets };
     if (await digest("sha256", code) !== `sha256:${server.sha256}`) throw new InvalidManifest("Server digest mismatch");
     const { database, buckets, postgres, services, secrets, settings, generatedKeys, schedules, migrations, email, mode, origins, sessionCookie, readOnly } = server;
+    const { previewRead } = server;
+    if (previewRead && !mayProbePreview("GET", previewRead.status, true, !!sessionCookie)) throw new InvalidManifest("Invalid preview read");
     const names = [database, postgres, email, ...buckets, ...(services ?? []).map(service => service.name), ...(secrets ?? []),
       ...(settings ?? []), ...(generatedKeys ?? []), ...(origins ?? [])].filter(Boolean);
     if (new Set(names).size !== names.length || new Set(schedules).size !== (schedules?.length ?? 0) ||
         Boolean(database) === Boolean(postgres) || (migrations && !database) || (sessionCookie && readOnly)) throw new InvalidManifest("Invalid application bindings");
     return { assets, server: {
-      code, mode, database, buckets, ...(postgres && { postgres }), ...(services && { services }),
+      code, mode, database, buckets, ...(previewRead && { previewRead }), ...(postgres && { postgres }), ...(services && { services }),
       ...(origins?.length && { origins }), ...(sessionCookie && { sessionCookie }), ...(readOnly && { readOnly }),
       ...(settings?.length && { settings }), ...(generatedKeys?.length && { generatedKeys }),
       ...(secrets && { secrets }), ...(schedules && { schedules }), ...(migrations && { migrations }), ...(email && { email }),

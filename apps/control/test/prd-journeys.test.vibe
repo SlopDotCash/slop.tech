@@ -614,6 +614,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
       const bundle = try promise(async () => readManifest(await packageCommit(remote, branch, sha, readToken, packCommand), sha))
       try same(bundle.assets.map(asset => asset.path).sort(), ["/app.js", "/index.html"])
       try same(bundle.server?.mode, "api")
+      try same(bundle.server?.previewRead, { path: "/api/me", status: 401 })
       return { sha, bundle }
     }
     const registry = try Effect.acquireRelease(Effect.sync(() => memoryD1()), (db) => Effect.sync(db.close))
@@ -646,7 +647,18 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
         orgSlug: org.toLowerCase().replace("_", "-"), projectSlug: project.toLowerCase().replace("_", "-"),
         scriptName: artifact.scriptName, etag: artifact.etag, sessionCookie: artifact.sessionCookie, connections: artifact.connections }
     }
+    const backend = first.bundle.server
+    if (!backend) return try Effect.die("Expected the discussion backend")
+    const rejectedSha = sha256Of("signed-out response mismatch").slice(0, 40)
+    const mismatch = try Effect.result(uploadRevision(tracked, {
+      revision: { org, project, sha: rejectedSha, ref: branch, id: pushId({ org, project }, branch, rejectedSha) },
+      assets: first.bundle.assets, server: { ...backend, previewRead: { path: "/api/me", status: 403 } },
+    }))
+    try same(Result.isFailure(mismatch) ? mismatch.failure.issue : "uploaded", "serverPreviewRead")
     const preview = try uploadPreview(first, 1)
+    try same(try Effect.tryPromise(signal => dispatch.invoke(preview.scriptName, {}, {
+      path: "/", sha: rejectedSha, status: 200, signal,
+    })), 0)
     try promise(() => checkPreviewStorageInWorker(registry.raw, dispatch, branch))
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })
     const extended = tenantPublication(db, "production", { ...dispatch, connections: JSON.stringify(grants.map(grant => ({
@@ -693,11 +705,11 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const grant = access.headers.get("set-cookie")?.split(";")[0]
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
-    try same(try previewApi(serve, root, grant, first.sha, "project", discussionProject.apiChecks, true), "page")
+    try same(try previewApi(serve, root, grant, first.sha, "project",
+      discussionProject.apiChecks.filter(row => row.path !== "/api/me"), true), "page")
     try same(try previewApi(serve, root, grant, first.sha, "project", [
-      ...discussionProject.apiChecks,
       { story: "Keep member data private", method: "GET", path: "/api/member/:id", status: 403 },
-      { story: "Keep member data private", method: "GET", path: "/api/me", status: 401 },
+      ...discussionProject.apiChecks,
     ], true), "protected")
     try same(try previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
@@ -2263,7 +2275,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2283,7 +2295,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 continue
               }
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, network: 9, source: 9 }[fault])
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)

@@ -1566,6 +1566,64 @@ export default function App() {
     try check(unchanged.buildState.error?.includes("repeated the same edit") === true, "an unchanged submission has only one recovery")
     try same([unchanged.buildState.phase, unchanged.buildState.repairs, unchanged.previewReady, unchanged.canMerge], ["failed", 1, false, false])
     try same([unchanged.buildState.sha, unchanged.buildState.runKey, try head(fresh.repo, branch)], [renamed.buildState.sha, key, renamed.buildState.sha])
+    const screen = catalogPage("Browse plants")
+    const client = screen.content.replace("  return <main>", '  const [loading] = useState(false)\n  return <main>' +
+      '{loading ? (<p>Loading</p>) : (<form><input type="text" aria-label="Notes" /><button type="submit">Save</button></form>)}')
+    const checkPath = "server/check.mjs"
+    const oldJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    const journey = oldJourney.text.slice(0, oldJourney.text.lastIndexOf("}")) +
+      '\n  const names = await site.page.locator("p").allTextContents()\n  assert.deepEqual(names, names.toSorted())' +
+      '\n  assert.equal(await site.page.getByLabel("Notes").evaluate(el => el.tagName), "TEXTAREA")\n}'
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Add notes and check the sort order.", files: [{ path: screen.path, content: client }, { path: checkPath, content: journey }],
+    } })
+    try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Sort the catalog and add a text area for notes." }, ids.make("IdemKey")), "review the displayed catalog")
+    try fresh.cells.deliverAll()
+    for (const seq of [38, 39]) {
+      const before = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the catalog controls")
+      const attemptKey = before.buildState.runKey as InstanceKey
+      const latest = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+        runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
+        focus: seq === 38 ? { assertion: 4, order: true } : { assertion: 5 },
+      }, seq)
+      try scriptReplies(fresh.endpoints.llm,
+        { kind: "tool_use", name: "build", input: {
+          summary: "Reject an unavailable or repeated suggestion.", edits: seq === 38 ? [1] : [1, 1],
+        } },
+        { kind: "tool_use", name: "build", input: {
+          summary: seq === 38 ? "Display plants in order." : "Allow multiple lines of notes.",
+          edits: seq === 38 ? [{ path: worker, before: "Response.json(plants)", after: "Response.json(plants.toSorted())" }]
+            : [1, { path: screen.path, before: 'aria-label="Notes"', after: 'aria-label="Notes" spellCheck' }],
+        } },
+      )
+      try runtime.command({ kind: "signal", signal: { ...latest, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
+      try fresh.cells.deliverAll()
+      const transcript = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+      const messages = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(transcript.json)
+      const request = messages.messages.at(-1)?.prompt ?? ""
+      try check(request.includes("That whole batch was discarded"), "reject an unavailable or repeated suggestion atomically")
+      if (seq === 38) try check(request.includes("Response.json(plants)") && request.includes("plants.map") &&
+        request.includes("submit handler") && request.includes("server query"), "compare the page and server ordering in one repair")
+      else try check(request.includes("assertion failed in server/check.mjs at line 5") && request.includes("rendered control") &&
+        request.includes("rows={3}"), "identify the failing control separately from the previous list check")
+    }
+    const notes = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    const edited = client.replace('<input type="text" aria-label="Notes"', '<textarea rows={3} aria-label="Notes" spellCheck')
+    try same(notes.text, edited)
+    const pending = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the form on refresh")
+    const pendingKey = pending.buildState.runKey as InstanceKey
+    const reload = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: pendingKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 40)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Keep the form mounted and wait for saved data before accepting a write.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...reload, cause: { cell: from, area: "checks", key: pendingKey, seq: 40 } } })
+    try fresh.cells.deliverAll()
+    const ready = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(ready.text, edited.replace(") : (", ") : null}{(").replace('type="submit"', 'type="submit" disabled={loading}'))
+    const finalJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(finalJourney.text, journey)
   }
 })
 

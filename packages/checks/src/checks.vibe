@@ -368,6 +368,8 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   serverMail: "Email is not connected for this environment. Ask an owner to approve the sender and recipients.",
   serverService: "A Worker service or its required entrypoint is not connected for this environment. Check the project’s approved services.",
   serverSchedule: "The scheduled job could not run. Check the scheduled handler and the declared times.",
+  serverPreviewPage: "The app passed in isolation, but the uploaded preview did not serve this version’s home page. Retry checks. The previous preview is unchanged.",
+  serverPreviewRead: "The uploaded preview’s API did not match the signed-out check. Review the preview connections and retry checks.",
   serverMigration: "The database could not apply the migration. Check the order and SQL. Keep previously applied migrations unchanged.",
   serverJourney: "The backend check failed. Exercise the API in server/check.mjs and verify the result with a second request against a fresh database.",
   serverBrowserSetup: "The build machine could not start Chromium. Retry the check on a fresh machine.",
@@ -380,6 +382,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
   listResponse: "A screen expected a list and received a different value. Check what the server returns and which field the screen displays.",
+  explorerReload: "The page lost its controls after reloading. Keep the form visible while data loads and check that empty or failed reads leave a usable page.",
   explorerTimeout: "The browser timed out while starting or capturing the page. Retry the build on a fresh machine.",
 }
 
@@ -441,7 +444,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
     issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
-    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse"
+    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse" || issue === "explorerReload"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
   const fault = probe && "check" in probe ? probe : undefined
@@ -461,7 +464,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const focus: FailureGuidance["focus"] = compiler ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
-    : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
+    : issue === "listResponse" ? "list" : issue === "explorerReload" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
