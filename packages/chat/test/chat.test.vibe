@@ -1550,6 +1550,22 @@ export default function App() {
         try same(retry.kind, "NotAnInput")
       }
     }
+    const rename = submitReview("Browse plants")
+    try scriptReplies(fresh.endpoints.llm, rename, rename, rename)
+    try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Rename the button to Browse plants." }, ids.make("IdemKey")), "Change the catalog after the last repair")
+    try fresh.cells.deliverAll()
+    const renamed = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the renamed catalog")
+    try same([renamed.buildState.phase, renamed.buildState.repairs], ["checking", undefined])
+    const key = renamed.buildState.runKey as InstanceKey
+    const rejected = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: key, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
+    }, 37)
+    try runtime.command({ kind: "signal", signal: { ...rejected, cause: { cell: from, area: "checks", key, seq: 37 } } })
+    try fresh.cells.deliverAll()
+    const unchanged = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Keep the report when the same edit repeats")
+    try check(unchanged.buildState.error?.includes("repeated the same edit") === true, "an unchanged submission has only one recovery")
+    try same([unchanged.buildState.phase, unchanged.buildState.repairs, unchanged.previewReady, unchanged.canMerge], ["failed", 1, false, false])
+    try same([unchanged.buildState.sha, unchanged.buildState.runKey, try head(fresh.repo, branch)], [renamed.buildState.sha, key, renamed.buildState.sha])
   }
 })
 

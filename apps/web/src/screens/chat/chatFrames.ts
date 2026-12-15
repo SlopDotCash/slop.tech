@@ -146,6 +146,17 @@ export const SwarmGoalSchema = Schema.Struct({
   running: Schema.Boolean,
 })
 
+// spec/swarm/index.md, "A goal is done only when no task is left and the checks pass on the result"
+const WorkerGoalFrame = Schema.Union([
+  Schema.Struct({ phase: Schema.Literals(["Draft", "Running", "Stopped"]), checked: Schema.Boolean }),
+  Schema.Struct({ phase: Schema.Literal("Done"), checked: Schema.Literal(true) }),
+])
+
+export const workerGoalOf = (org: OrgId, project: ProjectId, goal?: string): CellWatch<typeof WorkerGoalFrame.Type> | undefined =>
+  goal !== undefined && ids.parse("OrgId", org) && ids.parse("ProjectId", project)
+    ? { schema: WorkerGoalFrame, cell: { kind: "project", org, project }, area: "swarm", key: goal as InstanceKey }
+    : undefined
+
 export const ChatFrameSchema = Schema.Struct({
   autoMerge: Schema.optional(Schema.Boolean),
   goal: Schema.optional(SwarmGoalSchema),
