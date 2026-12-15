@@ -437,6 +437,11 @@ pure val eval_witness_canSteerTask =
 
 ### A goal is done only when no task is left and the checks pass on the result
 
+Once every task is merged or dropped, the project chat finishes the goal
+automatically when checks pass on its last merge to main. Repeated results
+close the goal only once. A goal that cannot accept the result leaves
+other goals waiting on the same commit free to accept it.
+
 ```quint
 pure def canFinishGoal(g: Goal): bool =
   g.phase == Running and unfinished(g) == 0 and g.checked
