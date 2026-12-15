@@ -153,6 +153,12 @@ const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), apiChe
 const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(SourceFile) })
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
 const Confirmation = Schema.Struct({ summary: Build.fields.summary })
+const AddedForm = Schema.Struct({
+  ...Confirmation.fields,
+  form: Schema.NonEmptyString.check(Schema.isMaxLength(16384)).annotate({
+    description: "One complete JSX form. Begin with <form and end at </form>. Keep the rest of the screen out. Use the existing handler, state and field types. Label each input.",
+  }),
+})
 const Repair = Schema.Struct({ ...Confirmation.fields, edits: Schema.Array(Edit).check(Schema.isMinLength(1), Schema.isMaxLength(50)) })
 const Numbered = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))
 const Selection = Schema.Struct({
@@ -232,6 +238,11 @@ const repairRevision = {
   name: build.name, description: "Submit a targeted repair now. Replace unique excerpts from the files shown. Use write for complete modules.",
   input_schema: Schema.toJsonSchemaDocument(Repair, strict).schema,
 }
+const formRepair = {
+  name: build.name,
+  description: "Add a missing form to the start of the page. Slop keeps all existing code. Use write for a different repair.",
+  input_schema: Schema.toJsonSchemaDocument(AddedForm, strict).schema,
+}
 const migrationRepair = {
   name: build.name, description: "Submit new migration files with a short summary. Never edit a committed migration. To change existing queries, use write.",
   input_schema: Schema.toJsonSchemaDocument(Schema.Struct({
@@ -264,7 +275,7 @@ export interface CoordinatorContext {
   readonly entry?: string
   readonly choices?: boolean
   readonly allShown?: boolean
-  readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test"
+  readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
 }
 
 /** @throws {never} */
@@ -277,7 +288,8 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   const review = choices ? reviewChoices : confirmReview
-  const submit = !committed || !repair ? build : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
+  const submit = !committed || !repair ? build : repair === "form" ? formRepair
+    : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
     : phase === "staged" ? [stage, part === "AppReview" || (committed && repair) ? review : build] : [stage, submit, question]
   return offerInspection(committed, phase === "staged", !!allShown) ? [...tools, inspect] : tools
@@ -538,9 +550,11 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."
       : "Compare the route, browser behavior and check. Correct the implementation or a mistaken test without reducing coverage.",
-    choices ? "Choose only the suggested edits that implement the plan. Each number applies all replacements shown for one fix. Do not retype the supplied code. Use write if you need a different edit."
+    repair === "form" ? "The page has a handler with no caller. Insert just the missing form, letting the platform preserve the existing JSX."
+      : choices ? "Choose only the suggested edits that implement the plan. Each number applies all replacements shown for one fix. Do not retype the supplied code. Use write if you need a different edit."
       : "Prefer write with files: [] and edits: [{path, before, after}]. Copy one short, unique excerpt exactly from the file. Change only what is necessary. Use relative paths and keep each file in one batch. If replacing a module, supply its full corrected content.",
     phase === "staged" ? "The change is already staged. Review it and confirm with build using only a short summary of the cause and fix. Only use write again for additional corrections."
+      : repair === "form" ? "Call build with summary and form. Provide the JSX form by itself. Preserve validation. Avoid navigation when submitting. For a different fix use write."
       : repair === "database" ? "To add a new numbered SQL migration use build with a summary and files. To edit an existing query use write. Never modify a committed migration."
       : choices ? "Call build with a short summary and edits containing the selected numbers. Each number must be listed once. Do not claim the checks passed."
       : "Call build with a brief summary of the cause and the minimal exact edits. Include the path and a unique before and after string for each correction. Never include an unchanged edit. Do not claim the checks passed.",
@@ -643,7 +657,8 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 
 /** @throws {never} */
 export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false,
-  { entry, part, repairSource, options }: {
+  { entry, part, repairSource, options, insertion }: {
+    insertion?: { readonly path: string; readonly tag: string; readonly handler: string }
     entry?: string
     part?: ApplicationPart
     repairSource?: Readonly<Record<string, string>>
@@ -686,6 +701,17 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   }
   if (call.name !== design.name && call.name !== build.name) return undefined
   if (call.name === build.name && repairSource && (!staged || part === "AppReview")) {
+    if (insertion && !staged) {
+      const submitted = Option.getOrUndefined(Schema.decodeUnknownOption(AddedForm)(call.input, strict))
+      const form = submitted?.form.trim()
+      if (!submitted?.summary.trim() || !form || !/^<form\b[\s\S]*<\/form>$/.test(form) ||
+          form.match(/<\/?form\b/g)?.length !== 2 || /<\/?(?:main|html|body)\b|\.\.\.\s*\(/.test(form) ||
+          !Array.from(form.matchAll(/\bon(?:Click|Submit)\s*=\s*\{[^<]*?\}(?=\s|>)/g),
+            event => event[0].match(/[\w$]+/g)?.includes(insertion.handler)).some(Boolean)) return undefined
+      const { path, tag } = insertion
+      const files = applyEdits({ files: [], edits: [{ path, before: tag, after: tag + "\n" + form }] }, repairSource)
+      return files ? validatedChanges({ files, summary: submitted.summary }, hasApp) : undefined
+    }
     const patch = Option.getOrUndefined(Schema.decodeUnknownOption(WithOptions)(call.input, strict))
     if (patch?.summary.trim()) {
       const selected = new Set<number>()

@@ -578,7 +578,14 @@ the implementation, tests and runtime dependencies intact.
 Read the first screen on an empty database. When a visitor can create
 the first record, that action has to be reachable without any records
 already present. Connect the form to its handler and make failures
-recoverable. A child action must use the selected parent. A route
+recoverable. During review, look for action handlers that nothing
+calls. When a failed browser check finds no controls and the page has
+one unused handler, one main element and no form, the agent can supply
+the missing form alone. Require the complete form, including a reference
+to the handler. Insert it at the start of the visible main element,
+leaving all existing content and checks in place. Do not invite this
+shortcut for ambiguous pages or after staging a change.
+A child action must use the selected parent. A route
 parameter in the plan stands for the actual ID returned by the app.
 For a new journey, derive the input fields, actions and persisted data
 from the staged app. Never copy values or fields from an example.
@@ -786,6 +793,14 @@ pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused:
 pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
+
+pure def offerForm(firstScreen: bool, mainElements: int, handlers: int, hasForm: bool, staged: bool): bool =
+  firstScreen and mainElements == 1 and handlers == 1 and not(hasForm) and not(staged)
+
+pure def lawInsertOnlyMissingForm(firstScreen: bool, mainElements: int, handlers: int, hasForm: bool, staged: bool): bool =
+  (offerForm(firstScreen, mainElements, handlers, hasForm, staged) implies
+    (firstScreen and mainElements == 1 and handlers == 1 and not(hasForm) and not(staged))) and
+  offerForm(true, 1, 1, false, false)
 
 pure def mayOfferClosing(code: str, sourceMatches: bool, locations: int): bool =
   code == "TS1005" and sourceMatches and locations >= 1 and locations <= 4

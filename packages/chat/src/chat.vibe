@@ -840,6 +840,27 @@ function allSourceShown(job: CoordinateJobInput, committed: boolean, paths?: rea
     !job.draft?.files.some(file => visible[file.path] !== file.content)
 }
 
+function disconnectedActions(source: string) {
+  const names = new Map<string, number>()
+  for (const [name] of source.matchAll(/\bhandle[A-Z][\w$]*/g)) names.set(name, (names.get(name) ?? 0) + 1)
+  return Array.from(source.matchAll(/\b(?:const|function)\s+(handle[A-Z][\w$]*)/g), match => match[1])
+    .filter(name => names.get(name) === 1)
+}
+
+function formInsertion(job: CoordinateJobInput) {
+  if (!job.repairs || job.focus !== "reload" || job.testFailure) return undefined
+  const visible = promptSource(job)
+  const screens = Object.keys(visible).filter(path => path === "src/App.tsx" || path === "apps/app/src/App.tsx")
+  if (screens.length !== 1) return undefined
+  const path = screens[0]
+  const source = visible[path]
+  const handlers = disconnectedActions(source)
+  const main = source.match(/<main\b/g)
+  const tag = source.match(/<main(?:\s+[\w:-]+=(?:"[^"]*"|'[^']*'))*\s*>/)?.[0]
+  return tag && Chat.offerForm(job.mode === "Build", main?.length ?? 0, handlers.length, /<form\b/i.test(source), Boolean(job.draft?.files.length))
+    ? { path, tag, handler: handlers[0] } : undefined
+}
+
 function offeredRepairs(job: CoordinateJobInput) {
   if (applicationPart(job) === "AppReview" && !job.draft?.unresolved && !job.draft?.remaining) {
     return repairOptions(promptSource(job), "backend")
@@ -884,7 +905,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       lines.push("The last inspect request was invalid and discarded. Retry inspect with up to 12 relative paths. Omit match when you know the paths. To search, use paths: [] and a literal match of 1 to 100 characters.")
     }
     if (input.draft.awaitingWrite === "format" && input.repairs && (input.focus || input.testFailure) && !input.draft.files.length) {
-      lines.push(input.focus === "database"
+      lines.push(formInsertion(input)
+        ? "That whole batch was discarded. Submit one complete form with an event handler, without any surrounding JSX. Call the existing handler."
+        : input.focus === "database"
         ? "That whole batch was discarded. Leave tests unchanged. Use build with a new numbered migration in files or write to correct the query in place."
         : "That whole batch was discarded. Use build with a summary and edits. Give one short exact before and after per change. Check that each before occurs exactly once in the visible file. Omit unchanged edits. Use write for whole modules.")
     }
@@ -985,7 +1008,10 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   if (input.mode === "Build" && focus === "reload") {
     lines.push("The browser found no controls. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
-    if (input.shared) lines.push("Start with an empty database. Find the handler for creating the first record. Render its labeled inputs and submit button above the list, outside map(), before any records exist. Wire them to the existing state and handler. Keep child actions attached to the correct row. Always end loading on failure. Use short exact edits in the component.")
+    const insertion = formInsertion(input)
+    if (insertion) lines.push("The form that starts the flow is missing. Supply only a JSX form for " + JSON.stringify(insertion.handler) +
+      " with labeled controls bound to the existing state. Call the handler on submission and prevent default navigation. Slop will insert it above the list in " + insertion.path + ".")
+    else if (input.shared) lines.push("Start with an empty database. Find the handler for creating the first record. Render its labeled inputs and submit button above the list, outside map(), before any records exist. Wire them to the existing state and handler. Keep child actions attached to the correct row. Always end loading on failure. Use short exact edits in the component.")
   }
   if (input.mode === "Build" && focus === "selector" && !input.draft?.files.length) {
     lines.push("In server/check.mjs use a different, descriptive value for every independent write through the API or the UI. Match the same saved value on reload and in the other browser. Use getByText(value, { exact: true }) or a locator scoped to the right item. Do not pick the first of multiple matches. Keep every assertion. Use const other = await site.open() and other.getByText directly.",
@@ -1051,6 +1077,11 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         : "The package is not installed. Replace that import and its uses with available dependencies or platform APIs. Preserve existing behavior.",
       "Return only the new or corrected files. The rest of the app is staged and will return for review.")
     return lines.join("\n\n")
+  }
+  if (part === "AppReview") {
+    const unused = Object.entries(promptSource(input)).flatMap(([path, source]) => path.endsWith(".tsx")
+      ? disconnectedActions(source).slice(0, 6).map(handler => ({ path, handler })) : [])
+    if (unused.length) lines.push("Check these handlers with no callers. Connect required actions to reachable controls, including when there are no records. Use write to correct the screen before submission. " + JSON.stringify(unused.slice(0, 12)))
   }
   if (part === "AppReview" && options.length) lines.push(
     "D1 first() returns a single row or null. Unless the query selects a column named results, use build.edits to fix the binding by number. The corrected source returns for review before submission.")
@@ -1185,7 +1216,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const targeted = job.repairs && (job.focus || job.testFailure) && base
     const selection = part === "AppReview" && options.length > 0
     const repairSource = reply.call.name === "build" && (targeted || selection) ? promptSource(job) : undefined
-    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), { entry: applicationEntry(job, part), part, repairSource, options })
+    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), { entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job) })
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
     return parsed
@@ -1528,7 +1559,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const generation = { org: cell.org, project: cell.project, operation: draft?.operation ?? operationId, turn, tier: jobInput.tier, usage }
       const staged = Boolean(draft?.files.length)
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
-      const repair = job.testFailure ? "test" as const : typeof job.focus === "string" ? job.focus : !job.focus ? undefined
+      const repair = job.testFailure ? "test" as const : formInsertion(job) ? "form" as const : typeof job.focus === "string" ? job.focus : !job.focus ? undefined
         : "control" in job.focus ? "control" as const : "assertion" in job.focus ? "assertion" as const
         : "reason" in job.focus ? "test" as const : "compiler" as const
       const part = applicationPart(job)

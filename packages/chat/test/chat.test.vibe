@@ -1720,6 +1720,31 @@ export default function App() {
     const correctionPrompt = reported.messages.at(-1)?.prompt ?? ""
     try check(correctionPrompt.includes("Stalled step in server/check.mjs at line 4") && correctionPrompt.includes("That whole batch was discarded") &&
       correctionPrompt.includes("Never force a click"), "retain the failed step when rejecting conflicting choices")
+    const disconnected = filtered.replace(/  return <main>.*?<\/button>/,
+      '  const handleLoad = async () => list(await (await fetch("/api/plants")).json())\n  return <main>')
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Prepare the new catalog controls.", files: [{ path: screen.path, content: disconnected }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Move the category and load action into a form." }, ids.make("IdemKey")), "Group controls")
+    try fresh.cells.deliverAll()
+    const emptyScreen = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Find the empty screen")
+    const emptyKey = emptyScreen.buildState.runKey as InstanceKey
+    const noAction = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: emptyKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 42)
+    const form = '<form onSubmit={e => { e.preventDefault(); void handleLoad() }}>' +
+      filtered.slice(filtered.indexOf("<select"), filtered.indexOf("<button")) +
+      '<button type="submit" disabled={!category}>Load</button></form>'
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: { summary: "Replace the page.", form: "<main>" + form + "</main>" } },
+      { kind: "tool_use", name: "build", input: { summary: "Restore the missing category form.", form } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...noAction, cause: { cell: from, area: "checks", key: emptyKey, seq: 42 } } })
+    try fresh.cells.deliverAll()
+    const connected = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(connected.text, disconnected.replace("<main>", "<main>\n" + form))
+    const preservedSteps = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(preservedSteps.text, picked.text)
   }
 })
 
