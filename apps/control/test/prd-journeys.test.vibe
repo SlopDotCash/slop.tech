@@ -87,6 +87,12 @@ module node {
   }
 
   /** @throws {never} */
+  export function readPreviewHeaders(init?: RequestInit) {
+    const sent = new Headers(init?.headers)
+    return [sent.get("accept"), sent.get("content-type"), sent.get("origin")]
+  }
+
+  /** @throws {never} */
   export function downloadRequest(url: string) {
     return new Request(url)
   }
@@ -221,7 +227,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, sha256Of, signEmailWebhook, stalledDispatcher } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, readPreviewHeaders, sha256Of, signEmailWebhook, stalledDispatcher } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -721,8 +727,7 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     ], false, { path: "/api/board", status: 200 }), "read")
     const streamHeaders: Array<string | null> = []
     const stream = try Effect.result(previewApi((address, init) => {
-      const sent = new Headers(init?.headers)
-      streamHeaders.push(sent.get("accept"), sent.get("content-type"), sent.get("origin"))
+      streamHeaders.push(...readPreviewHeaders(init))
       return serve(address, init)
     }, root, grant, first.sha, "project", [
       { story: "Read recent events", method: "GET", path: "/api/events", status: 200 },
