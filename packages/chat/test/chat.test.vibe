@@ -1241,6 +1241,10 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     const { endpoints, cells, org, project, repo, transport, boatFault, editors } = try editorSession()
     try scriptReplies(endpoints.llm,
       localPlan("Track a daily goal and mark each completion."),
+      { kind: "tool_use", name: "write", input: { files: ["earlier", "latest"].map(period => ({
+        path: "src/history-" + period + ".json",
+        content: JSON.stringify(Array.from({ length: 5000 }, (_, goal) => ({ goal, count: goal % 7 }))),
+      })) } },
       { kind: "tool_use", name: "build", input: {
         summary: "Added a daily goal.",
         files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Habit tracker</main> }" }],
@@ -1354,6 +1358,8 @@ it.live(`Decide what waits on me: confirm the plan, then recover an interrupted 
     const missing = try done<ThreadSnapshot>(try transport.tool("chat_readThread", wall, ids.make("IdemKey")), "review missing writes")
     try same([missing.buildState.phase, missing.buildState.planBase, try head(repo, "thread/" + wall.thread)], ["failed", undefined, undefined])
 
+    try check(missing.buildState.error?.includes("missing how data is saved") === true,
+      "the agent inspects the full project and still cannot replace shared writes with a read-only plan")
     const stalled = { org, project, thread: ids.make("ThreadId") }
     const note = "Show today's garden suggestions."
     const files = [{ path: "src/App.tsx", content: "export default function App() { return <main>Garden</main> }" }]
