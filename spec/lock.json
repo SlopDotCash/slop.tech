@@ -1307,7 +1307,7 @@
         "547474d05233"
       ],
       "## Story: Talk to one chat per project": [
-        "4800b21c018f"
+        "42cfc8893ba6"
       ],
       "Story: Talk to one chat per project / A thread is not started, working, waiting on me, ready for review or done": [
         "bf3140fc2549",
@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "ad9a877d1974",
-        "174b12e0427e",
+        "514e588f318a",
+        "5a48e810db08",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1480,13 +1480,13 @@
         "08a75e89b8d0"
       ],
       "Story: Decide what waits on me / Failing checks send a thread back to work, and an agent starts on it": [
-        "bc6c791696d8",
+        "9a3e2c78fb55",
         "7a1bffde8740",
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
         "e69b417c1762",
-        "e6b32ab99aeb"
+        "e20098d43d9c"
       ],
       "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
         "00f9f9af93dc",
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "dd2f0e294d81",
-        "7cf76abaeaed",
+        "ac47d5fe4781",
+        "ca056c2b0d5e",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -1667,7 +1667,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "72b3a8795291",
+        "66a7481f855b",
         "d107b0aa627e",
         "05362f5f4e73"
       ],
@@ -1790,84 +1790,84 @@
     },
     "spec/containers/index.md": {
       "@document": [
-        "3db97427713d"
+        "ee9ade055255"
       ],
       "## Story: Start working in seconds": [
         "8586e2ea1323"
       ],
       "Story: Start working in seconds / A container is cold, provisioning, ready, busy, hibernated or destroyed": [
         "66bf717ed9b6",
-        "f57edc150315"
+        "b85af674a15b"
       ],
       "Story: Start working in seconds / A cold container is provisioned while its project is not stopped, and is ready once its cache is restored": [
         "a80fc3a55f73",
         "2657a6467614",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / Only a ready container of a project that is not stopped takes a run, and gives it back when the run ends": [
         "69820f800340",
         "ae9d526646a2",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container that is cold or being provisioned has never been ready": [
         "c42656b941e9",
         "8030d61a9de0",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container that can work has its cache restored": [
         "e3b0c44298fc",
         "4ccfa8625649",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container that work asks for is provisioned without anyone asking": [
         "ae510f25aa34",
         "1ca1effdd9ff",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container being provisioned becomes ready": [
         "1432a993808d",
         "ee6986a0a784",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A busy container has taken a run": [
         "1405f5d918fb",
         "e8d2086159ba",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / Stopping or resuming a project is the platform's own step": [
         "65b95e888238",
         "8d801d49ab67",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / Suspending the organization or deleting the project stops its containers at once": [
         "3fb5b32c875a",
         "e3534a89a085",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container that has taken a run can be asleep because its organization was suspended or its project deleted": [
         "e3b0c44298fc",
         "867f2cf472d5",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / Nothing starts for a stopped project": [
         "04e8318706b1",
         "5f488adeff72",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A stopped project's ready container is put to sleep": [
         "ca6ba5d683d5",
         "732fe27029ba",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A stopped project's container can be asleep": [
         "e3b0c44298fc",
         "47e97955822f",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Start working in seconds / A container can take a second run without being provisioned again": [
         "e3b0c44298fc",
         "e4468fae12bb",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "## Story: Pay only for seconds that work": [
         "b78d2e061f73"
@@ -1879,42 +1879,42 @@
       "Story: Pay only for seconds that work / Time passing bills a busy container in full, a paused busy container up to ten minutes of finishing grace, and an idle one up to the idle limit": [
         "781432e28a46",
         "2a2e95d15d9c",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Pay only for seconds that work / Idle time never passes the idle limit, and sleep never passes the retention": [
         "e3b0c44298fc",
         "7fa9d1d2bb93",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Pay only for seconds that work / An idle container is never billed past the idle limit": [
         "35b98e37df97",
         "a12932ec6ae4",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Pay only for seconds that work / Nothing is billed for a container that is not awake": [
         "e3b0c44298fc",
         "45a9164a7aaa",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Pay only for seconds that work / What was billed is never taken back, and never negative": [
         "e3b0c44298fc",
         "646868de09ac",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Pay only for seconds that work / A container is never charged for more seconds than were billed for it": [
         "aa7c34eb3988",
         "1d642bda5735",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Pay only for seconds that work / Nothing is charged for a container while its project is stopped": [
         "9965cfaeac9a",
         "5614fb91820d",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Pay only for seconds that work / A stage can go on after its project is paused, charged nothing for those seconds": [
         "e3b0c44298fc",
         "294dcc14c960",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "## Story: Clean up after me": [
         "87139564a5ea"
@@ -1922,82 +1922,82 @@
       "Story: Clean up after me / A member who may build can put a ready container other than the spare to sleep at any time, and wake it while its project is not stopped; the sweeper only at the idle limit": [
         "14808b9e1152",
         "ae005d17f0c1",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / A member who may build can destroy a container that is not busy and not the spare, unless the organization is suspended or the project deleted; the sweeper only one left asleep seven days": [
         "21dca36aad98",
         "9f53353955dc",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / Only an Owner, an Admin or a Developer sleeps, wakes or deletes a machine": [
         "6b5a27f267ea",
         "95f55e4f2dab",
-        "6c0867e8e353"
+        "3f437b75f3ef"
       ],
       "Story: Clean up after me / The platform makes a cold container the spare only while its project is not stopped": [
         "75315e736ff1",
         "cf79339f99ce",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / The spare is never asleep, and its project is not stopped": [
         "e1cb3df428e4",
         "fce939b35b5b",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / No member puts the spare to sleep or deletes it": [
         "e3b0c44298fc",
         "423cc4ec34e2",
-        "6c0867e8e353"
+        "3f437b75f3ef"
       ],
       "Story: Clean up after me / The spare stops being the spare only when a run takes it, the sweeper puts it to sleep, or its project is stopped": [
         "e3b0c44298fc",
         "0b4edce7e41d",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / The spare can be ready for the next thread": [
         "e3b0c44298fc",
         "cb51b33ae66d",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / No member deletes a machine while the organization is suspended or the project deleted": [
         "ea589e2886ac",
         "52e738086a4f",
-        "9fa960cee8f1"
+        "365a6f872f6d"
       ],
       "Story: Clean up after me / A run is never hibernated or destroyed under the agent doing it, unless the organization is suspended or the project deleted": [
         "a272ad93499b",
         "f80dbf1ec8c9",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / A container at its idle limit is put to sleep": [
         "c334045a60c0",
         "dd1892fecad1",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / A container that has slept through the retention is deleted": [
         "65d945bab4dc",
         "9165ca268b69",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / Only a container that has slept through the retention is swept": [
         "c76d22aa0bb7",
         "2272e7ca52ad",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / A container that is not asleep or destroyed carries no past sleep": [
         "96257b00aa72",
         "edf3e4b9d8bd",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / Cleanup saves each second a container sleeps because the sweeper put it to sleep": [
         "a9937496b98a",
         "f4340788b177",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / Only an Owner, an Admin or a Billing member sees what cleanup saved": [
         "3d73a69a5057",
         "58b84270d9dd",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / Each day a sweep stops what no record has owned for 24 hours at a provider and lists it for staff with its cost so far": [
         "fed2833498e8",
@@ -2006,27 +2006,27 @@
       "Story: Clean up after me / The sweeper can delete a container nobody came back to": [
         "e3b0c44298fc",
         "50e9478e2796",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / Cleanup can save a member the cost of a container nobody came back to": [
         "e3b0c44298fc",
         "72036688fa92",
-        "fa795a03025f"
+        "30bfa85112f0"
       ],
       "Story: Clean up after me / A stage still running when its project pauses finishes within 10 minutes or is ended, charged nothing": [
         "0bd0ba14886e",
         "82bd951d56d9",
-        "ddc2d18c6061"
+        "20b5954f0475"
       ],
       "Story: Clean up after me / A project snapshot goes away after 14 days unused, and never sooner": [
         "a6aa894926c1",
         "4f34d1dcce80",
-        "9f125001d142"
+        "d6fd1a3bd731"
       ],
       "Story: Clean up after me / On a trial, a container's outbound traffic reaches only package registries, GitHub and the agent vendors' APIs, and a refused request logs its reason": [
         "efaded2588a0",
         "38b55c4fc21e",
-        "34e090b46625"
+        "ae2c79acb54d"
       ],
       "## Story: Wire and tool bindings for containers": [
         "e5e0ffdcd010"
@@ -2080,7 +2080,7 @@
       "Story: Let an unused spare sleep / Time passing counts how long the project has been quiet and the spare has waited": [
         "310252563792",
         "08118b148364",
-        "1be0c1fce07a"
+        "aeccb9cc8dbd"
       ],
       "Story: Let an unused spare sleep / The sweeper puts the spare to sleep only at the idle limit": [
         "e3b0c44298fc",
@@ -3567,62 +3567,62 @@
       "Story: Work runs only while the organization may pay for it / A box asks its organization for a lease, and the organization answers each ask": [
         "b81cd326ef3f",
         "22cc2623c836",
-        "375f5eb57add"
+        "7b4ee6c71bf3"
       ],
       "Story: Work runs only while the organization may pay for it / A grant only ever extends a lease, and a refusal leaves it to run out": [
         "e3b0c44298fc",
         "6bff7f262bb2",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / A box starts, wakes or takes a run only on a live lease": [
         "15f4af3f5c54",
         "7c4ae0e614e9",
-        "6637126c898b"
+        "0ebcac82cab8"
       ],
       "Story: Work runs only while the organization may pay for it / A box's container hears late whether its project is stopped, and a suspension puts it to sleep at once": [
         "46dcdfe8a56b",
         "4bbc0257dc7f",
-        "cf960c5c514d"
+        "4901a8d26fea"
       ],
       "Story: Work runs only while the organization may pay for it / Time passes a minute at a time, never past a lease a box is still awake on": [
         "52613df97af0",
         "20ce4ed4d10d",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / The world: the organization made, a card added, a top-up, a cap changed, another project spending, the plan paid or declined, a suspension": [
         "fd3b6d0007c8",
         "f8d7f23dffa5",
-        "f3c99eb95591"
+        "101502db7aa0"
       ],
       "Story: Work runs only while the organization may pay for it / The network repeats any message and delivers in any order": [
         "e3b0c44298fc",
         "8183a658f844",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / Every awake box holds a live lease": [
         "e3b0c44298fc",
         "67ce6db9643f",
-        "95325c4e5017"
+        "891954cadb99"
       ],
       "Story: Work runs only while the organization may pay for it / No lease reaches more than one quantum past now": [
         "3fec10d673e0",
         "d2766f3fa9fb",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / The organization has stopped exactly when it may not work, since a minute that has passed": [
         "2cdf7cb047dd",
         "d301ef169518",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / Once the organization may not work, every lease and every grant in flight ends within one quantum": [
         "e3b0c44298fc",
         "e3d2b867f1bc",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Work runs only while the organization may pay for it / A quantum after a stop, no box is awake": [
         "e3b0c44298fc",
         "9738f599d4b2",
-        "95325c4e5017"
+        "891954cadb99"
       ],
       "## Story: Pay once for what was used": [
         "4b0f056bdde4"
@@ -3630,47 +3630,47 @@
       "Story: Pay once for what was used / A box reports its work since its last report under a new number, one report at a time": [
         "a8af5dcfb9fc",
         "d7bb0700dc94",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Pay once for what was used / A reading is taken once; a repeat changes nothing; a reading the wallet refuses is absorbed": [
         "6cf757f6db92",
         "6ba4d1e7a9ec",
-        "0d87618529fb"
+        "3c6005b13d0c"
       ],
       "Story: Pay once for what was used / Each reading is charged or absorbed once, and what was read is all charged, absorbed or still in flight": [
         "e3b0c44298fc",
         "d2939befbde0",
-        "95c7de337390"
+        "7d3f84b15db3"
       ],
       "Story: Pay once for what was used / A reading reports some work, and no box reports more than it did": [
         "e3b0c44298fc",
         "088aca0256de",
-        "95c7de337390"
+        "7d3f84b15db3"
       ],
       "Story: Pay once for what was used / An ask names a minute that has come and a reading that covers all the box's work before it": [
         "6468f694549c",
         "9e4910aea822",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Pay once for what was used / What a box may still cost during a stop is at most one quantum of work": [
         "df476ca3291b",
         "fe38d26b3718",
-        "95c7de337390"
+        "7d3f84b15db3"
       ],
       "Story: Pay once for what was used / What the platform absorbs during one stop is at most one quantum of work a box": [
         "7b358824633c",
         "cf70062ec7b4",
-        "d2840e243727"
+        "bc5486359dfb"
       ],
       "Story: Pay once for what was used / Each part keeps its own rules": [
         "310fa68b544d",
         "cbb73b0acb83",
-        "e41e8aa93c87"
+        "461b5f9f2ac9"
       ],
       "Story: Pay once for what was used / Sometimes: work paused and slept, a repeated reading was ignored, a reading was absorbed, work resumed after a stop, an ask waited for its reading, a stop absorbed most of a quantum of one box's work, a declined plan stopped work, a suspension put a box that had worked to sleep at once": [
         "e3b0c44298fc",
         "5ce8a996daff",
-        "d2840e243727"
+        "bc5486359dfb"
       ]
     }
   },
