@@ -1291,6 +1291,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         })
     if (!seed) return stopped("I could not read the current project. Retry when the repository is available.")
     const sourceSha = seed.kind === "ready" ? seed.sha : jobInput.prepared?.baseSha ?? (draft?.query ? null : draft?.base)
+    if (jobInput.repairs && seed.kind === "ready" && jobInput.threadSha !== sourceSha) {
+      return stopped("The branch changed after the failed check. Review the current revision before retrying.", { retirePreview: true })
+    }
     if (draft && draft.base !== sourceSha) return stopped("The project changed while I was reading it. Retry on the current revision.")
     const stalePreview = () => stopped("The marked preview is no longer current. Review the latest version and send a new instruction.", { retirePreview: true })
     if (jobInput.expectedSha !== undefined && jobInput.expectedSha !== sourceSha) {
@@ -1729,9 +1732,9 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         })
         const refresh = result.refreshSha || result.retirePreview
         if (refresh) try writeFiles(key, {})
-        const exhausted = current.repairable && (job.repairs ?? 0) > Chat.automaticRepairLimit &&
+        const unchangedRepair = current.repairable && job.repairs &&
           current.sha && current.sha === job.threadSha && current.runKey === checksRunKey(`refs/heads/${job.branch}`, current.sha)
-        const sha = refresh ? undefined : job.retryChecks ?? (exhausted ? current.sha : undefined)
+        const sha = refresh ? undefined : job.retryChecks ?? (unchangedRepair ? current.sha : undefined)
         const failedSteps = current.steps.map((step) =>
           step.status === "running" || step.id === "code"
             ? { ...step, status: "failed" as const, finishedAt: now, detail: result.message }

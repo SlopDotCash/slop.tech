@@ -527,7 +527,9 @@ If a repair would submit the same source, discard that batch. Point the
 agent back to the failed check and ask for a concrete edit under the
 same single recovery limit as a repeated write. A new summary or a
 source read cannot spend another repair or reset this limit. Keep the
-failed revision until the agent produces a change.
+failed revision until the agent produces a change. If the repair stops
+without a push, keep its failed report available in Build. Never attach
+that report to a different branch revision.
 For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
