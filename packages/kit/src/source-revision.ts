@@ -205,7 +205,7 @@ export const RevisionActivity = Schema.Struct({
   runKey: Schema.NonEmptyString,
   step: Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]),
 })
-export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literals(["backend", "list"])])
+export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literals(["backend", "list", "sharing"])])
 export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -215,7 +215,7 @@ export const ServerProbe = Schema.Union([Schema.Struct({
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 }), Schema.Struct({
-  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "wait"]),
+  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
 export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout"])

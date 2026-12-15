@@ -58,6 +58,7 @@ export type ThreadBuildPhase =
 
 export interface ThreadBuildState {
   readonly server?: boolean
+  readonly shared?: true
   readonly apiChecks?: typeof ApiChecks.Type
   readonly planBase?: string | null
   readonly threadSha?: string
@@ -131,7 +132,7 @@ export interface CoordinatorContext {
   readonly phase: "start" | "implement" | "staged"
   readonly committed: boolean
   readonly part?: ApplicationPart
-  readonly repair?: "list" | "backend" | "compiler"
+  readonly repair?: "list" | "backend" | "sharing" | "compiler"
 }
 
 /** @throws {never} */
@@ -237,7 +238,7 @@ export const serverCheckGuide = [
   "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
   "In server/check.mjs, site exposes only site.page and site.open(). Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
-  "After a write, verify the saved values or uploaded bytes with a fresh GET. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
+  "After a write, verify the saved values or uploaded bytes with a fresh GET. Check display order immediately and again after reload. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
   "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
 ].join(" ")
 
@@ -252,6 +253,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
+      : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."
       : "Compare the route, browser behavior and check. Correct the implementation or a mistaken test without reducing coverage.",
     "Prefer write with files: [] and edits: [{path, before, after}]. Copy one short, unique excerpt exactly from the file. Change only what is necessary. Use relative paths and keep each file in one batch. If replacing a module, supply its full corrected content.",

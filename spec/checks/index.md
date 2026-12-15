@@ -246,6 +246,12 @@ For a plan with both writes and reads, the browser must start a new
 planned read after a successful planned write from the page. A read
 from the test runner, an unrelated route, or a response already in
 flight cannot establish that the interface can retrieve saved work.
+For a plan that shares changes, also require a successful planned read
+started by a different browser session after a successful planned write.
+Give each browser context its own private identity. Tabs of one context
+count as one session. A direct API client cannot replace either session.
+The journey compares the actual value or verifies the promised privacy
+from the other session. Tell the agent which interaction is missing.
 Tell the agent when the browser never read the saved change. When the
 browser instead timed out on a specific step, identify that line in
 the journey without copying the selector, page content or URL.
@@ -287,6 +293,11 @@ for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
 using scripted model replies. Build the commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
+In The Feed, post from one account. Check delivery on an open stream
+and read the saved conversation in a separately signed-in browser.
+In slop.cash, verify session isolation, reject a replayed assertion and
+check the wallet sign-in preference from a second sign-in to the account.
+Use disposable credentials and leave real login providers disconnected.
 Report both revisions, the verified tree, the workflow and artifact
 digests, the API expectations and the provider names still needed.
 This exercise covers the editor, the application and disposable services.

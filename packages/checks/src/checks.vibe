@@ -404,6 +404,7 @@ const journeyGuidance = {
   syntax: "The app check could not parse code or data. Check the module syntax and the response format before reading JSON.",
   name: "The app check used an undefined name. Check its imports and the parameters passed to the check.",
   type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
+  sharing: "Verify the saved change in a second browser. After saving on site.page, use await site.open(), sign in if needed and check that the page reads the result through the planned GET.",
   readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
   wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
@@ -451,7 +452,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
-  const focus: FailureGuidance["focus"] = compiler ?? (issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
+  const focus: FailureGuidance["focus"] = compiler ?? (probe && "check" in probe && probe.check === "sharing"
+    ? "sharing" : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),

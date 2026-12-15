@@ -185,7 +185,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   generated request lifecycle and its tested product stories are separate.
   A server build opens the compiled app on a fresh private hostname in
   Chromium. It exercises the main action and checks what another reader
-  can see. Browser and API checks use the same disposable data. A broken
+  can see. When the plan says changes are shared, a second browser must
+  read the result after the first browser saves it. Both sessions and
+  the API checks use the same disposable data. A broken
   page or a failed backend action stops the build before publication.
   Slop creates signing keys for the app separately in each environment.
   When an outside service needs approval, Build lists the missing

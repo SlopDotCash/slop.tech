@@ -402,6 +402,12 @@ feed or detail view also reads them. For shared
 changes or an API that accepts changes, include both a successful change
 and a refused request so the builder can see which invalid action the
 server prevents. A read alone cannot cover a shared change.
+Carry the requirement to check another session from the plan through
+corrections, edits and repairs of the same project. Save it with the
+approved checks. Restore it with the source when changing revisions.
+For required text, refuse a value that contains only spaces. Test the
+boundary at the API. When a list changes, check its contents and order
+before and after reloading, then verify what a second person should see.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -450,7 +456,10 @@ Keep earlier repair guesses out of the instructions. Check whether the
 journey made the request with the right inputs before changing the
 endpoint. Exercise rejected inputs as well as successes, including values just
 outside any specified limits. Check the saved result in a fresh browser
-when the plan calls for sharing across browsers.
+when the plan calls for sharing across browsers. If that read is
+missing, start with the browser journey alone. Preserve its assertions
+and open the other browser after saving. Inspect the interface when a
+second browser opens but fails to read the result.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.
@@ -554,6 +563,12 @@ pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: boo
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
+  saved or correcting or shared
+
+pure def lawKeepOtherSessionCheck(saved: bool, correcting: bool, shared: bool): bool =
+  (saved or correcting) implies requiresOtherSession(saved, correcting, shared)
 
 pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
   readOk and (not(hasMutation) or (changed and refused))

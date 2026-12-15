@@ -83,7 +83,7 @@ export async function packageCommit(remote: string, branch: string, sha: string,
       "fetch", "--no-tags", "--depth=1", remote, branch]);
     await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
     assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
-    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ apiChecks: ApiChecks, requirements: Schema.String })))(
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ shared: Schema.Literal(true), apiChecks: ApiChecks, requirements: Schema.String })))(
       readFileSync(join(cwd, "slop.project.json"), "utf8"),
     );
     assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
@@ -285,7 +285,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+    writeFileSync(requirements, JSON.stringify({ server: true, shared: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
     ] }));
@@ -306,6 +306,17 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(stale.includes('SLOP_SERVER:serverJourney {"check":"readback"}'));
+    const alone = failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        const other = await site.open()
+        await other.evaluate(async () => (await fetch("/api/posts")).json())
+        await site.page.evaluate(async () => {
+          await fetch("/api/posts", {method:"POST", body:"Written"})
+          await fetch("/api/posts")
+        })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+      }`);
+    assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })

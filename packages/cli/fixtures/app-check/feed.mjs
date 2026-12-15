@@ -12,13 +12,16 @@ async function join(send, username) {
   await send("/api/auth/email/onboard", json({ pendingToken, username, accepted18Plus: true, acceptedTerms: true }))
 }
 
-export default async function check(request, { page }) {
+export default async function check(request, { page, open }) {
   assert.equal((await request("/api/posts", json({ content: "Before sign-in" }))).status, 401)
-  const writer = (path, init) => page.evaluate(async ([address, options]) => {
+  const member = browser => (path, init) => browser.evaluate(async ([address, options]) => {
     const response = await globalThis.fetch(address, options)
     if (!response.ok) throw new Error("Member request failed")
     return response.json()
   }, [path, init])
+  const writer = member(page)
+  const other = await open()
+  const neighbor = member(other)
   const session = request.session()
   const reader = async (path, init) => {
     const response = await session(path, init)
@@ -28,6 +31,7 @@ export default async function check(request, { page }) {
   }
   await join(writer, "writer518")
   await join(reader, "reader912")
+  await join(neighbor, "neighbor314")
   await page.reload()
   const composer = page.getByPlaceholder("What's happening?")
   const content = "First post from the private application"
@@ -54,6 +58,10 @@ export default async function check(request, { page }) {
   } finally {
     await watch.cancel()
   }
+  await other.reload()
+  await other.getByText(content, { exact: true }).first().waitFor()
+  const received = await neighbor("/api/feed?includeReplies=true")
+  assert.ok(received.items.some(item => item.content === reply))
   await page.reload()
   await page.getByText(content, { exact: true }).first().click()
   await page.waitForURL(url => url.pathname.startsWith("/post/"))

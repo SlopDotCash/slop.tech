@@ -640,12 +640,16 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         try cells.settle()
         const location = notices.find(entry => entry.message.includes(timedOut))?.message ?? ""
         try check(location.includes("browser timed out") && location.includes("line 3, column 21") && !location.includes("private-token"), "locate the stalled journey step")
-        const stale = try fail(failures.length + 4, "missingDependency", 5)
+        const alone = try fail(failures.length + 4, "serverJourney", 9, undefined, "sharing")
+        try cells.settle()
+        const sharing = notices.find(entry => entry.message.includes(alone))?.message ?? ""
+        try check(sharing.includes("second browser") && sharing.includes("site.open()") && sharing.includes('"focus":"sharing"') && !sharing.includes("private-token"), "require a second browser for shared changes")
+        const stale = try fail(failures.length + 5, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 5)
+        try push(failures.length + 6)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")
