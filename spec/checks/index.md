@@ -202,6 +202,12 @@ failures when the journey itself stopped early. For a failed API call, report th
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
+When all the approved responses were observed and the journey passed,
+include a digest of the revision, submitted requirements and ordered
+story, method, path and status for each outcome in the checked server
+package. Preserve it through upload and successful verification. Only
+a report from that run can tell Chat which checks passed. An older
+package without this digest carries no evidence for individual outcomes.
 When the check itself cannot run, distinguish a missing import, invalid
 syntax, an undefined name and calling an unsupported method. Recognize
 a browser wrapper reporting an invalid URL when the check uses its

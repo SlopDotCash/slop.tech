@@ -3,7 +3,7 @@
 // spec/projects/index.md, "The repository, cache namespace, preview environment and first container are provisioned one after another, and the project is active once all four are there"
 // spec/chat/index.md, "The project chat or the person starts a thread, never an agent, and it starts working with one agent"; spec/chat/index.md, "A swarm thread follows the latest worker report for its own task"
 import {
-  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
+  AdditionalExpectations, ApiChecks, BuildOwnerSchema, BuildRequester, CellStore, ExpectationIndex, ListingSchema, RepairFocus, ReviewSource, RevisionSetupFailure, SourceRecovery, SourceRevisionSchema, SurplusTier, accept, bindTools, builderPerson, changedViews, checkedApiKey, checksRunKey, defineArea, emit, eraseThread, fingerprint, host, ids, pushId, takeCheckpoint, threadNumberOf, wholeState,
 } from "@vc/kit"
 import type {
   Acting, ActiveBuilds, BuildOwner, CellRef, Checkpoint, GenMachine, IdemKey, InstanceKey, Job, LogPosition, OrgId, PersonId, ProjectId, Reply, SendIn, SourceRevision, ThreadId,
@@ -1462,6 +1462,12 @@ function projectPlan(source?: Pick<ThreadBuildState, "requirements" | "server" |
   return { requirements, server, shared, apiChecks, listing }
 }
 
+function pendingSummary(summary: string) {
+  const tests = /\b(?:checks?|tests?|build|verification|suite|typecheck|lint|preview)\b[^.!?\n]{0,64}\b(?:pass(?:ed|ing|es)?|green|verified|succeed(?:ed|s)?|successful(?:ly)?|ready|ok|complete)\b/i
+  const claim = /\b(?:(?:passed|passing|ran|verified|validated)\b[^.!?\n]{0,48}\b(?:tests?|checks?|suite|build|app)|deployed|published|shipped|app is live|ready (?:to|for) (?:ship|launch|release|production|deploy)|(?:no|zero|0) (?:errors?|failures?))\b/i
+  return tests.test(summary) || claim.test(summary) ? "I prepared the changes for checks." : summary
+}
+
 const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): ChatJob["perform"] =>
   (key, accepted, operationId, { input, cell, currentState, lastAttempt, now, usage }) => effect {
     const providers = try ChatProviders
@@ -1701,7 +1707,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     const result: CoordinateJobResult = {
       kind: "coded",
-      summary: generated.summary,
+      summary: jobInput.prepared?.checkpoint ? generated.summary : pendingSummary(generated.summary),
       ...projectPlan(context),
       files: sourceWindow(nextFiles, {}),
       diffFiles,
@@ -1963,7 +1969,7 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           mode: "Build",
           text: job.prepared.checkpoint
             ? `${result.message} The files from your computer are saved. Resume when you’re ready to run checks.`
-            : `${job.prepared.summary}\n\n${result.message} I saved the files so you can resume without another model charge.`,
+            : `${pendingSummary(job.prepared.summary)}\n\n${result.message} I saved the files so you can resume without another model charge.`,
           attachments: [],
           createdAt: now,
         })
@@ -2722,6 +2728,7 @@ schema PauseMsg { paused: boolean }
 schema MirrorMsg { on: boolean }
 const ChecksMsg = Schema.Struct({
   passed: Schema.Boolean, runKey: Schema.String, threadId: Schema.String,
+  checkedApi: Schema.optional(Schema.String),
   focus: Schema.optional(RepairFocus),
   failedStage: Schema.optional(Schema.String), diagnostic: Schema.optional(Schema.String),
   expectation: Schema.optional(ExpectationIndex),
@@ -2951,6 +2958,10 @@ const chatAccepts = [
       ].filter(Boolean).join(" ")
       const submission = try readRowJson<unknown>("submission", key)
       const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
+      const matched = !!msg.checkedApi && !!build.requirements && !!build.apiChecks &&
+        msg.checkedApi === checkedApiKey(build.sha, build.requirements, build.apiChecks)
+      const checkedApi = Chat.recordBackendChecks(msg.passed && !msg.setupFailure, !!submitted && !submitted.checkpointId,
+        !!build.server, matched, build.apiChecks?.length ?? 0) ? msg.checkedApi : undefined
       const repairable = !msg.setupFailure && msg.repairable && submitted !== undefined && !submitted.checkpointId
       if (repairable) try writeRowJson("submission", key, {
         ...submitted, testFailure: msg.failedStage === "Tests", focus: msg.focus, expectation: failedExpectation, alsoMissing,
@@ -2977,7 +2988,7 @@ const chatAccepts = [
         alsoMissing,
         phase: msg.passed ? "previewing" : "failed",
         currentStep: msg.passed ? "Waiting for preview" : "Checks failed",
-        steps: updateBuildStep(build, "checks", { status: msg.passed ? "done" : "failed", finishedAt: now }),
+        steps: updateBuildStep(build, "checks", { checkedApi, status: msg.passed ? "done" : "failed", finishedAt: now }),
         error: problem,
         updatedAt: now,
       })

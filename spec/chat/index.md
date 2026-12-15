@@ -399,6 +399,12 @@ Link the plan's backend stories to expected API outcomes. Include
 permission denials where access differs by person. Keep these expectations
 through implementation and automatic repairs. A new approved plan can
 replace them. Save the plan and the expectations with the source.
+Before checks finish, describe the edits. If the model claims that tests,
+verification or publication already succeeded, use a factual submission
+message instead. Record the passed backend checks only on a successful
+server build of the submitted plan. Require a matching digest for the
+revision, requirements and every expected response in order. Discard
+evidence for a local checkpoint or a different submission.
 Before proposing a plan, determine what a person on a second device
 should see. Distinguish fixed content, changes confined to this browser,
 reads from a service and changes visible to other sessions. Even a
@@ -1497,6 +1503,14 @@ pure def repairStage(stage: str): int =
   else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
 
 type RepairProgress = { furthest: int, attempts: int }
+
+pure def recordBackendChecks(passed: bool, submitted: bool, server: bool, matched: bool, count: int): bool =
+  passed and submitted and server and matched and count > 0
+
+pure def lawBackendResultsNeedSubmission(passed: bool, submitted: bool, server: bool, matched: bool, count: int): bool =
+  (recordBackendChecks(passed, submitted, server, matched, count) implies
+    (passed and submitted and server and matched and count > 0)) and
+  (count > 0 implies recordBackendChecks(true, true, true, true, count))
 
 pure def marksOutcome(passed: bool, setup: bool, position: int, count: int): bool =
   not(passed) and not(setup) and position > 0 and position <= count

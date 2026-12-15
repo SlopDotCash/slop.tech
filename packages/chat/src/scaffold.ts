@@ -34,6 +34,7 @@ export interface ThreadBuildStep {
   readonly id: ThreadBuildStepId
   readonly label: string
   readonly status: ThreadBuildStepStatus
+  readonly checkedApi?: string
   readonly detail?: string
   readonly startedAt?: number
   readonly finishedAt?: number

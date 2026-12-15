@@ -939,11 +939,12 @@
       const retry = retryable(s, r);
       const title = retry && r.access ? "Production needs access" : r.cancelled ? "Build cancelled" : issue ? "Checks failed" : publish ? "Ready to review" : r.state === "ok" ? "Checks passed" : "Running checks";
       const label = r.trigger === "merge" ? "Main" : r.title;
+      const verified = latest && r.trigger === "push" && r.state === "ok" && t?.state === "review";
       const failedCheck = latest && issue && t?.apiChecks?.[r.failedExpectation - 1];
       return `<div class="page"><div class="build-work">
         <section class="stack loose">
           <div class="stack tight"><span class="quiet">${esc(label)}</span><h1 role="status">${title}</h1></div>
-          ${failedCheck ? ui.btn(r.alsoMissing?.length ? `Review ${1 + r.alsoMissing.length} failed checks in Plan` : "Review failed check in Plan", null, { go: VC.failedStoryRoute(s, t.checkStory), kind: "ghost", size: "sm" }) : t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} backend checks in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
+          ${failedCheck ? ui.btn(r.alsoMissing?.length ? `Review ${1 + r.alsoMissing.length} failed checks in Plan` : "Review failed check in Plan", null, { go: VC.failedStoryRoute(s, t.checkStory), kind: "ghost", size: "sm" }) : t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} ${verified ? "passed " : ""}backend ${t.apiChecks.length === 1 ? "check" : "checks"} in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
           ${issue ? `<div class="well stack" role="alert">${esc(trace?.rule || issue[3] || STAGE[issue[0]])}${t?.checksFailed ? "<span>Waiting to retry this change.</span>" : ""}</div>` : ""}
           <div class="row wrap">
             ${retry ? ui.btn("Retry checks", "retry-checks", { data: { id: r.id } }) : ""}

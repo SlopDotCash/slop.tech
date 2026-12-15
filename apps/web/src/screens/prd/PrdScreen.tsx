@@ -20,7 +20,7 @@ import { DocumentText } from "../../DocumentText.tsx"
 import { Link } from "../../Link.tsx"
 import { outline, storyIndex } from "../../headings.ts"
 import { approvePlan, replyFailureMessage, rootThreadId } from "../../projects.ts"
-import { chatOf, failedOutcomes, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
+import { backendVerified, chatOf, failedOutcomes, messagesFromThread, planReady, type Thread } from "../chat/chatFrames.ts"
 import { navigate } from "../../location.ts"
 import { attempt } from "../../run.ts"
 import { may } from "../../shell/may.ts"
@@ -157,12 +157,13 @@ const refused: Readonly<Partial<Record<number, string>>> = {
 }
 const allowed = { GET: "Read succeeds", POST: "Request accepted", PUT: "Save succeeds", PATCH: "Update succeeds", DELETE: "Delete succeeds" }
 
-function BackendChecks({ checks, detail, unlinked, failed }: { readonly checks?: typeof ApiChecks.Type; readonly failed?: typeof ApiChecks.Type; readonly detail: boolean; readonly unlinked?: boolean }) {
+function BackendChecks({ checks, detail, unlinked, conversation }: { readonly checks?: typeof ApiChecks.Type; readonly conversation?: Thread; readonly detail: boolean; readonly unlinked?: boolean }) {
   if (!checks?.length) return null
+  const failed = failedOutcomes(conversation)
   const outcomes = Map.groupBy(checks, ({ story, method, path, status }) => JSON.stringify([story, method, path, status]))
   return (
     <div className="grid min-w-0 gap-1 text-sm">
-      <h4 className="font-medium">Expected backend checks</h4>
+      <h4 className="font-medium">{backendVerified(conversation) ? "Backend checks passed" : "Expected backend checks"}</h4>
       <ul className="grid gap-1 text-muted-foreground">
         {Array.from(outcomes, ([key, rows]) => {
           const [first] = rows
@@ -173,7 +174,7 @@ function BackendChecks({ checks, detail, unlinked, failed }: { readonly checks?:
             <span>{status >= 400 ? refused[status] ?? "Request rejected" : allowed[method]}</span>
             {rows.length > 1 ? <span>×{rows.length}</span> : null}
             {detail ? <code className="break-all text-xs">{method} {path} · {status}</code> : null}
-            {failed?.some(check => rows.includes(check)) ? <span className="font-medium text-destructive">Needs attention</span> : null}
+            {failed.some(check => rows.includes(check)) ? <span className="font-medium text-destructive">Needs attention</span> : null}
           </li>
         })}
       </ul>
@@ -201,7 +202,7 @@ function ProposedSection({ where, section, openStory, current, conversation, che
               <Link to={planLink(where, section.id, story.id)} className="text-foreground no-underline hover:underline">{story.title}</Link>
             </h3>
             <DocumentText body={story.body} />
-            <BackendChecks checks={checks.get(story)} detail={current} failed={failedOutcomes(conversation)} />
+            <BackendChecks checks={checks.get(story)} detail={current} conversation={conversation} />
             {current ? (
               <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
                 {!conversation?.savedBuild ? <Link to={to.spine(where.org, project, "chat", thread, focus)} kept={{ prompt: `In “${section.title}”, update “${story.title}” and keep the plan and prototype in sync. ` }}>Ask for a change</Link> : null}
@@ -493,7 +494,7 @@ function PlanDocument({ where }: { readonly where: Where }) {
             />
           )
         })}
-        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked failed={failedOutcomes(active)} /> : null}
+        {!focused ? <BackendChecks checks={checks.get(undefined)} detail unlinked conversation={active} /> : null}
         {!focused && orphans.length > 0 ? (
           <section aria-labelledby="unlinked-stories" className="grid gap-4 border-t border-border py-7">
             <h2 id="unlinked-stories" className="text-2xl font-bold tracking-tight">Stories with no PRD section</h2>

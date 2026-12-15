@@ -180,6 +180,10 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   For a backend plan, Build links the number of expected API outcomes to
   Plan. Each proposed story shows the responses it expects, including
   denied actions. Approval covers those outcomes and the proposed wording.
+  Once the current review has verified every expected response, Plan and
+  Build show that those backend checks passed. A new draft, a changed
+  requirement or a different revision needs its own result. Keep test and
+  publication status out of the model's pre-check summary.
   A missing outcome identifies the affected story in Chat. While the
   submission is failed, Build links to that story in Plan and the affected
   outcome says “Needs attention”. If the story is missing or ambiguous,

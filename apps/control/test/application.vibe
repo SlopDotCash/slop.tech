@@ -7,7 +7,7 @@ import { issuePrivatePreview, storeProductionPolicy, storeProjectPolicy } from "
 import { inCells, sendHttp } from "@vc/harness"
 import { ensureDispatchNamespace, hostingWithPublication, uploadRevision, type RevisionTarget } from "@vc/hosting"
 import { identity } from "@vc/identity"
-import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type RevisionServer, type ThreadId } from "@vc/kit"
+import { ApiChecks, ArtifactsRepoReply, ArtifactsTokenReply, SourceRevisionSchema, artifactsRepoName, checkedApiKey, fingerprint, ids, pushId, threadNumberOf, type Acting, type InstanceKey, type OrgId, type PersonId, type ProjectId, type RevisionServer, type ThreadId } from "@vc/kit"
 import { projects } from "@vc/projects"
 import { Twins, startTwins } from "@vc/twins"
 import { activeBuilds } from "../src/active-builds.vibe"
@@ -591,8 +591,14 @@ effect function checkPreview(session: Session, serve: ReturnType<typeof publishe
   const chat = try tools.tool("chat_readThread", { org, project, thread }, ids.make("IdemKey"))
   const snapshot = try Schema.decodeUnknownEffect(Schema.Struct({
     state: Schema.Struct({ stage: Schema.Literal("Review") }), checks: Schema.Struct({ passed: Schema.Literal(true) }),
-    buildState: Schema.Struct({ sha: SourceRevisionSchema.fields.sha, repairs: Schema.Literal(1) }),
+    buildState: Schema.Struct({
+      sha: SourceRevisionSchema.fields.sha, repairs: Schema.Literal(1),
+      steps: Schema.Array(Schema.Struct({ id: Schema.String, status: Schema.String, checkedApi: Schema.optional(Schema.String) })),
+    }),
   }))(chat.kind === "done" ? chat.value : null)
+  const step = snapshot.buildState.steps.find(item => item.id === "checks")
+  const expected = checkedApiKey(sha, discussionProject.requirements, discussionProject.apiChecks)
+  if (step?.status !== "done" || step.checkedApi !== expected) throw "Missing verified backend outcomes"
   const live = try cells.at({ kind: "project", org, project })
   const frame = try firstFrame(live.watch("hosting", "" as InstanceKey, actor))
   const { previews } = try Schema.decodeUnknownEffect(Schema.Struct({

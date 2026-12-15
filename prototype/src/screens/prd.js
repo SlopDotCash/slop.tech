@@ -205,6 +205,7 @@
     const expected = s.threads.flatMap((t) => {
       const latest = s.runs.find((run) => !run.cancelled && run.thread === t.id);
       return (t.apiChecks || []).map(([result, request], i) => ({
+        verified: latest?.state === "ok" && latest.trigger === "push" && t.state === "review",
         story: t.checkStory, result, request, failed: latest?.state === "fail" && (latest.failedExpectation === i + 1 || latest.alsoMissing?.includes(i + 1)),
       }));
     });
@@ -217,7 +218,7 @@
     if (!expected) return "";
     const detail = unassigned || VC.route().seg;
     const outcomes = Map.groupBy(expected, ({ story, request }) => JSON.stringify([story, request]));
-    return `<div class="small"><b>Expected backend checks</b><ul class="quiet">
+    return `<div class="small"><b>${expected.every((item) => item.verified) ? "Backend checks passed" : "Expected backend checks"}</b><ul class="quiet">
       ${Array.from(outcomes.values(), (rows) => {
         const [{ story, result, request }] = rows;
         return `<li class="row wrap">${unassigned ? `<span>${esc(story)}</span>` : ""}${esc(result)}${rows.length > 1 ? ` ×${rows.length}` : ""}${detail ? `<code>${esc(request)}</code>` : ""}${rows.some((row) => row.failed) ? "<b>Needs attention</b>" : ""}</li>`;

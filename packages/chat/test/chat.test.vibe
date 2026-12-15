@@ -1434,7 +1434,7 @@ export default function App() {
 }`,
     })
     const submitReview = (title?: string) => ({
-      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
+      kind: "tool_use", name: "build", input: { summary: "All checks passed. The app is live.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
     const repeatedScreen = 'import "missing-router"\n' + catalogPage("Load").content
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
@@ -1491,6 +1491,8 @@ export default function App() {
     try fresh.cells.deliverAll()
     const catalogState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the submitted catalog")
     try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
+    try check(!catalogState.messages.some(turn => turn.text.includes("All checks passed")), "a model cannot report a pass before the checks run")
+    try check(catalogState.messages.some(turn => turn.text === "I prepared the changes for checks."), "the submission stays visible")
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
       prompt: Schema.String, tools: Schema.Array(Schema.String),
