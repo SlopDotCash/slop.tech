@@ -1276,6 +1276,8 @@ starter or a builder has continued it. Steering or closing a marked thread works
 any other; only the rebase clears the mark. For a swarm task the latest
 report can reflect a conflict or an already rebased branch even when a
 newer report arrived before the intervening one.
+Even a thread whose checks passed can conflict when the project chat
+tries to merge it automatically. It stays in review with its result.
 
 ```quint
 pure def canConflictWithMain(t: Thread, by: Actor): bool = by == Person and canMergeThread(t, Person)
@@ -1302,6 +1304,13 @@ pure def sometimesCantMerge(t: Thread): bool = t.stage == Review and t.cantMerge
 
 pure val eval_witness_sometimesCantMerge =
   (("startThread", Person), ("handIn", Agent), ("conflictWithMain", Person))
+
+pure def sometimesCheckedThreadConflicts(t: Thread): bool =
+  sometimesCantMerge(t) and t.autoMerge and t.checksPassed and not(t.merged)
+
+pure val eval_witness_sometimesCheckedThreadConflicts =
+  (("setAutoMerge", true, Person), ("chatStartThread", ProjectChat), ("handIn", Agent),
+   ("recordChecks", true, Checks), ("autoConflictWithMain", ProjectChat))
 
 pure val eval_witness_canRebase =
   (("startThread", Person), ("handIn", Agent), ("conflictWithMain", Person), ("rebase", Person))

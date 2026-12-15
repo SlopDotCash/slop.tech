@@ -130,6 +130,8 @@ Its agent rebases a thread marked Can't merge on main when the person asks
 ([Chat](../chat/index.md#a-thread-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-its-agent-rebases-it-on-request)):
 the result is a new version from that thread, and its mark is cleared.
 Steering a marked thread pushes too, and leaves the mark.
+After a conflict at deploy, a rebase leaves the old approval spent and
+the new version waiting for its own checks.
 
 ```quint
 pure def canRebase(a: App, thread: int): bool = thread > 0 and a.cantMerge.includes(thread)
@@ -141,6 +143,16 @@ pure def stepOnlyARebaseClearsCantMerge(before: App, via: str, after: App): bool
   (via == "rebase" implies
     (after.pushed == before.pushed + 1 and after.cantMerge.every(t => before.cantMerge.includes(t)) and
      before.cantMerge.some(t => not(after.cantMerge.includes(t)) and newestOf(t, after) == after.pushed)))
+
+pure def sometimesRebasedAfterConflict(a: App): bool =
+  a.failedDeploys == 1 and a.production == 0 and a.requests.length() == 0 and
+  a.cantMerge.length() == 0 and checkedOf(1, a) == 1 and newestOf(1, a) == 2
+
+pure val eval_witness_sometimesRebasedAfterConflict = (
+  ("push", 1, Developer), ("passChecks", 1, Developer), ("setReady", 1, true, Developer),
+  ("requestApproval", 1, Developer), ("approve", 1, Admin), ("failMerge", 1, Admin),
+  ("rebase", 1, Developer)
+)
 ```
 
 ### Days pass, and a preview was last deployed on a day that has come
