@@ -62,6 +62,25 @@ export default async function check(request, { page, open }) {
   await other.getByText(content, { exact: true }).first().waitFor()
   const received = await neighbor("/api/feed?includeReplies=true")
   assert.ok(received.items.some(item => item.content === reply))
+  const original = received.items.find(item => item.content === content)
+  assert.ok(original)
+  const path = "/api/posts/" + encodeURIComponent(original.id)
+  assert.equal((await session(path, { method: "DELETE" })).status, 403)
+  const like = path + "/like"
+  assert.equal((await request(like, json({}))).status, 401)
+  const expected = { postId: original.id, liked: true, likeCount: 1 }
+  assert.deepEqual(await neighbor(like, json({})), expected)
+  assert.deepEqual(await neighbor(like, json({})), expected)
+  await other.reload()
+  const reacted = (await neighbor(path)).post
+  const authored = (await writer(path)).post
+  assert.equal(reacted.content, content)
+  assert.deepEqual([reacted.likedByViewer, reacted.likeCount], [true, 1])
+  assert.deepEqual([authored.likedByViewer, authored.likeCount], [false, 1])
+  assert.deepEqual(await neighbor(like, { method: "DELETE" }), { postId: original.id, liked: false, likeCount: 0 })
+  const removed = (await neighbor(path)).post
+  assert.deepEqual([removed.likedByViewer, removed.likeCount], [false, 0])
+  assert.equal((await writer(path)).post.likeCount, 0)
   await page.reload()
   await page.getByText(content, { exact: true }).first().click()
   await page.waitForURL(url => url.pathname.startsWith("/post/"))
@@ -71,4 +90,15 @@ export default async function check(request, { page, open }) {
   await page.waitForURL(url => url.pathname === "/markets")
   await page.reload()
   await page.getByText("Markets", { exact: true }).first().waitFor()
+  const markets = await writer("/api/markets")
+  assert.ok(Array.isArray(markets.predictions) && Array.isArray(markets.perps))
+  assert.ok(Array.isArray(markets.positions.predictionPositions) && Array.isArray(markets.positions.perpPositions))
+  assert.equal(markets.positions.accountId, original.authorId)
+  const another = await neighbor("/api/markets")
+  assert.ok(another.positions.accountId && another.positions.accountId !== original.authorId)
+  const visitor = await request("/api/markets")
+  assert.equal(visitor.status, 200)
+  const publicMarkets = await visitor.json()
+  assert.ok(Array.isArray(publicMarkets.predictions) && Array.isArray(publicMarkets.perps))
+  assert.equal(Object.hasOwn(publicMarkets, "positions"), false)
 }
