@@ -1432,7 +1432,8 @@ export default function App() {
     })
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     const catalogCheck = { path: "server/check.mjs", content: 'import assert from "assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' }
-    const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' }
+    const latest = 'export async function latest(env) { const { results: plant } = await env.DB.prepare("SELECT name FROM plants ORDER BY id DESC LIMIT 1").first(); return plant }'
+    const handler = { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' + "\n" + latest }
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: {
@@ -1468,6 +1469,11 @@ export default function App() {
       { kind: "tool_use", name: "write", input: { files: [{ path: "src/theme/index.ts", content: "export const page = 'catalog'" }] } },
       { kind: "tool_use", name: "write", input: { files: [catalogCheck] } },
       { kind: "tool_use", name: "write", input: { files: [handler] } },
+      { kind: "tool_use", name: "write", input: {
+        files: [handler, { path: "server/conflicting.mjs", content: "export const stale = true" }],
+        edits: [{ path: handler.path, before: "{ results: plant }", after: "plant" }],
+      } },
+      { kind: "tool_use", name: "build", input: { summary: "Read the latest plant from the row.", edits: [1] } },
       submitReview(), submitReview("Show plants"), submitReview(),
     )
     try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
@@ -1477,7 +1483,9 @@ export default function App() {
     const catalogState = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "read the submitted catalog")
     try same([catalogState.buildState.error, catalogState.buildState.phase], [undefined, "checking"])
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
-    const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
+    const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({
+      prompt: Schema.String, tools: Schema.Array(Schema.String),
+    })) }))(delivered.json)
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
     try same(corrections.length, 6)
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
@@ -1491,14 +1499,23 @@ export default function App() {
     try check(corrections[0]?.prompt.includes("server/handler.mjs") && corrections[1]?.prompt.includes("server/handler.mjs") &&
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
-    try same(reviews.length, 3)
+    try same(reviews.length, 5)
+    try check(calls.messages.some(({ prompt, tools }) => prompt.includes("Return the complete source of src/App.tsx") && !tools.includes("inspect")) &&
+      reviews[0]?.tools.includes("inspect"), "offer inspection only while more source can be read")
+    try check(reviews[0]?.prompt.includes("D1 first()") && reviews[1]?.prompt.includes("Never put the same path in files and edits") &&
+      reviews[1]?.prompt.includes("build.edits") && !calls.messages.some(({ prompt }) => prompt.includes("server/conflicting.mjs")),
+      "reject a mixed-file edit atomically while retaining the available correction")
+    try check(reviews[2]?.prompt.includes("const plant = await env.DB") && !reviews[2]?.prompt.includes("{ results: plant }"),
+      "a selected correction returns for review before the first commit")
     try check(reviews.every(({ prompt }) => prompt.includes("only a short summary")), "confirm unchanged files without resubmitting them")
-    try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&
-      reviews[1]?.prompt.includes("server-catalog") && reviews[2]?.prompt.includes("Show plants"),
+    try check(reviews[2]?.prompt.includes("plant-labels") && !reviews[2]?.prompt.includes("server-catalog") &&
+      reviews[3]?.prompt.includes("server-catalog") && reviews[4]?.prompt.includes("Show plants"),
       "a submission confirms only visible modules, and an edited module returns for review")
     const branch = "thread/" + catalog.thread
     const published = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=src/App.tsx`, { headers: repoHeaders }))
     try same(published.text, catalogPage("Show plants").content)
+    const newest = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${handler.path}`, { headers: repoHeaders }))
+    try same(newest.text, handler.content.replace("{ results: plant }", "plant"))
     const sql = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/migrations/0001_schema.sql`, { headers: repoHeaders }))
     try same(sql.text, migration)
     for (const path of ["server/index.mjs", "src/App.tsx", "server/check.mjs"]) {

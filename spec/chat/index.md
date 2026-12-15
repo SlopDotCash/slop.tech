@@ -499,7 +499,10 @@ interface renders. D1 returns the array in `results` for a list query.
 A call to `first()` returns the row itself or null. Keep the query
 metadata out of the records. During review and a failed request, point
 out a single row being unpacked as a list. Let the agent check the
-selected columns and correct the binding. A failed render should lead the repair back through
+selected columns and correct the binding. In the initial review, a
+numbered correction stages only the selected changes and returns the
+changed files for review. A correction cannot itself approve the draft.
+A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
 Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
@@ -648,7 +651,11 @@ in step. Describe any remaining compatibility limits in Plan.
 Keep unfinished requirements visible. Design edits and paired computer
 checkpoints remain scoped to the interface.
 
-An agent can inspect files while planning. Only Build can stage source
+An agent can inspect files while planning. When the current prompt
+already contains every available source file, omit the inspection tool.
+Keep it available for a partial read or an unknown repository inventory.
+The next read must add context instead of repeating the same request.
+Only Build can stage source
 changes. Each follow-up uses the same reviewed base and a distinct request
 receipt. Allow 24 follow-ups, then up to one more per distinct file staged
 in Build, with an absolute limit of 64. If work stalls or the source moves,
@@ -662,7 +669,8 @@ to the same access check, source revision and follow-up budget. Use a
 new operation for this request. If a write or incomplete submission
 repeats the same files, direct the agent to the work still missing under
 the same conditions. Discard the entire input of an invalid inspect, write
-or build call. Ask for a corrected call using relative source paths. For
+or build call. Never mix a complete file and edits to that same file
+in a batch. Ask for a corrected call using relative source paths. For
 an invalid inspection, repeat the path and search limits. Never infer
 a destination or save the other files from that call. Cutoffs, invalid calls, repeated writes and conflicts with the
 supplied runtime share one recovery. A provider refusal or a question
@@ -692,6 +700,13 @@ pure def maySplitDraft(mode: Mode, approved: bool, repairing: bool, awaitingWrit
 pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bool): bool =
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
+
+pure def offerInspection(committed: bool, staged: bool, shown: bool): bool =
+  (committed or staged) and not(shown)
+
+pure def lawInspectOnlyMissingSource(committed: bool, staged: bool): bool =
+  not(offerInspection(committed, staged, true)) and
+    (offerInspection(committed, staged, false) iff (committed or staged))
 
 pure def needsRepairEdit(repairing: bool, changedSource: bool): bool =
   repairing and not(changedSource)

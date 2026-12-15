@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { mayOfferClosing, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayOfferClosing, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -157,6 +157,7 @@ const Numbered = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))
 const Selection = Schema.Struct({
   ...Confirmation.fields, edits: Schema.Array(Numbered).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
 })
+const Review = Schema.Struct({ ...Confirmation.fields, edits: Schema.optional(Selection.fields.edits) })
 const WithOptions = Schema.Struct({
   ...Confirmation.fields,
   edits: Schema.Array(Schema.Union([Numbered, Edit]))
@@ -234,12 +235,16 @@ const selectRepair = {
   name: build.name, description: "Submit the suggested fixes by number for checking. Each number applies one complete fix for this reply. Use write for custom changes.",
   input_schema: Schema.toJsonSchemaDocument(Selection, strict).schema,
 }
+const reviewChoices = {
+  name: build.name, description: "Use edits to select numbered fixes and review the results. Omit edits to confirm the unchanged batch.",
+  input_schema: Schema.toJsonSchemaDocument(Review, strict).schema,
+}
 const confirmReview = {
   name: build.name, description: "Confirm the batch you just reviewed with a short summary. To fix a file, call write instead.",
   input_schema: Schema.toJsonSchemaDocument(Confirmation, strict).schema,
 }
 const inspect = { name: "inspect", description: "Read staged files by path. For committed files pass paths or use paths: [] and a non-empty literal match. No edits.", input_schema: Schema.toJsonSchemaDocument(Inspect, strict).schema }
-const write = { name: "write", description: "Stage changed files using relative paths without a leading slash, or exact edits to existing source. Optionally note what remains. Continue automatically. Finish with build.", input_schema: Schema.toJsonSchemaDocument(Write, strict).schema }
+const write = { name: "write", description: "Use files for whole modules or edits for exact replacements. One method per path. For edits alone use files: []. Keep paths relative. Finish with build.", input_schema: Schema.toJsonSchemaDocument(Write, strict).schema }
 
 const question = { name: "question", description: "Ask one question only when a decision blocks progress.", input_schema: Schema.toJsonSchemaDocument(Question, strict).schema }
 
@@ -250,11 +255,12 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly choices?: boolean
+  readonly allShown?: boolean
   readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
 }
 
 /** @throws {never} */
-export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices }: CoordinatorContext) {
+export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices, allShown }: CoordinatorContext) {
   const stage = entry ? {
     name: write.name,
     description: (entry === "src/App.tsx" ? "Give the imports and types in declarations, then the rest of src/App.tsx in sourceCode."
@@ -262,9 +268,10 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
     input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
+  const review = choices ? reviewChoices : confirmReview
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
-    : phase === "staged" ? [stage, part === "AppReview" ? confirmReview : build] : [stage, committed && repair ? choices ? selectRepair : repairRevision : build, question]
-  return committed || phase === "staged" ? [...tools, inspect] : tools
+    : phase === "staged" ? [stage, part === "AppReview" ? review : build] : [stage, committed && repair ? choices ? selectRepair : repairRevision : build, question]
+  return offerInspection(committed, phase === "staged", !!allShown) ? [...tools, inspect] : tools
 }
 
 const GeneratedApp = Schema.fromJsonString(Schema.toCodecJson(Schema.Struct({
@@ -530,8 +537,9 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     "Use relative paths without a leading slash. Do not repeat unchanged files. Use write to stage each batch, then build to submit them all together.",
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
-    "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order.",
-    part === "AppReview" ? "Confirm reviewed files with build using only a summary. Use write for any corrections."
+    "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. Never give both a whole file and an edit for the same path.",
+    part === "AppReview" && choices ? "Check the numbered suggestions. Select the correct numbers in build.edits for another review or omit edits to confirm this batch. Use write for custom fixes."
+      : part === "AppReview" ? "Confirm reviewed files with build using only a summary. Use write for any corrections."
       : "To submit staged changes without further edits, call build with files: [].",
     ...(!committed ? [
       `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply.`,
@@ -628,6 +636,10 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
       }
       batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
     }
+    if (batch?.edits?.length) {
+      const whole = new Set(batch.files.map(file => file.path))
+      if (batch.edits.some(edit => whole.has(edit.path))) return undefined
+    }
     return batch && (batch.files.length || batch.edits?.length) && validFiles(batch.files, sourcePath) ? { kind: "write", batch } : undefined
   }
   if (call.name === plan.name) {
@@ -636,13 +648,16 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return text ? { kind: "plan", text, dataFlow: proposal?.dataFlow, server: proposal?.server, apiChecks: proposal?.apiChecks } : undefined
   }
   if (call.name !== design.name && call.name !== build.name) return undefined
-  if (call.name === build.name && repairSource && !staged) {
+  if (call.name === build.name && repairSource && (!staged || part === "AppReview")) {
     const patch = Option.getOrUndefined(Schema.decodeUnknownOption(WithOptions)(call.input, strict))
     if (patch?.summary.trim()) {
       const selected = new Set<number>()
       const edits: Array<typeof Edit.Type> = []
       for (const edit of patch.edits) {
-        if (typeof edit !== "number") edits.push(edit)
+        if (typeof edit !== "number") {
+          if (staged) return undefined
+          edits.push(edit)
+        }
         else {
           const candidate = options?.[edit - 1]
           if (!candidate || selected.has(edit)) return undefined
@@ -651,7 +666,8 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
         }
       }
       const files = applyEdits({ files: [], edits }, repairSource)
-      return files ? validatedChanges({ files, summary: patch.summary }, hasApp) : undefined
+      if (!files) return undefined
+      return staged ? { kind: "write", batch: { files } } : validatedChanges({ files, summary: patch.summary }, hasApp)
     }
   }
   if (call.name === build.name && staged && part === "AppReview") {
