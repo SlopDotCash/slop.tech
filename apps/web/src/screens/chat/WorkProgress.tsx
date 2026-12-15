@@ -81,8 +81,9 @@ const previewStatus = {
   None: "Waiting for a published preview.",
 } as const
 
-export function DesignPreview({ preview, registration, point, onPoint, onRefresh }: {
+export function DesignPreview({ preview, memberLink, registration, point, onPoint, onRefresh }: {
   readonly preview: ResolvedPreview
+  readonly memberLink: string
   readonly registration: string | undefined
   readonly onRefresh: () => void
   readonly point?: PreviewPoint
@@ -115,7 +116,7 @@ export function DesignPreview({ preview, registration, point, onPoint, onRefresh
                 {preview.displayUrl}
               </a>
             </div>
-            <CopyButton value={preview.url} label="Copy preview URL" />
+            <CopyButton value={memberLink} label="Copy member link" title="Copy link for signed-in project members" />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">

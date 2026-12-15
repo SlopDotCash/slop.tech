@@ -562,6 +562,7 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
   await page.shows("1 proved")
   await page.shows("1 tested")
   await page.shows("1 unchecked")
+  assert.isNotNull(document.querySelector('ul[aria-label="Rules of Refund a cancelled stay"]'))
   await page.shows("spec/payments/index.md · s4")
 
   clickByText("Quint")
@@ -581,6 +582,9 @@ it(`PRD screen edits sections, shows bidirectional links, drift badges, rule sta
 
   const update = mountApp("/tidewater/harbor/prd/deposits?story=s5")
   await update.shows("Extend a booking")
+  await update.shows("No rule results")
+  assert.isNull(document.querySelector('ul[aria-label="Rules of Extend a booking"]'))
+  assert.isNull(document.querySelector('[aria-label="0 proved, 0 tested, 0 failing, 0 unchecked"]'))
   clickByText("Add to PRD")
   const revision = document.querySelector<HTMLTextAreaElement>("#prd-edit-deposits") ?? assert.fail("no PRD draft")
   const body = "Guests pay a 25% deposit and can extend by one night."

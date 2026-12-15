@@ -383,6 +383,11 @@ with the state from main's latest check
 its branch check, show only in that thread (Changes and Checks) until it is
 merged.
 
+If a story has no individual rule results, show “No rule results” and
+leave it out of the count. An empty list provides no evidence that any
+rule passed or that a check is running. Keep the story and any recorded
+request checks visible.
+
 ### Each rule shows one state: proved, tested, failing or not checked
 
 A rule counts its edits and remembers which edit its last check read and

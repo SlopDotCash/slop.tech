@@ -102,6 +102,7 @@ const tally = (rules: ReadonlyArray<RuleRow>): Readonly<Record<RuleKind, number>
 })
 
 function RuleSummary({ rules }: { readonly rules: ReadonlyArray<RuleRow> }) {
+  if (!rules.length) return null
   const counts = tally(rules)
   const label = `${counts.proved} proved, ${counts.tested} tested, ${counts.failing} failing, ${counts.unchecked} unchecked`
   return (
@@ -128,7 +129,7 @@ function StoryItem({ story, open, href, children }: { readonly story: StoryRow; 
           </div>
         ) : null}
       </div>
-      <ul aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2">
+      {story.rules.length ? <ul aria-label={`Rules of ${story.title}`} className="flex flex-col gap-2">
         {story.rules.map((rule) => (
           <li key={rule.id} className="flex flex-col gap-1">
             <span className="flex items-center gap-2 text-sm">
@@ -138,7 +139,7 @@ function StoryItem({ story, open, href, children }: { readonly story: StoryRow; 
             {open && view === "quint" && rule.quint ? <CodeBlock code={rule.quint} language="quint" /> : null}
           </li>
         ))}
-      </ul>
+      </ul> : <p className="text-sm text-muted-foreground">No rule results</p>}
       {open ? <span className="font-mono text-xs break-all text-muted-foreground">spec/{story.spec}/index.md · {story.story}</span> : null}
       {children}
     </article>

@@ -420,6 +420,18 @@ const JOURNEYS = [
     const markReport = async (refresh = false) => {
       await open("build/t4");
       await page.getByRole("button", { name: "Mark a spot" }).waitFor({ timeout: 3000 });
+      if (refresh) {
+        at("copy a Studio link to this run and refresh its preview");
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+        await page.getByRole("button", { name: "Copy member link" }).click();
+        const member = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+        const current = new URL(page.url());
+        if (member.origin !== current.origin || member.pathname !== current.pathname || member.search || !/^#build\?run=.+/.test(member.hash)) throw new Error("Expected the run's Studio address");
+        const frame = page.locator('iframe[title="Live preview"]');
+        const previous = await frame.getAttribute("src");
+        await press("Refresh");
+        await page.locator(`iframe[title="Live preview"]:not([src="${previous}"])`).waitFor({ timeout: 3000 });
+      }
       await page.evaluate(() => VC.render());
       await press("Mark a spot");
       await page.evaluate(() => VC.render());

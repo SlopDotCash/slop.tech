@@ -1104,6 +1104,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "flex-1 content-start xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_24rem] xl:grid-rows-[minmax(0,1fr)]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
       {design ? (
         <DesignPreview key={active.id} preview={preview}
+          memberLink={new URL(to.spine(where.org, projectId, "design", studioThread(where), {
+            revision: preview.state === "Live" ? preview.sha : undefined,
+          }), window.location.origin).href}
           onRefresh={workspace.refreshPreview}
           point={changedPreview ? undefined : mark?.point}
           onPoint={target && !busy && !draftFiles.retry ? (point) => draftFiles.update({ mark: { ...target, point } }) : undefined}
