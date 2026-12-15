@@ -253,6 +253,11 @@ reviewed branch through Chat reports the reviewed revision and the
 confirmed commit on main to the task's own goal.
 I use the existing thread controls to retry, send a new instruction on
 a reviewed change, rebase a conflict, drop a task or stop its goal.
+In a managed thread, show the goal's status separately from the task's
+latest report. Only a completed goal is shown as complete. A stopped goal
+is shown as stopped. Hide worker controls when the goal ends, even if the
+thread's final report has not arrived. If the goal is unavailable, keep
+the task report visible without guessing the goal's status.
 The task stays on its branch and I can send text instructions during
 review. A conflict on the reviewed revision goes back to the same goal.
 When the goal stops, a task in review or waiting for a retry becomes

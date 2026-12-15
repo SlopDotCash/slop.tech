@@ -71,6 +71,7 @@ import {
   pushedPreview,
   resolvePreview,
   sendActionFor,
+  workerGoalOf,
   workerTask,
   type ChatMessage,
   type Thread,
@@ -462,7 +463,7 @@ function ChatBanners({
       {goal ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <span className="truncate" title={goal.title}>{goal.title}</span>
-          <span className="shrink-0 tabular-nums">{goalStopped || !goal.running ? "Stopped" : `${goal.done} of ${goal.total}`}</span>
+          <span className="shrink-0 tabular-nums">{goalStopped ? "Stopped" : `${goal.done} of ${goal.total}`}</span>
           {canBuild && goal.running && !goalStopped ? (
             <>
               <Button aria-describedby="worker-scheduling-notice" className="ml-auto" size="sm" variant="ghost" disabled={busy} onClick={onStopGoal}>
@@ -641,6 +642,7 @@ function createChatActions(args: {
   readonly where: Where
   readonly projectId: ProjectId
   readonly active: Thread
+  readonly task: ReturnType<typeof workerTask>
   readonly tier: SurplusTier
   readonly canBuild: boolean
   readonly sendAction: ReturnType<typeof sendActionFor>
@@ -649,9 +651,8 @@ function createChatActions(args: {
   readonly setLocalMessages: React.Dispatch<React.SetStateAction<Readonly<Record<string, ReadonlyArray<ChatMessage>>>>>
   readonly toast: ReturnType<typeof useToast>["toast"]
 }) {
-  const { where, projectId, active, tier, canBuild, sendAction, draftFiles, setLocalMessages, toast } = args
+  const { where, projectId, active, task, tier, canBuild, sendAction, draftFiles, setLocalMessages, toast } = args
   const { scope, setBusy } = draftFiles
-  const task = workerTask(active)
   const steerable = task && (task.which === "Unchecked" || task.which === "Passed" || task.which === "ChecksFailed") &&
     !active.paused && !active.starterLeft && !active.merging
 
@@ -798,7 +799,7 @@ function createChatActions(args: {
     followChanges(from)
   }
 
-  return { task, steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild }
+  return { steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild }
 }
 
 function useThreadWorkspace(where: Where) {
@@ -829,6 +830,9 @@ function useThreadWorkspace(where: Where) {
   }
   const liveThreads = live && live.threads.length > 0 ? live.threads : [fallbackThread]
   const active = (selectedThread ? liveThreads.find((t) => t.id === selectedThread) : liveThreads[0]) ?? fallbackThread
+  const goalFrame = useFrame(where.runtime, !build && canBuild && live?.threads.includes(active)
+    ? workerGoalOf(where.org, projectId, active.workerGoal) : undefined, "missing")
+  const goalPhase = goalFrame.kind === "value" && !goalFrame.refreshing ? goalFrame.value.phase : undefined
   const source = revisionSource(active, selectedThread, projectLive)
   const mainChecks = revisionChecks(where.org, projectId, source)
   const followBranch = build && canBuild && followsBranch(active)
@@ -885,7 +889,7 @@ function useThreadWorkspace(where: Where) {
   const release = !stale && mainChecks && checksLive?.result === "Passed" && checksLive.trigger === "Merge" && source
     ? href("/:org/:project/ship/:target?", { org: where.org, project: projectId }, { thread: active.merged ? active.id : selectedThread, revision: source.sha }) : undefined
   return {
-    here, projectId, canBuild, design, build, active, threads, live, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
+    here, projectId, canBuild, design, build, active, threads, live, goalPhase, projectLive, projectActive, source, resumeThread: ids.parse("ThreadId", resumeThread),
     checks, checkFrame, revision, branchChanged, preview, handoffLive, buildSteps, activeTitle,
     refreshPreview: () => refreshFrame(where.runtime, hostingOf(where.org, projectId)),
     pushedUrl: pushed && !stale ? pushedPreview(active, pushed, hostingLive) : undefined,
@@ -1001,7 +1005,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const { toast } = useToast()
   const workspace = useThreadWorkspace(where)
   const {
-    here, projectId, canBuild, design, build, active, threads, live, projectActive,
+    here, projectId, canBuild, design, build, active, threads, live, goalPhase, projectActive,
     checks, preview, handoffLive, buildSteps, activeTitle,
     working, progress, failure, canMerge, showLoadingSkeleton, watchTrouble, go, release, focus, stale,
   } = workspace
@@ -1035,8 +1039,9 @@ export function ChatScreen({ where }: { readonly where: Where }) {
   const changedPreview = !!mark && (mark.sha !== target?.sha || mark.registration !== target.registration)
   const markInvalid = changedPreview && !draftFiles.retry
   const startNewThread = () => navigate(to.chat(where.org, projectId, ids.make("ThreadId")))
-  const { task, steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild } = createChatActions({
-    where, projectId, active, tier, canBuild, sendAction,
+  const task = goalPhase === "Stopped" || goalPhase === "Done" ? undefined : workerTask(active)
+  const { steerable, runAction, sendMessage, retry, retryBuild, approvePlanAndBuild } = createChatActions({
+    where, projectId, active, task, tier, canBuild, sendAction,
     draftFiles, markInvalid, setLocalMessages, toast,
   })
 
@@ -1117,7 +1122,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           goalStopped={goalStopped}
           asleepDevice={asleepDevice}
           showConflict={showConflict}
-          canBuild={canBuild}
+          canBuild={canBuild && (!taskOnly || task !== undefined)}
           busy={busy}
           onDismissThreadError={() => draftFiles.update({ dismissed: true })}
           onContinueThread={() => void runAction("chat_continueThread", { thread: active.id }, "Continuing thread on your account")}
@@ -1146,6 +1151,11 @@ export function ChatScreen({ where }: { readonly where: Where }) {
                 <p role="status" className="text-sm text-muted-foreground">Applying edits from a paired computer. Stop leaves the original files on the computer.</p>
               ) : null}
               {managed && !progress && !failure ? <p role="status">{active.buildState?.currentStep || "Waiting for a worker update"}</p> : null}
+              {goalPhase && goalPhase !== "Draft" ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {goalPhase === "Done" ? "Goal complete" : goalPhase === "Stopped" ? "Goal stopped" : "Goal running"}
+                </p>
+              ) : null}
               {taskActions ? <div className="flex flex-wrap gap-2">{taskActions}{schedulingNotice}</div> : null}
               {progress ? (
                 <div className="flex items-start justify-between gap-2" aria-label="Build progress" role="status">
