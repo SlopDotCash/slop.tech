@@ -50,6 +50,10 @@ const Failed = Schema.Struct({
   compiler: Schema.optionalKey(Schema.Struct({ ...compiler, code: Schema.String.check(Schema.isPattern(/^TS[1-9]\d{3,4}$/)) })),
   probe: Schema.optionalKey(Schema.Union([
     Schema.Struct({
+      check: Schema.Literal("assertion"), at: Schema.Struct(compiler), expectation: Schema.optionalKey(Schema.Int),
+      last: Schema.optionalKey(Schema.Struct({ request: Schema.Int, method: Schema.NonEmptyString, status: Schema.Int })),
+    }),
+    Schema.Struct({
       method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
     }),
     Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),

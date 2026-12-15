@@ -896,7 +896,9 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           observations.serverFailure = web.diagnostic
           const diagnostic = try Effect.result(buildRevision(config, pinned, checkout))
           if (Result.isSuccess(diagnostic)) return try Effect.die("A failed API journey cannot be published")
-          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", { request: 2, method: "GET", status: 200 }])
+          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", {
+            check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
+          }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
           try same(observations.disposed, 9)
         },

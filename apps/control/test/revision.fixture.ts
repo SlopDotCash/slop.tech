@@ -240,6 +240,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       export default { async fetch(request, { DB, ASSETS }) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
+        if (new URL(request.url).searchParams.has("unavailable")) return new Response("private-message", { status: 500 });
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
       } }`);
@@ -262,6 +263,27 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
     const brokenImport = failed('import "missing-private-check-module"');
     assert.ok(brokenImport.includes('SLOP_SERVER:serverJourney {"check":"import"}') && !brokenImport.includes("missing-private-check-module"));
+    const mismatch = () => failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?token=hidden", { method: "POST", body: "private-value" })
+        assert.equal(response.status, 400, "private-assertion")
+      }`);
+    const requirements = join(cwd, "slop.project.json");
+    const rejectedPost = { story: "Reject invalid posts", method: "POST", path: "/api/posts", status: 400 };
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
+    const linked = mismatch();
+    assert.match(linked, /"last":\{"request":1,"method":"POST","status":200\},"expectation":1\}/);
+    const crashed = failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?unavailable", { method: "POST" })
+        assert.equal(response.status, 400, "private-assertion")
+      }`);
+    assert.match(crashed, /"last":\{"request":1,"method":"POST","status":500\},"expectation":1\}/);
+    assert.ok(!/private-message|private-assertion|unavailable/.test(crashed));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
+    const ambiguous = mismatch();
+    assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
+    assert.ok(!/private-assertion|private-value|token=hidden/.test(linked + ambiguous));
     const badMethod = failed(`export default async request => {
       await request("/api/posts")
       await request.post("/api/posts?token=private")
@@ -274,7 +296,6 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!stalled.includes("private-selector"));
-    const requirements = join(cwd, "slop.project.json");
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },

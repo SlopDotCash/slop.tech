@@ -400,6 +400,7 @@ const setupGuidance: Readonly<Record<RevisionSetupFailure, string>> = {
 }
 
 const journeyGuidance = {
+  assertion: "The app returned a different result than the check expected. Compare the behavior with the plan.",
   import: "The app check could not load an import. Use installed modules and the supplied request and browser helpers.",
   syntax: "The app check could not parse code or data. Check the module syntax and the response format before reading JSON.",
   name: "The app check used an undefined name. Check its imports and the parameters passed to the check.",
@@ -441,19 +442,22 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
+  const fault = probe && "check" in probe ? probe : undefined
+  const last = fault?.check === "assertion" ? fault.last : undefined
   const diagnostic = compiler?.code === "TS2307" ? issueGuidance.missingDependency
     : compiler && ["TS2322", "TS2345", "TS2339"].includes(compiler.code) ? issueGuidance.incompatibleTypes
     : compiler && ["TS1002", "TS1003", "TS1005", "TS1109", "TS1128", "TS1136", "TS1160"].includes(compiler.code)
     ? "A source file has incomplete syntax. Check the reported line and the code just before it."
-    : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.`
+    : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.` +
+      (last ? ` Last request ${last.request} (${last.method}, HTTP ${last.status}).` : "")
     : probe && "expectation" in probe ? `Backend check ${probe.expectation} in the plan never reached the expected result (${probe.method}, HTTP ${probe.status}). Check the route and the scenario in server/check.mjs.`
     : probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
     : issue ? issueGuidance[issue] : started
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
-  const focus: FailureGuidance["focus"] = compiler ?? (probe && "check" in probe && probe.check === "sharing"
-    ? "sharing" : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
+  const focus: FailureGuidance["focus"] = compiler ?? (fault?.check === "assertion" ? { assertion: fault.at.line }
+    : fault?.check === "sharing" ? "sharing" : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),

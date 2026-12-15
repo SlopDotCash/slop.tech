@@ -1420,7 +1420,7 @@ export default function App() {
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: { files: [
-        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants) } }' },
+        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants, {status:201}) } }' },
         { path: "server/resources.json", content: '{"readOnly":true}' },
         { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
       ] } },
@@ -1450,6 +1450,27 @@ export default function App() {
     const published = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=src/App.tsx`, { headers: repoHeaders }))
     try same(published.text, catalogPage("Show plants").content)
     try same((try tip(fresh.repo, branch))?.parents, [])
+    const target: CellRef = { kind: "thread", ...catalog }
+    const from: CellRef = { kind: "project", org: catalog.org, project: catalog.project }
+    const runKey = catalogState.buildState.runKey as InstanceKey
+    const signal = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2 }, expectation: 1,
+      diagnostic: "The last request was GET with HTTP 201.",
+    }, 33)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Return the expected response for the plant catalog.", files: [
+        { path: "server/index.mjs", content: 'import plants from "./plants.json"\nexport default { fetch() { return Response.json(plants) } }' },
+      ],
+    } })
+    const runtime = try fresh.cells.at(target)
+    try runtime.command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "checks", key: runKey, seq: 33 } } })
+    try fresh.cells.deliverAll()
+    const requests = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const repair = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(requests.json)
+    const focus = repair.messages.at(-1)?.prompt ?? ""
+    try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
+      focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
+    try same((try tip(fresh.repo, branch))?.parents, [catalogState.buildState.sha])
   }
 })
 

@@ -459,7 +459,12 @@ outside any specified limits. Check the saved result in a fresh browser
 when the plan calls for sharing across browsers. If that read is
 missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
-second browser opens but fails to read the result.
+second browser opens but fails to read the result. When an assertion
+fails, show the agent its exact location and the immediately preceding
+steps from the submitted journey. If the assertion points to a planned
+response, prioritize that endpoint and its required status. Compare
+the result with the approved
+behavior before editing. Preserve every acceptance condition.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.

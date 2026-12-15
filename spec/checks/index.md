@@ -255,6 +255,13 @@ from the other session. Tell the agent which interaction is missing.
 Tell the agent when the browser never read the saved change. When the
 browser instead timed out on a specific step, identify that line in
 the journey without copying the selector, page content or URL.
+For a failed assertion in the journey, retain its line and column.
+Include the last observed request number, method and status as context
+when available. The last response need not be the cause. If an equality
+check compares that status with a single different approved status on
+the same method and route, link the corresponding story by its position
+in the plan. Leave ambiguous matches unlinked. Never copy
+the assertion text, expected or received values into the report.
 The generated server journey checks the API through HTTP. It can open a
 second page and inspect the rendered app after a reload. It has no direct
 access to Worker bindings. Verify saved content with a fresh read, then
