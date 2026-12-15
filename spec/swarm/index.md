@@ -12,7 +12,11 @@ thread runs on is set by the person's order, as for any new thread
 Splitting a goal uses the same Normal or High model, live price limits
 and receipt-based workspace credits as [chat](../chat/index.md#story-talk-to-one-chat-per-project).
 The scheduler saves the builder's instruction, one paid plan and its
-selected tier with the goal. The planner receives the instruction on
+selected tier with the goal. It also saves when the goal was submitted.
+Before planning or starting a worker, including a retry or a later
+assignment, it checks that the project is active and has not been deleted
+since that submission. [Restoring the project](../projects/index.md#an-owner-or-an-admin-restores-a-deleted-project-within-30-days-and-it-comes-back-whole)
+never restarts the old goal. The planner receives the instruction on
 every attempt. A goal identifier alone never authorizes paid work.
 Workers use that plan when dispatched, including after a rejected handoff.
 For a goal with several tasks the planner supplies a shared summary and
@@ -599,6 +603,12 @@ from the saved plan, using the original builder and their membership
 tenure for admission. A plan without a recorded builder cannot start
 more workers. A refused task stays waiting. Filling its place with
 another task neither retries it nor pays for another plan.
+
+If the first plan fails during a pause before any task gets a branch,
+resuming reserves places for the ready tasks up to the limit and leaves
+them waiting for an explicit retry. Resuming alone never orders another
+plan. If the plan succeeded during the pause, use that result when
+work resumes.
 
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b

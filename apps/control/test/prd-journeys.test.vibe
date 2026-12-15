@@ -2832,7 +2832,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
   }
 })
 
-it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
+it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/swarm/index.md, "Story: Give a goal and let it run" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -3062,8 +3062,28 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       })
       try same(queuedStart.kind, "done")
       try cells.crash(queued)
+      const queueGoal = (key: InstanceKey) => effect {
+        const reply = try projectCell.command({
+          kind: "outside", type: "swarm.plan", key, id: ids.make("IdemKey"),
+          body: { person, instruction: "List the original holiday rentals.", tasks: 1, startable: 1, limit: 1, queuedAt: Number.MAX_SAFE_INTEGER },
+        })
+        try same(reply.kind, "ack")
+      }
+      const reservations = (key: InstanceKey) => effect {
+        const frame = try read(setup, "swarm", key, acting)
+        return try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Int, waiting: Schema.Int }))(frame?.state)
+      }
+      const oldPlan = "old-plan" as InstanceKey
+      try queueGoal(oldPlan)
       try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
       try projectCell.pump
+      try projectCell.pump
+      try same(try reservations(oldPlan), { running: 0, waiting: 1 })
+      const retry = try projectCell.command({ kind: "tool", tool: "swarm_retryTask", acting, idem: ids.make("IdemKey"), input: { org, project, goal: oldPlan } })
+      try same(retry.kind, "done")
+      try projectCell.pump
+      try projectCell.pump
+      try same(try reservations(oldPlan), { running: 0, waiting: 1 })
       try (try cells.at(queued)).pump
       try (try cells.at(delayed)).pump
       try same(try calls(), afterHandoff)
@@ -3086,7 +3106,19 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       }
       try merge()
       try same(try reviewState(), { stage: "Review", merging: true, merged: false })
+      const oldWorker = "old-worker" as InstanceKey
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text: "List all holiday rentals." } } }))
+      try queueGoal(oldWorker)
+      try projectCell.pump
+      const workerPlan = try calls()
+      try same(workerPlan.length, restoredCalls.length + 1)
+      try same(try reservations(oldWorker), { running: 1, waiting: 0 })
       try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
+      try projectCell.pump
+      try same(try reservations(oldWorker), { running: 0, waiting: 1 })
+      const launches = try Effect.tryPromise(() => sendHttp("GET", endpoints.harness.replace(/\/harness$/, "/__control/requests?method=POST&path=/harness/codex/v1/handoff")))
+      try same((try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(launches.json)).requests, [])
+      try same(try calls(), workerPlan)
       try cells.crash(fresh)
       try (try cells.at(fresh)).pump
       try same(try reviewState(), { stage: "Review", merging: false, merged: false })
@@ -3099,7 +3131,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(planned.kind, "ack")
       try projectCell.pump
       const included = try calls()
-      try same(included.length, restoredCalls.length + 1)
+      try same(included.length, workerPlan.length + 1)
       try same(try statement(), before)
       const queuedGoal = try read(setup, "swarm", "" as InstanceKey, acting)
       try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Literal(1), waiting: Schema.Literal(0) }))(queuedGoal?.state)

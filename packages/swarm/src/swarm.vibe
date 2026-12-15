@@ -110,7 +110,7 @@ interface SwarmDetail {
 
 const ScheduleOrigin = Schema.Struct({ ...BuildRequester.fields, tier: Schema.optional(SurplusTier) })
 const GoalInstruction = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.trim().length > 0))
-const PlanRequest = { ...BuildRequester.fields, tier: SurplusTier, instruction: Schema.optional(GoalInstruction) }
+const PlanRequest = { ...BuildRequester.fields, queuedAt: Schema.optional(Schema.Int), tier: SurplusTier, instruction: Schema.optional(GoalInstruction) }
 const GoalPlan = Schema.Union([
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString, initial: Schema.optional(Schema.Boolean) }),
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: GoalInstruction, assignments: Schema.optional(Schema.Array(GoalInstruction)) }),
@@ -189,7 +189,7 @@ function survivorReport(phase: Mine) {
 const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, SwarmProviders>> => [{
   name: "schedule",
   when: () => true,
-  prepare: ({ cell, key, before, accepted, detail, event }) => effect {
+  prepare: ({ cell, key, before, accepted, detail, event, now }) => effect {
     const skip = { kind: "skip" as const }
     const previous = Swarm.parseState(before)
     if (!previous) return try Effect.die("Missing prior goal for scheduling")
@@ -232,7 +232,8 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       if (!instruction) throw { kind: "NotAnInput" as const, issues: "Describe the goal before planning tasks." }
       if (!builder.person?.trim() || (builder.owner && builder.owner.person !== builder.person)) throw { kind: "Rejected" as const, event: event.type }
       const ticket = ids.make("IdemKey")
-      try savePlan(key, { ...builder, tier, instruction, phase: "planning", ticket, initial: event.type === "planGoal" })
+      const queuedAt = event.type === "planGoal" ? now : saved?.queuedAt ?? 0
+      try savePlan(key, { ...builder, queuedAt, tier, instruction, phase: "planning", ticket, initial: event.type === "planGoal" })
       return { kind: "plan" as const, ...requester, tier, ticket }
     }
     if (event.type === "planGoal") return batch([try plan])
@@ -294,7 +295,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
     if (!active) return []
     const launched = try Effect.result(effect {
       if (!active.plan?.person || !active.plan.instruction || active.paused || context.cell.kind !== "project") throw { retryable: false }
-      try admit(context.cell, request.person, request.owner)
+      try admit({ ...context.cell, queuedAt: active.plan.queuedAt ?? 0 }, request.person, request.owner)
       const fresh = try pending
       if (!fresh?.plan || fresh.paused) throw { retryable: false }
       if (request.kind === "plan") {
@@ -329,7 +330,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       const current = try readPlan(key)
       if (current?.phase !== "planning" || current.ticket !== input.ticket) return stale
       const plan = Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : { phase: "failed" as const, tier: current.tier, instruction: current.instruction }
-      try savePlan(key, { ...plan, person: current.person, owner: current.owner })
+      try savePlan(key, { ...plan, person: current.person, owner: current.owner, queuedAt: current.queuedAt })
       const detail = { person: input.person, owner: input.owner, tier: current.tier }
       const events: Event[] = [{ type: "settlePlan" }]
       if (Swarm.dispatchAfterPlan(goal, current.initial === true)) events.push({ type: "dispatch" })
@@ -359,7 +360,9 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
   ),
   readForDelivery: (key) => effect {
     const plan = try readPlan(key)
-    return plan?.phase === "ready" && plan.person ? try readGoalState(key) : undefined
+    if (!plan?.person || plan.phase === "planning") return undefined
+    const goal = try readGoalState(key)
+    return plan.phase === "ready" || goal.branches === 0 ? goal : undefined
   },
   perform: (_key, _accepted, _idem, context) => effect {
     const current = Swarm.parseState(try context.currentState)

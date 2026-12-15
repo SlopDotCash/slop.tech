@@ -1,7 +1,7 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
 import { builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
-import type { BuildOwner, CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId } from "@vc/kit"
+import type { BuildOwner, CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId, UsageSink } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { SwarmProviders, makeSwarmProviders, swarmWithAdmission } from "../src/index.ts"
@@ -50,7 +50,11 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const swarm = swarmWithAdmission((_cell, requester) => requester === eligible
       ? Effect.succeed(undefined) : Effect.fail({ retryable: false }))
     const model = { LLM_API_KEY: "sk-ant-twin" }
-    const cells = try inCells([swarm], { schedule: "manual", secrets: { ...model, ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" } })
+    let pauseWhenPaid: UsageSink | undefined
+    const cells = try inCells([swarm], {
+      schedule: "manual", secrets: { ...model, ARTIFACTS_TOKEN: "cf_twin_token", HARNESS_TOKEN: "twin-harness-token" },
+      usage: (reading) => pauseWhenPaid ? pauseWhenPaid(reading) : Effect.succeed(undefined),
+    })
     const project = ids.make("ProjectId")
     const goal = ""
     const key = goal as InstanceKey
@@ -529,7 +533,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     for (const name of ["paused", "stopped"]) {
       const address = { ...base, goal: name }
       const target = name as InstanceKey
-      try rt.command({ kind: "outside", type: "swarm.plan", key: target, body: { person, ...request, startable: 2, limit: 2 }, id: `plan-${name}` })
+      try rt.command({ kind: "outside", type: "swarm.plan", key: target, body: { person, owner, ...request, startable: 3, limit: 2 }, id: `plan-${name}` })
       if (name === "paused") {
         try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, target, "billingPauseSwarm", { paused: true }, 28) })
       } else {
@@ -541,6 +545,46 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try same([state.branches, state.running, try workers(name)], [0, 0, []])
       try same(cells.usageReadings(), beforePause)
     }
+    const pause = (goal: string, paused: boolean, seq: number) => rt.command({
+      kind: "signal", signal: wireSignal(orgCell, projectCell, goal as InstanceKey, "billingPauseSwarm", { paused }, seq),
+    })
+    const pausedGoal = { ...base, goal: "paused" }
+    const beforeResume = try prompts()
+    try pause(pausedGoal.goal, false, 43)
+    try cells.settle()
+    try cells.settle()
+    const reserved = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", pausedGoal, ids.make("IdemKey")), "resume with no paid plan")
+    try same([reserved.state.running, reserved.state.waiting, reserved.state.branches, reserved.state.ready], [0, 2, 2, 1])
+    try same([try prompts(), cells.usageReadings(), try workers(pausedGoal.goal)], [beforeResume, beforePause, []])
+    const [reservedThread] = cells.inFlight().flatMap(({ body, key }) => body.kind === "wire" && body.wire === "swarmTaskChat" &&
+      Schema.is(Schema.Struct({ state: Schema.Literal("Waiting"), reservation: Schema.Literal(1) }))(body.msg) ? [key] : [])
+    if (!reservedThread) throw new UnexpectedReply({ label: "Missing paused goal retry" })
+    try cells.deliverAll()
+    try planReply(calendar)
+    try cells.transport({ ...acting, owner }).tool("swarm_retryTask", { ...pausedGoal, thread: reservedThread }, ids.make("IdemKey"))
+    try cells.settle()
+    try cells.settle()
+    try same((try starts(pausedGoal.goal, "Normal", owner)).get("paused-t1")?.thread, reservedThread)
+    try same(cells.usageReadings().length, beforePause.length + 1)
+    try cells.deliverAll()
+
+    const paidGoal = { ...base, goal: "paid-before-pause" }
+    try planReply(calendar)
+    pauseWhenPaid = () => effect { try pause(paidGoal.goal, true, 44) }
+    try rt.command({ kind: "outside", type: "swarm.plan", key: paidGoal.goal as InstanceKey, id: "paid-plan", body: { person, owner, ...request, limit: 2 } })
+    try cells.settle()
+    pauseWhenPaid = undefined
+    const pending = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", paidGoal, ids.make("IdemKey")), "pause while the planner returns")
+    try same([pending.state.paused, pending.state.branches, try workers(paidGoal.goal)], [true, 0, []])
+    const paidUsage = cells.usageReadings()
+    try same(paidUsage.length, beforePause.length + 2)
+    try pause(paidGoal.goal, false, 45)
+    try cells.settle()
+    try cells.settle()
+    try cells.settle()
+    try same([...(try starts(paidGoal.goal, "Normal", owner)).keys()].sort(), ["paid-before-pause-t1", "paid-before-pause-t2"])
+    try same(cells.usageReadings(), paidUsage)
+    try cells.deliverAll()
     for (const [number, tasks] of [[1, ["Missing a task."]], [2, ["First", " FIRST  "]], [3, ["First", "  "]]] as const) {
       const name = `malformed-${number}`
       const before = cells.usageReadings().length
