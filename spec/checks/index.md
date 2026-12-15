@@ -252,9 +252,11 @@ Give each browser context its own private identity. Tabs of one context
 count as one session. A direct API client cannot replace either session.
 The journey compares the actual value or verifies the promised privacy
 from the other session. Tell the agent which interaction is missing.
-Tell the agent when the browser never read the saved change. When the
-browser instead timed out on a specific step, identify that line in
-the journey without copying the selector, page content or URL.
+Tell the agent when the browser never read the saved change. Distinguish
+waiting too long from a single browser action matching several elements.
+Locate the failing step in the journey without copying the selector,
+page content or URL. Never attribute a browser error to a successful
+request. Reserve request context for failed responses and assertions.
 For a failed assertion in the journey, retain its line and column.
 Include the last observed request number, method and status as context
 when available. The last response need not be the cause. If an equality

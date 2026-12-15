@@ -200,7 +200,7 @@ export interface CoordinatorContext {
   readonly committed: boolean
   readonly part?: ApplicationPart
   readonly entry?: string
-  readonly repair?: "list" | "backend" | "sharing" | "assertion" | "compiler"
+  readonly repair?: "list" | "backend" | "sharing" | "selector" | "assertion" | "compiler"
 }
 
 /** @throws {never} */
@@ -310,7 +310,7 @@ export function updateBuildStep(
 
 export const serverCheckGuide = [
   "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
-  "In server/check.mjs, site exposes only site.page and site.open(). Neither site nor request exposes env, a database or buckets.",
+  "In server/check.mjs, site exposes only site.page and site.open(). const other = await site.open() returns a Page directly. Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
   "After a write, verify the saved values or uploaded bytes with a fresh GET. Check display order immediately and again after reload. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
   "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
@@ -328,6 +328,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
+      : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."
       : "Compare the route, browser behavior and check. Correct the implementation or a mistaken test without reducing coverage.",
@@ -385,7 +386,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     ...(complete || part === "AppJourney" ? [
       'In server/check.mjs, exported testWorkers may connect a declared HTTP service to a real private module, for example {SEARCH:{entry:"server/search.ts",database:"SEARCH_DB",bindings:{MODE:"test"}}}. Use only isolated test values. The named database shares the temporary SQLite store. Export testRows as [{table:"categories",values:{name:"Music"}}] only when setup requires initial rows. Always test actual requests after setup. These helpers never configure live connections.',
       'For every server create server/check.mjs. It runs directly in Node with a fresh database, no test runner. Use exactly this signature and real routes and data in place of placeholders:',
-      'import assert from "node:assert/strict"\nexport default async function check(request, site) {\n  const response = await request("/api/...", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)})\n  assert.equal(response.status, 201)\n  const page = site.page\n  await page.getByRole("textbox").fill(value)\n  await page.getByRole("button", {name:label}).click()\n  await page.getByText(value).waitFor()\n  await page.reload()\n  await page.getByText(value).waitFor()\n}',
+      'import assert from "node:assert/strict"\nexport default async function check(request, site) {\n  const response = await request("/api/...", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)})\n  assert.equal(response.status, 201)\n  const page = site.page\n  await page.getByRole("textbox").fill(value)\n  await page.getByRole("button", {name:label}).click()\n  await page.getByText(value, { exact: true }).waitFor()\n  await page.reload()\n  await page.getByText(value, { exact: true }).waitFor()\n}',
       serverCheckGuide,
       'Match the staged source. Await request("/api/...", init) for a Response. Exercise a real mutation then verify persistence with a successful GET and assert forbidden or invalid cases. Check persisted results in another browser when changes are shared. Only for an entirely read-only API declare readOnly:true, which disables writes, and test two reads. Do not import the server into the browser.',
       'The compiled app opens automatically in Playwright at site.page. Exercise a successful API write from the interface with a different value, or a read for a read-only app. Use the real controls, assert the visible result and verify it again after reload. Never rely on networkidle. Each await site.open() returns a separate signed-out page. For live updates keep a second reader connected through a write and assert delivery. Never retain a response stream or request-scoped runtime globally across Worker requests.',

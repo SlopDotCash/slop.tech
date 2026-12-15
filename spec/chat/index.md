@@ -479,7 +479,11 @@ outside any specified limits. Check the saved result in a fresh browser
 when the plan calls for sharing across browsers. If that read is
 missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
-second browser opens but fails to read the result. When an assertion
+second browser opens but fails to read the result. Use distinct values
+for independent writes and check the specific value each action saved.
+When a browser step matches multiple elements, start with the journey,
+clarify the data and narrow the lookup to its intended target. Never
+select an arbitrary match to make a check pass. When an assertion
 fails, show the agent its exact location and the immediately preceding
 steps from the submitted journey. If the assertion points to a planned
 response, prioritize that endpoint and its required status. When only

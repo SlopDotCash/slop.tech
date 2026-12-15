@@ -838,7 +838,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     const visible = visibleSource(input.previousFiles, input.draft)
     const files = input.draft?.query ? visible : order
       ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)src\//.test(path)))
-      : input.focus === "sharing"
+      : input.focus === "sharing" || input.focus === "selector"
       ? Object.fromEntries(Object.entries(visible).filter(([path]) => path === "server/check.mjs" || path === "apps/app/server/check.mjs"))
       : input.focus === "list"
       ? Object.fromEntries(Object.entries(visible).filter(([path]) => /(?:^|\/)(?:src|server)\//.test(path) && !path.endsWith("/check.mjs")))
@@ -897,6 +897,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       if (focus.code === "TS2339") lines.push("This property is missing from the declared type. Read its declaration, then use the correct field or remove the unused property. Do not silence the compiler.")
     }
   }
+  if (input.mode === "Build" && focus === "selector" && !input.draft?.files.length) {
+    lines.push("In server/check.mjs use a different, descriptive value for every independent write through the API or the UI. Match the same saved value on reload and in the other browser. Use getByText(value, { exact: true }) or a locator scoped to the right item. Do not pick the first of multiple matches. Keep every assertion. Use const other = await site.open() and other.getByText directly.")
+  }
   if (input.mode === "Build" && focus === "sharing" && !input.draft?.files.length) {
     lines.push("A second browser never read the saved change. In server/check.mjs, after the first page shows the saved result, add const other = await site.open() and wait for that same saved value on other. Follow any required sign-in steps there. This must trigger a planned read. Keep all earlier steps and assertions. If the second page already checks this, inspect how the page loads data.")
   }
@@ -924,7 +927,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (part === "AppInterface") lines.push(
     "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match its actual routes and response fields. Load the saved data on page open. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry.")
   if (part === "AppJourney") lines.push(
-    "Use write for server/check.mjs only. Exercise each planned success and rejection. Test missing, non-string and whitespace-only values for required text. For a length limit construct the input with repeat(limit + 1). Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, const other = await site.open() returns a Page. Use other.getByText directly. Verify the actual saved content there.")
+    "Use write for server/check.mjs only. Exercise each planned success and rejection. Test missing, non-string and whitespace-only values for required text. For a length limit use one character repeated exactly limit times for success and limit + 1 for rejection. Use distinct descriptive values for each write. Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
   const entry = applicationEntry(input, part)
   if (entry) lines.push("Return the complete source of " + entry + " as write.sourceCode. Never put a file name there. Use files only for extra modules. Do not repeat the entry or import it from itself." +
     (part === "AppBackend" ? " Put the initial SQLite schema in write.initialSql or use null if none. Do not repeat the SQL in files." : ""))

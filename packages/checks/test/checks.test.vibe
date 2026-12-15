@@ -664,12 +664,17 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         })))(comparison)
         try check(ordered.diagnostic.includes("different order") && ordered.focus.assertion === 3 && !comparison.includes("private-token"),
           "identify a misplaced result without exposing the compared lists")
-        const stale = try fail(failures.length + 7, "missingDependency", 5)
+        const ambiguous = try fail(failures.length + 7, "serverJourney", 9, undefined, "ambiguous")
+        try cells.settle()
+        const matches = notices.find(entry => entry.message.includes(ambiguous))?.message ?? ""
+        try check(matches.includes("several matches") && matches.includes("line 3, column 21") && matches.includes('"focus":"selector"') &&
+          !matches.includes("private-token"), "locate an ambiguous step without exposing browser text")
+        const stale = try fail(failures.length + 8, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 8)
+        try push(failures.length + 9)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

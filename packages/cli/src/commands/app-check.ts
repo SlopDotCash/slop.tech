@@ -58,7 +58,7 @@ const Failed = Schema.Struct({
     Schema.Struct({
       method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
     }),
-    Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
+    Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
   ])),
 });
 const Passed = Schema.Struct({

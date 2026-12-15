@@ -408,6 +408,7 @@ const journeyGuidance = {
   type: "The app check used a value or method it could not call. Use request(path, init) for HTTP and site.page for browser actions.",
   sharing: "Verify the saved change in a second browser. After saving on site.page, use await site.open(), sign in if needed and check that the page reads the result through the planned GET.",
   readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
+  ambiguous: "The browser found several matches for a single step. Use distinct values for separate actions and check the intended item.",
   wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
 
@@ -459,7 +460,8 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const repairable = mayRepairSource(stage, started, sourceFailure)
   const focus: FailureGuidance["focus"] = compiler ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line }
-    : fault?.check === "sharing" ? "sharing" : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
+    : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
+    : issue === "listResponse" ? "list" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
