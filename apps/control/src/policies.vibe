@@ -99,7 +99,8 @@ export function usageSink(command: Cells.Shape["command"], db: D1DatabaseLike) {
   const deliver: UsageSink = (reading) => effect {
     const org = ids.parse("OrgId", reading.org)
     if (!org || !ids.parse("ProjectId", reading.project)) throw { retryable: false }
-    const value = reading.kind === "surplus" ? [reading.model, reading.buyerCostMicro, reading.inputTokens, reading.outputTokens] : [reading.platform, reading.seconds]
+    const value = reading.kind === "surplus" ? [reading.model, reading.buyerCostMicro, reading.inputTokens, reading.outputTokens]
+      : reading.kind === "cache" ? [reading.hour, reading.bytes] : [reading.platform, reading.seconds]
     const id = "usage/v1/" + JSON.stringify([reading.kind, reading.receipt, reading.project, value])
     const result = try Effect.exit(command({ kind: "org", org }, {
       kind: "outside", type: "billing.internal_usage", body: reading, id, receipt: id,

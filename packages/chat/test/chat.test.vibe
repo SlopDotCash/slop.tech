@@ -1524,6 +1524,9 @@ it.live(`Edit an imported application across packages without replacing the fron
     const repair = history.messages.at(-1)?.prompt ?? ""
     try check(repair.includes("Check the result of the GET") && repair.includes("server/check.mjs"), "the failed journey reaches the repair request")
     const generation = chatSystemPrompt({ mode: "Build", phase: "staged", committed: false })
+    for (const prompt of [chatSystemPrompt({ mode: "Plan", phase: "start", committed: false }), generation]) {
+      try check(prompt.includes("Keep automatic build status out of the PRD") && prompt.includes("required manual verification"), "plans retain manual work and leave live check results to Build")
+    }
     try check(generation.includes("Preserve edits") && generation.includes("retry after a failed read"), "a pending load must not strand the user")
     for (const prompt of [generation, repair]) {
       try check(prompt.includes("only site.page and site.open()") && prompt.includes("Neither site nor request exposes env"), "checks cannot read Worker bindings")

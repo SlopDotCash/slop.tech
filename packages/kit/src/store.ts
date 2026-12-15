@@ -19,6 +19,7 @@ export const cellSchema = [
 export const orgCellSchema = [
   ...cellSchema,
   "create index billing_usage_at on row (area, kind, json_extract(body, '$.at')) where area='billing' and kind='usageReceipt'",
+  "create index billing_cache_at on row (area, kind, json_extract(body, '$.at')) where area='billing' and kind='cacheReceipt'",
 ] as const
 
 class RolledBack extends Error {}

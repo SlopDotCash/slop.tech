@@ -27,7 +27,7 @@ import {
   TableRow,
   useToast,
 } from "@repo/ui"
-import { BusinessReport, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
+import { BusinessReport, cacheGbBytes, canQuoteDomain, InviteCode, ticksPerHundredth, type InvoiceSummary, type UsageReceipt, liveRegistrationLimitCents, liveRegistrationUsed, minimumTopUp, offerPrice, pointUnits, workspaceTiers, type WalletPurchase, type WorkspaceOffer, planFee, planPrice, PaymentPortalUrl, PlanQuoteSchema, StopRenewalInput } from "@vc/billing"
 import { FreeAllowance } from "./FreeAllowance.tsx"
 import { type AskId, type IdemKey, ids, type InstanceKey, type OrgId, surplusModels } from "@vc/kit"
 import { Schema, Stream } from "effect"
@@ -220,6 +220,14 @@ const receiptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", ti
 const receiptAmount = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 8 })
 
 function resourceUsed(item: UsageReceipt) {
+  if (item.meter === "cache") {
+    const gbHours = item.byteHours / cacheGbBytes
+    const quantity = gbHours < 0.001 ? "<0.001" : gbHours.toLocaleString("en-US", { maximumFractionDigits: 3 })
+    return {
+      name: "Cache storage",
+      detail: `${quantity} GB-hours · ${item.readings} hourly ${item.readings === 1 ? "reading" : "readings"}`,
+    }
+  }
   if (item.meter === "surplus") {
     const tier = item.model === surplusModels.Normal.model ? "Normal" : "High"
     return {
@@ -322,7 +330,7 @@ function InvoiceTable({ label, invoices }: { readonly label: string; readonly in
 
 const services = {
   surplus: "Model usage", boat: "Boat containers", runner: "Slop runners",
-  machine: "Machine time", device: "Device sessions",
+  machine: "Machine time", device: "Device sessions", cache: "Cache storage",
 } satisfies Record<BusinessReport["usage"][number]["meter"], string>
 
 function csv(rows: ReadonlyArray<ReadonlyArray<string | number>>) {

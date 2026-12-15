@@ -263,6 +263,7 @@ export default Alchemy.Stack(
         : resource.pipe(Alchemy.AdoptPolicy.adopt(true), Alchemy.RemovalPolicy.retain());
 
     const controlDb = yield* retainStateful(Cloudflare.D1.Database("ControlDb", {}));
+    const cacheDb = yield* retainStateful(Cloudflare.D1.Database("CacheDb", {}));
     const controlStorage = yield* retainStateful(Cloudflare.R2.Bucket("ControlStorage", {}));
     const controlQueue = yield* Cloudflare.Queues.Queue("ControlQueue", {}).pipe(Alchemy.AdoptPolicy.adopt(true));
     const dispatchRoutesDb = yield* retainStateful(Cloudflare.D1.Database("DispatchRoutesDb", {}));
@@ -283,6 +284,7 @@ export default Alchemy.Stack(
         ...(cacheDomain ? { CACHE_GATEWAY_URL: `https://${cacheDomain}` } : {}),
         CLOUDFLARE_DISPATCH_NAMESPACE: dispatchNamespaceName,
         STORAGE: controlStorage,
+        CACHE_DB: cacheDb,
         CONTROL_QUEUE: controlQueue,
         DISPATCH_ROUTES_DB: dispatchRoutesDb,
         ...(dispatchNamespace ? { DISPATCHER: dispatchNamespace } : {}),
@@ -311,7 +313,6 @@ export default Alchemy.Stack(
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 
     const cacheBucket = yield* retainStateful(Cloudflare.R2.Bucket("CacheBucket", {}));
-    const cacheDb = yield* retainStateful(Cloudflare.D1.Database("CacheDb", {}));
     const cacheKv = yield* retainStateful(Cloudflare.KV.Namespace("CacheKv", {}));
     const cacheGatewayWorker = yield* cacheGateway({
       bucket: cacheBucket,

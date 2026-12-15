@@ -52,6 +52,7 @@ export interface CacheEntryRecord {
   readonly sha256: string;
   readonly sizeBytes: number;
   readonly createdAtMs: number;
+  readonly admittedAtMs?: number;
   readonly lastAccessedAtMs: number;
   readonly ttlMs: number;
   readonly writes: number;
@@ -126,11 +127,20 @@ export interface MetadataStore {
 }
 
 export interface MetadataIndex extends MetadataStore {
+  captureHourlyUsage?(atMs: number, quotaBytes: number): Promise<void>;
+  listUsage(namespace: string, atMs: number, projectId?: string): Promise<readonly UsageGroup[]>;
   admit(record: CacheEntryRecord, quotaBytes: number): Promise<readonly CacheEntryRecord[] | null>;
   touch(record: CacheEntryRecord, access: CacheAccess): Promise<CacheEntryRecord | null>;
   remove(record: CacheEntryRecord): Promise<boolean>;
   pendingBlobDeletes(limit: number): Promise<readonly string[]>;
   settleBlobDeletes(result: { readonly deleted: readonly string[]; readonly retry: readonly string[] }): Promise<void>;
+}
+
+export interface UsageGroup {
+  readonly kind: CacheKind;
+  readonly projectId: string | null;
+  readonly sizeBytes: number;
+  readonly entryCount: number;
 }
 
 export interface CacheAccess {

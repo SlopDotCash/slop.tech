@@ -2,6 +2,7 @@
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import {
+  BYTES_PER_GB,
   DAY_MS,
   cacheGatewayWorker,
   createD1MetadataIndex,
@@ -20,6 +21,47 @@ import {
 
 const AUTH_SECRET = "test-cache-gateway-hmac-secret";
 const enc = new TextEncoder();
+
+function sqliteD1(sqlite: DatabaseSync): D1DatabaseLike {
+  const queries = new WeakMap<D1PreparedStatementLike, () => unknown[]>();
+  const d1: D1DatabaseLike = {
+    prepare(query) {
+      const statement = sqlite.prepare(query);
+      let bindings: SQLInputValue[] = [];
+      const allRows = () => statement.all(...bindings);
+      const prepared: D1PreparedStatementLike = {
+        bind(...values) {
+          bindings = values.map((value) => {
+            if (typeof value === "string" || typeof value === "number" || value === null) return value;
+            throw new Error("Unexpected D1 binding");
+          });
+          return prepared;
+        },
+        first<T>() { return Promise.resolve((statement.get(...bindings) ?? null) as T | null); },
+        all<T>() { return Promise.resolve({ results: allRows() as T[] }); },
+        run() { return Promise.resolve(statement.run(...bindings)); },
+      };
+      queries.set(prepared, allRows);
+      return prepared;
+    },
+    batch<T>(statements: readonly D1PreparedStatementLike[]) {
+      sqlite.exec("BEGIN");
+      try {
+        const results = statements.map((statement) => {
+          const execute = queries.get(statement);
+          if (!execute) throw new Error("Wrong D1 connection");
+          return { results: execute() as T[] };
+        });
+        sqlite.exec("COMMIT");
+        return Promise.resolve(results);
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        return Promise.reject(error instanceof Error ? error : new Error("D1 batch failed", { cause: error }));
+      }
+    },
+  };
+  return d1;
+}
 
 async function makeFixture(options?: { readonly quotaBytes?: number; readonly gbMonthMillicents?: number }) {
   let currentMs = Date.parse("2026-12-06T00:00:00.000Z");
@@ -223,7 +265,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     for (const token of [orgToken, platformToken]) {
       expect(await (await usage(token)).json()).toMatchObject({
         ok: true, orgId: "org-a", entryCount: 4, bytesUsed: byProject["proj-1"] + byProject["proj-2"],
-        byProject, recentMetering: fx.emittedMetering, billedGb: 1,
+        byProject, recentMetering: fx.emittedMetering, billedGb: (byProject["proj-1"] + byProject["proj-2"]) / BYTES_PER_GB,
       });
     }
     for (const token of [orgARun2, siblingToken]) {
@@ -465,7 +507,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await fx.call("/v1/entries/main-out", { method: "GET", headers: { authorization: `Bearer ${mainToken}` } })).status).toBe(404);
   });
 
-  it(`serves Turborepo /v8/artifacts/* round-trip and emits hourly GB-month billing on scheduled sweep (spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing")`, async () => {
+  it(`serves Turborepo /v8/artifacts/* round-trip and keeps unattributed storage out of hourly estimates (spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing")`, async () => {
     const fx = await makeFixture({ quotaBytes: 20 * 1024 * 1024 * 1024, gbMonthMillicents: 1_500 });
     const orgToken = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: "acme", trusted: false });
     const platformToken = await mintCacheToken(AUTH_SECRET, { kind: "platform" });
@@ -544,8 +586,9 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(fx.emittedMetering.length).toBe(1);
     expect(fx.emittedMetering[0]?.orgId).toBe("acme");
     expect(fx.emittedMetering[0]?.bytesUsed).toBe(artifactBytes.byteLength);
-    expect(fx.emittedMetering[0]?.billedGb).toBe(1);
-    expect(fx.emittedMetering[0]?.hourlyMillicents).toBe(Math.floor(1_500 / 720));
+    expect(fx.emittedMetering[0]?.exactGb).toBe(artifactBytes.byteLength / BYTES_PER_GB);
+    expect(fx.emittedMetering[0]?.billedGb).toBe(0);
+    expect(fx.emittedMetering[0]?.hourlyMillicents).toBe(0);
 
     const usageRes = await fx.call("/v1/usage/acme", {
       method: "GET",
@@ -553,7 +596,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     });
     expect(usageRes.status).toBe(200);
     const usageJson = (await usageRes.json()) as { billedGb: number; recentMetering: MeteringRecord[] };
-    expect(usageJson.billedGb).toBe(1);
+    expect(usageJson.billedGb).toBe(0);
     expect(usageJson.recentMetering.length).toBe(1);
 
     const probe = (team: string) => fx.call(`/v8/artifacts/hash-abc123?teamId=${team}`, { method: "HEAD", headers: { authorization: `Bearer ${orgToken}` } });
@@ -562,6 +605,102 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect((await probe("acme")).status).toBe(200);
     fx.advanceMs(DAY_MS);
     expect((await probe("acme")).status).toBe(404);
+  });
+
+  it(`seals one D1 snapshot per scheduled hour, including empty hours, across retries and concurrent workers (spec/cache/index.md, "Story: Forget what nobody uses"; spec/cache/index.md, "The organization is billed for the gigabytes its quota counts, and a shared entry for nothing")`, async () => {
+    using sqlite = new DatabaseSync(":memory:");
+    const db = sqliteD1(sqlite);
+    const sample = Date.parse("2026-12-06T00:30:00Z");
+    const hour = Math.floor(sample / 3_600_000);
+    let now = sample - 14 * DAY_MS;
+    const env = { AUTH_SECRET, CACHE_DB: db, blobStore: createMemoryBlobStore(), now: () => now };
+    const scheduled = (scheduledTime: number) => cacheGatewayWorker.scheduled({ scheduledTime, cron: "30 * * * *" }, { ...env });
+    const rows = () => sqlite.prepare("SELECT * FROM cache_usage_outbox ORDER BY hour, org, project").all();
+    const org = "org_" + "A".repeat(26);
+    const project = "prj_" + "B".repeat(26);
+    const sibling = "prj_" + "Z".repeat(26);
+    const token = (projectId: string, orgId = org) => mintCacheToken(AUTH_SECRET, { kind: "run", orgId, projectId, exp: sample + DAY_MS });
+    const first = await token(project);
+    const second = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: org, projectId: sibling, exp: sample + DAY_MS });
+    const platform = await mintCacheToken(AUTH_SECRET, { kind: "platform", exp: sample + DAY_MS });
+    const legacy = await mintCacheToken(AUTH_SECRET, { kind: "org", orgId: org, exp: sample + DAY_MS });
+    const call = (path: string, bearer: string, method: string, body?: string) => cacheGatewayWorker.fetch(
+      new Request("https://cache.example" + path, { method, headers: { authorization: `Bearer ${bearer}` }, body }), env,
+    );
+    const put = async (key: string, bearer: string, bytes: string) => {
+      expect((await call("/v1/entries/" + key, bearer, "PUT", bytes)).status).toBe(201);
+    };
+
+    await scheduled(now);
+    await put("expires", first, "temporary");
+    await put("kept?kind=PackageStore", first, "abc");
+    await scheduled(now + 1);
+    expect(rows()).toEqual([]);
+    now = sample - 100;
+    await put("old", first, "retired");
+    expect((await call("/v1/entries/old", first, "DELETE")).status).toBe(200);
+    await put("public?namespace=shared&kind=Toolchains", platform, "free");
+    await put("org-only", legacy, "unassigned");
+    await put("invalid", await token("prj_" + "I".repeat(26)), "invalid");
+    await put("other", await token(project, "other-org"), "invalid");
+    await put("sibling", second, "xyz");
+    for (const id of ["__proto__", "constructor"]) await put(id, await token(id), "ok");
+    const turbo = () => call("/v8/artifacts/artifact", first, "PUT", "π");
+    const uploads = await Promise.all([turbo(), turbo()]);
+    expect(uploads.map((response) => response.status)).toEqual([200, 200]);
+    for (let i = 0; i < 25; i++) {
+      now++;
+      expect((await call("/v1/sweep", platform, "POST")).status).toBe(200);
+    }
+    expect(rows()).toEqual([]);
+    const usage = await (await call("/v1/usage/" + org, legacy, "GET")).json() as { recentMetering: MeteringRecord[]; byProject: Record<string, number> };
+    expect(usage.recentMetering).toHaveLength(24);
+    expect(usage.recentMetering[0].recordedAtMs).toBe(now);
+    expect(usage.byProject["__proto__"]).toBe(2);
+    expect(usage.recentMetering[0].byProject["constructor"]).toBe(2);
+    expect(usage.byProject[project]).toBe(14);
+
+    now = sample + 1;
+    await put("after-sample", first, "late");
+    sqlite.exec("CREATE TRIGGER reject_seal BEFORE INSERT ON cache_usage_hours BEGIN SELECT RAISE(ABORT, 'seal failed'); END");
+    await expect(scheduled(sample)).rejects.toThrow("seal failed");
+    expect(rows()).toEqual([]);
+    sqlite.exec("DROP TRIGGER reject_seal");
+    await Promise.all([scheduled(sample), scheduled(sample)]);
+    expect(rows()).toEqual([
+      { org, project, hour, bytes: 5, lease_until: 0 },
+      { org, project: sibling, hour, bytes: 3, lease_until: 0 },
+    ]);
+    expect(await (await call("/v1/usage/" + org, first, "GET")).json()).toEqual({
+      ok: true, orgId: org, projectId: project, entryCount: 3, bytesUsed: 9,
+      byKind: { PackageStore: { count: 1, bytes: 3 }, BuildOutput: { count: 2, bytes: 6 } },
+    });
+    sqlite.exec("DELETE FROM cache_usage_outbox");
+    await put("new-project", await token("prj_" + "C".repeat(26)), "new");
+    await scheduled(sample + 2);
+    expect(rows()).toEqual([]);
+    now = sample + 3_600_000;
+    await scheduled(now);
+    expect(rows()).toEqual([
+      { org, project, hour: hour + 1, bytes: 9, lease_until: 0 },
+      { org, project: "prj_" + "C".repeat(26), hour: hour + 1, bytes: 3, lease_until: 0 },
+      { org, project: sibling, hour: hour + 1, bytes: 3, lease_until: 0 },
+    ]);
+    const expanded = await cacheGatewayWorker.fetch(new Request("https://cache.example/v1/usage/" + org, {
+      headers: { authorization: `Bearer ${legacy}` },
+    }), { ...env, QUOTA_BYTES: 21 * BYTES_PER_GB });
+    expect(await expanded.json()).toMatchObject({ quotaBytes: 20 * BYTES_PER_GB });
+    now++;
+    expect((await call("/v1/entries/sibling", second, "GET")).status).toBe(200);
+    now++;
+    await put("unattributed", legacy, "x");
+    now += 3_600_000;
+    await cacheGatewayWorker.scheduled({ scheduledTime: now }, { ...env, QUOTA_BYTES: 4 });
+    expect(sqlite.prepare("SELECT project, bytes FROM cache_usage_outbox WHERE hour = ?").all(hour + 2))
+      .toEqual([{ project: sibling, bytes: 3 }]);
+    expect(await (await call("/v1/usage/" + org, legacy, "GET")).json()).toMatchObject({
+      entryCount: 2, bytesUsed: 4, byProject: { [sibling]: 3 }, hourlyMillicents: (3 / BYTES_PER_GB) * 1_500 / 720,
+    });
   });
 
   it(`persists metadata cleanly through KV and D1 adapters (spec/cache/index.md, "Story: Never install twice")`, async () => {
@@ -609,43 +748,7 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
     expect(await kvIdx.get("org:kv-org", "k1")).toBeNull();
 
     using sqlite = new DatabaseSync(":memory:");
-    const queries = new WeakMap<D1PreparedStatementLike, () => unknown[]>();
-    const d1: D1DatabaseLike = {
-      prepare(query) {
-        const statement = sqlite.prepare(query);
-        let bindings: SQLInputValue[] = [];
-        const allRows = () => statement.all(...bindings);
-        const prepared: D1PreparedStatementLike = {
-          bind(...values) {
-            bindings = values.map((value) => {
-              if (typeof value === "string" || typeof value === "number" || value === null) return value;
-              throw new Error("Unexpected D1 binding");
-            });
-            return prepared;
-          },
-          first<T>() { return Promise.resolve((statement.get(...bindings) ?? null) as T | null); },
-          all<T>() { return Promise.resolve({ results: allRows() as T[] }); },
-          run() { return Promise.resolve(statement.run(...bindings)); },
-        };
-        queries.set(prepared, allRows);
-        return prepared;
-      },
-      batch<T>(statements: readonly D1PreparedStatementLike[]) {
-        sqlite.exec("BEGIN");
-        try {
-          const results = statements.map((statement) => {
-            const execute = queries.get(statement);
-            if (!execute) throw new Error("Wrong D1 connection");
-            return { results: execute() as T[] };
-          });
-          sqlite.exec("COMMIT");
-          return Promise.resolve(results);
-        } catch (error) {
-          sqlite.exec("ROLLBACK");
-          return Promise.reject(error instanceof Error ? error : new Error("D1 batch failed", { cause: error }));
-        }
-      },
-    };
+    const d1 = sqliteD1(sqlite);
     const d1Idx = createD1MetadataIndex(d1);
     await d1Idx.put({
       namespace: "org:d1-org",

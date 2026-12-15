@@ -11,6 +11,7 @@ import type {
   MetadataStore,
   MeteringRecord,
   R2BucketLike,
+  UsageGroup,
 } from "./types.ts";
 
 export function createMemoryBlobStore(): BlobStore & { readonly rawMap: Map<string, BlobObject> } {
@@ -97,6 +98,10 @@ function localIndex(store: MetadataStore): MetadataIndex {
   };
   return {
     ...store,
+    async listUsage(namespace, atMs, projectId) {
+      const entries = await store.listNamespace(namespace, projectId);
+      return entries.filter((entry) => !isExpired(entry, atMs)).map((entry) => ({ ...entry, entryCount: 1 }));
+    },
     pendingBlobDeletes(limit) {
       const keys: string[] = [];
       for (const key of deletions) {
@@ -150,6 +155,11 @@ function localIndex(store: MetadataStore): MetadataIndex {
   };
 }
 
+const historyLimit = 24;
+function newest(readings: MeteringRecord[]): MeteringRecord[] {
+  return readings.sort((a, b) => b.recordedAtMs - a.recordedAtMs).slice(0, historyLimit);
+}
+
 export function createMemoryMetadataIndex(): MetadataIndex {
   const entries = new Map<string, CacheEntryRecord>();
   const events: ArtifactEventRecord[] = [];
@@ -187,7 +197,7 @@ export function createMemoryMetadataIndex(): MetadataIndex {
       return Promise.resolve();
     },
     listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
-      return Promise.resolve(orgId === undefined ? [...metering] : metering.filter((m) => m.orgId === orgId));
+      return Promise.resolve(newest(orgId === undefined ? [...metering] : metering.filter((m) => m.orgId === orgId)));
     },
   });
 }
@@ -253,7 +263,7 @@ export function createKvMetadataIndex(kv: KvNamespaceLike): MetadataIndex {
         const raw = await kv.get(item.name);
         if (raw !== null) out.push(JSON.parse(raw) as MeteringRecord);
       }
-      return out;
+      return newest(out);
     },
   });
 }
@@ -265,11 +275,38 @@ const D1_SCHEMA_STATEMENTS: readonly string[] = [
     INSERT OR IGNORE INTO cache_blob_deletes (r2_key) VALUES (json_extract(OLD.data, '$.r2Key'));
   END`,
   "CREATE INDEX IF NOT EXISTS cache_lru ON cache_entries (namespace, json_extract(data,'$.lastAccessedAtMs'), json_extract(data,'$.createdAtMs'), key)",
+  "CREATE INDEX IF NOT EXISTS cache_project ON cache_entries (namespace, json_extract(data,'$.projectId'))",
   "CREATE TABLE IF NOT EXISTS cache_events (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id TEXT NOT NULL, data TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cache_metering (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, data TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS cache_recent ON cache_metering (org_id, json_extract(data,'$.recordedAtMs') DESC)",
+  "CREATE TABLE IF NOT EXISTS cache_usage_hours (hour INTEGER PRIMARY KEY, sampled_at INTEGER NOT NULL)",
+  `CREATE TABLE IF NOT EXISTS cache_usage_outbox (
+    org TEXT NOT NULL, project TEXT NOT NULL, hour INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    lease_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (org,project,hour)
+  )`,
+  "CREATE INDEX IF NOT EXISTS cache_usage_pending ON cache_usage_outbox (lease_until,hour)",
 ];
 
 const retentionMs = `CASE json_extract(data,'$.kind') ${[...VALID_CACHE_KINDS].map((kind) => `WHEN '${kind}' THEN ${ttlMsFor(kind)}`).join(" ")} END`;
+const hourlyUsage = `
+  INSERT INTO cache_usage_outbox (org, project, hour, bytes)
+  SELECT org, project, ?1, SUM(size)
+  FROM (
+    SELECT namespace, json_extract(data,'$.orgId') AS org, json_extract(data,'$.projectId') AS project,
+      json_extract(data,'$.sizeBytes') AS size,
+      SUM(json_extract(data,'$.sizeBytes')) OVER (
+        PARTITION BY namespace ORDER BY json_extract(data,'$.lastAccessedAtMs') DESC, json_extract(data,'$.createdAtMs') DESC, key DESC
+      ) AS used
+    FROM cache_entries
+    WHERE NOT EXISTS (SELECT 1 FROM cache_usage_hours WHERE hour = ?1)
+      AND json_extract(data,'$.writer') IN ('Run','TrustedRun')
+      AND COALESCE(json_extract(data,'$.admittedAtMs'), json_extract(data,'$.createdAtMs')) <= ?2
+      AND json_extract(data,'$.lastAccessedAtMs') + ${retentionMs} > ?2
+  )
+  WHERE used <= ?3 AND namespace = 'org:' || org AND typeof(size) = 'integer' AND size > 0
+    AND length(org) = 30 AND org GLOB 'org_*' AND substr(org,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
+    AND length(project) = 30 AND project GLOB 'prj_*' AND substr(project,5) NOT GLOB '*[^0-9A-HJKMNP-TV-Z]*'
+  GROUP BY org, project`;
 const admissionEvictions = `
   DELETE FROM cache_entries
   WHERE namespace = ?1
@@ -297,6 +334,24 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
     initialized = true;
   }
   return {
+    async captureHourlyUsage(atMs, quotaBytes) {
+      await ensureInit();
+      const hour = Math.floor(atMs / 3_600_000);
+      await db.batch([
+        db.prepare(hourlyUsage).bind(hour, atMs, quotaBytes),
+        db.prepare("INSERT OR IGNORE INTO cache_usage_hours (hour,sampled_at) VALUES (?,?)").bind(hour, atMs),
+      ]);
+    },
+    async listUsage(namespace, atMs, projectId) {
+      await ensureInit();
+      const statement = db.prepare(`SELECT json_extract(data,'$.kind') AS kind, json_extract(data,'$.projectId') AS projectId,
+        SUM(json_extract(data,'$.sizeBytes')) AS sizeBytes, COUNT(*) AS entryCount
+        FROM cache_entries WHERE namespace = ? AND json_extract(data,'$.lastAccessedAtMs') + ${retentionMs} > ?
+        ${projectId === undefined ? "" : "AND json_extract(data,'$.projectId') = ?"}
+        GROUP BY projectId, kind`);
+      const query = projectId === undefined ? statement.bind(namespace, atMs) : statement.bind(namespace, atMs, projectId);
+      return (await query.all<UsageGroup>()).results;
+    },
     async pendingBlobDeletes(limit) {
       await ensureInit();
       const rows = await db.prepare("SELECT r2_key FROM cache_blob_deletes ORDER BY rowid LIMIT ?")
@@ -398,10 +453,9 @@ export function createD1MetadataIndex(db: D1DatabaseLike): MetadataIndex {
     },
     async listMetering(orgId?: string): Promise<readonly MeteringRecord[]> {
       await ensureInit();
-      const res =
-        orgId === undefined
-          ? await db.prepare("SELECT data FROM cache_metering").all<{ data: string }>()
-          : await db.prepare("SELECT data FROM cache_metering WHERE org_id = ?").bind(orgId).all<{ data: string }>();
+      const query = db.prepare(`SELECT data FROM cache_metering ${orgId === undefined ? "" : "WHERE org_id = ?"}
+        ORDER BY json_extract(data,'$.recordedAtMs') DESC LIMIT ${historyLimit}`);
+      const res = await (orgId === undefined ? query : query.bind(orgId)).all<{ data: string }>();
       return res.results.map((r) => JSON.parse(r.data) as MeteringRecord);
     },
   };

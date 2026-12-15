@@ -39,6 +39,7 @@
     "@better-auth/passkey": "catalog:"
   },
   "devDependencies": {
+    "@vc/cache-gateway": "workspace:*",
     "@cloudflare/unenv-preset": "2.16.2",
     "@effect/vitest": "catalog:",
     "@electric-sql/pglite": "0.6.3",

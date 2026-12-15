@@ -39,6 +39,7 @@ jobs:
         with:
           path: ${{ steps.store.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-
       - uses: actions/cache/restore@v6
         id: tools
         with:
@@ -178,6 +179,7 @@ jobs:
         with:
           path: ${{ steps.store.outputs.path }}
           key: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-${{ hashFiles('design-first/pnpm-lock.yaml') }}
+          restore-keys: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-
       - uses: actions/cache/restore@v6
         id: tools
         with:

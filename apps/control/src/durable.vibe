@@ -14,6 +14,7 @@ import type { AreaModule, CellDef, CellKind, CellRef, CellReply, CellRuntime, Cl
 import { type ActiveBuilds, CellStore, Clock, Courier, ProviderInputs, cellName, cellsOf, parseCellName, serveCell } from "@vc/kit"
 import { activeBuilds } from "./active-builds.vibe"
 import { drainSurplus } from "./surplus-meter.vibe"
+import { drainCache } from "./cache-meter.vibe"
 import { attachmentReader, stageAttachments } from "./attachments.vibe"
 import { loadSigningIdentity, nativeAuthority, nativeBuilds, publicDownload } from "./native.vibe"
 import { Cells, firstFrame, sure } from "./cells.vibe"
@@ -555,6 +556,10 @@ export function controlWorker(
           const controller = event.input as { readonly cron: string; readonly scheduledTime: number }
           const smoke = readSmoke(inputs.secrets.VC_STAGING_TENANT_SMOKE)
           const target = publicationStage(inputs.secrets.CLOUDFLARE_DISPATCH_NAMESPACE?.trim(), Option.getOrUndefined(smoke)?.target)
+          const cache = controller.cron === usageCron && isD1Like(workerEnv?.CACHE_DB)
+            ? drainCache(workerEnv.CACHE_DB, runtimeCells.read, usage).pipe(
+                Effect.catch(() => Effect.logWarning("Cache usage is pending settlement. The next sweep will retry.")))
+            : Effect.void
           const archives = controller.cron === usageCron
             ? drainArchives(db, workerEnv?.STORAGE, controller.scheduledTime).pipe(
                 Effect.catch(() => Effect.logWarning("Expired export cleanup will retry on the next sweep.")))
@@ -565,7 +570,7 @@ export function controlWorker(
             : Effect.void
           return Effect.provideService(
             Effect.provideService(
-              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), applications, archives], { concurrency: 3, discard: true }),
+              Effect.all([dispatchScheduled(controller.cron, controller.scheduledTime, {}, builds, surplus), applications, archives, cache], { concurrency: 4, discard: true }),
               Cells,
               cells,
             ),

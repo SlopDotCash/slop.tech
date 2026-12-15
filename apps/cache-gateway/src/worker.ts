@@ -367,6 +367,7 @@ export async function handleFetch(request: Request, env: CacheGatewayEnv, ctx?: 
 export async function handleScheduled(event: ScheduledEventLike, env: CacheGatewayEnv, ctx?: ExecutionContextLike): Promise<void> {
   const runtime = runtimeFor(env);
   const atMs = event.scheduledTime ?? runtime.now();
+  await runtime.metadataIndex.captureHourlyUsage?.(atMs, runtime.engine.quotaBytes);
   const swept = await runtime.engine.sweep(atMs);
   await flushMetering(swept.metering, env, ctx);
 }

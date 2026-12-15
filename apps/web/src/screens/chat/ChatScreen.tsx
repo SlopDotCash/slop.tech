@@ -136,11 +136,12 @@ function Conversation({ messages, active, undo }: {
   readonly active: Thread
   readonly undo: ReactNode
 }) {
-  const lastRequest = messages.findLast((message) => message.from === "user")
+  const lastRequest = messages.findLastIndex((message) => message.from === "user")
   const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
-  return messages.map((msg) => {
+  return messages.map((msg, index) => {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
     if (msg.kind === "error" && currentErrors.includes(msg.text)) return null
+    const earlierFailure = msg.kind === "error" && index < lastRequest
     const user = msg.from === "user"
     const plan = !user && msg.mode === "plan" && msg.text === active.buildState?.requirements
     return (
@@ -148,13 +149,14 @@ function Conversation({ messages, active, undo }: {
         <div className={cn(
           "text-base leading-relaxed wrap-anywhere",
           user ? "ml-auto max-w-[85%] rounded-xl bg-accent px-4 py-2.5 text-accent-foreground"
-            : msg.kind === "error" ? "text-destructive" : "text-foreground",
+            : earlierFailure ? "text-sm text-muted-foreground" : msg.kind === "error" ? "text-destructive" : "text-foreground",
         )}>
+          {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
           {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
           {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
-        {msg === lastRequest ? undo : null}
+        {index === lastRequest ? undo : null}
       </div>
     )
   })
@@ -1056,7 +1058,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
     </Button>
   )
   return (
-    <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "min-h-full max-w-screen-2xl items-start xl:grid-cols-[minmax(0,1fr)_24rem]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
+    <div className={cn("mx-auto grid w-full min-w-0 grid-cols-1 gap-7", design ? "flex-1 content-start xl:min-h-0 xl:grid-cols-[minmax(0,1fr)_24rem] xl:grid-rows-[minmax(0,1fr)]" : "h-full max-w-3xl grid-rows-[minmax(0,1fr)]")}>
       {design ? (
         <DesignPreview key={active.id} preview={preview}
           onRefresh={workspace.refreshPreview}
@@ -1102,8 +1104,11 @@ export function ChatScreen({ where }: { readonly where: Where }) {
             <Skeleton className="h-24 w-5/6" />
           </Card>
         ) : (
-          <div className={cn("flex flex-1 flex-col-reverse", !design && "min-h-0 overflow-y-auto overscroll-contain")}>
-            <div className="flex flex-col gap-5 px-1 py-2">
+          <div role="region" aria-label="Conversation history" className={cn(
+            "flex min-h-0 flex-auto flex-col-reverse overflow-y-auto",
+            design ? "max-xl:max-h-[60dvh] xl:overscroll-contain" : "overscroll-contain",
+          )}>
+            <div className="flex shrink-0 flex-col gap-5 px-1 py-2">
               <Conversation active={active} messages={messages} undo={undo} />
               {active.applyingCheckpoint ? (
                 <p role="status" className="text-sm text-muted-foreground">Applying edits from a paired computer. Stop leaves the original files on the computer.</p>
@@ -1155,7 +1160,7 @@ export function ChatScreen({ where }: { readonly where: Where }) {
           </div>
         )}
         {showComposer ? (
-          <div className={cn("flex flex-col gap-2 bg-background", design && "sticky bottom-0")}>
+          <div className="flex shrink-0 flex-col gap-2 bg-background">
             {active.savedBuild?.checkpoint && resume ? <div className="text-sm">{resume}</div> : null}
             <GenerationStatus where={where} compact
               whenCovered={active.savedBuild?.checkpoint ? null : resume} />

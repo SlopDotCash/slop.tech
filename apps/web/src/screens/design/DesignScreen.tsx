@@ -154,14 +154,14 @@ export function DesignScreen({ where }: { readonly where: Where }) {
     })
   const editing = views[0] === "edit" || (!review && (thread || focus.section || focus.revision))
   if (!frame || !available || editing) return (
-    <>
+    <div className="mx-auto flex min-h-full max-w-screen-2xl flex-col xl:h-full">
       {available ? (
-        <div className="mx-auto mb-3 flex max-w-screen-2xl justify-end text-sm">
+        <div className="mb-3 flex shrink-0 justify-end text-sm">
           <Link to={work("review")}>Versions and client comments</Link>
         </div>
       ) : null}
       <ChatScreen where={where} />
-    </>
+    </div>
   )
 
   const { selected: requestedThread, revision, invalid } = studioSelection(where)

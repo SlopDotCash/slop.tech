@@ -136,7 +136,7 @@ export type BusinessReports = typeof BusinessReports.Type
 export const BusinessReport = Schema.Struct({
   available: Schema.Literal(true), month: reportMonth, asOf: reportTimestamp,
   usage: Schema.Array(Schema.Struct({
-    project: Schema.NonEmptyString, meter: Schema.Literals(["surplus", "boat", "runner", "machine", "device"]),
+    project: Schema.NonEmptyString, meter: Schema.Literals(["surplus", "boat", "runner", "machine", "device", "cache"]),
     receipts: positive, charged: nonnegative,
   })),
   invoices: Schema.Array(InvoiceSummary),
