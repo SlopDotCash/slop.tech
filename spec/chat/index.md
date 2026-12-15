@@ -587,8 +587,14 @@ leaving all existing content and checks in place. Do not invite this
 shortcut for ambiguous pages or after staging a change.
 A child action must use the selected parent. A route
 parameter in the plan stands for the actual ID returned by the app.
+Decode that segment in the handler. Use the saved ID in the interface
+and the check. Keep each child with its parent after a fresh read.
+Use the same story titles in the plan and the outcomes. Carry the
+requested ordering and permissions consistently through review.
 For a new journey, derive the input fields, actions and persisted data
-from the staged app. Never copy values or fields from an example.
+from the staged app. Give inputs accessible names. Wait for the saved
+value before checking lists and compare the actual value separately
+from dates or controls. Never copy values or fields from an example.
 When a browser step matches multiple elements, start with the journey,
 clarify the data and narrow the lookup to its intended target. If an
 earlier setup request created a second match, distinguish the setup

@@ -190,9 +190,12 @@ Losing a build machine's lease interrupts its pending revision. Show a
 retry action and keep the previous published version unchanged.
 For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
-one segment. Never count an HTML page, a different method, or an unobserved
-request. After a completed journey, identify every missing result by its
-number in the approved plan, in plan order. Report the expected method
+one concrete segment. After decoding, reject an empty segment, a path
+separator or an unfilled parameter such as `:id`, `{id}` or `${record.id}`.
+Malformed encoding cannot prove a route. Never count an HTML page,
+a different method, or an unobserved request. After a completed journey,
+identify every missing result by its number in the approved plan, in
+plan order. Report the expected method
 and status of the first one and how many more are missing. Keep the
 report bounded to the 128 approved outcomes. Do not infer any remaining
 failures when the journey itself stopped early. For a failed API call, report the
@@ -427,6 +430,14 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def concreteSegment(decoded: bool, empty: bool, separator: bool, placeholder: bool): bool =
+  decoded and not(empty) and not(separator) and not(placeholder)
+
+pure def lawRouteNeedsConcreteParameter(decoded: bool, empty: bool, separator: bool, placeholder: bool): bool =
+  (concreteSegment(decoded, empty, separator, placeholder) implies
+    (decoded and not(empty) and not(separator) and not(placeholder))) and
+  concreteSegment(true, false, false, false)
 
 pure def mayProbePreview(method: str, status: int, literal: bool, session: bool): bool =
   method == "GET" and literal and

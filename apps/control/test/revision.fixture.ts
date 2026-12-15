@@ -389,6 +389,17 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+      { story: "Read the chosen post", method: "GET", path: "/api/posts/:id", status: 200 },
+      { story: "Check the updated post", method: "GET", path: "/api/posts/:id", status: 200 },
+    ] }));
+    const templates = failed(`export default async request => {
+      await request("/api/posts",{ method:"POST", body:"Published" })
+      for (const id of [":id", "%3Aid", "%7Bid%7D", "$%7Bpost.id%7D", "x%2Fy", "%zz", "%20", "7"]) {
+        await request("/api/posts/" + id)
+      }
+    }`);
+    assert.match(templates, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"GET","status":200\}/);
     const unobserved = Array.from({ length: 128 }, (_, index) => ({
       story: "Check post " + index, method: "GET", path: "/api/posts/" + index, status: 404,
     }));
