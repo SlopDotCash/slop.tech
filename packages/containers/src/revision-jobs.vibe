@@ -1,5 +1,5 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, type RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
 import { revisionStep } from "../gen/containers.ts"
@@ -22,13 +22,13 @@ export const SourceRevisionWithRunKey = Schema.Struct({
   owner: Schema.optional(BuildOwnerSchema),
 })
 
-schema ContainerDetailRow {
-  activity?: RevisionActivity
-  sandboxId?: string
-  currentCommand?: string
-  lastOutput?: string
-  updatedAt: number
-}
+const ContainerDetailRow = Schema.Struct({
+  activity: Schema.optional(RevisionActivity),
+  sandboxId: Schema.optional(Schema.String),
+  currentCommand: Schema.optional(Schema.String),
+  lastOutput: Schema.optional(Schema.String),
+  updatedAt: Schema.Number,
+})
 const StoredContainerDetail = Schema.fromJsonString(ContainerDetailRow)
 
 export type ContainerDetail = typeof ContainerDetailRow.Type
