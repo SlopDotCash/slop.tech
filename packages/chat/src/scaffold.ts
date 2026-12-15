@@ -234,7 +234,7 @@ export interface CoordinatorContext {
   readonly committed: boolean
   readonly part?: ApplicationPart
   readonly entry?: string
-  readonly repair?: "list" | "backend" | "sharing" | "selector" | "assertion" | "compiler"
+  readonly repair?: "list" | "backend" | "sharing" | "selector" | "reload" | "assertion" | "compiler"
 }
 
 /** @throws {never} */
@@ -380,6 +380,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
+      : repair === "reload" ? "Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."

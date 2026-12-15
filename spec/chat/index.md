@@ -520,6 +520,12 @@ the order of the records differs, show the page and the server query
 together. Check how the page updates and how the query breaks ties.
 Compare both with the approved behavior
 before editing. Preserve every acceptance condition.
+
+Keep the main controls on screen while a new read is pending. When
+the explorer repeatedly loses all actions on reload, start with the
+page. Preserve the request and its outcome. Make loading feedback
+local to the data and protect unsaved input from late responses.
+
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.

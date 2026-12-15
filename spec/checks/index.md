@@ -611,10 +611,15 @@ variable, URL, stack trace or response body. Show the agent the server
 and the page together. Give each frozen check a short private temporary
 directory. A deeply nested workspace can prevent the browser from
 opening its local socket. Remove the directory on success or failure.
-When the only failures are timeouts starting Chromium or capturing the
-page, repeat the frozen check once on the same checkout within the same
-deadline. Count both attempts. Require the full passing report before
-advancing. A repeated browser timeout cannot trigger a source repair.
+Repeat the frozen check once on the same checkout within the same
+deadline when every failure is a browser startup or screenshot timeout,
+or exploration ran out of actions while reloading after a click.
+The latter must end at a reload and optional waits with the explorer's
+specific no-actions error. Never retry a property violation this way.
+Count both attempts. Require the full passing report before advancing.
+A repeated browser timeout cannot trigger a source repair. If controls
+keep disappearing after a reload, have the agent check the page's
+loading, empty and error states without hiding a failing assertion.
 
 ```quint
 pure def mayRepairSource(s: Stage, started: bool, sourceFailure: bool): bool =
