@@ -126,32 +126,32 @@
       "Story: Bring my own subscriptions / The login goes when I sign out or when its box is deleted, and new work moves to my other vendor or the key": [
         "c88d3f795b17",
         "372206af29e8",
-        "267db9af26c7"
+        "bdd5c2447cb2"
       ],
       "Story: Bring my own subscriptions / When I forget my computer, its logins end here as when I sign out, never under a running turn": [
         "9580cfb8a37b",
         "6266a3ba7f67",
-        "9504f6797dca"
+        "9ab027a4123e"
       ],
       "Story: Bring my own subscriptions / A cloud box holds a vendor's login only while VibeCloud offers it under that vendor's terms": [
         "4cd5c2ade664",
         "7cb0c81b181d",
-        "9504f6797dca"
+        "9ab027a4123e"
       ],
       "Story: Bring my own subscriptions / My cloud box is made when I first sign in in it, and goes with its last login": [
         "b99083dd356d",
         "256c79d4f4e3",
-        "9dd7c2849258"
+        "55e21b5f3340"
       ],
       "Story: Bring my own subscriptions / Only an enabled vendor can use a provider-managed key": [
         "7b8c3ef27621",
         "712cd3434321",
-        "a602253381a5"
+        "50a19ce22c09"
       ],
       "Story: Bring my own subscriptions / Work by a key spends up to a cap that only I set, and never past it": [
-        "3dc1c0dbc080",
-        "a55bcb42b78e",
-        "267db9af26c7"
+        "084887e1e6e9",
+        "f9ddc3be5e34",
+        "bdd5c2447cb2"
       ],
       "Story: Bring my own subscriptions / I can work in my cloud box on my subscription, or by my key": [
         "e3b0c44298fc",
@@ -161,7 +161,7 @@
       "Story: Bring my own subscriptions / When I stop building in an organization, VibeCloud deletes my keys and cloud-box logins there, never under a running turn": [
         "8f0dba6724b0",
         "5d2dc20c94ca",
-        "9dd7c2849258"
+        "55e21b5f3340"
       ],
       "## Story: See my limits": [
         "f306d2b3cf31"
@@ -202,12 +202,12 @@
       "Story: Keep working when a limit hits / At a limit new work goes to the first entry in my order with room: another vendor or the key up to its cap, then the reset": [
         "8a97d3131e6d",
         "a66054807999",
-        "b2fe5e1d3f5b"
+        "0b7544d924e9"
       ],
       "Story: Keep working when a limit hits / Work waits only when no other vendor and no key has room": [
         "43d4f8a16379",
         "0f879568b227",
-        "a2ffb3020061"
+        "2dce417ac2cf"
       ],
       "Story: Keep working when a limit hits / Whenever new work moves, it says to which account and why": [
         "234938b7db16",
@@ -225,14 +225,14 @@
         "fe85dbc372a5"
       ],
       "Story: Keep working when a limit hits / Waiting work resumes on my subscription once its window has room, and not before": [
-        "5e0760ba79ba",
-        "a30947a851e3",
+        "1718072d2c16",
+        "747c5b7899cb",
         "fe85dbc372a5"
       ],
       "Story: Keep working when a limit hits / Work can move to the other vendor, fall back to the key, wait, or move to my second account": [
         "2f154fd37f89",
         "77b05e5f0b45",
-        "267db9af26c7"
+        "bdd5c2447cb2"
       ],
       "## Story: Wire and tool bindings for agents and subscriptions": [
         "e181abc517e8"
@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "2224868677b2",
+        "ad9a877d1974",
         "174b12e0427e",
         "39d527e405bc"
       ],
@@ -1428,7 +1428,7 @@
       ],
       "Story: See what is running / An agent, a sub-agent and a command can run under one thread at once": [
         "e3b0c44298fc",
-        "6cfca9ae39a6",
+        "19c08d59313f",
         "39d527e405bc"
       ],
       "Story: See what is running / Everything under a working thread can be stopped while the thread stays open": [
@@ -1534,8 +1534,8 @@
         "39d527e405bc"
       ],
       "Story: Decide what waits on me / A thread whose merge conflicts with main stays ready for review, marked Can't merge, until its agent rebases it on request": [
-        "acd695eea303",
-        "64f560b38b58",
+        "614ae5c4ac46",
+        "6fda5c437c0c",
         "96f67d788367"
       ],
       "Story: Decide what waits on me / A thread is merged without the person only from review, with auto-merge on, checks passed and no mirror to GitHub": [
@@ -2316,8 +2316,8 @@
         "be47d0135fc9"
       ],
       "Story: Start on my computer, continue in the browser / Only the thread's one driver takes a turn or commits": [
-        "b70118bbe69f",
-        "5d693eb18bba",
+        "e7635e9e08fe",
+        "a64b666b4578",
         "be47d0135fc9"
       ],
       "Story: Start on my computer, continue in the browser / The harness on my computer, while signed in, says when its vendor has its own handoff to its own cloud": [
@@ -2416,8 +2416,8 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / A rebase is a push, and only a rebase clears its thread's Can't merge mark": [
-        "19bdbd050597",
-        "6ca0b805ae46",
+        "ce68510782c2",
+        "081b2690096f",
         "459a028f5357"
       ],
       "Story: Preview every change / Days pass, and a preview was last deployed on a day that has come": [
@@ -2737,7 +2737,7 @@
       ],
       "Story: Use my own domain / A verified domain costs ten provider cents once per active calendar month": [
         "f766e622a080",
-        "bccbf69540a9",
+        "e1a34c0fec50",
         "c112cd34f493"
       ],
       "Story: Use my own domain / An Owner or an Admin removes a custom domain, which stops serving at once and ends its monthly fee": [
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "5c97d8690354"
+        "3881510cde07"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
@@ -3401,8 +3401,8 @@
         "0874ec478e95"
       ],
       "Story: Give a goal and let it run / A task whose merge conflicts with main stays ready for review, marked Can't merge, until I have it rebased": [
-        "51e210123761",
-        "6227d15126e2",
+        "a5d1bd685dbc",
+        "0d20da2a344e",
         "99fd456ea8b1"
       ],
       "Story: Give a goal and let it run / Merging a task, or my dropping one that has started and is not stopped, releases the tasks that depended on it": [
