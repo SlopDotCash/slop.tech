@@ -44,7 +44,11 @@ export function inspect(run: Run | undefined, preview: ResolvedPreview, previewV
     trigger: run.trigger === "merge" ? "Merge" : "Push",
     position: 0, reused: 0, billed: run.secs, shows: "NoEvidence", opened: false,
   })
-  return { checks, access: run?.access, preview, previewVersion, onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
+  const memberLink = new URL(location.href)
+  memberLink.search = ""
+  memberLink.hash = "build?run=" + encodeURIComponent(previewVersion)
+  return { checks, access: run?.access, preview, registration: previewVersion, memberLink: memberLink.href,
+    onPoint: mark && ((point: PreviewPoint) => mark(previewLocation(point))) }
 }
 
 type GuestProps = ComponentProps<typeof Guest>
@@ -171,7 +175,10 @@ class Studio extends HTMLElement {
       <div className="flex min-w-0 flex-col gap-4">
         {access ? <ConnectionRequest request={access} /> : null}
         <CheckResults checks={checks} />
-        {design.preview.state === "Live" ? <DesignPreview {...design} /> : null}
+        {design.preview.state === "Live" ? <DesignPreview {...design} onRefresh={() => {
+          this.scene = undefined
+          VC.render()
+        }} /> : null}
       </div>,
     )
   }

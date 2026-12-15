@@ -93,6 +93,7 @@
 
   const checks = (s, r) => !!r.checking;
   const count = (s, rules) => {
+    if (!rules.length) return '<span class="prd-count quiet">No rule results</span>';
     const ok = rules.filter((r) => r.state === "ok").length;
     const fail = rules.filter((r) => r.state === "fail").length;
     const checking = rules.some((r) => checks(s, r));
@@ -188,7 +189,7 @@
     const key = `${spec.id}:${at}:${i}`;
     const open = s.ui.prdRule === key || s.ui.prdRule === r.title;
     return `<li><button type="button" data-act="prd-rule" data-key="${esc(key)}" aria-expanded="${open}">${checks(s, r) && r.state === "off" ? ui.dot("run", "Checking") : ui.dot(r.state, RULE[r.state])}<span class="grow">${esc(r.title)}</span>${checks(s, r) ? `<span class="small quiet nowrap">Checking</span>` : ""}</button>${open ? `<pre class="code">${esc(r.quint)}</pre>` : ""}</li>`;
-  }).join("") || `<li class="row small quiet">${ui.dot("run", "being written")}<span>Rules being written</span></li>`}</ul>`;
+  }).join("")}</ul>`;
 
   const storyMenu = (key, title, extra = []) => ui.menu(`prd-story-${key}`, {
     kind: "btn ghost icon sm", button: ui.icon("more"), label: `More for ${title}`,
