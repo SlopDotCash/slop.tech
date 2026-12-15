@@ -5,11 +5,12 @@ import { approvals } from "@vc/approvals"
 import { billing, BuilderPlanSchema, InvitePage, ticksPerHundredth, UsageReceiptSchema } from "@vc/billing"
 import { ChatProviders, chatWithAdmission, makeChatProviders } from "@vc/chat"
 import { BoatProvider, containers, makeBoatProviderLayer } from "@vc/containers"
+import { issuePrivatePreview, registerPrivatePreview, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import { prd } from "@vc/prd"
 import { identity } from "@vc/identity"
 import { projects } from "@vc/projects"
 import { makeSwarmProviders, SwarmProviders } from "@vc/swarm"
-import { StaffLogPage, artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver } from "@vc/kit"
+import { StaffLogPage, artifactsRepoName, cellName, generateSurplus, ids, recoverSurplus, threadNumberOf, type AskId, type CellRef, type Command, type CourierShape, type InstanceKey, type OrgId, type PersonId, type SqlDriver } from "@vc/kit"
 import { inCells, scratchDir, scriptBoatCommands, sendHttp, type CellsOptions } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { pkce } from "../deploy/spikes/journey.ts"
@@ -659,6 +660,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     let lostFounderInsert = true
     let loseDeleteReceipt = false
     let delaySuspension = false
+    let interruptRevocation = false
+    const routes = memoryD1(({ sql }) => interruptRevocation && /UPDATE dispatch_private_preview/.test(sql))
     const mem = memoryD1(({ sql, binds }) => {
       if (delaySuspension && binds.includes("identity_suspend") && /INSERT INTO lists_activity/.test(sql)) return true
       if (loseDeleteReceipt && /UPDATE control_active_build SET deleted/.test(sql)) {
@@ -710,6 +713,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     const control = (allowlist = "SUPPORT@vibecloud.test", registry?: typeof builds) => effect {
       const bundle = productionAuthBundle({
         db: mem.db,
+        routes: routes.db,
         builds: registry,
         clock,
         endpoints,
@@ -783,10 +787,20 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     try cells.settle()
     const now = try clock.now
     const staffPerson = ids.make("PersonId")
-    const staff = try promise(() => mintStaffToken({ person: staffPerson, exp: now + 60_000 }, staffSecret))
     const pending = try tryPromise(async () => {
       const organizationId = ids.parse("OrgId", firstOrg)
       if (!organizationId) throw new Error("Organization ID is missing")
+      const threadId = ids.make("ThreadId")
+      const preview = {
+        org: organizationId, project: ids.make("ProjectId"), threadId, thread: threadNumberOf(threadId), version: 1,
+        sha: "a".repeat(40), scriptName: "tenant-aaaaaaaaaaaa-" + "b".repeat(36) + "-test",
+      }
+      const ingress = "tenant-stage.slop.tech"
+      await storeProductionPolicy(routes.db, organizationId, 1, null, false, true)
+      await storeProjectPolicy(routes.db, organizationId, preview.project, 1, true)
+      const registration = await registerPrivatePreview(routes.db, ingress, preview, now)
+      const memberLink = () => issuePrivatePreview(routes.db, ingress, { ...preview, registration }, now)
+      const originalLink = await memberLink()
       const recipient = "teammate@vibecloud.test"
       const messagesForRecipient = async (address: string) => {
         const mailbox = await twinJson(`${endpoints.email}/__twin/messages?to=${encodeURIComponent(address)}`)
@@ -966,6 +980,8 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
           method: "POST", headers: { ...headers, origin: base, "content-type": "application/json" },
           body: JSON.stringify({ org: organizationId, ...input }),
         })
+      const staffSession = async () => mintStaffToken({ person: staffPerson, exp: (await Effect.runPromise(clock.now)) + 60_000 }, staffSecret)
+      const staff = await staffSession()
       const staffHeaders = { authorization: `Bearer ${staff}` }
       assert.strictEqual((await generation({ ...staffHeaders, "x-slop-person": staffPerson })).status, 403)
       const activity = (cookie: string) => httpCall(recovered, `${base}/api/v1/lists/activity?org=${organizationId}`, { headers: { cookie } })
@@ -1279,8 +1295,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       }
       const suspension = async (as: "admin" | "billing") => {
         const visitsBefore = await listStaffAudit(mem.db, organizationId)
-        const pause = () => tool("identity_suspend", { ...staffHeaders, "idempotency-key": `pause-${as}` })
-        const resume = () => tool("identity_reinstate", { ...staffHeaders, "idempotency-key": `resume-${as}` })
+        const session = await staffSession()
+        const authorization = `Bearer ${session}`
+        const pause = () => tool("identity_suspend", { authorization, "idempotency-key": `pause-${as}` })
+        const resume = () => tool("identity_reinstate", { authorization, "idempotency-key": `resume-${as}` })
         delaySuspension = as === "billing"
         const paused = await pause()
         assert.strictEqual(paused.status, 200)
@@ -1332,6 +1350,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
         assert.deepStrictEqual(changes(history), as === "admin" ? [resumed, stopped] : [resumed, stopped, resumed, stopped])
         assert.notInclude(JSON.stringify(history), staffPerson)
         assert.notInclude(JSON.stringify(history), staff)
+        assert.notInclude(JSON.stringify(history), session)
         const support = await tool("identity_openSupportView", { ...opening, "idempotency-key": `after-${as}` })
         assert.strictEqual(support.status, 200)
         const details = Schema.decodeUnknownSync(Schema.Struct({ value: Schema.Struct({
@@ -1411,7 +1430,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await post("update", { organizationId, data: { name: "Forbidden rename" } }, joinedCookie)).status, 403)
       assert.strictEqual((await post("invite-member", { organizationId, email: "owner@vibecloud.test", role: "owner" }, joinedCookie)).status, 403)
       assert.notStrictEqual((await post("leave", { organizationId })).status, 200)
+      assert.isTrue(await memberLink() === originalLink)
       assert.strictEqual((await role("billing")).status, 200)
+      const afterDowngrade = await memberLink()
+      assert.isTrue(afterDowngrade !== originalLink)
       assert.deepStrictEqual(await waitingCaps(), [retainedCap.key])
       assert.strictEqual((await challenge()).status, 409)
       const withdrawn = { status: "Expired", recorded: 1, spent: false }
@@ -1559,7 +1581,10 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.deepStrictEqual(await seats(), twoBuilders)
       assert.strictEqual((await role("admin")).status, 200)
       assert.strictEqual((await getTeam(`get-invitation?id=${builderInvite.invitationId}`, colleagueCookie)).status, 200)
+      assert.isTrue(await memberLink() === afterDowngrade)
       assert.strictEqual((await post("remove-member", { organizationId, memberIdOrEmail: joined.id }, cookie, integrated)).status, 200)
+      const afterRemoval = await memberLink()
+      assert.isTrue(afterRemoval !== afterDowngrade)
       assert.isUndefined(await Effect.runPromise(boat.getSandbox(fresh.id)))
       assert.isFalse((await Effect.runPromise(replayed.mergeBranch(merge))).merged)
       assert.strictEqual((await Effect.runPromise(boat.getSandbox(other.id)))?.id, other.id)
@@ -1573,13 +1598,27 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
       assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
       assert.notStrictEqual((await member())?.tenure, renewedTenure)
       assert.deepStrictEqual(await seats(), twoBuilders)
-      assert.strictEqual((await tool("identity_suspend", staffHeaders)).status, 200)
+      const departureStaff = { authorization: `Bearer ${await staffSession()}` }
+      assert.strictEqual((await tool("identity_suspend", departureStaff)).status, 200)
       assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
-      assert.strictEqual((await tool("identity_reinstate", staffHeaders)).status, 200)
+      const afterDeparture = await memberLink()
+      assert.isTrue(afterDeparture !== afterRemoval)
+      assert.strictEqual((await tool("identity_reinstate", departureStaff)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
       assert.isUndefined(await identityFrame())
       assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), twoBuilders)
+      assert.isTrue(await memberLink() === afterDeparture)
+      interruptRevocation = true
+      assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 500)
+      const pendingRoster = () => mem.db.prepare("SELECT pending FROM control_membership WHERE org_id = ? AND person = ?")
+        .bind(organizationId, joined.userId).first<number>("pending")
+      assert.strictEqual(await pendingRoster(), 1)
+      assert.isUndefined(await member())
+      interruptRevocation = false
+      assert.strictEqual((await post("accept-invitation", await invite(), joinedCookie, restarted)).status, 200)
+      assert.strictEqual(await pendingRoster(), 0)
+      assert.isTrue(await memberLink() !== afterDeparture)
       assert.strictEqual((await post("leave", { organizationId }, joinedCookie)).status, 200)
       assert.deepStrictEqual(await seats(), oneBuilder)
       assert.isUndefined(await identityFrame())
@@ -2022,6 +2061,7 @@ for (const workspacePlan of [false, true]) it.live(`Work as a team with ${worksp
     try tryPromise(pending.verifyPaidPlan)
     try pool.close()
     try cells.close()
+    try Effect.try(() => routes.close())
     try Effect.try(() => mem.close())
     try Effect.try(() => {
       assert.strictEqual(sent.status, 200)

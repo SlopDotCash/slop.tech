@@ -87,7 +87,10 @@ function membershipTrigger(event: "INSERT" | "UPDATE" | "DELETE") {
     END`
 }
 
-export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">, drainBuilds?: (org: string) => Promise<void>): OrganizationBootstrap {
+export function organizationBootstrap(
+  db: D1DatabaseLike, cells: Pick<Cells.Shape, "command" | "read">,
+  drainBuilds?: (org: string) => Promise<void>, revokePreviews?: (org: string, revision: number) => Promise<void>,
+): OrganizationBootstrap {
   let ready: Promise<void> | undefined
   const ensureTables = () => (ready ??= db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS control_organization_bootstrap (
@@ -104,6 +107,19 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
       pending INTEGER NOT NULL DEFAULT 1, UNIQUE(org_id, person)
     )`),
     db.prepare(`CREATE INDEX IF NOT EXISTS control_membership_pending ON control_membership (org_id, person) WHERE pending = 1`),
+    db.prepare("CREATE TABLE IF NOT EXISTS control_preview_revocation (org_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)"),
+    db.prepare(`INSERT OR IGNORE INTO control_preview_revocation (org_id, revision)
+      SELECT org_id, MAX(revision) FROM control_membership WHERE pending = 1 AND tenure IS NULL
+      AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'control_preview_access_lost')
+      GROUP BY org_id`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS control_preview_access_lost AFTER UPDATE OF tenure ON control_membership
+      WHEN NEW.tenure IS NULL AND (OLD.tenure IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM member WHERE organizationId = NEW.org_id AND userId = NEW.person
+      ))
+      BEGIN
+        INSERT INTO control_preview_revocation (org_id, revision) VALUES (NEW.org_id, NEW.revision)
+          ON CONFLICT (org_id) DO UPDATE SET revision = excluded.revision;
+      END`),
     ...activeBuildTables(db),
     ...surplusTables(db),
     db.prepare(membershipTrigger("INSERT")),
@@ -138,9 +154,19 @@ export function organizationBootstrap(db: D1DatabaseLike, cells: Pick<Cells.Shap
     const org = ids.parse("OrgId", organizationId)
     if (!org) return
     await drainBuilds?.(org).catch(() => undefined)
-    if (!await active(org)) return
+    const state = parseState((await organization(org))?.state)
+    if (state?.phase !== "Active") return
     const { revision, members, pending } = await rosterSnapshot(db, org)
     if (!pending.size) return
+    if (revokePreviews) {
+      const loss = await db.prepare("SELECT revision FROM control_preview_revocation WHERE org_id = ? AND revision <= ?")
+        .bind(org, revision).first<{ readonly revision: number }>()
+      if (loss) {
+        await revokePreviews(org, loss.revision)
+        await db.prepare("DELETE FROM control_preview_revocation WHERE org_id = ? AND revision = ?").bind(org, loss.revision).run()
+      }
+    }
+    if (state.suspended) return
     const counts = { Owner: 0, Admin: 0, Developer: 0, Billing: 0 }
     for (const member of members) {
       counts[member.role]++
