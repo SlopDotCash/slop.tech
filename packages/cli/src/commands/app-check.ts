@@ -232,6 +232,7 @@ async function verify(context: CliContext, project: Project, scratch: string, st
     return { ok: false, message: "Review the changed application tree before building.", data: { ...provenance, tree } };
   }
   let checked;
+  let preview: typeof privatePreview.Type | undefined;
   if ("checked" in prepared) {
     checked = prepared.checked;
   } else {
@@ -244,6 +245,7 @@ async function verify(context: CliContext, project: Project, scratch: string, st
           : !["page", "read", "protected"].includes(checked.preview.api)))) {
       throw new Error("Missing verified preview");
     }
+    if (checked.kind === "passed") preview = checked.preview;
   }
   const data = {
     ...provenance, sha, tree, workflow: createHash("sha256").update(workflow.join("\n")).digest("hex"),
@@ -265,9 +267,9 @@ async function verify(context: CliContext, project: Project, scratch: string, st
   if (scenario && !checked.worker) return { ok: false, message: "The build did not produce a Worker.", data };
   return { ok: true, data, lines: [
     `Verified ${sha} with ${String(checked.assets)} public files${checked.worker ? " and a private Worker" : ""}.`,
-    ...(!scenario && "preview" in checked ? [checked.preview.api === "read"
+    ...(!scenario && preview ? [preview.api === "read"
       ? "Verified the private page and a planned API read."
-      : checked.preview.api === "protected" ? "Verified the private page and a signed-out API refusal."
+      : preview.api === "protected" ? "Verified the private page and a signed-out API refusal."
       : "Verified the private page. No API read was eligible for a signed-out check."] : []),
     ...(scenario ? [
       "source" in prepared ? `Replayed a scripted import of ${prepared.source} and verified the private preview and API with simulated providers.`
