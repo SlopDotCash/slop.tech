@@ -914,7 +914,9 @@ push to the task's thread. When the final task is merged or dropped,
 the goal can likewise retrieve the result for its latest merge while
 that commit is still current on main. A goal that missed the result
 during a pause asks for it again on resume. A failure is available once it
-has opened in chat. The receipt leaves the run unchanged. No stage
+has opened in chat. When a slot opens for a task waiting on that failure,
+return permission to reopen only for the same failed push to its thread.
+The receipt leaves the run unchanged. No stage
 runs again, no time is billed and no second preview is published.
 
 ```quint
@@ -1045,7 +1047,8 @@ pure val emitChecksResultChat: W::Wire = {
 }
 pure val acceptSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Accept, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject",
+    "failTask", "deferDispatch", "setLimit", "projectRuns"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassSwarm: W::Wire = {
@@ -1057,6 +1060,11 @@ pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
   after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksReopenSwarm: W::Wire = {
+  name: "checksReopenSwarm", side: W::Emit, from: "checks",
+  after: Set("replayTaskChecks"), to: "swarm",
+  does: "reopen", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",

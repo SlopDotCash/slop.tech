@@ -179,6 +179,10 @@ ready for review, marked Checks failed, and the checks say nothing more of
 it until a place is free; then they send it back, unless a suspension has
 stopped the goal
 ([below](#suspending-the-organization-stops-its-running-goal-and-reinstating-it-restarts-nothing)).
+When capacity returns, ask Checks for the existing failure on the same
+branch and revision before assigning new tasks. Reopen that branch only
+if the failed result is still current and the slot is still free. After
+a pause, request any results missed while the goal could not receive them.
 Until then I may still merge or drop it, but the chat does not merge it. A task marked Can't merge is set aside from its
 checks until it is rebased, since the rebase discards what they said
 ([below](#a-task-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-i-have-it-rebased)).
@@ -869,7 +873,8 @@ pure val acceptProjectsMirrorSwarm: W::Wire = {
 }
 pure val emitSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Emit, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject",
+    "failTask", "deferDispatch", "setLimit", "projectRuns"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChatConflictSwarm: W::Wire = {
@@ -901,6 +906,11 @@ pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
   after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksReopenSwarm: W::Wire = {
+  name: "checksReopenSwarm", side: W::Accept, from: "checks",
+  after: Set("replayTaskChecks"), to: "swarm",
+  does: "reopen", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",

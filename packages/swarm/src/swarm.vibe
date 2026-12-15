@@ -101,6 +101,7 @@ function goalAt(input: { readonly org: string; readonly project: string; readonl
 interface SwarmDetail {
   readonly message?: string
   readonly source?: SourceRevision
+  readonly reopen?: true
   readonly unblocks?: number
   readonly tier?: SurplusTier
   readonly thread?: string
@@ -353,11 +354,30 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
   },
 }, {
   name: "refill",
-  when: (accepted, event) => Swarm.canDispatch(accepted) && (
+  when: (accepted, event) => (Swarm.canDispatch(accepted) || Swarm.canReopen(accepted, "Checks") ||
+    (event.type === "pauseProject" && Swarm.canPassTask(accepted, "Checks"))) && (
     event.type === "handIn" || event.type === "dropTask" || event.type === "mergeTask" || event.type === "autoMergeTask" ||
     event.type === "deferDispatch" || (event.type === "failTask" && event.attempt === "Second") ||
     event.type === "pauseProject" || event.type === "setLimit" || event.type === "projectRuns"
   ),
+  prepare: ({ key, event, accepted, detail }) => effect {
+    const details: Array<unknown> = []
+    if (Swarm.canReopen(accepted, "Checks") || event.type === "pauseProject") {
+      for (const slot of try slotsFor(key)) {
+        if (!slot.source) continue
+        if (slot.phase === "ChecksFailed" && Swarm.canReopen(accepted, "Checks")) {
+          details.push({ thread: slot.thread, source: slot.source, reopen: true })
+        } else if (slot.phase === "Unchecked" && event.type === "pauseProject") {
+          details.push({ thread: slot.thread, source: slot.source })
+        }
+      }
+    }
+    if (event.type === "handIn") details.push(detail)
+    return {
+      kind: "many" as const, inputs: Swarm.canDispatch(accepted) ? [{}] : [],
+      reports: [{ wire: Swarm.emitSwarmReviewChecks.instance, details }],
+    }
+  },
   readForDelivery: (key) => effect {
     const plan = try readPlan(key)
     if (!plan?.person || plan.phase === "planning") return undefined
@@ -508,15 +528,16 @@ function checked(msg: typeof CheckReceipt.Type, cause: LogPosition, key: Instanc
     key === checksRunKey(msg.source.ref, msg.source.sha) && confirmed(msg.source, target, msg.source.ref)
 }
 
-function checkedTask(type: "passTask" | "failChecks") {
+function checkedTask(type: "passTask" | "failChecks" | "reopen") {
   return (msg: typeof CheckReceipt.Type, cause: LogPosition, key: InstanceKey, target: CellRef) => effect {
     if (!checked(msg, cause, key, target)) return []
     const thread = ids.parse("ThreadId", msg.source.ref.slice("refs/heads/thread/".length))
     if (!thread || msg.source.ref !== `refs/heads/thread/${thread}`) return []
     const [row] = (try CellStore).rows<{ goal: InstanceKey }>(
-      "select r.id as goal from row r, json_each(r.body) s where r.area='swarm' and r.kind='assignments' and json_extract(s.value,'$.thread')=? and json_extract(s.value,'$.phase')='Unchecked' and json_extract(s.value,'$.source.id')=?", thread, msg.source.id,
+      "select r.id as goal from row r, json_each(r.body) s where r.area='swarm' and r.kind='assignments' and json_extract(s.value,'$.thread')=? and json_extract(s.value,'$.phase')=? and json_extract(s.value,'$.source.id')=?", thread, type === "reopen" ? "ChecksFailed" : "Unchecked", msg.source.id,
     )
     if (!row) return []
+    if (type === "reopen" && !Swarm.canReopen(try readGoalState(row.goal), "Checks")) return []
     return [{ key: row.goal, event: { type }, detail: { thread } }]
   }
 }
@@ -533,10 +554,10 @@ const swarmEmits = [
     (_after, _before, detail) => detail?.state ? detail : undefined,
     (msg, from) => ({ cell: threadOf(from, msg.thread), key: msg.thread as InstanceKey }),
   ),
-  emit<Goal, SwarmDetail | undefined, { thread?: string; source: SourceRevision; runKey: InstanceKey }>(
+  emit<Goal, SwarmDetail | undefined, { thread?: string; source: SourceRevision; runKey: InstanceKey; reopen?: true }>(
     Swarm.emitSwarmReviewChecks.instance,
     (after, _before, detail) => detail?.source && (detail.source.ref !== "refs/heads/main" || Swarm.canRecordChecks(after, "Checks"))
-      ? { thread: detail.thread, source: detail.source, runKey: checksRunKey(detail.source.ref, detail.source.sha) } : undefined,
+      ? { thread: detail.thread, source: detail.source, runKey: checksRunKey(detail.source.ref, detail.source.sha), ...(detail.reopen && { reopen: true as const }) } : undefined,
     (msg, from) => ({ cell: from, key: msg.runKey }),
   ),
   emit<Goal, { readonly thread?: string } | undefined, { readonly thread: string }>(
@@ -624,6 +645,12 @@ const swarmAccepts = [
     Swarm.acceptChecksFailSwarm.instance,
     CheckReceipt,
     checkedTask("failChecks"),
+    () => Effect.succeed("Checks" as Actor),
+  ),
+  accept(
+    Swarm.acceptChecksReopenSwarm.instance,
+    CheckReceipt,
+    checkedTask("reopen"),
     () => Effect.succeed("Checks" as Actor),
   ),
   accept(

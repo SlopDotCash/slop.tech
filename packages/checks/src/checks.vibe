@@ -13,6 +13,7 @@ import {
   mayRepairSource,
   mayRetryRevision,
   emitChecksFailSwarm,
+  emitChecksReopenSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
   emitChecksPassHosting,
@@ -187,6 +188,7 @@ const ChatRevision = Schema.Struct({
 })
 const TaskReview = Schema.Struct({
   thread: Schema.optional(Schema.String),
+  reopen: Schema.optional(Schema.Literal(true)),
   source: SourceRevisionSchema,
   runKey: Schema.String,
 })
@@ -1028,10 +1030,11 @@ function swarmRevision(run: Run, detail: unknown, key: InstanceKey) {
   return matchesPush(key, report.source) ? report.source : undefined
 }
 
-const taskChecks = (result: "Passed" | "Failed") => emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision }>(
-  result === "Passed" ? emitChecksPassSwarm : emitChecksFailSwarm,
+const taskChecks = (result: "Passed" | "Failed", reopen = false) => emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision }>(
+  reopen ? emitChecksReopenSwarm : result === "Passed" ? emitChecksPassSwarm : emitChecksFailSwarm,
   (after, _before, detail, key) => {
     if (after.trigger !== "Push" || after.result !== result) return undefined
+    if (reopen !== (Schema.is(TaskReview)(detail) && detail.reopen === true)) return undefined
     const source = swarmRevision(after, detail, key)
     const thread = ids.parse("ThreadId", threadFromRunKey(key))
     return thread && source?.ref === `refs/heads/thread/${thread}` ? { runKey: key, source } : undefined
@@ -1108,6 +1111,7 @@ const checksEmits = [
   ),
   taskChecks("Passed"),
   taskChecks("Failed"),
+  taskChecks("Failed", true),
   emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision; readonly passed: boolean; readonly stage: Stage }>(
     emitChecksFinalSwarm,
     (after, _before, detail, key) => {
@@ -1143,6 +1147,7 @@ const checksAccepts = (managed: boolean) => [
           runKey !== key || !matchesPush(key, source)) return []
       if (thread === undefined ? source.ref !== "refs/heads/main"
         : !ids.parse("ThreadId", thread) || source.ref !== `refs/heads/thread/${thread}`) return []
+      if (msg.reopen && thread === undefined) return []
       const current = try currentRevision(key)
       if (Option.isNone(current) || !sameRevision(current.value, source) || !canReplayTaskChecks(try baseChecksLens.load(key))) return []
       return [{ event: { type: "replayTaskChecks" as const }, detail: msg }]
