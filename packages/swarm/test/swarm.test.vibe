@@ -338,8 +338,10 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     eligible = person
     try cells.deliverAll()
 
-    const mixed = { ...base, goal: "mixed" }
-    const mixedKey = mixed.goal as InstanceKey
+    const mixed = { ...base, goal: ids.make("ThreadId") }
+    const mixedKey = mixed.goal as unknown as InstanceKey
+    const leftTask = `${mixed.goal}-t1`
+    const rightTask = `${mixed.goal}-t2`
     try planReply(calendar.slice(0, 2))
     try reject(harness, 403)
     try rt.command({ kind: "outside", type: "swarm.plan", key: mixedKey, body: { person, instruction: "Build a calendar and a date picker.", tasks: 2, startable: 2, limit: 2 }, id: "mixed-plan" })
@@ -354,7 +356,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const resumed = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", mixed, ids.make("IdemKey")), "other worker retried")
     try same([resumed.state.waiting, resumed.state.running, resumed.state.retrying, resumed.state.branches], [0, 1, 1, 2])
     const retried = try starts(mixed.goal, "Normal")
-    try same([...retried.keys()].sort(), ["mixed-t1", "mixed-t2"])
+    try same([...retried.keys()].sort(), [leftTask, rightTask])
     const both = [...retried.values()].map(({ thread }) => `thread/${thread}`).sort()
     const captured = try Effect.tryPromise(() => sendHttp("GET", `${control}/requests?method=POST&path=${harness}`))
     const { requests } = try Schema.decodeUnknownEffect(Schema.Struct({
@@ -373,8 +375,8 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       try rt.command({ kind: "outside", key: mixedKey, type: "swarm.handIn", body, id: task })
       return { thread: found.thread, source }
     }
-    const left = try handIn("mixed-t1", "b".repeat(40))
-    const right = try handIn("mixed-t2", "c".repeat(40))
+    const left = try handIn(leftTask, "b".repeat(40))
+    const right = try handIn(rightTask, "c".repeat(40))
     try rt.command({ kind: "signal", signal: checkedSignal(right.source, true, 21) })
     try rt.command({ kind: "signal", signal: checkedSignal(left.source, false, 22) })
     try cells.settle()
@@ -392,21 +394,52 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try same((try workers(mixed.goal)).map(({ branch }) => branch), [...afterChecks, `thread/${right.thread}`])
     try same(cells.usageReadings(), paid)
     try cells.deliverAll()
-    const recoveredLeft = (try workers(mixed.goal)).find((item) => item.branch === `thread/${left.thread}` && item.id !== retried.get("mixed-t1")?.receipt)
+    const recoveredLeft = (try workers(mixed.goal)).find((item) => item.branch === `thread/${left.thread}` && item.id !== retried.get(leftTask)?.receipt)
     if (!recoveredLeft) throw new UnexpectedReply({ label: "Missing replacement after checks" })
     const recoveredSource = revision(left.source.ref, "d".repeat(40))
     try rt.command({ kind: "outside", key: mixedKey, type: "swarm.handIn", id: "corrected-left",
       body: { thread: left.thread, receipt: recoveredLeft.id, source: recoveredSource, attempt: "First" } })
     const leftCell: CellRef = { kind: "thread", org, project, thread: left.thread }
-    const confirmed = { goal: mixed.goal, thread: left.thread, source: revision("refs/heads/main", "e".repeat(40)), reviewedSha: recoveredSource.sha }
+    const confirmed = { goal: mixed.goal, thread: left.thread, source: merge.source, reviewedSha: recoveredSource.sha }
     try rt.command({ kind: "signal", signal: wireSignal(leftCell, projectCell, mixedKey, "chatMergeSwarm", confirmed, 24) })
+    const mainResult = (seq: number, passed: boolean, source = confirmed.source, sender: CellRef = projectCell) => {
+      const runKey = checksRunKey(source.ref, source.sha)
+      return wireSignal(sender, projectCell, runKey, "checksFinalSwarm", { runKey, source, passed }, seq)
+    }
+    const unfinished = () => effect {
+      try cells.settle()
+      const { state } = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", mixed, ids.make("IdemKey")), "waiting for final checks")
+      try same([state.phase, state.checked], ["Running", false])
+    }
+    try rt.command({ kind: "signal", signal: mainResult(30, true) })
+    try unfinished()
     const dropped = try done<GoalSnapshot>(try transport.tool("swarm_dropTask", { ...mixed, thread: right.thread, which: "Working" }, ids.make("IdemKey")), "close last task")
     try same([dropped.state.merged, dropped.state.dropped, dropped.state.running], [1, 1, 0])
-    const mainRun = checksRunKey(confirmed.source.ref, confirmed.source.sha)
-    try rt.command({ kind: "signal", signal: wireSignal(projectCell, projectCell, mainRun, "checksFinalSwarm", { runKey: mainRun, source: confirmed.source, passed: true }, 25) })
-    try rt.command({ kind: "outside", key: mixedKey, type: "swarm.finish", body: {}, id: "finish-mixed" })
+    try rt.command({ kind: "signal", signal: mainResult(31, true, revision("refs/heads/main", "e".repeat(40))) })
+    try rt.command({ kind: "signal", signal: mainResult(32, true, confirmed.source, { ...projectCell, project: ids.make("ProjectId") }) })
+    try unfinished()
+    try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, mixedKey, "billingPauseSwarm", { paused: true }, 33) })
+    try rt.command({ kind: "signal", signal: mainResult(34, true) })
+    try unfinished()
+    try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, mixedKey, "billingPauseSwarm", { paused: false }, 35) })
+    try rt.command({ kind: "signal", signal: mainResult(36, true) })
+    try rt.command({ kind: "signal", signal: mainResult(37, false) })
+    try unfinished()
+    const premature = try rt.command({ kind: "outside", key: mixedKey, type: "swarm.finish", body: {}, id: "premature", receipt: "premature" })
+    try same(premature.kind, "refused")
+    const passed = mainResult(38, true)
+    try rt.command({ kind: "signal", signal: passed })
+    try rt.command({ kind: "signal", signal: passed })
+    try rt.command({ kind: "signal", signal: mainResult(39, true) })
+    try cells.settle()
     const finished = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", mixed, ids.make("IdemKey")), "finish after checks")
     try same(finished.state.phase, "Done")
+    try same(finished.state.checked, true)
+    try rt.command({ kind: "outside", key: mixedKey, type: "swarm.finish", body: {}, id: "finish-mixed" })
+    try rt.command({ kind: "signal", signal: mainResult(40, false) })
+    try same(try done<GoalSnapshot>(try transport.tool("swarm_readGoal", mixed, ids.make("IdemKey")), "late result"), finished)
+    try same(try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "same main commit on stopped goal"), afterSuspend)
+    try same(cells.inFlight().flatMap(({ body, key }) => body.kind === "wire" && body.wire === "swarmFinishChat" ? [key] : []), [mixedKey])
     try cells.deliverAll()
 
     const release = { ...base, goal: "released" }

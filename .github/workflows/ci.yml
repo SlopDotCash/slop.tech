@@ -84,7 +84,8 @@ jobs:
           git ls-files --error-unmatch prototype/index.html prototype/artifact.html
           pnpm exec node prototype/build.mjs
           git diff --exit-code --stat -- prototype/index.html prototype/artifact.html
-      - run: pnpm test:deploy
+      - name: Run deployment tests against the verified build
+        run: pnpm test:deploy --only
       - name: Retain the verified public build for release checks
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7

@@ -3605,9 +3605,9 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const sha = "7".repeat(40)
       const source = try Schema.decodeUnknownEffect(SourceRevisionSchema)({ id: pushId({ org, project }, ref, sha), org, project, ref, sha })
       const runKey = checksRunKey(ref, sha)
-      const checked = () => effect {
-        const frame = try firstFrame(projRt.watch("checks", runKey, releaseOwner(org, owner)))
-        if (!frame) return try Effect.die("Missing checks for the worker's revision")
+      const checked = (key = runKey) => effect {
+        const frame = try firstFrame(projRt.watch("checks", key, releaseOwner(org, owner)))
+        if (!frame) return try Effect.die("Missing checks for the revision")
         try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Passed"), billed: Schema.Literal(20) }))(frame.state)
         return frame
       }
@@ -3633,21 +3633,25 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const resumed = try readTask(first.thread)
       try same([resumed.group, resumed.running.agents, resumed.buildState.branch, resumed.messages.filter((m) => m.kind === "ack").length], ["Working", 1, branch, 1])
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-old-receipt", body: { attempt: "Second", ...first } })
-      try projRt.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread: first.thread, via: "edge" } })
-      const runningChecks = try firstFrame(projRt.watch("checks", runKey, releaseOwner(org, owner)))
-      const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(runningChecks?.rows?.[0])
-      const container = ids.parse("ContainerId", assigned.container)
-      if (!container) return try Effect.die("Missing checker for the current revision")
-      const box = { kind: "container" as const, org, project, container }
-      try projRt.command({ kind: "signal", signal: {
-        id: "j7-checked", from: box, to: projRef, key: runKey,
-        cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
-        body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
-          source, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "calendar", etag: "checked" } },
-        } },
-      } })
-      try env.stack.cells.settle()
-      const beforeHandIn = try checked()
+      const passChecks = (revision: typeof source, branchThread: string) => effect {
+        const key = checksRunKey(revision.ref, revision.sha)
+        try projRt.command({ kind: "outside", type: "repo.pushed", id: revision.id, body: { ...revision, thread: branchThread, via: "edge" } })
+        const runningChecks = try firstFrame(projRt.watch("checks", key, releaseOwner(org, owner)))
+        const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(runningChecks?.rows?.[0])
+        const container = ids.parse("ContainerId", assigned.container)
+        if (!container) return try Effect.die("Missing checker for the current revision")
+        const box = { kind: "container" as const, org, project, container }
+        try projRt.command({ kind: "signal", signal: {
+          id: `j7-checked-${revision.id}`, from: box, to: projRef, key,
+          cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
+          body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
+            source: revision, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "calendar", etag: "checked" } },
+          } },
+        } })
+        try env.stack.cells.settle()
+        return try checked(key)
+      }
+      const beforeHandIn = try passChecks(source, first.thread)
       try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-h1", body: { attempt: "Second", thread: first.thread, receipt: next.id, source } })
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-late-f1", body: failed })
       try env.stack.cells.settle()
@@ -3702,6 +3706,52 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       }
       try same((try threads()).filter(([id]) => id !== thread), stages("Done", "Done"))
       try same(try workers(), retried)
+
+      const followUp = ids.make("ThreadId")
+      const goalKey = followUp as unknown as InstanceKey
+      try expectStatus(try Effect.tryPromise(() => sendHttp("POST", env.endpoints.llm + "/__twin/script", {
+        body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text: "Mark unavailable dates on the calendar." } },
+      })), 200, "j7 follow-up plan")
+      try projRt.command({ kind: "outside", type: "swarm.plan", key: goalKey, id: "j7-follow-up",
+        body: { person: owner, instruction: "Mark unavailable dates.", tasks: 1, startable: 1, limit: 1 } })
+      try env.stack.cells.settle()
+      const handoffs = try workers()
+      const worker = handoffs.find((entry) => entry.prompt.includes(`${followUp}-t1`))
+      const task = worker && ids.parse("ThreadId", worker.branch.slice("thread/".length))
+      if (!worker || !task) return try Effect.die("Missing follow-up task")
+      const revision = (head: string, hash: string) => Schema.decodeUnknownEffect(SourceRevisionSchema)({
+        id: pushId({ org, project }, head, hash), org, project, ref: head, sha: hash,
+      })
+      const handedIn = try revision(`refs/heads/${worker.branch}`, "8".repeat(40))
+      const main = try revision("refs/heads/main", "9".repeat(40))
+      try projRt.command({ kind: "outside", type: "swarm.handIn", key: goalKey, id: "j7-last-task",
+        body: { attempt: "First", thread: task, receipt: worker.id, source: handedIn } })
+      const taskCell: CellRef = { kind: "thread", org, project, thread: task }
+      try projRt.command({ kind: "signal", signal: {
+        id: "j7-last-merge", from: taskCell, to: projRef, key: goalKey,
+        cause: { cell: taskCell, area: "chat", key: task as unknown as InstanceKey, seq: 1 },
+        body: { kind: "wire", wire: "chatMergeSwarm", msg: { goal: followUp, thread: task, reviewedSha: handedIn.sha, source: main } },
+      } })
+      const pause = (paused: boolean, seq: number) => effect {
+        try projRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, projRef, goalKey, "billingPauseSwarm", { paused }, seq) })
+        try env.stack.cells.settle()
+      }
+      const followUpState = () => effect {
+        const frame = try firstFrame(projRt.watch("swarm", goalKey, releaseOwner(org, owner)))
+        return try Schema.decodeUnknownEffect(Schema.Struct({
+          phase: Schema.String, merged: Schema.Int, paused: Schema.Boolean, checked: Schema.Boolean,
+        }))(frame?.state)
+      }
+      try pause(true, 1)
+      const beforeResume = try passChecks(main, "main")
+      try same(try followUpState(), { phase: "Running", merged: 1, paused: true, checked: false })
+      const usage = env.stack.cells.usageReadings()
+      try pause(false, 2)
+      try same(try followUpState(), { phase: "Done", merged: 1, paused: false, checked: true })
+      try pause(false, 3)
+      try same(try checked(checksRunKey(main.ref, main.sha)), { ...beforeResume, seq: beforeResume.seq + 1 })
+      try same(try workers(), handoffs)
+      try same(env.stack.cells.usageReadings(), usage)
       try env.stack.close()
     }
   },

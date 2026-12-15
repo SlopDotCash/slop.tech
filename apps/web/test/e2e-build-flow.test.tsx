@@ -1489,6 +1489,10 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.isNotNull(document.querySelector("main[inert]"))
   const worker = { org: srv.orgId, project: projectId, thread: ids.make("ThreadId"), goal: "" }
   const taskSub = `thread:${worker.org}/${worker.project}/${worker.thread}/chat/${worker.thread}`
+  const goalSub = `project:${worker.org}/${worker.project}/swarm/`
+  const goal = { phase: "Running", checked: false, running: 1, merged: 0, dropped: 0 }
+  assert.isFalse(srv.watchRequests.some((sub) => sub.startsWith(goalSub)))
+  srv.publish(goalSub, goal)
   const task = (stage: string, fields: Record<string, unknown> = {}, files: readonly unknown[] = []) =>
     act(() => srv.publish(taskSub, { ...running, agents: 0, stage, ...fields }, [{
       kind: "chat_meta", title: "Team filter", workerGoal: worker.goal, turns: [], draftAttachments: files,
@@ -1497,6 +1501,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   task("Working", { restarted: true })
   act(() => navigate(`/${worker.org}/${worker.project}/chat/${worker.thread}`))
   await page.shows("Drop task")
+  await page.shows("Goal running")
+  assert.include(srv.watchRequests, goalSub)
+  const taskButtons = () => [...document.querySelectorAll("button")].map((el) => el.textContent.trim())
+    .filter((label) => label === "Drop task" || label === "Stop goal")
+  assert.deepStrictEqual(taskButtons(), ["Drop task", "Stop goal"])
   unavailable()
   assert.isNull(document.querySelector('[aria-label="Message coordinator"]'))
   task("Waiting", { need: "Retry" })
@@ -1533,6 +1542,10 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.isFalse(request.isConnected))
   await clickButton("Drop task")
   await clickButton("Stop goal")
+  act(() => srv.publish(goalSub, { ...goal, phase: "Stopped", running: 0, dropped: 1 }))
+  await page.shows("Goal stopped")
+  assert.notInclude(document.body.textContent, "Goal complete")
+  assert.deepStrictEqual(taskButtons(), [])
   const notice = "Closed without merging. The external worker may still be running."
   act(() => srv.publish(taskSub, { ...running, stage: "Done", agents: 0, stopped: true }, [{
     kind: "chat_meta", title: "Team filter", workerGoal: worker.goal,
@@ -1541,6 +1554,28 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   }]))
   await page.shows(notice)
   unavailable()
+  const mergedTask = (workerGoal: string) => {
+    const thread = ids.make("ThreadId")
+    srv.publish(`thread:${worker.org}/${worker.project}/${thread}/chat/${thread}`, { ...running, stage: "Done", agents: 0, merged: true }, [{
+      kind: "chat_meta", title: "Team calendar", workerGoal, turns: [],
+      buildState: { phase: "done", currentStep: "Merged to main", steps: [] },
+    }])
+    act(() => navigate(`/${worker.org}/${worker.project}/chat/${thread}`))
+  }
+  const waitingForChecks = { ...goal, running: 0, merged: 1 }
+  srv.publish(goalSub + "calendar", waitingForChecks)
+  mergedTask("calendar")
+  await page.shows("Merged to main")
+  await page.shows("Goal running")
+  assert.notInclude(document.body.textContent, "Goal complete")
+  act(() => srv.publish(goalSub + "calendar", { ...waitingForChecks, phase: "Done", checked: true }))
+  await page.shows("Goal complete")
+  assert.notInclude(document.body.textContent, "Goal stopped")
+  assert.deepStrictEqual(taskButtons(), [])
+  mergedTask("missing")
+  await waitForUi(() => assert.include(srv.watchRequests, goalSub + "missing"))
+  await page.shows("Merged to main")
+  assert.notMatch(document.body.textContent ?? "", /Goal (running|complete|stopped)/)
   await waitForUi(() => assert.deepStrictEqual(srv.toolCalls.slice(actions), [
     { tool: "swarm_retryTask", input: worker },
     { tool: "swarm_rebase", input: worker },

@@ -35,7 +35,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   const first = "Design the booking form."
   const last = "The booking form is ready."
-  const open = (state: "Live" | "Lapsed", automatic = false) => mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
+  const open = (state: "Live" | "Lapsed", automatic = false, followUp?: string) => mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
     [`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`]: { state: { threads: [{
       id: threadId, title: "Booking form", state: "review", checksPassed: true,
       buildState: { phase: "ready", currentStep: "Ready", steps: [], sha, runKey },
@@ -44,9 +44,16 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
         { id: "failure", from: "agent", kind: "error", text: "The provider was unavailable." },
         { id: "again", from: "user", text: "Try again and include all available dates. ".repeat(80) },
         { id: "preparing", from: "system", kind: "progress", text: "Setting up your workspace." },
-        automatic ? { id: "auto", from: "system", kind: "progress", failedCheck: true, text: "The time selector did not open." }
-          : { id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." },
+        ...(automatic ? [
+          { id: "dates", from: "system", kind: "progress", failedCheck: true, text: "Some dates were missing." },
+          { id: "updated", from: "agent", kind: "summary", text: "I updated the calendar." },
+          { id: "auto", from: "system", kind: "progress", failedCheck: true, text: "The time selector did not open." },
+        ] : [{ id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." }]),
         { id: "last", from: "agent", kind: "summary", text: last },
+        ...(followUp ? [
+          { id: "duration", from: "user", text: "Show the duration." },
+          { id: "duration-reply", from: "agent", kind: "summary", text: followUp },
+        ] : []),
       ],
     }] } },
     [`${project}/review/review`]: { state: { version: 1, approvals: 0, changes: 0, share: { on: false, link: "", opens: 0 }, comments: [] } },
@@ -121,6 +128,20 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   assert.include(attempts.textContent, "The time selector did not open.")
   assert.notInclude(attempts.textContent, "Setting up your workspace.")
   await auto.close()
+  const nextReply = "The duration is visible."
+  const later = open("Live", true, nextReply)
+  await later.shows("Open preview")
+  await later.shows(nextReply)
+  const retained = earlierChecks.element().closest("details")
+  assert.ok(retained)
+  assert.isFalse(retained.open)
+  assert.include(retained.parentElement?.textContent ?? "", last)
+  assert.deepStrictEqual(Array.from(retained.querySelectorAll("p"), (p) => p.textContent), [
+    "Some dates were missing.",
+    "The time selector did not open.",
+  ])
+  assert.notInclude(later.text(), "Checks passed. Preview ready.")
+  await later.close()
   const lapsed = open("Lapsed", true)
   await lapsed.shows("This preview has expired.")
   await lapsed.shows("Earlier failed checks")
