@@ -266,8 +266,10 @@ the same names as Plan. Fall back to the entire PRD for absent or repeated
 headings. Mark every missing result from the same completed journey.
 When they span multiple stories, open the full PRD with their count
 on the Build link. When all belong to one unambiguous story, open that
-story. Keep unrelated results unmarked and drop all warnings with the
-failed revision.
+story. Keep the link and warning while the failed build waits for an
+available worker or the agent asks for direction after a failed repair.
+Keep unrelated results unmarked and drop all warnings with the failed
+revision.
 
 A proposed story is a requirement. Only a linked specification with a result
 can show a rule as proved or tested. A build checks a revision as a whole.

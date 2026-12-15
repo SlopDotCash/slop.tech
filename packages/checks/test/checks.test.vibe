@@ -857,7 +857,10 @@ it.live(`${storyStale}; ${storyCheck} — stale push supersedes, pause grace fin
 
 it.live(`${storyWires} — record complete runs and refuse invalid stage reports through the conformance driver`, () =>
   effect {
-    try same(checks.emits.length, 7)
+    try same(checks.emits.map(rule => rule.wire.name).sort(), [
+      "checksFailSwarm", "checksFinalSwarm", "checksPassHosting", "checksPassMainHosting",
+      "checksPassSwarm", "checksReopenSwarm", "checksResultChat", "checksStoreCache",
+    ])
     try same(checks.accepts.length, 7)
     try same(checks.tools.map(tool => tool.instance.fullName), ["checks_readChecks", "checks_retryRevision"])
 

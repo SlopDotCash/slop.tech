@@ -63,7 +63,7 @@ VC.tick((s) => {
   const now = `${s.billing.spentCents}/${wallet.balance}/${wallet.trialLeft}/${wallet.used}/${wallet.included}`;
   if (now === shown) return;
   shown = now;
-  VC.setText("spend", VC.ui.credits(s.billing.spentCents));
+  VC.refreshSpend();
   VC.setText("remaining", VC.ui.credits(wallet.funds));
   VC.setText("balance", VC.ui.credits(wallet.balance));
   VC.setText("trial-left", VC.ui.credits(wallet.trialLeft));

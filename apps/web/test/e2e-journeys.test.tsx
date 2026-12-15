@@ -3572,12 +3572,16 @@ it(`Journey 9 — A recorded deal key leaves the paid seat, price and wallet unc
   const paidThrough = Date.now() + 30 * 86400000
   act(() => page.srv.publish("org:tidewater/billing/", {
     ...initialWallet, made: true, paidFor: 1, paidThroughMs: paidThrough, planCharged: 2500, included: 500, balance: 4250,
-    trialGranted: true, trialCredit: 225, trialDays: 12,
+    trialGranted: true, trialCredit: 225, trialDays: 12, cap: 5000,
   }, [{
     kind: "builderPlan", revision: 10, seats: [{ person: "devon", name: "Devon Brooks", covered: true }],
     renewing: 1, phase: "ready", paidThrough,
   }, { kind: "walletRefunds", refundableCents: 2833 }]))
   await page.shows("Trial points remaining · 12d left7.50 points")
+  const meter = document.querySelector('header a[href$="/billing"]') ?? assert.fail("missing spending meter")
+  const label = meter.getAttribute("aria-label") ?? ""
+  assert.include(label, "monthly cap 166.67 points, 7.50 points left in trial, 12 trial days left")
+  assert.strictEqual(meter.getAttribute("title"), label)
   const checkBilling = () => {
     assert.strictEqual(document.querySelector('[aria-label="Refundable cash"]')?.textContent, "$28.33")
     assert.strictEqual(document.querySelector('[aria-label="Wallet balance"]')?.textContent, "141.67 points")

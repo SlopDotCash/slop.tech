@@ -617,10 +617,12 @@ revision. Show the agent the relevant test and ask for the implementation
 it exercises. When the file exceeds the file or prompt limit, offer a read-only
 excerpt around the matched line. Bound this read to a tracked test of
 at most two MiB and the existing prompt budget. A partial read never
-counts as permission to replace a file. Keep the tests and their
-expectations unchanged during an automatic repair. If a test exercises
-only generated code, allow adding coverage to that test without removing
-or changing existing lines. Rerun every check on the new revision.
+counts as permission to replace a file. An automatic repair of a failed
+Tests stage must keep the tests and their expectations unchanged even
+when no location is available. If a test exercises only generated code,
+allow a new application import and direct assertions at the end of that
+test. Preserve every existing line and the execution of every earlier
+check. Rerun every check on the new revision.
 
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group

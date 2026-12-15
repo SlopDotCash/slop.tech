@@ -14,7 +14,7 @@ import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
 import { applicationSession, grantStorage, previewApi, publicationFixture, publishedRoute } from "./application.vibe"
-import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
+import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, fingerprint, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
 import { makeP8Key, playServiceAccount, Twins, startTwins } from "@vc/twins"
@@ -84,6 +84,12 @@ module node {
   /** @throws {never} */
   export function sha256Of(bytes: Uint8Array | string): string {
     return createHash("sha256").update(bytes).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function readPreviewHeaders(init?: RequestInit) {
+    const sent = new Headers(init?.headers)
+    return [sent.get("accept"), sent.get("content-type"), sent.get("origin")]
   }
 
   /** @throws {never} */
@@ -221,7 +227,7 @@ module node {
     }
   }
 }
-import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, sha256Of, signEmailWebhook, stalledDispatcher } from node
+import { attachmentBucket, downloadRequest, makeCacheWorker, makeControlProxy, makeDispatchWorker, readPreviewHeaders, sha256Of, signEmailWebhook, stalledDispatcher } from node
 
 const dayMs = 24 * 60 * 60 * 1000
 const minuteMs = 60 * 1000
@@ -723,6 +729,15 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     try same(try previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
     ], false, { path: "/api/board", status: 200 }), "read")
+    const streamHeaders: Array<string | null> = []
+    const stream = try Effect.result(previewApi((address, init) => {
+      streamHeaders.push(...readPreviewHeaders(init))
+      return serve(address, init)
+    }, root, grant, first.sha, "project", [
+      { story: "Read recent events", method: "GET", path: "/api/events", status: 200 },
+    ], false, { path: "/api/events", status: 200 }))
+    try same(streamHeaders, ["application/json", null, null])
+    try same(Result.isFailure(stream) ? stream.failure : stream.success, "Expected a signed-out API response")
     const changedStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
       { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
     ], false, { path: "/api/board", status: 401 }))
@@ -933,6 +948,9 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           observations.artifact = web.visits
           const visits = try buildRevision(config, pinned, checkout)
           try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
+          observations.artifact = web.ordered
+          const ordered = try buildRevision(config, pinned, checkout)
+          try same(ordered.server?.previewRead, { path: "/api/summary", status: 200 })
           observations.artifact = web.postgres
           const postgres = try buildRevision(config, pinned, checkout)
           try same([postgres.server?.database, postgres.server?.postgres], [null, "HYPERDRIVE"])
@@ -943,14 +961,14 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
           }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
-          try same(observations.disposed, 10)
+          try same(observations.disposed, 11)
           observations.serverFailure = web.conflict
           const conflict = try Effect.result(buildRevision(config, pinned, checkout))
           if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
           try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
             request: 1, method: "POST", status: 500, database: "conflictKey",
           }])
-          try same(observations.disposed, 11)
+          try same(observations.disposed, 12)
         },
         Effect.sync(() => restore()),
       )
@@ -2306,7 +2324,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "testFinding", "wrongTestStage"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2317,6 +2335,12 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
+              if (fault === "mixedTest" || fault === "noTestLocation") {
+                const finding = "testFinding" in outcome ? outcome.testFinding : undefined
+                try same([outcome.seconds.length, outcome.failedSeconds, finding], [7, 2, fault === "mixedTest"
+                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" } : undefined])
+                continue
+              }
               if (fault === "testFinding") {
                 try same([outcome.seconds.length, "testFinding" in outcome ? outcome.testFinding : undefined],
                   [7, { file: "a".repeat(64), line: 26, reason: "generatedOnly" }])
@@ -2330,6 +2354,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 16, undefined])
                 continue
               }
+              if (fault === "mixedExplorer") {
+                try same([outcome.seconds.length, outcome.failedSeconds, "issue" in outcome ? outcome.issue : undefined], [8, 2, "listResponse"])
+                continue
+              }
+              if (fault === "explorerReload" || fault === "explorerTimeout") try same(outcome.failedSeconds, 7)
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
               try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, network: 9, source: 9 }[fault])
             }
@@ -2860,7 +2889,7 @@ it.live(`Deliver a free Plan at the limit and stop the next request (spec/chat/i
   }
 })
 
-it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
+it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: Attach files to a prompt or message"; spec/billing/index.md, "Story: Try before paying"; spec/prd/index.md, "Story: Edit the PRD and keep the specs in step"; spec/swarm/index.md, "Story: Give a goal and let it run" — resume the latest prompt after setup and recheck trial access before generating`, () => effect {
   provide startTwins(["clock", "cloudflare", "llm", "boat", "artifacts", "r2", "harness"]) {
     const { endpoints } = try Twins
     const org = ids.make("OrgId")
@@ -3090,8 +3119,28 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       })
       try same(queuedStart.kind, "done")
       try cells.crash(queued)
+      const queueGoal = (key: InstanceKey) => effect {
+        const reply = try projectCell.command({
+          kind: "outside", type: "swarm.plan", key, id: ids.make("IdemKey"),
+          body: { person, instruction: "List the original holiday rentals.", tasks: 1, startable: 1, limit: 1, queuedAt: Number.MAX_SAFE_INTEGER },
+        })
+        try same(reply.kind, "ack")
+      }
+      const reservations = (key: InstanceKey) => effect {
+        const frame = try read(setup, "swarm", key, acting)
+        return try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Int, waiting: Schema.Int }))(frame?.state)
+      }
+      const oldPlan = "old-plan" as InstanceKey
+      try queueGoal(oldPlan)
       try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
       try projectCell.pump
+      try projectCell.pump
+      try same(try reservations(oldPlan), { running: 0, waiting: 1 })
+      const retry = try projectCell.command({ kind: "tool", tool: "swarm_retryTask", acting, idem: ids.make("IdemKey"), input: { org, project, goal: oldPlan } })
+      try same(retry.kind, "done")
+      try projectCell.pump
+      try projectCell.pump
+      try same(try reservations(oldPlan), { running: 0, waiting: 1 })
       try (try cells.at(queued)).pump
       try (try cells.at(delayed)).pump
       try same(try calls(), afterHandoff)
@@ -3114,7 +3163,19 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       }
       try merge()
       try same(try reviewState(), { stage: "Review", merging: true, merged: false })
+      const oldWorker = "old-worker" as InstanceKey
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text: "List all holiday rentals." } } }))
+      try queueGoal(oldWorker)
+      try projectCell.pump
+      const workerPlan = try calls()
+      try same(workerPlan.length, restoredCalls.length + 1)
+      try same(try reservations(oldWorker), { running: 1, waiting: 0 })
       try deleteAndRestoreProject(cells, setup, person, projectAdmission(workCells))
+      try projectCell.pump
+      try same(try reservations(oldWorker), { running: 0, waiting: 1 })
+      const launches = try Effect.tryPromise(() => sendHttp("GET", endpoints.harness.replace(/\/harness$/, "/__control/requests?method=POST&path=/harness/codex/v1/handoff")))
+      try same((try Schema.decodeUnknownEffect(Schema.Struct({ requests: Schema.Array(Schema.Unknown) }))(launches.json)).requests, [])
+      try same(try calls(), workerPlan)
       try cells.crash(fresh)
       try (try cells.at(fresh)).pump
       try same(try reviewState(), { stage: "Review", merging: false, merged: false })
@@ -3127,7 +3188,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(planned.kind, "ack")
       try projectCell.pump
       const included = try calls()
-      try same(included.length, restoredCalls.length + 1)
+      try same(included.length, workerPlan.length + 1)
       try same(try statement(), before)
       const queuedGoal = try read(setup, "swarm", "" as InstanceKey, acting)
       try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Literal(1), waiting: Schema.Literal(0) }))(queuedGoal?.state)
@@ -3603,7 +3664,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         try expectStatus(response, 200, "j7 open worker chat")
         return try Schema.decodeUnknownEffect(Schema.Struct({
           group: Schema.String, running: Schema.Struct({ agents: Schema.Int }), workerGoal: Schema.optional(Schema.String),
-          state: Schema.Struct({ need: Schema.String, checksPassed: Schema.Boolean }),
+          state: Schema.Struct({ need: Schema.String, checksPassed: Schema.Boolean, checksFailed: Schema.Boolean }),
           buildState: Schema.Struct({
             branch: Schema.String, phase: Schema.String, sha: Schema.optional(Schema.String),
             threadSha: Schema.optional(Schema.String), runKey: Schema.optional(Schema.String),
@@ -3641,10 +3702,11 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const sha = "7".repeat(40)
       const source = try Schema.decodeUnknownEffect(SourceRevisionSchema)({ id: pushId({ org, project }, ref, sha), org, project, ref, sha })
       const runKey = checksRunKey(ref, sha)
-      const checked = (key = runKey) => effect {
+      const checked = (key = runKey, passed = true) => effect {
         const frame = try firstFrame(projRt.watch("checks", key, releaseOwner(org, owner)))
         if (!frame) return try Effect.die("Missing checks for the revision")
-        try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Passed"), billed: Schema.Literal(20) }))(frame.state)
+        if (passed) try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Passed"), billed: Schema.Literal(20) }))(frame.state)
+        else try Schema.decodeUnknownEffect(Schema.Struct({ result: Schema.Literal("Failed"), opened: Schema.Literal(true), billed: Schema.Literal(5) }))(frame.state)
         return frame
       }
       const retryFault = try Effect.tryPromise(() => sendHttp("POST", env.stack.urls.twins + "/__control/fault", {
@@ -3669,25 +3731,27 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const resumed = try readTask(first.thread)
       try same([resumed.group, resumed.running.agents, resumed.buildState.branch, resumed.messages.filter((m) => m.kind === "ack").length], ["Working", 1, branch, 1])
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-old-receipt", body: { attempt: "Second", ...first } })
-      const passChecks = (revision: typeof source, branchThread: string) => effect {
-        const key = checksRunKey(revision.ref, revision.sha)
-        try projRt.command({ kind: "outside", type: "repo.pushed", id: revision.id, body: { ...revision, thread: branchThread, via: "edge" } })
+      const reportChecks = (revision: typeof source, branchThread: string, passed = true, attempt?: InstanceKey) => effect {
+        const key = attempt ?? checksRunKey(revision.ref, revision.sha)
+        if (!attempt) try projRt.command({ kind: "outside", type: "repo.pushed", id: revision.id, body: { ...revision, thread: branchThread, via: "edge" } })
         const runningChecks = try firstFrame(projRt.watch("checks", key, releaseOwner(org, owner)))
         const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(runningChecks?.rows?.[0])
         const container = ids.parse("ContainerId", assigned.container)
         if (!container) return try Effect.die("Missing checker for the current revision")
         const box = { kind: "container" as const, org, project, container }
         try projRt.command({ kind: "signal", signal: {
-          id: `j7-checked-${revision.id}`, from: box, to: projRef, key,
+          id: `j7-checked-${key}`, from: box, to: projRef, key,
           cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },
           body: { kind: "wire", wire: "containersReportRevisionChecks", msg: {
-            source: revision, outcome: { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "calendar", etag: "checked" } },
+            source: revision, outcome: passed
+              ? { kind: "passed", seconds: Array.from({ length: 10 }, () => 2), artifact: { scriptName: "calendar", etag: "checked" } }
+              : { kind: "failed", seconds: [2], failedSeconds: 3 },
           } },
         } })
         try env.stack.cells.settle()
-        return try checked(key)
+        return try checked(key, passed)
       }
-      const beforeHandIn = try passChecks(source, first.thread)
+      const beforeHandIn = try reportChecks(source, first.thread)
       try projRt.command({ kind: "outside", type: "swarm.handIn", id: "j7-h1", body: { attempt: "Second", thread: first.thread, receipt: next.id, source } })
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-late-f1", body: failed })
       try env.stack.cells.settle()
@@ -3697,9 +3761,12 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       try same([reviewed.buildState.branch, reviewed.buildState.sha, reviewed.buildState.threadSha, reviewed.buildState.runKey], [branch, sha, sha, runKey])
       try same(try threads(), stages("Review", "Working"))
       try same(try workers(), retried)
-      const log = try Effect.tryPromise(() => sendHttp("GET", env.endpoints.llm + "/__twin/messages"))
-      const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)
-      try same(calls.messages.length, 1)
+      const planCount = () => effect {
+        const log = try Effect.tryPromise(() => sendHttp("GET", env.endpoints.llm + "/__twin/messages"))
+        const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Unknown) }))(log.json)
+        return calls.messages.length
+      }
+      try same(try planCount(), 1)
       try same(env.stack.cells.usageReadings().filter((reading) => reading.kind === "surplus").length, 1)
 
       const auto = try env.apiTool("swarm_setAutoMerge", `session:${owner}`, { org, project, goal: "", allowed: true })
@@ -3770,7 +3837,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       } })
       const pause = (paused: boolean, seq: number) => effect {
         try projRt.command({ kind: "signal", signal: wireSignal({ kind: "org", org }, projRef, goalKey, "billingPauseSwarm", { paused }, seq) })
-        try env.stack.cells.settle()
+        if (!paused) try env.stack.cells.settle()
       }
       const followUpState = () => effect {
         const frame = try firstFrame(projRt.watch("swarm", goalKey, releaseOwner(org, owner)))
@@ -3779,15 +3846,93 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         }))(frame?.state)
       }
       try pause(true, 1)
-      const beforeResume = try passChecks(main, "main")
+      const original = checksRunKey(main.ref, main.sha)
+      const failedMain = try reportChecks(main, "main", false)
+      try same(try followUpState(), { phase: "Running", merged: 1, paused: true, checked: false })
+      try pause(false, 2)
+      const opened = { ...failedMain, seq: failedMain.seq + 1 }
+      try same(try checked(original, false), opened)
+      const retry = try projRt.command({
+        kind: "tool", tool: "checks_retryRevision", idem: ids.make("IdemKey"),
+        acting: { ...releaseOwner(org, owner), owner: { person: owner, tenure: "active" } },
+        input: { org, project, expectedRun: original },
+      })
+      if (retry.kind !== "done") return try Effect.die("A builder can retry the failed main checks")
+      const attempt = (try Schema.decodeUnknownEffect(Schema.Struct({ runKey: Schema.NonEmptyString }))(retry.value)).runKey as InstanceKey
+      try check(attempt.startsWith(original + ":"), "the retry has its own run for the same merge")
+      try projRt.command({ kind: "signal", signal: {
+        id: "j7-late-main", from: projRef, to: projRef, key: original,
+        cause: { cell: projRef, area: "checks", key: original, seq: opened.seq },
+        body: { kind: "wire", wire: "checksFinalSwarm", msg: { runKey: original, source: main, passed: true } },
+      } })
+      try same(try followUpState(), { phase: "Running", merged: 1, paused: false, checked: false })
+      try pause(true, 3)
+      const beforeResume = try reportChecks(main, "main", true, attempt)
       try same(try followUpState(), { phase: "Running", merged: 1, paused: true, checked: false })
       const usage = env.stack.cells.usageReadings()
-      try pause(false, 2)
+      try pause(false, 4)
       try same(try followUpState(), { phase: "Done", merged: 1, paused: false, checked: true })
-      try pause(false, 3)
-      try same(try checked(checksRunKey(main.ref, main.sha)), { ...beforeResume, seq: beforeResume.seq + 1 })
+      try pause(false, 5)
+      try same(try checked(attempt), { ...beforeResume, seq: beforeResume.seq + 1 })
+      try same(try checked(original, false), opened)
       try same(try workers(), handoffs)
       try same(env.stack.cells.usageReadings(), usage)
+
+      const serial = ids.make("ThreadId")
+      const serialKey = serial as unknown as InstanceKey
+      const serialWorkers = () => effect {
+        return (try workers()).filter(({ prompt }) => prompt.startsWith(`Execute swarm task ${serial}-t`))
+      }
+      const serialState = () => effect {
+        const result = try env.apiTool("swarm_readGoal", `session:${owner}`, { org, project, goal: serial })
+        try expectStatus(result, 200, "j7 inspect the one-slot goal")
+        return (try Schema.decodeUnknownEffect(Schema.Struct({ state: Schema.Struct({
+          running: Schema.Int, ready: Schema.Int, review: Schema.Int, reviewFailed: Schema.Int, branches: Schema.Int,
+        }) }))(result.json.value)).state
+      }
+      const priorPlans = try planCount()
+      try expectStatus(try Effect.tryPromise(() => sendHttp("POST", env.endpoints.llm + "/__twin/script", {
+        body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text: JSON.stringify({ summary: text, tasks: assignments.slice(0, 2) }) } },
+      })), 200, "j7 plan two independent tasks with one slot")
+      try projRt.command({ kind: "outside", type: "swarm.plan", key: serialKey, id: "j7-serial",
+        body: { person: owner, instruction: "Build the date grid and time selector.", tasks: 2, startable: 2, limit: 1 } })
+      try env.stack.cells.settle()
+      try same(try serialState(), { running: 1, ready: 1, review: 0, reviewFailed: 0, branches: 1 })
+      const submitTask = (number: number, digit: string) => effect {
+        const entry = (try serialWorkers()).find(({ prompt }) => prompt.includes(`${serial}-t${number}`))
+        const thread = entry && ids.parse("ThreadId", entry.branch.slice("thread/".length))
+        if (!entry || !thread) return try Effect.die("Missing assigned worker for the one-slot goal")
+        const source = try revision(`refs/heads/${entry.branch}`, digit.repeat(40))
+        try projRt.command({ kind: "outside", type: "swarm.handIn", key: serialKey, id: `j7-submit-${number}`,
+          body: { attempt: "First", thread, receipt: entry.id, source } })
+        try env.stack.cells.settle()
+        return { thread, source, entry }
+      }
+      const grid = try submitTask(1, "a")
+      const occupied = try serialWorkers()
+      try same(occupied.length, 2)
+      try same(try serialState(), { running: 1, ready: 0, review: 1, reviewFailed: 0, branches: 2 })
+      const failure = try reportChecks(grid.source, grid.thread, false)
+      const failedKey = checksRunKey(grid.source.ref, grid.source.sha)
+      const held = try readTask(grid.thread)
+      try same([held.group, held.state.checksFailed, held.running.agents, held.buildState.phase, held.buildState.runKey],
+        ["Ready for review", true, 0, "failed", failedKey])
+      try same(try serialState(), { running: 1, ready: 0, review: 1, reviewFailed: 1, branches: 2 })
+      try same(try serialWorkers(), occupied)
+      const charged = env.stack.cells.usageReadings()
+      const picker = try submitTask(2, "b")
+      try check(picker.thread !== grid.thread, "the second task uses its own thread")
+      const reopened = try serialWorkers()
+      try same(reopened.length, 3)
+      try same(reopened.filter((entry) => entry.id !== grid.entry.id && entry.id !== picker.entry.id).map(({ branch, prompt }) => [branch, prompt]),
+        [[grid.entry.branch, grid.entry.prompt]])
+      try same(try serialState(), { running: 1, ready: 0, review: 1, reviewFailed: 0, branches: 2 })
+      const repairing = try readTask(grid.thread)
+      try same([repairing.group, repairing.state.checksFailed, repairing.running.agents, repairing.buildState.branch], ["Working", false, 1, grid.entry.branch])
+      try same((try readTask(picker.thread)).group, "Ready for review")
+      try same(try checked(failedKey, false), { ...failure, seq: failure.seq + 1 })
+      try same(try planCount(), priorPlans + 1)
+      try same(env.stack.cells.usageReadings(), charged)
       try env.stack.close()
     }
   },

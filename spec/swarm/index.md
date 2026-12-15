@@ -12,7 +12,11 @@ thread runs on is set by the person's order, as for any new thread
 Splitting a goal uses the same Normal or High model, live price limits
 and receipt-based workspace credits as [chat](../chat/index.md#story-talk-to-one-chat-per-project).
 The scheduler saves the builder's instruction, one paid plan and its
-selected tier with the goal. The planner receives the instruction on
+selected tier with the goal. It also saves when the goal was submitted.
+Before planning or starting a worker, including a retry or a later
+assignment, it checks that the project is active and has not been deleted
+since that submission. [Restoring the project](../projects/index.md#an-owner-or-an-admin-restores-a-deleted-project-within-30-days-and-it-comes-back-whole)
+never restarts the old goal. The planner receives the instruction on
 every attempt. A goal identifier alone never authorizes paid work.
 Workers use that plan when dispatched, including after a rejected handoff.
 For a goal with several tasks the planner supplies a shared summary and
@@ -31,7 +35,11 @@ with their loopback services. A test worker cannot trigger live planning.
 
 The scheduler reserves a separate branch, thread identifier and delivery
 for each task it starts. A retry after a lost response uses the same
-delivery key. A worker that has already accepted that key returns its
+delivery key. Settling a plan queues only reservations still waiting for
+that plan. A delayed refusal from a failed plan stays a refusal even if
+another task gets a new plan first. Once a receipt is recorded, the
+scheduler ignores further deliveries for that attempt.
+A worker that has already accepted that key returns its
 original receipt for the same branch and instructions and rejects a
 different request using that key. A refused start releases only that
 task's place. Trying it again keeps its branch and thread, even when
@@ -175,6 +183,10 @@ ready for review, marked Checks failed, and the checks say nothing more of
 it until a place is free; then they send it back, unless a suspension has
 stopped the goal
 ([below](#suspending-the-organization-stops-its-running-goal-and-reinstating-it-restarts-nothing)).
+When capacity returns, ask Checks for the existing failure on the same
+branch and revision before assigning new tasks. Reopen that branch only
+if the failed result is still current and the slot is still free. After
+a pause, request any results missed while the goal could not receive them.
 Until then I may still merge or drop it, but the chat does not merge it. A task marked Can't merge is set aside from its
 checks until it is rebased, since the rebase discards what they said
 ([below](#a-task-whose-merge-conflicts-with-main-stays-ready-for-review-marked-cant-merge-until-i-have-it-rebased)).
@@ -593,6 +605,19 @@ If planning fails, those tasks wait for a retry without calling a worker.
 Retrying the plan for one task preserves the other tasks' reservations
 and never starts a sibling under the person who asked for the retry.
 
+When a place opens, a dependency clears or work resumes, the scheduler
+checks the goal and the free places again. It starts only ready tasks
+from the saved plan, using the original builder and their membership
+tenure for admission. A plan without a recorded builder cannot start
+more workers. A refused task stays waiting. Filling its place with
+another task neither retries it nor pays for another plan.
+
+If the first plan fails during a pause before any task gets a branch,
+resuming reserves places for the ready tasks up to the limit and leaves
+them waiting for an explicit retry. Resuming alone never orders another
+plan. If the plan succeeded during the pause, use that result when
+work resumes.
+
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
@@ -852,7 +877,8 @@ pure val acceptProjectsMirrorSwarm: W::Wire = {
 }
 pure val emitSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Emit, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject",
+    "failTask", "deferDispatch", "setLimit", "projectRuns"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChatConflictSwarm: W::Wire = {
@@ -884,6 +910,11 @@ pure val acceptChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Accept, from: "checks",
   after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
+}
+pure val acceptChecksReopenSwarm: W::Wire = {
+  name: "checksReopenSwarm", side: W::Accept, from: "checks",
+  after: Set("replayTaskChecks"), to: "swarm",
+  does: "reopen", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val acceptChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Accept, from: "checks",

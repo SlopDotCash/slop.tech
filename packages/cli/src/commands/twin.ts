@@ -193,39 +193,45 @@ async function verify(ctx: CliContext, name: string | undefined): Promise<Comman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-async function websites(sites: readonly string[], run: string | undefined, browse: boolean): Promise<CommandResult> {
+async function websites(sites: readonly string[], run: string | undefined, browse: boolean, tasks: boolean): Promise<CommandResult> {
   const root = process.env.VIBESTACK_EMULATORS_DIR;
   if (!root || !path.isAbsolute(root)) {
     return { ok: false, message: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout.", exitCode: 2 };
   }
-  const options = { sites, run, browse };
+  const options = { sites, run, browse, ...(tasks ? { tasks } : {}) };
   const Client = Schema.Struct({
     websiteCommand: Schema.declare((fn): fn is (input: typeof options) => unknown => typeof fn === "function"),
+    practiceTasks: Schema.optional(Schema.Unknown),
   });
   const Result = Schema.Struct({
     ok: Schema.Literal(true), data: Schema.Record(Schema.String, Schema.Unknown), lines: Schema.Array(Schema.String),
   });
   const source: unknown = await import(pathToFileURL(path.join(root, "qa/consumer.mjs")).href);
-  const { websiteCommand } = Schema.decodeUnknownSync(Client)(source);
+  const { websiteCommand, practiceTasks } = Schema.decodeUnknownSync(Client)(source);
+  if (tasks && typeof practiceTasks !== "function") {
+    return { ok: false, message: "Update vibestack-emulators to use --tasks.", exitCode: 2 };
+  }
   return Schema.decodeUnknownSync(Result)(await websiteCommand(options));
 }
 
 export const twinCommand = defineCommand({
   name: "twin",
   summary: "Start API twins, verify captures, compare GitHub or check local websites",
-  usage: "pnpm cli twin up [--only stripe,boat] [--port 8787] [--json] | pnpm cli twin verify <name> [--json] | pnpm cli twin parity github [--json] | pnpm cli twin websites [site ...] [--run <name>] [--browse] [--json]",
+  usage: "pnpm cli twin up [--only stripe,boat] [--port 8787] [--json] | pnpm cli twin verify <name> [--json] | pnpm cli twin parity github [--json] | pnpm cli twin websites [site ...] [--run <name>] [--browse] [--tasks] [--json]",
   flags: {
     only: { kind: "string", description: "Comma-separated twins to start (the clock always starts); every twin by default" },
     port: { kind: "string", description: "Port to serve the twins on; any free port by default" },
     run: { kind: "string", description: "Local website run for browser and API links" },
     browse: { kind: "boolean", description: "Exercise selected websites in an isolated Puppeteer run" },
+    tasks: { kind: "boolean", description: "Show agent prompts and progress for the selected website run" },
   },
   run: ({ flags, positionals }, ctx) => {
     const [action, name] = positionals;
     if (action === "websites") {
       if (flags.only !== undefined || flags.port !== undefined) return { ok: false, message: "Pass website IDs as arguments. Use VIBESTACK_TWINS_URL for the local server.", exitCode: 2 };
-      return websites(positionals.slice(1), flags.run, flags.browse);
+      return websites(positionals.slice(1), flags.run, flags.browse, flags.tasks);
     }
+    if (flags.tasks) return { ok: false, message: "--tasks requires twin websites.", exitCode: 2 };
     if (flags.run !== undefined || flags.browse) return { ok: false, message: "--run and --browse require twin websites.", exitCode: 2 };
     if (action === "up") return up(ctx, flags.only, flags.port);
     if (action === "verify") return verify(ctx, name);

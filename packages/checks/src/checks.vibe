@@ -16,6 +16,7 @@ import {
   useTestLocation,
   mayRetryRevision,
   emitChecksFailSwarm,
+  emitChecksReopenSwarm,
   emitChecksBuildRevision,
   emitChecksFinalSwarm,
   emitChecksPassHosting,
@@ -190,6 +191,7 @@ const ChatRevision = Schema.Struct({
 })
 const TaskReview = Schema.Struct({
   thread: Schema.optional(Schema.String),
+  reopen: Schema.optional(Schema.Literal(true)),
   source: SourceRevisionSchema,
   runKey: Schema.String,
 })
@@ -1051,18 +1053,24 @@ const StoredArtifact = Schema.Struct({
 })
 schema ArtifactWrite { storedArtifact: StoredArtifact }
 
-function swarmRevision(run: Run, detail: unknown, key: InstanceKey) {
-  if (run.result !== "Passed" && !(run.result === "Failed" && run.opened)) return undefined
-  if (Schema.is(TaskReview)(detail)) return detail.source
-  const report = Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))
-  if (!report || report.outcome.kind !== (run.result === "Passed" ? "passed" : "failed")) return undefined
-  return matchesPush(key, report.source) ? report.source : undefined
+function matchesSwarmRun(key: InstanceKey, source: SourceRevision) {
+  if (source.ref !== "refs/heads/main") return matchesPush(key, source)
+  return matchesCheckRun(key, source.ref, source.sha) && source.id === pushId(source, source.ref, source.sha)
 }
 
-const taskChecks = (result: "Passed" | "Failed") => emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision }>(
-  result === "Passed" ? emitChecksPassSwarm : emitChecksFailSwarm,
+function swarmRevision(run: Run, detail: unknown, key: InstanceKey) {
+  if (run.result !== "Passed" && !(run.result === "Failed" && run.opened)) return undefined
+  if (Schema.is(TaskReview)(detail)) return detail.runKey === key && matchesSwarmRun(key, detail.source) ? detail.source : undefined
+  const report = Option.getOrUndefined(Schema.decodeUnknownOption(RevisionChecksSchema)(detail))
+  if (!report || report.outcome.kind !== (run.result === "Passed" ? "passed" : "failed")) return undefined
+  return matchesSwarmRun(key, report.source) ? report.source : undefined
+}
+
+const taskChecks = (result: "Passed" | "Failed", reopen = false) => emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision }>(
+  reopen ? emitChecksReopenSwarm : result === "Passed" ? emitChecksPassSwarm : emitChecksFailSwarm,
   (after, _before, detail, key) => {
     if (after.trigger !== "Push" || after.result !== result) return undefined
+    if (reopen !== (Schema.is(TaskReview)(detail) && detail.reopen === true)) return undefined
     const source = swarmRevision(after, detail, key)
     const thread = ids.parse("ThreadId", threadFromRunKey(key))
     return thread && source?.ref === `refs/heads/thread/${thread}` ? { runKey: key, source } : undefined
@@ -1139,6 +1147,7 @@ const checksEmits = [
   ),
   taskChecks("Passed"),
   taskChecks("Failed"),
+  taskChecks("Failed", true),
   emit<Run, unknown, { readonly runKey: InstanceKey; readonly source: SourceRevision; readonly passed: boolean; readonly stage: Stage }>(
     emitChecksFinalSwarm,
     (after, _before, detail, key) => {
@@ -1171,12 +1180,15 @@ const checksAccepts = (managed: boolean) => [
       const from = cause.cell
       if (!managed || target.kind !== "project" || target.org !== source.org || target.project !== source.project ||
           from.kind !== "project" || cause.area !== "swarm" || from.org !== target.org || from.project !== target.project ||
-          runKey !== key || !matchesPush(key, source)) return []
+          runKey !== key) return []
       if (thread === undefined ? source.ref !== "refs/heads/main"
         : !ids.parse("ThreadId", thread) || source.ref !== `refs/heads/thread/${thread}`) return []
-      const current = try currentRevision(key)
-      if (Option.isNone(current) || !sameRevision(current.value, source) || !canReplayTaskChecks(try baseChecksLens.load(key))) return []
-      return [{ event: { type: "replayTaskChecks" as const }, detail: msg }]
+      if (msg.reopen && thread === undefined) return []
+      const attempt = thread === undefined && key === revisionChecksKey(source.ref, source.sha) ? try resolveLatestRunKey(key) : key
+      if (!matchesSwarmRun(attempt, source)) return []
+      const current = try currentRevision(attempt)
+      if (Option.isNone(current) || !sameRevision(current.value, source) || !canReplayTaskChecks(try baseChecksLens.load(attempt))) return []
+      return [{ key: attempt, event: { type: "replayTaskChecks" as const }, detail: { ...msg, runKey: attempt } }]
     },
     () => checksSelf,
   ),

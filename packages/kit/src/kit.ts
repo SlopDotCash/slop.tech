@@ -87,7 +87,7 @@ export interface ActiveBuilds {
   readonly remove: (sandboxId: string) => BuildEffect<void>
   readonly drain: (org?: string) => BuildEffect<void>
 }
-export type GenerationAdmission = (cell: CellRef, person: string | undefined, owner?: BuildOwner) => BuildEffect<void>
+export type GenerationAdmission = (cell: Extract<CellRef, { kind: "project" }> & { readonly queuedAt: number }, person: string | undefined, owner?: BuildOwner) => BuildEffect<void>
 
 /** @throws {never} */
 export const cellName: (ref: CellRef) => string = naming

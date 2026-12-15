@@ -190,13 +190,19 @@ export function workerTask(thread: Thread) {
 }
 
 export function failedOutcomes(thread: Thread | undefined) {
-  const build = thread?.buildState
-  if (!thread?.checksFailed || thread.merged || build?.phase !== "failed" || !build.failedExpectation || !build.sha ||
-      build.runKey !== checksRunKey(`refs/heads/thread/${thread.id}`, build.sha)) return []
+  if (!thread || thread.merged || thread.checksPassed) return []
+  const failed = thread.state === "review" ? thread.checksFailed
+    : thread.state === "waiting" && (thread.need === "Question" || thread.need === "Retry")
+  const build = thread.buildState
+  const branch = `thread/${thread.id}`
+  if (!failed || build?.phase !== "failed" || !build.failedExpectation ||
+      !Schema.is(SourceRevisionSchema.fields.sha)(build.sha) || /^0+$/.test(build.sha) ||
+      (build.threadSha ?? build.sha) !== build.sha || (build.branch ?? branch) !== branch ||
+      build.runKey !== checksRunKey(`refs/heads/${branch}`, build.sha)) return []
   const rows = build.apiChecks
   if (!rows?.[build.failedExpectation - 1]) return []
-  const failed = new Set([build.failedExpectation, ...(build.alsoMissing ?? [])])
-  return rows.filter((_, index) => failed.has(index + 1))
+  const positions = new Set([build.failedExpectation, ...(build.alsoMissing ?? [])])
+  return rows.filter((_, index) => positions.has(index + 1))
 }
 
 export function planReady(thread: Thread): boolean {

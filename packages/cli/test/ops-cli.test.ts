@@ -251,14 +251,21 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
     const help = await execCli(["twin", "--help"]);
     expect(help.code).toBe(0);
     expect(help.out).toContain("websites [site ...]");
+    expect(help.out).toContain("--tasks");
     const wrongMode = await execCli(["twin", "up", "--browse", "--json"]);
     expect(wrongMode.code).toBe(2);
     expect(wrongMode.json).toMatchObject({ ok: false, error: "--run and --browse require twin websites." });
+    const wrongTasks = await execCli(["twin", "up", "--tasks", "--json"]);
+    expect(wrongTasks.code).toBe(2);
+    expect(wrongTasks.json).toMatchObject({ ok: false, error: "--tasks requires twin websites." });
     vi.stubEnv("VIBESTACK_EMULATORS_DIR", "../untrusted");
     try {
       const result = await execCli(["twin", "websites", "cloudflare", "--run", "example", "--browse", "--json"]);
       expect(result.code).toBe(2);
       expect(result.json).toMatchObject({ ok: false, error: "Set VIBESTACK_EMULATORS_DIR to the absolute path of a trusted vibestack-emulators checkout." });
+      const prompts = await execCli(["twin", "websites", "gmail", "--run", "example", "--browse", "--tasks", "--json"]);
+      expect(prompts.code).toBe(2);
+      expect(prompts.json).toEqual(result.json);
     } finally {
       vi.unstubAllEnvs();
     }
