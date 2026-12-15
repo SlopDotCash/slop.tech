@@ -300,6 +300,17 @@ Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.
 
+For an ordinary checkout, check the same commit on a disposable preview
+branch. Upload the verified bytes and open the private page through the
+dispatcher. Check the revision and deny anonymous and expired preview
+access. For a backend, use the first concrete GET in the approved plan
+that can be tested signed out. Check a declared refusal, or a successful
+read for an app without a session cookie. Never invent path parameters or
+perform a write to discover a route. A page-only check makes no claim
+about a signed-in API. Use isolated storage. Report any required external
+connections before claiming the private preview works. Name the failed
+preview step without printing URLs, response bodies, keys or cookies.
+
 With `--case feed` or `--case cash` start at the recorded source commit
 for The Feed or slop.cash. Preserve its tree and gitlinks. Replay the
 reviewed plan, approval, source inspections and edits through Chat
@@ -384,6 +395,14 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def mayProbePreview(method: str, status: int, literal: bool, session: bool): bool =
+  method == "GET" and literal and
+    (status == 401 or status == 403 or (not(session) and status >= 200 and status < 300))
+
+pure def lawProbeOnlySignedOutReads(method: str, status: int, literal: bool, session: bool): bool =
+  mayProbePreview(method, status, literal, session) implies
+    (method == "GET" and literal and (not(session) or status == 401 or status == 403))
 
 pure def mayWatchRevision(r: Run): bool =
   not(r.external) and arrived(r) and r.result == Running and r.position == 0

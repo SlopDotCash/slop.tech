@@ -49,6 +49,7 @@ const related = Schema.optionalKey(Schema.Array(Schema.Struct(diagnostic)).check
 const Failed = Schema.Struct({
   kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
   issue: Schema.optionalKey(Schema.NonEmptyString),
+  connections: Schema.optionalKey(names),
   compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related })),
   probe: Schema.optionalKey(Schema.Union([
     Schema.Struct({
@@ -66,8 +67,11 @@ const Passed = Schema.Struct({
   worker: Schema.optionalKey(digest), database: Schema.optionalKey(Schema.String),
   buckets: Schema.optionalKey(names), schedules: Schema.optionalKey(names), generated: Schema.optionalKey(names), connections: Schema.optionalKey(names),
 });
-const imported = Schema.Struct({ sha: commit, private: Schema.Literal(true), api: Schema.Literals(["post", "directory"]), providers: Schema.Literal("simulated") });
-const Receipt = Schema.fromJsonString(Schema.Union([Failed, Schema.Struct({ ...Passed.fields, preview: Schema.optionalKey(imported) })]));
+const privatePreview = Schema.Struct({
+  sha: commit, private: Schema.Literal(true), providers: Schema.Literal("simulated"),
+  api: Schema.Literals(["post", "directory", "read", "protected", "page"]),
+});
+const Receipt = Schema.fromJsonString(Schema.Union([Failed, Schema.Struct({ ...Passed.fields, preview: privatePreview })]));
 const creation = { ...applied, apiChecks: Schema.Array(Schema.Unknown) };
 const repair = {
   ...creation, repairs: Schema.Literal(1),
@@ -233,9 +237,11 @@ async function verify(context: CliContext, project: Project, scratch: string, st
   } else {
     step("Checking out the application commit");
     git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha);
-    step(scenario ? "Checking the imported app and its isolated private preview" : "Running the application workflow and validating its receipt");
+    step("Running the application checks and opening an isolated private preview");
     checked = Schema.decodeUnknownSync(Receipt)(await prepared.runControl(receipt, prepared.dir, sha, branch, scenario ?? ""));
-    if (scenario && checked.kind === "passed" && (checked.preview?.sha !== sha || checked.preview.api !== (scenario === "feed" ? "post" : "directory"))) {
+    if (checked.kind === "passed" && (checked.preview.sha !== sha ||
+        (scenario === "feed" ? checked.preview.api !== "post" : scenario === "cash" ? checked.preview.api !== "directory"
+          : !["page", "read", "protected"].includes(checked.preview.api)))) {
       throw new Error("Missing verified preview");
     }
   }
@@ -245,12 +251,24 @@ async function verify(context: CliContext, project: Project, scratch: string, st
   };
   if (checked.kind === "failed") {
     const code = checked.compiler?.code ?? checked.issue;
+    const issue: Readonly<Record<string, string>> = {
+      previewConnections: "Connect " + (checked.connections ?? []).join(", ") + " before previewing this app",
+      previewUpload: "The app upload or database setup failed",
+      previewRegistration: "The app could not get a private address",
+      previewAccess: "The private address did not pass the access and revision checks",
+      previewApi: "The API did not behave as expected on the private address",
+    };
+    if (code && Object.hasOwn(issue, code)) return { ok: false, message: issue[code] + ".", data };
     const reason = code ? ` (${code})` : "";
     return { ok: false, message: `Application check stopped at ${checked.stage}${reason}.`, data };
   }
   if (scenario && !checked.worker) return { ok: false, message: "The build did not produce a Worker.", data };
   return { ok: true, data, lines: [
     `Verified ${sha} with ${String(checked.assets)} public files${checked.worker ? " and a private Worker" : ""}.`,
+    ...(!scenario && "preview" in checked ? [checked.preview.api === "read"
+      ? "Verified the private page and a planned API read."
+      : checked.preview.api === "protected" ? "Verified the private page and a signed-out API refusal."
+      : "Verified the private page. No API read was eligible for a signed-out check."] : []),
     ...(scenario ? [
       "source" in prepared ? `Replayed a scripted import of ${prepared.source} and verified the private preview and API with simulated providers.`
         : "Repaired the server type error once and verified a saved post in the private preview with simulated providers.",
