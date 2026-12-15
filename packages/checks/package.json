@@ -6,7 +6,6 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./journey": "./src/journey.ts",
     "./slop-checks.json": "./src/slop-checks.json"
   },
   "scripts": {

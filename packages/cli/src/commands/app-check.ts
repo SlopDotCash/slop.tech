@@ -1,5 +1,5 @@
 // spec/checks/index.md, "The leased container reports results for the revision it actually checked"
-import { describeProbe, ServerProbe } from "@vc/checks/journey";
+import { describeProbe, ServerProbe } from "@repo/check-report";
 import workflow from "@vc/checks/slop-checks.json" with { type: "json" };
 import { Schema } from "effect";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";

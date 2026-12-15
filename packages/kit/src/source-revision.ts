@@ -2,9 +2,9 @@
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
-import { coordinate, ServerProbe } from "./server-probe.ts"
+import { coordinate, ServerProbe } from "@repo/check-report"
 
-export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "./server-probe.ts"
+export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "@repo/check-report"
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),

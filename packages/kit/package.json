@@ -5,14 +5,14 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts",
-    "./server-probe": "./src/server-probe.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "typecheck": "vibelang --noEmit -p .",
     "test": "vitest run"
   },
   "dependencies": {
+    "@repo/check-report": "workspace:*",
     "@repo/native": "workspace:*",
     "@noble/hashes": "catalog:",
     "effect": "catalog:",
