@@ -112,8 +112,8 @@ const ScheduleOrigin = Schema.Struct({ ...BuildRequester.fields, tier: Schema.op
 const GoalInstruction = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.trim().length > 0))
 const PlanRequest = { tier: SurplusTier, instruction: Schema.optional(GoalInstruction) }
 const GoalPlan = Schema.Union([
-  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString }),
-  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: Schema.NonEmptyString }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("planning"), ticket: Schema.NonEmptyString, initial: Schema.optional(Schema.Boolean) }),
+  Schema.Struct({ ...PlanRequest, phase: Schema.Literal("ready"), text: GoalInstruction, assignments: Schema.optional(Schema.Array(GoalInstruction)) }),
   Schema.Struct({ ...PlanRequest, phase: Schema.Literal("failed") }),
 ])
 type SavedPlan = typeof GoalPlan.Type
@@ -226,7 +226,7 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
       const instruction = event.type === "planGoal" ? origin?.message : saved?.instruction
       if (!instruction) throw { kind: "NotAnInput" as const, issues: "Describe the goal before planning tasks." }
       const ticket = ids.make("IdemKey")
-      try savePlan(key, { tier, instruction, phase: "planning", ticket })
+      try savePlan(key, { tier, instruction, phase: "planning", ticket, initial: event.type === "planGoal" })
       return { kind: "plan" as const, ...requester, tier, ticket }
     }
     if (event.type === "planGoal") return batch([try plan])
@@ -295,15 +295,19 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
         if (fresh.plan.phase !== "planning" || !fresh.plan.instruction) throw { retryable: false }
         const { instruction, tier } = fresh.plan
         const generation = { org: context.cell.org, project: context.cell.project, operation: idem, tier, usage: context.usage }
-        const paid = try providers.decompose(generation, { instruction, tasks: Swarm.total(accepted) })
-        return { tier, instruction, phase: "ready" as const, text: paid.summary }
+        const tasks = Swarm.total(accepted)
+        const paid = try providers.decompose(generation, { instruction, tasks, startable: tasks - accepted.blocked })
+        return { tier, instruction, phase: "ready" as const, text: paid.summary, assignments: paid.assignments }
       }
       if (!fresh.slot || fresh.plan.phase !== "ready" || !fresh.plan.instruction) throw { retryable: false }
       const goal = key || context.cell.project
       const task = `${goal}-t${fresh.slot.number}`
       const branch = `thread/${fresh.slot.thread}`
       if (!Schema.is(SourceRecovery.fields.branch)(branch)) throw { retryable: false }
-      const prompt = fresh.slot.instruction ? `${fresh.plan.text}\n\nNew task instruction:\n${fresh.slot.instruction}` : fresh.plan.text
+      const assignment = fresh.plan.assignments?.[fresh.slot.number - 1]
+      if (fresh.plan.assignments && !assignment) throw { retryable: false }
+      const work = assignment ? `${fresh.plan.text}\n\nYour assignment:\n${assignment}` : fresh.plan.text
+      const prompt = fresh.slot.instruction ? `${work}\n\nNew task instruction:\n${fresh.slot.instruction}` : work
       const worker = try providers.dispatchWorker("codex", task, branch, idem, prompt)
       return { ...worker, task, branch }
     })
@@ -313,12 +317,16 @@ const swarmJobs = (admit: GenerationAdmission): ReadonlyArray<Job<Event, Goal, S
   },
   complete: (key, input, result) => effect {
     const stale = { kind: "stale" as const }
-    if (!Schema.is(ScheduleRequest)(input) || (try readGoalState(key)).phase !== "Running") return stale
+    const goal = try readGoalState(key)
+    if (!Schema.is(ScheduleRequest)(input) || goal.phase !== "Running") return stale
     if (input.kind === "plan") {
       const current = try readPlan(key)
       if (current?.phase !== "planning" || current.ticket !== input.ticket) return stale
       try savePlan(key, Schema.is(GoalPlan)(result) && result.phase === "ready" ? result : { phase: "failed", tier: current.tier, instruction: current.instruction })
-      return { kind: "accepted" as const, detail: undefined, events: [{ type: "settlePlan" as const }] }
+      const detail = { person: input.person, owner: input.owner, tier: current.tier }
+      const events: Event[] = [{ type: "settlePlan" }]
+      if (Swarm.dispatchAfterPlan(goal, current.initial === true)) events.push({ type: "dispatch" })
+      return { kind: "accepted" as const, detail, events }
     }
     const slots = try slotsFor(key)
     const slot = slots.find((item) => item.ticket === input.ticket && activePhase(item.phase))

@@ -3,6 +3,7 @@ import { generateSurplus, type Generation, type Endpoints, type IdemKey } from "
 
 export interface PlannedDecomposition {
   readonly summary: string
+  readonly assignments?: ReadonlyArray<string>
   readonly inputTokens: number
   readonly outputTokens: number
 }
@@ -13,7 +14,7 @@ export interface WorkerLaunch {
 }
 
 export service SwarmProviders {
-  decompose(generation: Generation, goal: { readonly instruction: string; readonly tasks: number }): PlannedDecomposition!{ readonly retryable: boolean }
+  decompose(generation: Generation, goal: { readonly instruction: string; readonly tasks: number; readonly startable: number }): PlannedDecomposition!{ readonly retryable: boolean }
   dispatchWorker(vendor: "codex" | "grok", taskKey: string, branch: string, idem: IdemKey, plan: string): WorkerLaunch!{ readonly retryable: boolean }
   repoRefs(account: string, namespace: string, repo: string): ReadonlyArray<string>!{ readonly retryable: boolean }
 }
@@ -30,6 +31,12 @@ schema RefsResponse {
 
 const retryable = { retryable: true } as const
 const terminal = { retryable: false } as const
+
+const planText = Schema.NonEmptyString.check(Schema.makeFilter((text) => text.trim().length > 0))
+const assignments = Schema.fromJsonString(Schema.Struct({
+  summary: planText,
+  tasks: Schema.Array(planText),
+}))
 
 function serviceEndpoint(address: string, credential: string | undefined) {
   const url = URL.parse(address.trim())
@@ -70,13 +77,20 @@ export function makeSwarmProviders(secrets: Readonly<Record<string, string>>, en
   const artifacts = serviceEndpoint(endpoints.artifacts, secrets.ARTIFACTS_TOKEN)
 
   return Layer.succeed(SwarmProviders, {
-    decompose: (generation, { instruction, tasks }) => effect {
+    decompose: (generation, { instruction, tasks, startable }) => effect {
       if (!model || !worker || model.local !== worker.local || !instruction.trim() || !Number.isSafeInteger(tasks) || tasks < 1) throw terminal
+      if (!Number.isSafeInteger(startable) || startable < 1 || startable > tasks) throw terminal
+      const format = tasks === 1 ? "Give one concise task instruction." :
+        `Return only JSON with a short shared "summary" string and a "tasks" array of exactly ${tasks} different task instructions as strings in dispatch order. The first ${startable} can run independently. State any dependencies in later instructions.`
       const { text, inputTokens, outputTokens } = try generateSurplus(generation, {
         base: model.base, apiKey: model.token, maxTokens: 512,
-        content: `Plan ${tasks} tasks and their dependencies for this goal:\n${instruction}`,
+        content: `${format}\nGoal:\n${instruction}`,
       })
-      return { summary: text, inputTokens, outputTokens }
+      if (tasks === 1) return { summary: text, inputTokens, outputTokens }
+      const plan = Schema.decodeUnknownEffect(assignments)(text) catch effect () => { throw terminal }
+      const parts = plan.tasks.map((item) => item.trim())
+      if (parts.length !== tasks || new Set(parts.map((item) => item.toLowerCase().replace(/\s+/g, " "))).size !== tasks) throw terminal
+      return { summary: plan.summary.trim(), assignments: parts, inputTokens, outputTokens }
     },
     dispatchWorker: (vendor, taskKey, branch, idem, plan) => Effect.provide(effect {
       if (!worker || !plan.trim()) throw terminal

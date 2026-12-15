@@ -15,6 +15,13 @@ The scheduler saves the builder's instruction, one paid plan and its
 selected tier with the goal. The planner receives the instruction on
 every attempt. A goal identifier alone never authorizes paid work.
 Workers use that plan when dispatched, including after a rejected handoff.
+For a goal with several tasks the planner supplies a shared summary and
+one distinct instruction for each task, in dispatch order. The first
+startable tasks must be independent. Reject a missing, blank or duplicate
+assignment before sending work. A malformed paid response still has a
+receipt and needs an explicit retry. Workers receive the summary and only
+their own assignment. A retry keeps the same assignment and appends any
+new instruction from the builder. A single task can use the whole plan.
 Scheduling a worker again leaves the existing plan and its debit unchanged.
 If planning itself failed, the person can request another attempt using
 the goal's selected model.
@@ -574,10 +581,18 @@ pure def projectRuns(g: Goal, elsewhere: int, by: Actor): Goal = { ...g, elsewhe
 Each task that starts is given a branch. While the project is paused nothing
 starts.
 
+When the first plan for a goal settles, the scheduler keeps the tasks
+already reserved and fills the remaining free places automatically. Each
+new reservation uses the builder and model from the original request.
+If planning fails, those tasks wait for a retry without calling a worker.
+Retrying the plan for one task preserves the other tasks' reservations
+and never starts a sibling under the person who asked for the retry.
+
 ```quint
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
 pure def canDispatch(g: Goal): bool = g.phase == Running and g.ready > 0 and room(g) > 0 and not(g.paused)
+pure def dispatchAfterPlan(g: Goal, initialPlan: bool): bool = initialPlan and canDispatch(g)
 pure def dispatch(g: Goal): Goal =
   val starting = atMost(g.ready, room(g))
   { ...g, ready: g.ready - starting, running: g.running + starting, branches: g.branches + starting }
