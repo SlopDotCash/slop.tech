@@ -14,7 +14,10 @@ effect function pack(project: Project, kind: Preview | "workspace") {
       catch: () => transient,
     }), { duration: "6 seconds", orElse: () => Effect.fail(transient) })
     const body = response.body
-    if (!response.ok || !body) throw { retryable: response.status >= 500 || response.status === 408 }
+    if (!response.ok || !body) {
+      if (body) try Effect.promise(() => body.cancel().catch(() => undefined))
+      throw { retryable: response.status >= 500 || response.status === 408 }
+    }
     const value: unknown = try Effect.timeoutOrElse(Effect.tryPromise({
       try: (signal) => unpack(body, signal),
       catch: (cause) => ({ retryable: cause instanceof TypeError }),

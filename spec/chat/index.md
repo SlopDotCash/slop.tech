@@ -586,7 +586,10 @@ When Design places chat beside the preview, the conversation opens at the
 latest message. Reading older messages scrolls only the transcript. It
 keeps the composer and preview in place and never hides text behind the
 composer. Narrow screens stack the preview and chat. Earlier failed attempts
-remain readable as history, with current errors shown separately.
+remain readable as history, with current errors shown separately. When a
+retry of the same request passes, keep the earlier failure in history even
+after merging or preview expiry. Show a ready preview only while the
+checked revision is live.
 
 **Undo** beside the last completed request compares that change against
 the exact thread head, or main after merging. A builder confirms the
@@ -797,8 +800,8 @@ pure def alwaysCountsAreNotNegative(t: Thread): bool =
 pure def sometimesAllKindsRun(t: Thread): bool = t.agents == 1 and t.subagents >= 1 and t.commands >= 1
 
 pure val eval_witness_sometimesAllKindsRun =
-  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("runCommand", Agent),
-   ("runCommand", Agent), ("stopCommand", Person))
+  (("chatStartThread", ProjectChat), ("runCommand", Agent), ("runCommand", Agent),
+   ("stopCommand", Person), ("spawnSubagent", Agent))
 ```
 
 ### Everything under a working thread can be stopped while the thread stays open

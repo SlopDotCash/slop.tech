@@ -140,7 +140,7 @@ function Conversation({ messages, active, undo, verified }: {
   const lastRequest = messages.findLastIndex((message) => message.from === "user")
   const lastReply = messages.findLastIndex((message) => message.from === "agent" && message.kind === "summary")
   const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
-  const retried = verified && messages.some((msg, index) =>
+  const retried = (active.checksPassed || active.merged) && messages.some((msg, index) =>
     msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
   return messages.map((msg, index) => {
     if (msg.kind === "ack" || msg.kind === "progress" || (msg.from === "system" && msg.kind === "summary")) return null
@@ -158,7 +158,7 @@ function Conversation({ messages, active, undo, verified }: {
           {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
           {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
-          {retried && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
+          {verified && retried && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
           {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
         {index === lastRequest ? undo : null}
