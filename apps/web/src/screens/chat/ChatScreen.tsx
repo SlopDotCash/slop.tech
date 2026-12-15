@@ -976,7 +976,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
         {branchChanged ? revision && <p>Showing the latest Git push, <code>{revision.slice(0, 12)}</code>. Chat is reviewing a different commit.</p> : context}
         {backend ? <Link className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground" to={to.spine(where.org, projectId, "prd", active.id,
           linked ? { section: linked.section.id, story: linked.story.id } : undefined)}>
-          {unmet.length > 1 ? `Review ${unmet.length} failed checks in Plan` : unmet.length ? "Review failed check in Plan" : `${backend} ${backendVerified(active) ? "passed " : ""}backend ${backend === 1 ? "check" : "checks"} in Plan`}
+          {unmet.length > 1 ? `Review ${unmet.length} failed checks in Plan` : unmet.length ? "Review failed check in Plan" : `${backend} ${checkFrame.kind === "value" && !checkFrame.refreshing && backendVerified(active, checkFrame.value) ? "passed " : ""}backend ${backend === 1 ? "check" : "checks"} in Plan`}
         </Link> : null}
         {source && !release && checks.result === "Passed" ? <p>Publishing requires a checked build on main. This import uses {source.ref.replace("refs/heads/", "")}.</p> : null}
         {access ? <ConnectionRequest request={access} /> : problem ? <Alert variant="destructive">{problem}</Alert> : null}

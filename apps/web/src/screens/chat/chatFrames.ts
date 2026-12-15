@@ -190,9 +190,9 @@ export function workerTask(thread: Thread) {
   }
 }
 
-export function backendVerified(thread: Thread | undefined) {
-  if (!thread || thread.state !== "review" || thread.merged || thread.workerGoal !== undefined ||
-      !thread.checksPassed || thread.checksFailed) return false
+export function backendVerified(thread: Thread | undefined, head: ChecksCellFrame | undefined) {
+  if (!thread?.checksPassed || thread.checksFailed || !followsBranch(thread) ||
+      currentChecks(thread, head, undefined)?.result !== "Passed") return false
   const build = thread.buildState
   const branch = `thread/${thread.id}`
   if (!build?.requirements || !build.apiChecks?.length || (build.phase !== "previewing" && build.phase !== "ready") ||

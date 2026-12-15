@@ -259,7 +259,8 @@ when opening its section. If a story heading is absent or ambiguous,
 keep those checks visible with their original name in the full PRD.
 Label these “Expected backend checks” until the current review has a
 successful result for the same submitted revision, requirements and
-ordered checks. Then show “Backend checks passed” and link the count from
+ordered checks. Check the latest thread branch in both views. A new
+push, pending run or missing report hides the previous success. Then show “Backend checks passed” and link the count from
 Build. A new draft, an older submission or a report without those results
 shows expectations again. This status says which API calls were observed.
 It does not prove the whole story.

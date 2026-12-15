@@ -1292,6 +1292,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
   failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
   await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  const reportAt = (revision: string, result: "Passed" | "Running" = "Passed") => act(() =>
+    srv.publish(`project:${srv.orgId}/${projectId}/checks/refs/heads/thread/${threadId}`,
+      { trigger: "Push", result, position: result === "Passed" ? 10 : 2 },
+      [{ kind: "checks_detail", thread: threadId, runKey: runKey.replace(sha, revision), sha: revision }]))
+  reportAt(sha)
   const receipt = checkedApiKey(sha, revised, apiChecks)
   const passedPlan = (checkedApi?: string, threadSha = sha) => act(() => srv.publish(chatSub,
     { ...waitingPlan, stage: "Review", mode: "Build", need: "NoNeed", checksPassed: true },
@@ -1306,6 +1311,12 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     await page.shows("Expected backend checks")
     assert.notInclude(document.querySelector("main")?.textContent ?? "", "Backend checks passed")
   }
+  reportAt(otherSha)
+  await expectedOnly()
+  reportAt(sha, "Running")
+  await expectedOnly()
+  reportAt(sha)
+  await page.shows("Backend checks passed")
   passedPlan(checkedApiKey(sha, repeated, apiChecks))
   await expectedOnly()
   passedPlan(checkedApiKey(sha, revised, apiChecks.toReversed()))
