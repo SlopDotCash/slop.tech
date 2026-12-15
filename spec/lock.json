@@ -1359,8 +1359,8 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "cee62cd0036c",
-        "e6d67e96e6ff",
+        "710c50464d7c",
+        "3cc440605175",
         "39d527e405bc"
       ],
       "Story: Talk to one chat per project / The person can close a thread without merging it, and everything under it stops": [
@@ -1486,7 +1486,7 @@
       ],
       "Story: Decide what waits on me / An automatic repair uses the builder who submitted the failed revision and stops after three attempts": [
         "e69b417c1762",
-        "9bc43cd8ff6e"
+        "84655308069d"
       ],
       "Story: Decide what waits on me / A thread marked Checks failed stays ready for review until its project has a free place, then goes back to work": [
         "00f9f9af93dc",
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "43fed36f6848",
-        "439c4c4794f5",
+        "8bae81a920c3",
+        "b4b51e845809",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -1667,8 +1667,8 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "e45cdbccd05b",
-        "33a80fbf04f0",
+        "ac8cb701b564",
+        "0988d1230b14",
         "05362f5f4e73"
       ],
       "Story: Check every change / A run finds each rule broken, held on traces or held by proof, and a rule it did not reach keeps its last finished state": [
@@ -2978,7 +2978,7 @@
         "381f04d3de5d"
       ],
       "## Story: Follow a link both ways": [
-        "d40f7aa106f5"
+        "ffc28fcd8a72"
       ],
       "Story: Follow a link both ways / A section links to a story exactly when the story links back, and a link has both its ends": [
         "e3b0c44298fc",
