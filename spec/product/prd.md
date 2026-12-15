@@ -587,6 +587,11 @@ Spec: [hosting](../hosting/). Prototype: `#ship`, `#settings` (secrets).
   gets independent storage in each thread and in production. Source may
   declare names only. The platform assigns all backing resources.
 - Builds exercise database setup and the project's API before preview.
+  After upload, a backend preview must serve this revision's page.
+  Where the journey established a signed-out API read on a clean database,
+  verify its status on the uploaded preview too. Keep the previous preview
+  and identify which response failed when these checks disagree. Never
+  replay test writes or send preview probes to production.
   The slop.cash check runs its account and identity Workers together
   with synthetic sign-in data. Verify one-time use, account changes,
   separation between browsers and sign-out. Keep live GitHub access and

@@ -271,8 +271,12 @@ async function checkUploadedPreview(config: DispatchConfig, script: string, sha:
   const reads = [{ path: "/", status: 200 }, ...(server.previewRead ? [server.previewRead] : [])]
   for (const { path, status } of reads) {
     const issue = path === "/" ? "serverPreviewPage" as const : "serverPreviewRead" as const
-    const observed = await config.invoke(script, {}, { sha, path, status, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) })
-      .catch(() => { throw new RevisionUploadFailed({ retryable: true, issue }) })
+    let observed: number
+    try {
+      observed = await config.invoke(script, {}, { sha, path, status, signal })
+    } catch {
+      throw new RevisionUploadFailed({ retryable: true, issue })
+    }
     if (observed !== status) throw new RevisionUploadFailed({ retryable: false, issue })
   }
 }

@@ -656,8 +656,8 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     }))
     try same(Result.isFailure(mismatch) ? mismatch.failure.issue : "uploaded", "serverPreviewRead")
     const preview = try uploadPreview(first, 1)
-    try same(try promise(() => dispatch.invoke(preview.scriptName, {}, {
-      path: "/", sha: rejectedSha, status: 200, signal: AbortSignal.timeout(30_000),
+    try same(try Effect.tryPromise(signal => dispatch.invoke(preview.scriptName, {}, {
+      path: "/", sha: rejectedSha, status: 200, signal,
     })), 0)
     try promise(() => checkPreviewStorageInWorker(registry.raw, dispatch, branch))
     const revoked = tenantPublication(db, "production", { ...dispatch, connections: "[]" })

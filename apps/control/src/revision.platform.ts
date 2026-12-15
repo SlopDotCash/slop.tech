@@ -89,7 +89,8 @@ export function tenantInvoker(dispatcher: unknown) {
     const page = preview?.path === "/";
     const url = invocation && "url" in invocation ? invocation.url : "https://app.invalid" + (preview?.path ?? "/");
     const reply: unknown = await worker.fetch(new Request(url, {
-      method: preview ? "GET" : "POST", redirect: "manual", signal: invocation?.signal,
+      method: preview ? "GET" : "POST", redirect: "manual",
+      signal: preview ? AbortSignal.any([preview.signal, AbortSignal.timeout(30_000)]) : invocation?.signal,
       headers: preview ? page ? { accept: "text/html", "x-slop-navigate": "1" } : { accept: "application/json" } : headers,
     }));
     if (!(reply instanceof Response)) throw new Error("Missing application response");
