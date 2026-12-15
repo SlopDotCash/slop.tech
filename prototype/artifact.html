@@ -1069,19 +1069,19 @@ const VC = (() => {
     };
   };
 
-  const pausedWord = (b) => (b.trial && !b.card ? "trial points used up" : "builds paused at the cap");
   /* The meter that is always in view: this month's spend against the cap. */
   const spend = () => {
     const b = state.billing;
-    const cap = b.trial && !b.card ? b.trial.creditCents : b.capCents;
+    const cap = b.capCents;
     const empty = unfunded(state) || cap <= 0;
     const ratio = empty ? 0 : b.spentCents / cap;
     const paused = ratio >= 1 || VC.stalled(state);
-    const why = ratio >= 1 ? pausedWord(b) : VC.pausedAs(state, { id: null, spentCents: 0 });
+    const why = paused ? VC.pausedAs(state, { id: null, spentCents: 0 }) : "";
+    const trial = b.trial ? `, ${ui.credits(wallet(state).trialLeft)} left in trial, ${b.trial.daysLeft} trial days left` : "";
     return {
       when: empty ? unfundedLine() : b.trial ? `Trial, ${b.trial.daysLeft}d left` : `${b.month} usage`,
-      label: empty ? `${ui.credits(b.spentCents)} spent. ${unfundedLine()}` : `${ui.credits(b.spentCents)} of ${ui.credits(cap)} ${b.trial && !b.card ? `trial used, ${b.trial.daysLeft} days left` : `spent in ${b.month}`}${paused ? `, ${why}` : ""}`,
-      bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", b.trial && !b.card ? "Trial points used" : "Spend against the cap"),
+      label: empty ? `${ui.credits(b.spentCents)} spent. ${unfundedLine()}` : `${ui.credits(b.spentCents)} spent in ${b.month}, monthly cap ${ui.credits(b.capCents)}${trial}${paused ? `, ${why}` : ""}`,
+      bar: empty ? "" : ui.meter(b.spentCents, cap, paused ? "fail" : ratio >= 0.8 ? "warn" : "", "Spend against the cap"),
       paused,
       icon: b.stop ? `<span class="tone-fail" role="img" aria-label="${stopsIn(b)}" title="${stopsIn(b)}">${ui.icon("stop", 14)}</span>`
         : paused ? `<span class="tone-fail" role="img" aria-label="${why}" title="${why}">${ui.icon("pause", 14)}</span>` : "",
@@ -1119,7 +1119,7 @@ const VC = (() => {
         </nav>
         <nav class="nav" aria-label="Organization">${ORG_NAV.filter(([n]) => may(n)).map(([n, l, i]) => `<a href="#${n}" data-go="${n}"${name === n ? ' aria-current="page"' : ""}>${ui.icon(i)}<span class="clip grow">${l}</span></a>`).join("")}</nav>
       </div>
-      ${name === "usage" || !may("usage") ? "" : `<button type="button" class="card pick rail-meter" data-go="usage" aria-label="${m.label}">
+      ${name === "usage" || !may("usage") ? "" : `<button type="button" class="card pick rail-meter" data-go="usage" aria-label="${esc(m.label)}" title="${esc(m.label)}">
         <span class="row between small"><span class="quiet">${esc(m.when)}</span>${m.icon}</span>
         <span class="big" data-tick="spend">${ui.credits(state.billing.spentCents)}</span>
         ${m.bar}
@@ -1133,10 +1133,21 @@ const VC = (() => {
     const words = `${n} waiting on you`;
     return `<button type="button" class="btn ghost icon bell" data-act="open-drawer" data-name="inbox" aria-label="${words}" title="${words}">${ui.icon("bell")}${n ? `<span class="num tiny tone-warn">${n}</span>` : ""}</button>`;
   };
+  const refreshSpend = () => {
+    if (state.ui.offline || (ticking && state.here !== ticking.home)) return;
+    const m = spend();
+    setText("spend", ui.credits(state.billing.spentCents));
+    document.querySelectorAll(".rail-meter, .topbar-meter").forEach((el) => {
+      el.setAttribute("aria-label", m.label);
+      el.title = m.label;
+      const bar = el.querySelector('[role="meter"]');
+      if (bar) bar.outerHTML = m.bar;
+    });
+  };
   const meterAmount = () => {
     const m = spend();
     const b = state.billing;
-    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${m.label}">${m.icon}<span data-tick="spend">${ui.credits(b.spentCents)}</span></a>`;
+    return `<a class="topbar-meter" href="#usage" data-go="usage" aria-label="${esc(m.label)}" title="${esc(m.label)}">${m.icon}<span data-tick="spend">${ui.credits(b.spentCents)}</span></a>`;
   };
   const avatarMenu = () => `<div class="avatar-menu">${ui.menu("account", { kind: "plain avatar-btn", button: ui.avatar(state.me.name), label: `${state.me.name}, your account`, items: accountItems() })}</div>`;
   const railButton = `<button type="button" class="btn ghost icon rail-btn" data-act="toggle-rail" aria-label="Menu">${ui.icon("menu")}</button>`;
@@ -1918,7 +1929,7 @@ const VC = (() => {
     get state() { return state; },
     free,
     applyKey, bill, builders, covered, generation, canGenerate, generationMessage, chooseWorkspace, unfunded, unfundedLine, needs, risky, ask, lineOf, codeLapsed, verdict, questionOf, attachments,
-    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
+    ui, esc, put, on, act, go, toast, render, clearViewer, signOut, project, account, harness, personal, vendorOf, boot, current, setText, refreshSpend, SPINE, PLACE, ORG, records, focus, switchOrg, wallet, charge, boxId, checkBox, stopsIn,
     route, tabStatus, role, memberships, keepHomeDraft, may, MAY, who: () => state.me.email.replace(/\W/g, "_"), waiting, settles, settled, hourly: (s) => Math.round(s.containers.filter((b) => b.state === "busy" || b.state === "ready").reduce((n, b) => n + b.rate, 0)), waysFor, setTheme, SETTINGS, ORG_NAV,
     can: (name) => !!actions[name],
     afterRender: (fn) => painters.push(fn),
@@ -11181,7 +11192,7 @@ VC.tick((s) => {
   const now = `${s.billing.spentCents}/${wallet.balance}/${wallet.trialLeft}/${wallet.used}/${wallet.included}`;
   if (now === shown) return;
   shown = now;
-  VC.setText("spend", VC.ui.credits(s.billing.spentCents));
+  VC.refreshSpend();
   VC.setText("remaining", VC.ui.credits(wallet.funds));
   VC.setText("balance", VC.ui.credits(wallet.balance));
   VC.setText("trial-left", VC.ui.credits(wallet.trialLeft));

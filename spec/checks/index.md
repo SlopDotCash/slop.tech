@@ -296,9 +296,11 @@ commit before reporting a pass. The home page must serve nonempty
 HTML with status 200. During the isolated journey remember at most one
 planned literal GET. Prefer the first eligible read in plan order, even
 when requests finish out of order. Require a response before any write,
-without fixtures,
-credentials, query values, range requests or a live stream. Only include
-its path and expected status in the private package. For an app with
+without fixtures, credentials, query values, range requests or a live stream. If a candidate
+GET has no headers, send `Accept: application/json` on the isolated
+request. Preserve explicit headers. Only replay a read whose sole
+request header was `Accept: application/json`. Include only its path
+and expected status in the private package. For an app with
 sessions, only a declared 401 or 403 can be replayed. Otherwise a
 successful read is also eligible. Require that exact non-HTML result
 from the uploaded preview. Never guess a parameter, start a session,
@@ -619,7 +621,9 @@ When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an
 exception and a test that exercises only generated code. Prefer the unique
-test declaration over a shared assertion helper. Resolve a suite's relative
+test declaration over a shared assertion helper. For multiple failures,
+use the first failure's own stack frames and cause. Never infer its
+location or reason from a later failure. Resolve a suite's relative
 path inside its workspace. Ignore ambiguous files, symbolic links and
 invalid locations. Never send a test name, failure message, stack trace,
 expected value or actual value from the runner to the user or the model.
@@ -637,6 +641,8 @@ deadline when every failure is a browser startup or screenshot timeout,
 or exploration ran out of actions while reloading after a click.
 The latter must end at a reload and optional waits with the explorer's
 specific no-actions error. Never retry a property violation this way.
+When the same report also identifies a property violation, diagnose
+that failure first even if the transient browser problem appeared earlier.
 Count both attempts. Require the full passing report before advancing.
 A repeated browser timeout cannot trigger a source repair. If controls
 keep disappearing after a reload, have the agent check the page's
@@ -935,8 +941,12 @@ retrieve the result for that exact commit while it is still the latest
 push to the task's thread. When the final task is merged or dropped,
 the goal can likewise retrieve the result for its latest merge while
 that commit is still current on main. A goal that missed the result
-during a pause asks for it again on resume. A failure is available once it
-has opened in chat. The receipt leaves the run unchanged. No stage
+during a pause asks for it again on resume. If the builder retried the
+same merge, only the newest attempt can report the result or answer
+that request. A failure is available once it
+has opened in chat. When a slot opens for a task waiting on that failure,
+return permission to reopen only for the same failed push to its thread.
+The receipt leaves the run unchanged. No stage
 runs again, no time is billed and no second preview is published.
 
 ```quint
@@ -1067,7 +1077,8 @@ pure val emitChecksResultChat: W::Wire = {
 }
 pure val acceptSwarmReviewChecks: W::Wire = {
   name: "swarmReviewChecks", side: W::Accept, from: "swarm",
-  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject"), to: "checks",
+  after: Set("handIn", "mergeTask", "autoMergeTask", "dropTask", "pauseProject",
+    "failTask", "deferDispatch", "setLimit", "projectRuns"), to: "checks",
   does: "replayTaskChecks", as: "", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksPassSwarm: W::Wire = {
@@ -1079,6 +1090,11 @@ pure val emitChecksFailSwarm: W::Wire = {
   name: "checksFailSwarm", side: W::Emit, from: "checks",
   after: Set("failStage", "openInThread", "replayTaskChecks"), to: "swarm",
   does: "failChecks", as: "Checks", onRefused: W::Drop, machine: reflected
+}
+pure val emitChecksReopenSwarm: W::Wire = {
+  name: "checksReopenSwarm", side: W::Emit, from: "checks",
+  after: Set("replayTaskChecks"), to: "swarm",
+  does: "reopen", as: "Checks", onRefused: W::Drop, machine: reflected
 }
 pure val emitChecksFinalSwarm: W::Wire = {
   name: "checksFinalSwarm", side: W::Emit, from: "checks",

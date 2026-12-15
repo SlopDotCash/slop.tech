@@ -472,7 +472,7 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
   const send = (path: string, status: number, body?: unknown, session?: string) => effect {
     const response = try Effect.tryPromise(signal => serve(origin + path, {
       signal, method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
-      headers: { origin, cookie: session ? grant + "; " + session : grant,
+      headers: name === "project" ? { cookie: grant, accept: "application/json" } : { origin, cookie: session ? grant + "; " + session : grant,
         accept: path === "/api/events" ? "text/event-stream" : "application/json", "content-type": "application/json" },
     }))
     if (response.status !== status || response.headers.get("x-slop-revision") !== sha) throw "Unexpected preview response"
@@ -486,7 +486,7 @@ export effect function previewApi(serve: ReturnType<typeof publishedRoute>, orig
     if (!read) throw "Unexpected preview read"
     const response = try send(read.path, read.status)
     if (response.body) try Effect.tryPromise(() => response.body?.cancel() ?? Promise.resolve())
-    if (response.headers.has("set-cookie") || response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw "Expected a signed-out API response"
+    if (response.headers.has("set-cookie") || /^\s*text\/(?:html|event-stream)/i.test(response.headers.get("content-type") ?? "")) throw "Expected a signed-out API response"
     return response.ok ? "read" as const : "protected" as const
   }
   if (name === "cash") {
