@@ -1430,6 +1430,31 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   act(() => advanceChecks(2))
   await retryProgress("Checking Model")
   await page.shows("2 of 10 checks passed")
+  act(() => srv.publish(branchSub, { trigger: "Push", result: "Failed", position: 2 },
+    [{ kind: "checks_detail", thread: threadId, runKey: retryKey, sha: child }]))
+  await page.shows("Build needs attention")
+  const repairing = { ...running, failures: 2 }
+  const repair = {
+    phase: "writing", branch, sha: child, threadSha: child, runKey: retryKey, repairable: true,
+    currentStep: "Repairing failed checks · 1 of 3", steps: [],
+  }
+  const repairFrame = { kind: "chat_meta", title: "Todo Pro", turns: [], buildState: repair }
+  act(() => srv.publish(chatSub, repairing, [repairFrame]))
+  await retryProgress(repair.currentStep)
+  assert.strictEqual(document.querySelector('main li [aria-label="running"]')?.parentElement?.textContent, "Make changes")
+  assert.notInclude(document.body.textContent ?? "", "2 of 10 checks passed")
+  for (const [state, frame] of [
+    [{ ...repairing, stopped: true, agents: 0 }, repairFrame],
+    [{ ...repairing, paused: true }, repairFrame],
+    [repairing, { ...repairFrame, workerGoal: "" }],
+    [repairing, { ...repairFrame, buildState: { ...repair, runKey } }],
+  ] as const) {
+    act(() => srv.publish(chatSub, state, [frame]))
+    await page.shows("Build opens when your design is ready.")
+    assert.isNotNull(document.querySelector("main[inert]"))
+    act(() => srv.publish(chatSub, repairing, [{ ...repairFrame, buildState: { ...repair, currentStep: "Reading project files" } }]))
+    await retryProgress("Reading project files")
+  }
   assert.strictEqual(srv.toolCalls.length, beforeRetry + 1)
   act(() => srv.publish(chatSub, waitingPlan, [{ kind: "chat_meta", title: "Todo Pro", turns: [] }]))
   await page.shows("Build opens when your design is ready.")

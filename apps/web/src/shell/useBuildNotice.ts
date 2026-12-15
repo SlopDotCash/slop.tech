@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: See what is running"; spec/checks/index.md, "Story: Check every change"; spec/projects/index.md, "Story: Start a project from a prompt"; spec/hosting/index.md, "Story: Preview every change"; spec/hosting/index.md, "Story: Ship to production safely"
-import { ids, type ProjectId, type ThreadId } from "@vc/kit"
+import { checksRunKey, ids, type ProjectId, type ThreadId } from "@vc/kit"
 import { rootThreadId } from "../projects.ts"
 import { canShowImport, chatOf, checksOf, currentChecks, followsBranch, hostingOf, projectStateOf, resolvePreview, revisionChecks, revisionSource } from "../screens/chat/chatFrames.ts"
 import { designOf, designPreviews } from "../screens/design/frames.ts"
@@ -34,8 +34,10 @@ export function useStudioProgress(where: Where) {
   const result = checks?.result
   const build = active?.buildState
   const changed = followBranch && !!run && checks?.sha !== build?.sha
-  const preparingRetry = active?.state === "working" && (active.agents ?? 0) > 0 && build?.phase === "provisioning" &&
-    build.branch === `thread/${active.id}` && !!build.sha && (build.threadSha ?? build.sha) === build.sha && !build.runKey
+  const preparingRetry = active?.state === "working" && (active.agents ?? 0) > 0 &&
+    build?.branch === `thread/${active.id}` && !!build.sha && (build.threadSha ?? build.sha) === build.sha &&
+    ((build.phase === "provisioning" && !build.runKey) ||
+      (build.phase === "writing" && build.repairable && build.runKey === checksRunKey(`refs/heads/${build.branch}`, build.sha)))
   const verifying = followBranch && !changed && (result === "Running" ||
     (result === "Passed" && (build?.phase === "checking" || build?.phase === "previewing")))
   const checking = active?.mode === "build" && active.workerGoal === undefined && !active.paused && !active.stopped &&
