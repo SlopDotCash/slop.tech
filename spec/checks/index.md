@@ -295,8 +295,11 @@ For a backend preview, confirm the uploaded Worker answers for this
 commit before reporting a pass. The home page must serve nonempty
 HTML with status 200. During the isolated journey remember at most one
 planned literal GET observed before any write, without fixtures,
-credentials, query values, range requests or a live stream. Only include
-its path and expected status in the private package. For an app with
+credentials, query values, range requests or a live stream. If a candidate
+GET has no headers, send `Accept: application/json` on the isolated
+request. Preserve explicit headers. Only replay a read whose sole
+request header was `Accept: application/json`. Include only its path
+and expected status in the private package. For an app with
 sessions, only a declared 401 or 403 can be replayed. Otherwise a
 successful read is also eligible. Require that exact non-HTML result
 from the uploaded preview. Never guess a parameter, start a session,
@@ -616,6 +619,8 @@ deadline when every failure is a browser startup or screenshot timeout,
 or exploration ran out of actions while reloading after a click.
 The latter must end at a reload and optional waits with the explorer's
 specific no-actions error. Never retry a property violation this way.
+When the same report also identifies a property violation, diagnose
+that failure first even if the transient browser problem appeared earlier.
 Count both attempts. Require the full passing report before advancing.
 A repeated browser timeout cannot trigger a source repair. If controls
 keep disappearing after a reload, have the agent check the page's

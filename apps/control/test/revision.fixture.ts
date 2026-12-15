@@ -7,7 +7,7 @@ import { createServer } from "node:https";
 import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
-import { checksWorkflow } from "@vc/checks";
+import { applicationVerificationSource, checksWorkflow } from "@vc/checks";
 import type { DispatchNamespaceBinding } from "@vc/dispatch";
 import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
 import { ApiChecks, type CompilerFinding } from "@vc/kit";
@@ -95,6 +95,7 @@ async function checkPreviewRequests(dispatch: DispatchConfig, dispatcher: Dispat
       return { fetch: async (request: Request) => {
         const path = new URL(request.url).pathname;
         assert.equal(request.method, "GET");
+        assert.equal(request.headers.get("accept"), path === "/" ? "text/html" : "application/json");
         assert.equal(request.headers.get("sec-fetch-mode"), path === "/" ? "navigate" : null);
         assert.isFalse(request.headers.has("x-slop-navigate"));
         const response = await target.fetch(request);
@@ -282,7 +283,12 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       export default { async fetch(request, { DB, ASSETS }) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
-        if (new URL(request.url).pathname === "/api/visits") await publish(DB, "Visited");
+        if (new URL(request.url).pathname === "/api/visits") {
+          const accept = request.headers.get("accept");
+          if (accept === "text/csv") return new Response("body", { headers: { "content-type": "text/csv" } });
+          if (accept !== "application/json") return new Response(null, { status: 406 });
+          await publish(DB, "Visited");
+        }
         if (new URL(request.url).searchParams.has("unavailable")) return new Response("private-message", { status: 500 });
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
@@ -405,7 +411,9 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     writeFileSync(join(cwd, "server/check.mjs"), `import assert from "node:assert/strict"
       export default async (request, site) => {
         await request("/api/posts", { headers: { "accept-language": "fr" } })
-        await request("/api/visits")
+        const csv = await request("/api/visits", { headers: { accept: "text/csv" } })
+        assert.equal(csv.headers.get("content-type"), "text/csv")
+        assert.equal((await request("/api/visits")).status, 200)
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Visited"}])
         const posts = await site.page.evaluate(async () => {
           await fetch("/api/posts", {method:"POST", body:"Published"})
@@ -661,6 +669,42 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
   };
 }
 
+// spec/checks/index.md, "Story: Check every change"
+function exploreInBoat(fault: "explorerTimeout" | "explorerReload" | "listResponse" | "mixedExplorer") {
+  const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
+  try {
+    const browser = {
+      stage: "explore", ok: false, summary: "Bombadil could not explore the page (exit 1)",
+      detail: fault === "explorerTimeout" ? "timed out waiting for response for Page.captureScreenshot" :
+        "00:04.233 Clicking button\n00:05.444 Reloading page\n[2026 WARN bombadil_browser::browser] quiescence timer fired\n00:05.446 Waiting\nError: no actions available\n",
+    };
+    const violation = { stage: "explore", ok: false, summary: "noUncaughtExceptions", detail: "Uncaught TypeError: response.map is not a function" };
+    const failures = fault === "mixedExplorer" ? [browser, violation] : [fault === "listResponse" ? violation : browser];
+    const results = ["model", "always", "replay", "types", "proof", "tests"].map(stage => ({ stage, ok: true }));
+    const report = { ok: false, results: [...results, ...failures] };
+    writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
+      if (process.argv[2] === "conformance") process.exit(0)
+      fs.appendFileSync("attempts", "+")
+      const seconds = fs.statSync("attempts").size === 1 ? 2 : 5
+      for (const phase of ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]) console.error(" " + phase + " " + seconds + "s")
+      console.log(JSON.stringify(${JSON.stringify(report)}))
+      process.exitCode = 1`);
+    const run = spawnSync(process.execPath, ["--input-type=module"], {
+      cwd, encoding: "utf8", input: `import fs from "node:fs"
+        import { spawnSync } from "node:child_process"
+        ${applicationVerificationSource}
+        const report = await verifyApplication(["./spec.mjs"], ".")
+        console.log(JSON.stringify(report))
+        if (!report.ok) process.exitCode = 1`,
+    });
+    assert.equal(run.status, 1, run.stderr);
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), failures.includes(violation) ? "+" : "++");
+    return { success: false, exitCode: 1, stdout: run.stdout };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
 export function stubBoatRevision(
   sha: string,
   repository?: {
@@ -687,7 +731,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "staleSpec" | "unproved" | "staleLockfile";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "mixedExplorer" | "staleSpec" | "unproved" | "staleLockfile";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -960,8 +1004,12 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
-        if (observations.failure === "staleSpec" || observations.failure === "unproved" ||
-            observations.failure === "listResponse" || observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
+        if (observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
+            observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
+          assert.include(command.command, applicationVerificationSource);
+          return respond(exploreInBoat(observations.failure));
+        }
+        if (observations.failure === "staleSpec" || observations.failure === "unproved") {
           const index = observations.failure === "unproved" ? 4 : 6;
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, issue: observations.failure }],
