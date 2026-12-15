@@ -299,6 +299,13 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!badMethod.includes("token=private"));
+    const multiple = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.setContent("<button>private-label</button><button>private-label</button>")
+      await site.page.getByRole("button", {name:"private-label"}).click()
+    }`);
+    assert.match(multiple, /SLOP_SERVER:serverJourney \{"check":"ambiguous","at":\{"line":4,"column":\d+\}\}/);
+    assert.ok(!/private-label|"status":200/.test(multiple));
     const stalled = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.getByText("private-selector").waitFor({timeout:150})
