@@ -51,6 +51,9 @@ const Failed = Schema.Struct({
   issue: Schema.optionalKey(Schema.NonEmptyString),
   connections: Schema.optionalKey(names),
   compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related })),
+  testFinding: Schema.optionalKey(Schema.Struct({
+    reason: Schema.Literals(["assertion", "timeout", "exception", "generatedOnly"]), line: Schema.Int,
+  })),
   probe: Schema.optionalKey(Schema.Union([
     Schema.Struct({
       check: Schema.Literals(["assertion", "order"]), at: Schema.Struct(compiler), expectation: Schema.optionalKey(Schema.Int),
@@ -252,8 +255,12 @@ async function verify(context: CliContext, project: Project, scratch: string, st
     ...(scenario ? { scenario, model: "scripted", expectations, apiChecks: prepared.apiChecks } : {}), scope: "isolated", ...checked,
   };
   if (checked.kind === "failed") {
-    const code = checked.compiler?.code ?? checked.issue;
+    const code = checked.compiler?.code ?? checked.testFinding?.reason ?? checked.issue;
     const issue: Readonly<Record<string, string>> = {
+      assertion: "The application returned a different result than its test expected",
+      timeout: "The application test timed out waiting for a response",
+      exception: "An application test stopped with an error",
+      generatedOnly: "A test only exercises generated code. Check the application behavior through its implementation",
       previewConnections: "Connect " + (checked.connections ?? []).join(", ") + " before previewing this app",
       previewUpload: "The app upload or database setup failed",
       previewRegistration: "The app could not get a private address",

@@ -11,6 +11,7 @@ import {
   acceptProjectsStopChecks,
   acceptSwarmReviewChecks,
   mayRepairSource,
+  useTestLocation,
   mayRetryRevision,
   emitChecksFailSwarm,
   emitChecksReopenSwarm,
@@ -449,9 +450,15 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse" || issue === "explorerReload"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const compiler = stage === "Types" && outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
+  const hint = outcome?.kind === "failed" && "testFinding" in outcome ? outcome.testFinding : undefined
+  const testFinding = useTestLocation(stage, started && !issue, Boolean(hint)) ? hint : undefined
   const fault = probe && "check" in probe ? probe : undefined
   const last = fault?.check === "assertion" || fault?.check === "order" ? fault.last : undefined
-  const diagnostic = compiler?.code === "TS2307" ? issueGuidance.missingDependency
+  const diagnostic = testFinding?.reason === "assertion" ? "The app returned a different result than expected. Check the action and the data it saved."
+    : testFinding?.reason === "timeout" ? "An application test took too long. Check which action never finished."
+    : testFinding?.reason === "generatedOnly" ? "A test checks only generated code. Exercise the actual app and keep the existing checks."
+    : testFinding ? "An application test stopped with an error. Check the setup and the action it runs."
+    : compiler?.code === "TS2307" ? issueGuidance.missingDependency
     : compiler && ["TS2322", "TS2345", "TS2339"].includes(compiler.code) ? issueGuidance.incompatibleTypes
     : compiler && ["TS1002", "TS1003", "TS1005", "TS1109", "TS1128", "TS1136", "TS1160"].includes(compiler.code)
     ? "A source file has incomplete syntax. Check the reported line and the code just before it."
@@ -463,12 +470,13 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
-  const focus: FailureGuidance["focus"] = compiler ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
+  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? (fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerReload" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
+    ...(testFinding ? { log: `${diagnostic}\nTest · line ${testFinding.line}` } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
     ...(repairable && focus ? { focus } : {}),
     diagnostic,
