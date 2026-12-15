@@ -393,6 +393,7 @@ const normalizeChatMessages = (turns: unknown): ReadonlyArray<Record<string, unk
       ...(typeof entry.clientId === "string" ? { clientId: entry.clientId } : {}),
       ...(Schema.is(SurplusTier)(entry.tier) ? { tier: entry.tier } : {}),
       ...(kind !== undefined ? { kind } : {}),
+      ...(from === "system" && kind === "progress" && entry.failedCheck === true ? { failedCheck: true } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
       ...(typeof entry.createdAt === "number" ? { createdAt: entry.createdAt } : {}),

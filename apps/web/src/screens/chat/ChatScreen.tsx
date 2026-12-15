@@ -141,6 +141,8 @@ function Conversation({ messages, active, undo, verified }: {
   const lastRequest = messages.findLastIndex((message) => message.from === "user")
   const lastReply = messages.findLastIndex((message) => message.from === "agent" && message.kind === "summary")
   const currentErrors = [active.error, active.buildState?.error, active.buildState?.mergeError, active.buildState?.developError]
+  const repaired = (active.checksPassed || active.merged) ? messages.filter((msg, index) =>
+    msg.from === "system" && msg.kind === "progress" && msg.failedCheck && index > lastRequest && index < lastReply) : []
   const retried = (active.checksPassed || active.merged) && messages.some((msg, index) =>
     msg.kind === "error" && !currentErrors.includes(msg.text) && index > lastRequest && index < lastReply)
   return messages.map((msg, index) => {
@@ -159,7 +161,13 @@ function Conversation({ messages, active, undo, verified }: {
           {earlierFailure ? <span className="font-medium">Earlier attempt failed</span> : null}
           {msg.tier && user ? <span className="mt-1 block text-xs text-muted-foreground">{msg.tier} · {modelName(msg.tier)}</span> : null}
           {plan ? <p>Your plan is ready.</p> : msg.text ? <p className="whitespace-pre-wrap">{msg.text}</p> : null}
-          {verified && retried && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
+          {index === lastReply && repaired.length ? (
+            <details className="mt-1 text-sm text-muted-foreground">
+              <summary className="cursor-pointer">Earlier failed checks</summary>
+              {repaired.map((attempt) => <p key={attempt.id} className="mt-1 whitespace-pre-wrap">{attempt.text}</p>)}
+            </details>
+          ) : null}
+          {verified && (retried || repaired.length > 0) && index === lastReply ? <p className="mt-1 text-sm font-medium">Checks passed. Preview ready.</p> : null}
           {msg.attachments?.length ? <AttachmentChips attachments={msg.attachments} variant="sent" className={msg.text ? "mt-2" : undefined} /> : null}
         </div>
         {index === lastRequest ? undo : null}

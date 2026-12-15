@@ -1,7 +1,7 @@
 // spec/swarm/index.md, "Story: Give a goal and let it run"; spec/swarm/index.md, "Story: Work in parallel, always"; spec/swarm/index.md, "Story: Wire and tool bindings for goals and swarm"
 import { assert, it } from "@effect/vitest"
 import { builderPerson, checksRunKey, ids, pushId } from "@vc/kit"
-import type { CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId } from "@vc/kit"
+import type { BuildOwner, CellRef, InstanceKey, Reply, Signal, SurplusTier, ThreadId } from "@vc/kit"
 import { inCells, sendHttp } from "@vc/harness"
 import { Twins, startTwins } from "@vc/twins"
 import { SwarmProviders, makeSwarmProviders, swarmWithAdmission } from "../src/index.ts"
@@ -75,7 +75,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
       }))(snapshot.json)
       return found.state.twins.harness.handoffs.filter(({ prompt }) => prompt.startsWith(`Execute swarm task ${name}-t`))
     }
-    const starts = (name: string, tier: SurplusTier) => effect {
+    const starts = (name: string, tier: SurplusTier, owner?: BuildOwner) => effect {
       const accepted = try workers(name)
       const messages = cells.inFlight().flatMap(({ body, key, to }) =>
         body.kind === "wire" && body.wire === "swarmDispatchChat" ? [{ msg: body.msg, key, to }] : [])
@@ -91,7 +91,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
         const { id, branch } = worker
         const task = worker.prompt.split(" ")[3]
         try same(branch, `thread/${thread}`)
-        try same(msg, { thread, person, tier, handoff: { id, status: "running", task, branch } })
+        try same(msg, { thread, ...(owner ? { person: owner.person, owner } : { person }), tier, handoff: { id, status: "running", task, branch } })
         linked.set(task, { thread, receipt: id })
       }
       try same(new Set([...linked.values()].map(({ thread }) => thread)).size, accepted.length)
@@ -100,7 +100,14 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const snap0 = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "readGoal initial")
     try same(snap0.state.phase, "Draft")
-    const request = { instruction: "Show available days on a booking calendar.", tasks: 3 }
+    const request = { instruction: "Show available days on a booking calendar.", tasks: 3, startable: 2 }
+    const calendar = ["Build the date grid.", "List available time slots.", "Connect the picker and the grid."]
+    const planReply = (tasks: ReadonlyArray<string>) => effect {
+      const response = try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, {
+        body: { reply: { kind: "text", text: JSON.stringify({ summary: "Build the booking calendar.", tasks }) } },
+      }))
+      try same(response.status, 200)
+    }
     const generation = () => ({ org, project, operation: ids.make("IdemKey"), usage: cells.usage })
     for (const [address, secrets] of [
       ["", cells.secrets],
@@ -125,6 +132,7 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try cells.settle()
     const draft = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "missing goal instruction")
     try same([draft, cells.usageReadings()], [snap0, []])
+    try planReply(calendar)
     try original.command({ kind: "outside", type: "swarm.plan", body: { ...planInput, ...request }, id: "out-plan-1" })
     try original.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-1" })
     try original.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "out-disp-2" })
@@ -137,6 +145,10 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const first = linked.get(`${project}-t1`)
     const second = linked.get(`${project}-t2`)
     if (!first || !second) throw new UnexpectedReply({ label: "Missing parallel task" })
+    for (const { prompt, branch } of try workers(project)) {
+      const own = branch === `thread/${first.thread}` ? 0 : 1
+      try same(calendar.filter((part) => prompt.includes(part)), [calendar[own]])
+    }
     try cells.deliverAll()
 
     const snap1 = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", base, ids.make("IdemKey")), "readGoal running")
@@ -165,8 +177,10 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     try original.command({ kind: "outside", type: "swarm.handIn", body: completed, id: "out-handin-late" })
     try reject(harness, 503)
     const message = "Show the next month in the calendar"
-    eligible = ids.make("PersonId")
-    const nextBuilder = cells.transport(memberOf(org, eligible))
+    const colleague = ids.make("PersonId")
+    const nextOwner = { person: colleague, tenure: "second" }
+    eligible = colleague
+    const nextBuilder = cells.transport({ ...memberOf(org, colleague), owner: nextOwner })
     const steered = try done<GoalSnapshot>(try nextBuilder.tool("swarm_steerTask", { ...base, thread: first.thread, message, which: "Unchecked" }, ids.make("IdemKey")), "steer handed-in task")
     try same([steered.state.running, steered.readyForReview], [2, 0])
     try original.command({ kind: "outside", type: "swarm.fail", body: completed, id: "previous-worker-during-steer" })
@@ -249,10 +263,9 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     }
     const text = "Define a calendar and verify its available days"
     try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text } } }))
+    try reject(harness, 403)
     try rt.command({ kind: "outside", type: "swarm.plan", key: blockedKey, body: { person, instruction: "Verify available dates.", tasks: 1, startable: 1, limit: 1 }, id: "refused-plan" })
     try cells.settle()
-    try reject(harness, 403)
-    try rt.command({ kind: "outside", type: "swarm.dispatch", key: blockedKey, body: { person }, id: "refused-start" })
     try cells.settle()
     try cells.deliverAll()
     try same(try counts(), [1, 0, 0, 1, 0])
@@ -296,32 +309,42 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     const failedKey = failed.goal as InstanceKey
     try reject("/llm/anthropic/v1/messages", 400)
     const instruction = "Exclude unavailable days from the calendar."
-    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, instruction, tier: "High", tasks: 1, startable: 1, limit: 1 }, id: "fail-planning" })
+    try rt.command({ kind: "outside", type: "swarm.plan", key: failedKey, body: { person, instruction, tier: "High", tasks: 3, startable: 3, limit: 2 }, id: "fail-planning" })
     try cells.settle()
-    try rt.command({ kind: "outside", type: "swarm.dispatch", key: failedKey, body: { person }, id: "fail-dispatch" })
     try cells.settle()
-    try cells.deliverAll()
     const deferred = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", failed, ids.make("IdemKey")), "read refused planning")
-    try same([deferred.state.waiting, deferred.state.running], [1, 0])
+    try same([deferred.state.waiting, deferred.state.running, deferred.state.ready, deferred.state.branches], [2, 0, 1, 2])
+    const [retryThread] = cells.inFlight().flatMap(({ body, key }) => body.kind === "wire" && body.wire === "swarmTaskChat" &&
+      Schema.is(Schema.Struct({ state: Schema.Literal("Waiting"), reservation: Schema.Literal(1) }))(body.msg) ? [key] : [])
+    if (!retryThread) throw new UnexpectedReply({ label: "Missing first reserved thread" })
+    try cells.deliverAll()
+    try same(try workers(failed.goal), [])
     try same(cells.usageReadings(), billed)
     const replay = ids.make("IdemKey")
-    try transport.tool("swarm_retryTask", failed, replay)
+    const retryOne = { ...failed, thread: retryThread }
+    eligible = colleague
+    try planReply(calendar)
+    try nextBuilder.tool("swarm_retryTask", retryOne, replay)
     try cells.settle()
     try cells.advance(2_000)
-    try transport.tool("swarm_retryTask", failed, replay)
+    try nextBuilder.tool("swarm_retryTask", retryOne, replay)
     try same(cells.usageReadings().slice(billed.length).flatMap((line) => line.kind === "surplus" ? [line.model] : []), ["gpt-6.3-astra"])
     try check((try prompts()).at(-1)?.includes(instruction) === true, "Retry preserved the builder's original goal")
-    const replanned = try starts(failed.goal, "High")
+    const replanned = try starts(failed.goal, "High", nextOwner)
     try same([...replanned.keys()], ["planning-failed-t1"])
+    try same(replanned.get("planning-failed-t1")?.thread, retryThread)
+    const one = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", failed, ids.make("IdemKey")), "only the requested retry")
+    try same([one.state.retrying, one.state.waiting, one.state.ready, one.state.branches], [1, 1, 1, 2])
+    eligible = person
     try cells.deliverAll()
 
     const mixed = { ...base, goal: "mixed" }
     const mixedKey = mixed.goal as InstanceKey
+    try planReply(calendar.slice(0, 2))
+    try reject(harness, 403)
     try rt.command({ kind: "outside", type: "swarm.plan", key: mixedKey, body: { person, instruction: "Build a calendar and a date picker.", tasks: 2, startable: 2, limit: 2 }, id: "mixed-plan" })
     try cells.settle()
     const paid = cells.usageReadings()
-    try reject(harness, 403)
-    try rt.command({ kind: "outside", type: "swarm.dispatch", key: mixedKey, body: { person }, id: "mixed-dispatch" })
     try cells.settle()
     const partial = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", mixed, ids.make("IdemKey")), "one worker refused")
     try same([partial.state.waiting, partial.state.running, partial.state.branches], [1, 1, 2])
@@ -388,13 +411,16 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
 
     const release = { ...base, goal: "released" }
     const releaseKey = release.goal as InstanceKey
-    try rt.command({ kind: "outside", type: "swarm.plan", key: releaseKey, body: { person, ...request, startable: 2, limit: 2 }, id: "release-plan" })
+    const owner = { person, tenure: "first" }
+    const releasePlan = { kind: "outside" as const, type: "swarm.plan", key: releaseKey, body: { person, owner, ...request, limit: 2 }, id: "release-plan" }
+    try planReply(calendar)
+    try rt.command(releasePlan)
     try cells.settle()
-    try rt.command({ kind: "outside", type: "swarm.dispatch", key: releaseKey, body: { person }, id: "release-dispatch" })
+    try rt.command(releasePlan)
     try cells.settle()
     const running = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", release, ids.make("IdemKey")), "two assigned workers")
     try same([running.state.running, running.state.blocked], [2, 1])
-    const pair = [...(try starts(release.goal, "Normal")).values()]
+    const pair = [...(try starts(release.goal, "Normal", owner)).values()]
     try cells.deliverAll()
     const [a, b] = pair
     if (!a || !b) throw new UnexpectedReply({ label: "Missing review pair" })
@@ -414,6 +440,34 @@ it.live(`Give a goal and let it run: planGoal, dispatch, checks wires, auto-merg
     }
     const final = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", release, ids.make("IdemKey")), "released threads settle once")
     try same([final.state.phase, final.state.merged, final.state.dropped, final.state.ready, final.state.blocked], ["Stopped", 1, 1, 1, 0])
+    const beforePause = cells.usageReadings()
+    for (const name of ["paused", "stopped"]) {
+      const address = { ...base, goal: name }
+      const target = name as InstanceKey
+      try rt.command({ kind: "outside", type: "swarm.plan", key: target, body: { person, ...request, startable: 2, limit: 2 }, id: `plan-${name}` })
+      if (name === "paused") {
+        try rt.command({ kind: "signal", signal: wireSignal(orgCell, projectCell, target, "billingPauseSwarm", { paused: true }, 28) })
+      } else {
+        try transport.tool("swarm_stopGoal", address, ids.make("IdemKey"))
+      }
+      try cells.settle()
+      const { state } = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", address, ids.make("IdemKey")), name)
+      try same([state.phase, state.paused], name === "paused" ? ["Running", true] : ["Stopped", false])
+      try same([state.branches, state.running, try workers(name)], [0, 0, []])
+      try same(cells.usageReadings(), beforePause)
+    }
+    for (const [number, tasks] of [[1, ["Missing a task."]], [2, ["First", " FIRST  "]], [3, ["First", "  "]]] as const) {
+      const name = `malformed-${number}`
+      const before = cells.usageReadings().length
+      try planReply(tasks)
+      try rt.command({ kind: "outside", type: "swarm.plan", key: name as InstanceKey, id: name,
+        body: { person, instruction, tasks: 2, startable: 2, limit: 2 } })
+      try cells.settle()
+      try cells.settle()
+      const refused = try done<GoalSnapshot>(try transport.tool("swarm_readGoal", { ...base, goal: name }, ids.make("IdemKey")), name)
+      try same([refused.state.running, refused.state.waiting, try workers(name)], [0, 2, []])
+      try same(cells.usageReadings().length, before + 1)
+    }
     try cells.close()
   }
 })

@@ -730,7 +730,9 @@ composer. Narrow screens stack the preview and chat. Earlier failed attempts
 remain readable as history, with current errors shown separately. When a
 retry of the same request passes, keep the earlier failure in history even
 after merging or preview expiry. Show a ready preview only while the
-checked revision is live.
+checked revision is live. After an automatic repair, keep the earlier
+diagnoses together in a collapsed history under the reply. Ordinary
+progress messages do not count as failed attempts.
 
 **Undo** beside the last completed request compares that change against
 the exact thread head, or main after merging. A builder confirms the
@@ -949,6 +951,10 @@ pure val eval_witness_sometimesAllKindsRun =
 
 ```quint
 pure def sometimesStoppedButOpen(t: Thread): bool = t.stage == Working and t.agents == 0
+
+pure val eval_witness_sometimesStoppedButOpen =
+  (("chatStartThread", ProjectChat), ("spawnSubagent", Agent), ("stopSubagent", Person),
+   ("runCommand", Agent), ("stopAgent", Person))
 ```
 
 ## Story: Decide what waits on me

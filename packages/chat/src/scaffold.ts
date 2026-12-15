@@ -16,6 +16,7 @@ export interface ThreadTurn {
   readonly clientId?: string
   readonly role: ThreadTurnRole
   readonly kind: ThreadTurnKind
+  readonly failedCheck?: true
   readonly action?: ThreadTurnAction
   readonly mode?: Mode
   readonly tier?: SurplusTier
