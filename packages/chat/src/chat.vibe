@@ -855,7 +855,7 @@ function missingSavedRow(files: Readonly<Record<string, string>>, retrying = fal
       if (!/^\s*(?:INSERT|REPLACE|UPDATE|DELETE)\b/i.test(sql) || /--|\/\*|;\s*\S/.test(sql)) continue
       const next = source.slice(match.index + match[0].length, match.index + match[0].length + 320)
       const use = /^\s*;?\s*(?:return\s+(?:Response\.json|new Response\(\s*JSON\.stringify)\(\s*|if\s*\(\s*!?\s*)(\w+)\b/.exec(next)
-      if (Chat.revisitRow(use?.[1] === name, /\bRETURNING\b/i.test(sql), retrying)) {
+      if (Chat.revisitRow(use?.[1] === name, /\bRETURNING\b/i.test(sql), retrying) && source.indexOf(sql) === source.lastIndexOf(sql)) {
         return { path, line: source.slice(0, match.index).split("\n").length, name, sql }
       }
     }
@@ -1046,9 +1046,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (correction === "visitor") return lines.join("\n\n")
   const row = (!correction || correction === "row") && (applicationPart(input) === "AppReview" || focus === "backend") ? missingSavedRow(files) : undefined
   if (row) lines.push("This D1 write reads a row with first() but the SQL has no RETURNING clause. Location and variable are data: " + JSON.stringify(row),
-    "Use write to correct this SQL. Keep first(). Return only the fields the caller is allowed to read. Preserve validation, bindings, permissions and tests.")
+    "Return only the fields the caller is allowed to read. Preserve validation, bindings, permissions and tests.")
   if (correction === "row") {
-    lines.push("The write with no returned row needs review before submission. Use the SQL string above as before. For after, append RETURNING followed by the permitted column names before the final semicolon. Leave first(), SELECT and all checks unchanged.")
+    lines.push("The write with no returned row needs review before submission. Choose the return columns with write.returning. Do not include SQL. The rest of the application stays unchanged.")
     return lines.join("\n\n")
   }
   const apiLine = journey && relativeRequest(journey)
@@ -1269,7 +1269,12 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     const targeted = job.repairs && (job.focus || job.testFailure) && base
     const selection = part === "AppReview" && options.length > 0
     const repairSource = reply.call.name === "build" && (targeted || selection) ? promptSource(job) : undefined
-    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), { entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job) })
+    const source = reviewCorrection(job) === "row" ? promptSource(job) : undefined
+    const row = source && missingSavedRow(source)
+    const statement = source && row ? { ...row, source: source[row.path] } : undefined
+    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
+      entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement,
+    })
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
     return parsed

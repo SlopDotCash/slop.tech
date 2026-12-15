@@ -517,12 +517,13 @@ For a list, match the records returned by the server to the array the
 interface renders. D1 returns the array in `results` for a list query.
 A call to `first()` returns the row itself or null. When a new Worker
 uses the result of a literal write as a row without asking the database
-to return one, point the agent to the statement. Request a correction
-once before submission. Have it return only the fields the caller can
-read or use the write result if the route needs no row. Do not infer a
-projection from private columns, expressions or a different query.
-Keep the query
-metadata out of the records. During review and a failed request, point
+to return one, point the agent to the statement. For a unique statement,
+request a correction once before submission. Ask for the column names
+the caller may read. Accept one to 32 distinct simple names. Quote each
+as an identifier. Never accept a wildcard, an expression, a duplicate
+or a second change in the same correction. Add the projection before
+the semicolon and return the module to review. Preserve the write, its
+parameters, other queries and checks. Keep query metadata out of the records. During review and a failed request, point
 out a single row being unpacked as a list. Let the agent check the
 selected columns and correct the binding. In the initial review, a
 numbered correction stages only the selected changes and returns the
@@ -876,6 +877,14 @@ pure def revisitRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool
 pure def lawReviewSavedRow(consumedWrite: bool, returnsRow: bool, retrying: bool): bool =
   (revisitRow(consumedWrite, returnsRow, retrying) implies (consumedWrite and not(returnsRow) and not(retrying))) and
     revisitRow(true, false, false)
+
+pure def mayReturnColumns(matches: int, columns: int, distinctNames: int): bool =
+  matches == 1 and columns > 0 and columns <= 32 and columns == distinctNames
+
+pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNames: int): bool =
+  (mayReturnColumns(matches, columns, distinctNames) implies
+    (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
+  mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

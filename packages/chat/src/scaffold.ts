@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { mayOfferClosing, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -226,6 +226,15 @@ export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftI
   }
   return undefined
 }
+const SavedColumns = Schema.Struct({
+  returning: Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/)))
+    .check(Schema.isMinLength(1), Schema.isMaxLength(32))
+    .annotate({ description: "Names of the table columns to return after saving, in order. Only public fields the caller needs. No SQL." }),
+})
+const returnRow = {
+  name: "write", description: "Add RETURNING to this write and review the saved fields. Leave the rest of the program unchanged.",
+  input_schema: Schema.toJsonSchemaDocument(SavedColumns, strict).schema,
+}
 const Question = Schema.Struct({ question: Schema.NonEmptyString })
 const plan = {
   name: "plan",
@@ -288,7 +297,10 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
     input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry
       : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
-  if (correction) return allShown ? [write] : [write, inspect]
+  if (correction) {
+    const edit = correction === "row" ? returnRow : write
+    return allShown ? [edit] : [edit, inspect]
+  }
   const review = choices ? reviewChoices : confirmReview
   const submit = !committed || !repair ? build : repair === "form" ? formRepair
     : repair === "database" ? migrationRepair : choices ? selectRepair : repairRevision
@@ -575,12 +587,14 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       "Keep it brief and specific. Before submitting, consider the original request again. Preserve requested order and permissions consistently, including in Remaining work. If anyone must see saved changes in a fresh browser, use sharedChanges and check those writes.",
     ].join(" ")
   }
+  if (correction === "row") return [
+    guard,
+    "The named database write must return a saved row. Call write with returning: an array of distinct column names. Choose only the fields the caller is authorized to see. Use the schema, API and screen. Exclude credentials, private data and internal metadata. No SQL, code, summary or other edits.",
+  ].join("\n")
   if (correction) return [
     guard,
     "Fix one problem in the staged files. Call write with files: [] and edits: [{path, before, after}]. Match each short before string exactly once. Do not repeat unchanged source. The result will return for review.",
-    correction === "row"
-      ? "Change just the SQL in the named write. Keep the first() call. Append RETURNING with the public fields the page displays. Changing first() to run() would return metadata. Keep the rest of the app exactly as it is."
-      : "Change only server/check.mjs. Use the open page for browser actions and request(path, init) for HTTP. Verify the saved value on the rendered page with await page.getByText(value, {exact: true}).waitFor(). Preserve every existing action and expected result.",
+    "Change only server/check.mjs. Use the open page for browser actions and request(path, init) for HTTP. Verify the saved value on the rendered page with await page.getByText(value, {exact: true}).waitFor(). Preserve every existing action and expected result.",
   ].join("\n")
   if (part === "AppReview") return [
     guard,
@@ -674,7 +688,8 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 
 /** @throws {never} */
 export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false,
-  { entry, part, repairSource, options, insertion }: {
+  { entry, part, repairSource, options, insertion, statement }: {
+    statement?: { readonly path: string; readonly sql: string; readonly source: string }
     insertion?: { readonly path: string; readonly tag: string; readonly handler: string }
     entry?: string
     part?: ApplicationPart
@@ -691,6 +706,17 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return query && (query.paths.length || query.match?.trim()) ? { kind: "inspect", query } : undefined
   }
   if (call.name === write.name) {
+    if (statement) {
+      const saved = Option.getOrUndefined(Schema.decodeUnknownOption(SavedColumns)(call.input, strict))
+      if (!saved) return undefined
+      const { sql, source, path } = statement
+      const count = source.split(sql, 3).length - 1
+      const names = new Set(saved.returning.map(column => column.toLowerCase()))
+      if (!mayReturnColumns(count, saved.returning.length, names.size)) return undefined
+      const projection = saved.returning.map(column => "[" + column + "]").join(", ")
+      const after = sql.replace(/\s*;?\s*$/, end => " RETURNING " + projection + end)
+      return { kind: "write", batch: { files: [], edits: [{ path, before: sql, after }] } }
+    }
     let batch = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Write))(call.input, strict))
     if (!batch && entry) {
       const format = entry === "server/index.mjs" ? WorkerEntry : entry === "src/App.tsx"
