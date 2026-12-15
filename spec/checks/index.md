@@ -198,7 +198,12 @@ identify every missing result by its number in the approved plan, in
 plan order. Report the expected method
 and status of the first one and how many more are missing. Keep the
 report bounded to the 128 approved outcomes. Do not infer any remaining
-failures when the journey itself stopped early. For a failed API call, report the
+failures when the journey itself stopped early. If an assertion interrupts
+the journey after some responses were seen, send the positions of the
+remaining unobserved results to the agent for review. Exclude a result
+already tied to the assertion. Keep pending responses separate from
+failed checks in Plan. Never send the values used in the assertion.
+For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.

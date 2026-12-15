@@ -469,7 +469,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const control = useJourneyStep(stage, started, !!step) && step
     ? { control: step.line, ...(fault?.check === "disabled" && { disabled: true as const }) } : undefined
   const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
-    : fault?.check === "assertion" ? { assertion: fault.at.line }
+    : fault?.check === "assertion" ? { assertion: fault.at.line, ...(fault.unseen && { unseen: fault.unseen }) }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerReload" || issue === "explorerEmpty" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {

@@ -628,7 +628,15 @@ value and retain the original browser interactions. Never select an arbitrary ma
 fails, show the agent its exact location and the immediately preceding
 steps from the submitted journey. Separate the failed expression from
 the earlier steps so an unrelated successful assertion cannot misdirect
-the repair. For a rendered control, start with its element and component
+the repair. For a direct API read, trace the returned fields through the
+handler and saved data. Changing a browser type cannot repair a direct
+request. If a submitted assertion interrupts the journey after some
+expected results were seen, give the agent the remaining positions as
+a checklist. Review the first proposed correction against these remaining
+outcomes before resubmitting. Preserve prior assertions. Verify shared
+data in a second browser. Only checks can confirm which results failed.
+Keep this review inside the same repair attempt.
+For a rendered control, start with its element and component
 types. For small corrections prefer a few unique tokens over a copy of
 a long indented block. If the assertion points to a planned
 response, prioritize that endpoint and its required status. Check the
@@ -863,6 +871,15 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def reviewInterruptedJourney(repair: bool, staged: bool, pending: int, count: int): bool =
+  repair and not(staged) and pending > 0 and pending < count
+
+pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: int, count: int): bool =
+  (reviewInterruptedJourney(repair, staged, pending, count) implies
+    (repair and not(staged) and 0 < pending and pending < count)) and
+  reviewInterruptedJourney(true, false, 1, 2) and
+  not(reviewInterruptedJourney(true, true, pending, count))
 
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)

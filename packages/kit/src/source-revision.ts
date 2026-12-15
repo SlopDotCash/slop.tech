@@ -234,7 +234,7 @@ export const RevisionActivity = Schema.Struct({
 })
 export const RepairFocus = Schema.Union([
   CompilerFinding, TestFinding,
-  Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }),
+  Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)), unseen: Schema.optionalKey(AdditionalExpectations) }),
   Schema.Struct({ control: coordinate, disabled: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload"]),
 ])

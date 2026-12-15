@@ -1421,7 +1421,7 @@ it.live(`Finish imported modules, review every batch and repair the submitted ca
     try check(bareNames.every(name => serverBuiltin(false, name) && !serverBuiltin(true, name)),
       "only server and test modules can use Node built-ins without installing a package")
     const brief = "Read the plant catalog."
-    const apiChecks = [{ method: "GET", path: "/api/plants", status: 200, story: brief }]
+    const apiChecks = ["/api/plants", "/api/plants/latest"].map(path => ({ method: "GET", path, status: 200, story: brief }))
     const catalogPage = (title: string) => ({
       path: "src/App.tsx",
       content: `import "./theme"
@@ -1544,7 +1544,7 @@ export default function App() {
     const from: CellRef = { kind: "project", org: catalog.org, project: catalog.project }
     const runKey = catalogState.buildState.runKey as InstanceKey
     const signal = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
-      runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2 }, expectation: 1,
+      runKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { assertion: 2, unseen: [2] }, expectation: 1,
       diagnostic: "The last request was GET with HTTP 201.",
     }, 33)
     const worker = "server/index.mjs"
@@ -1559,13 +1559,20 @@ export default function App() {
       { kind: "tool_use", name: "build", input: {
         summary: "Return the expected response for the plant catalog.", edits: [correction],
       } },
+      { kind: "tool_use", name: "write", input: { files: [], edits: [{
+        path: "server/check.mjs", before: "await site.page.getByRole", after: 'assert.equal((await request("/api/plants/latest")).status, 200); await site.page.getByRole',
+      }] } },
+      { kind: "tool_use", name: "build", input: { summary: "Check the newest plant as well." } },
     )
     const runtime = try fresh.cells.at(target)
     try runtime.command({ kind: "signal", signal: { ...signal, cause: { cell: from, area: "checks", key: runKey, seq: 33 } } })
     try fresh.cells.deliverAll()
     const requests = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const repair = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(requests.json)
-    const focus = repair.messages.at(-1)?.prompt ?? ""
+    const focus = repair.messages.at(-3)?.prompt ?? ""
+    const rest = repair.messages.at(-2)?.prompt ?? ""
+    try check(rest.includes("Review the remaining backend checks") && rest.includes("GET /api/plants/latest → HTTP 200") &&
+      !rest.includes("GET /api/plants → HTTP 200"), "review only later checks in the same repair")
     try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
       focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
     try check(focus.includes("That whole batch was discarded") && focus.includes("Preserve the expected status"),
@@ -1593,7 +1600,7 @@ export default function App() {
       try fresh.cells.deliverAll()
       if (seq === 34) {
         const saved = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/check.mjs`, { headers: repoHeaders }))
-        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")'),
+        try check(saved.text.includes('getByText("Fern", { exact: true })') && saved.text.includes('request("/api/plants")') && saved.text.includes('request("/api/plants/latest")'),
           "narrow the browser match without dropping the approved API check")
       }
       if (seq === 36) {
