@@ -1421,7 +1421,7 @@ export default function App() {
 }`,
     })
     const submitReview = (title?: string) => ({
-      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", files: title ? [catalogPage(title)] : [] },
+      kind: "tool_use", name: "build", input: { summary: "Check the catalog.", ...(title ? { files: [catalogPage(title)] } : {}) },
     })
     const migration = "CREATE TABLE plants (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"
     try scriptReplies(fresh.endpoints.llm,
@@ -1435,7 +1435,7 @@ export default function App() {
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        sourceCode: 'import "missing-router"\n' + catalogPage("Load").content,
+        declarations: 'import "missing-router"', sourceCode: catalogPage("Load").content,
         files: [
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
@@ -1471,6 +1471,7 @@ export default function App() {
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
     try same(reviews.length, 3)
+    try check(reviews.every(({ prompt }) => prompt.includes("only a short summary")), "confirm unchanged files without resubmitting them")
     try check(reviews[0]?.prompt.includes("plant-labels") && !reviews[0]?.prompt.includes("server-catalog") &&
       reviews[1]?.prompt.includes("server-catalog") && reviews[2]?.prompt.includes("Show plants"),
       "a submission confirms only visible modules, and an edited module returns for review")

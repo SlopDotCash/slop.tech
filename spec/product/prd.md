@@ -496,8 +496,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   If a batch includes an absolute path, discard every file in the
   batch and request a corrected write within the same recovery limit.
   Review every module before the first server build. A draft larger
-  than one prompt continues through successive reviews. After an edit,
-  include the changed module again. The same approval covers this work.
+  than one prompt continues through successive reviews. Confirm each
+  batch with a short summary. Keep its source unchanged until a correction
+  is needed, then review the changed module again. The same approval
+  covers this work.
   If the model stalls again before changing any files, stop the attempt.
   The first full commit must fail Types on a server-only module.
   Route its diagnostic through Containers, Checks and Chat.

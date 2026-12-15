@@ -427,6 +427,10 @@ For the first write of each missing part, the agent can give the source
 directly. Place it at the Worker, page or journey entry point. With the
 first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
+For the first interface, ask for imports and type declarations before
+the component. Join them in that order in the same module. A complete
+module also works on its own. Reject a file name or blank text in
+place of code, including in separately supplied declarations.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -454,7 +458,11 @@ Review the exact content of every staged file. When the draft exceeds
 one prompt, bring the modules still
 due for review to the front of the next prompt. A submission confirms
 only unchanged files shown to that review or confirmed earlier. Writing
-a new version cancels that module's confirmation. Reading files alone
+a new version cancels that module's confirmation. Ask for just a short
+summary to confirm a review and a separate write to correct a file.
+Accept a summary alone only during a staged application review.
+If a submission includes edits, check and review them as usual.
+Reading files alone
 cannot confirm a review. Continue automatically under the same approval
 and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project

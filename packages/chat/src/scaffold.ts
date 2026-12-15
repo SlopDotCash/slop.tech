@@ -104,11 +104,13 @@ const Edit = Schema.Struct({
 const Write = Schema.Struct({
   files: Schema.Array(SourceFile),
   edits: Schema.optional(Schema.Array(Edit).check(Schema.isMaxLength(50))),
-  remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))),
+  remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))).annotate({
+    description: "Only extra modules still to write for this part. Omit if complete. Exclude supplied files, other parts and setup files.",
+  }),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
 const SourceCode = Schema.NonEmptyString.check(Schema.makeFilter((text) =>
-  !/^(?:[\w.-]*\/)*[\w.-]+\.(?:[jt]sx?|mjs|sql)$/.test(text.trim())))
+  text.trim().length > 0 && !/^(?:[\w.-]*\/)*[\w.-]+\.(?:[jt]sx?|mjs|sql)$/.test(text.trim())))
 const Entry = Schema.Struct({
   sourceCode: SourceCode.annotate({ description: "Full source code as a string. Include the imports and exports. Never give a file name." }),
   files: Schema.optional(Write.fields.files).annotate({ description: "Other files only. Omit if none." }),
@@ -118,6 +120,24 @@ const Entry = Schema.Struct({
 const WorkerEntry = Schema.Struct({
   initialSql: Schema.NullOr(SourceCode).annotate({ description: "SQL to create the initial SQLite tables or null if none. Never give a file name." }),
   ...Entry.fields,
+  sourceCode: SourceCode.annotate({
+    description: "Full Worker source with export default { async fetch(request, env) { ... } }. For D1 lists use const { results } = await env.DB.prepare(sql).all() and return Response.json(results). Use a stable tie breaker for equal timestamps.",
+  }),
+})
+const InterfaceEntry = Schema.Struct({
+  declarations: Schema.NullOr(SourceCode).annotate({
+    description: "Source before the component, or null if none. Include imports, e.g. import { useEffect, useState } from 'react', then define the record types. Hooks are runtime functions. Never use import type for a hook. Match the API fields.",
+  }),
+  ...Entry.fields,
+  sourceCode: SourceCode.annotate({
+    description: "Rest of the module starting with export default function App(). Connect each input to state. Submit the typed value. Reload the server data after a successful save.",
+  }),
+})
+const JourneyEntry = Schema.Struct({
+  ...Entry.fields,
+  sourceCode: SourceCode.annotate({
+    description: "Complete Node source. Check the planned HTTP results using request, then use site.page for the main action. For shared changes use distinct multi-word values and verify exact text after reload and on const other = await site.open(), which is a Page.",
+  }),
 })
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
@@ -125,6 +145,7 @@ const DataFlow = Schema.Literals(["static", "thisBrowser", "serverRead", "shared
 const ProposedPlan = Schema.Struct({ dataFlow: Schema.optional(DataFlow), apiChecks: Schema.optional(ApiChecks), requirements: Requirements, server: Schema.optional(Schema.Boolean) })
 const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Requirements, files: Schema.Array(SourceFile) })
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
+const Confirmation = Schema.Struct({ summary: Build.fields.summary })
 const strict = { onExcessProperty: "error" } as const
 const packages = Schema.Record(Schema.String, Schema.String)
 const RuntimeManifest = Schema.fromJsonString(Schema.Struct({ dependencies: packages, devDependencies: packages }))
@@ -189,6 +210,10 @@ const plan = {
 }
 const design = { name: "design", description: "Update the screens and interactions for a checked preview.", input_schema: Schema.toJsonSchemaDocument(Design, strict).schema }
 const build = { name: "build", description: "Submit all staged changes for checks. Set server for a backend. Omit requirements and apiChecks when implementing an approved plan.", input_schema: Schema.toJsonSchemaDocument(Schema.Struct({ ...Build.fields, server: Schema.Boolean }), strict).schema }
+const confirmReview = {
+  name: build.name, description: "Confirm the batch you just reviewed with a short summary. To fix a file, call write instead.",
+  input_schema: Schema.toJsonSchemaDocument(Confirmation, strict).schema,
+}
 const inspect = { name: "inspect", description: "Read staged files by path. For committed files pass paths or use paths: [] and a non-empty literal match. No edits.", input_schema: Schema.toJsonSchemaDocument(Inspect, strict).schema }
 const write = { name: "write", description: "Stage changed files using relative paths without a leading slash, or exact edits to existing source. Optionally note what remains. Continue automatically. Finish with build.", input_schema: Schema.toJsonSchemaDocument(Write, strict).schema }
 
@@ -204,15 +229,16 @@ export interface CoordinatorContext {
 }
 
 /** @throws {never} */
-export function coordinatorTools({ mode, phase, committed, entry }: CoordinatorContext) {
+export function coordinatorTools({ mode, phase, committed, entry, part }: CoordinatorContext) {
   const stage = entry ? {
     name: write.name,
-    description: "Provide sourceCode as the full source of " + entry + ". Use files only for additional modules." +
-      (entry === "server/index.mjs" ? " Provide initialSql as initial SQLite statements or null if none are needed." : ""),
-    input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry : Entry, strict).schema,
+    description: (entry === "src/App.tsx" ? "Give the imports and types in declarations, then the rest of src/App.tsx in sourceCode."
+      : "Provide sourceCode as the full source of " + entry + ".") + " Use files only for additional modules.",
+    input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry
+      : entry === "src/App.tsx" ? InterfaceEntry : JourneyEntry, strict).schema,
   } : write
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
-    : phase === "staged" ? [stage, build] : [stage, build, question]
+    : phase === "staged" ? [stage, part === "AppReview" ? confirmReview : build] : [stage, build, question]
   return committed || phase === "staged" ? [...tools, inspect] : tools
 }
 
@@ -364,7 +390,9 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
     ] : []),
     "Use relative paths without a leading slash. Do not repeat unchanged files. Use write to stage each batch, then build to submit them all together.",
     "Return complete contents only for changed files under src/, server/, test/ or their apps/<name>/ and packages/<name>/ equivalents. Use existing dependencies. Leave tooling, deployments, generated files and locks alone. Do not weaken tests.",
-    "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order. To submit staged changes without further edits, call build with files: [].",
+    "For a small change to a large file use write with files: [] and edits: [{path, before, after}]. Match before exactly once in the source shown. Edits apply in order.",
+    part === "AppReview" ? "Confirm reviewed files with build using only a summary. Use write for any corrections."
+      : "To submit staged changes without further edits, call build with files: [].",
     ...(!committed ? [
       `Installed runtime packages: ${runtimePackages}. Use only these packages, platform APIs and files you supply. Tailwind v4 is loaded already. The app mounts your default export. Leave src/Screen.tsx, src/workspace.vibe, src/main.tsx and tooling intact.`,
     ] : []),
@@ -377,6 +405,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair }: Coord
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs using export default { fetch: handle } and async function handle(request, env, ctx) {...} with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
       "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING * to get the saved row. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. The check verifies that data was actually saved.",
       "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. When the project already has migrations, append to its existing folder after the last numbered file. Never edit a migration in Git. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. When accounts are required, authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
+      "For an ordinary D1 app omit server/resources.json. Do not request optional settings, secrets or services unless required by the approved plan.",
       'When the app needs uploads add server/resources.json with {"buckets":["UPLOADS"]}. Up to eight distinct uppercase bucket names. Each is a private R2 store, e.g. env.UPLOADS.put(key, bytes) and .get(key). Validate size and content, check ownership, keep metadata in DB, and test uploading and reading the file.',
       'For background jobs declare schedules like ["*/5 * * * *"] in server/resources.json and implement scheduled({cron,scheduledTime}, env, ctx) next to fetch. Use ctx.waitUntil for deferred work. Make each run idempotent.',
       'For app signing keys declare {"generatedKeys":["SESSION_KEY"]} in server/resources.json. Each branch gets its own server-only 64-character hex key. Rotation can expire sessions. Never use this key to encrypt stored data or as an external credential. For nonsecret environment values use {"settings":["REGION"]}. An owner must grant those separately. In server/check.mjs you may export const testBindings = { REGION:"local" } for disposable settings or secrets only.',
@@ -422,7 +451,7 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 }
 
 /** @throws {never} */
-export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false, entry?: string): ParsedCodePlan | undefined {
+export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false, entry?: string, part?: ApplicationPart): ParsedCodePlan | undefined {
   if (call.name === question.name) {
     const text = Option.getOrUndefined(Schema.decodeUnknownOption(Question)(call.input, strict))?.question.trim()
     return text ? { kind: "question", text } : undefined
@@ -434,11 +463,13 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   if (call.name === write.name) {
     let batch = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Write))(call.input, strict))
     if (!batch && entry) {
-      const format = entry === "server/index.mjs" ? WorkerEntry : Entry
+      const format = entry === "server/index.mjs" ? WorkerEntry : entry === "src/App.tsx"
+        ? Schema.Struct({ ...Entry.fields, declarations: Schema.optional(InterfaceEntry.fields.declarations) }) : Entry
       const result = Schema.decodeUnknownOption(Schema.toCodecJson(format))(call.input, strict)
       if (Option.isNone(result)) return undefined
       const source = result.value
-      const files = [{ path: entry, content: source.sourceCode }]
+      const prefix = "declarations" in source && typeof source.declarations === "string" ? source.declarations + "\n" : ""
+      const files = [{ path: entry, content: prefix + source.sourceCode }]
       if ("initialSql" in source && typeof source.initialSql === "string") {
         files.push({ path: "server/migrations/0001_schema.sql", content: source.initialSql })
       }
@@ -452,6 +483,10 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     return text ? { kind: "plan", text, dataFlow: proposal?.dataFlow, server: proposal?.server, apiChecks: proposal?.apiChecks } : undefined
   }
   if (call.name !== design.name && call.name !== build.name) return undefined
+  if (call.name === build.name && staged && part === "AppReview") {
+    const confirmation = Option.getOrUndefined(Schema.decodeUnknownOption(Confirmation)(call.input, strict))
+    if (confirmation?.summary.trim()) return validatedChanges({ files: [], summary: confirmation.summary }, hasApp, staged)
+  }
   const result = Schema.decodeUnknownOption(Schema.toCodecJson(call.name === design.name ? Design : Build))(call.input, strict)
   if (Option.isNone(result) || result.value.requirements?.trim() === "" || !result.value.summary.trim()) return undefined
   if (call.name === design.name && (staged || !validFiles(result.value.files, viewPath))) return undefined

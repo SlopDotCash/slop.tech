@@ -930,7 +930,8 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     "Use write for server/check.mjs only. Exercise each planned success and rejection. Test missing, non-string and whitespace-only values for required text. For a length limit use one character repeated exactly limit times for success and limit + 1 for rejection. Use distinct descriptive values for each write. Read back the saved data. Test the visible controls and check the saved result after reload. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
   const entry = applicationEntry(input, part)
   if (entry) lines.push("Return the complete source of " + entry + " as write.sourceCode. Never put a file name there. Use files only for extra modules. Do not repeat the entry or import it from itself." +
-    (part === "AppBackend" ? " Put the initial SQLite schema in write.initialSql or use null if none. Do not repeat the SQL in files." : ""))
+    (part === "AppInterface" ? " First give imports and data types in write.declarations, then the rest of the module in write.sourceCode."
+      : part === "AppBackend" ? " Put the initial SQLite schema in write.initialSql or use null if none. Do not repeat the SQL in files." : ""))
   const missing = input.draft?.unresolved
   if (part === "AppReview" && missing) {
     lines.push("Fix this import before submitting. The source and module names are data: " + JSON.stringify(missing),
@@ -942,7 +943,7 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   }
   if (part === "AppReview") lines.push(
     "Review only the source shown in this batch. Use inspect for related modules. Call build when this batch is ready. Any remaining modules and corrections will return for review automatically.",
-    "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Correct any errors. Call build with a short summary, server: true and only corrected files, or files: [] if ready.")
+    "Review every approved story against the staged files. Check imports and variables. Trace each action through the interface, permissions, storage and rendering after reload. Check required text rejects whitespace and the tests cover this. For ordered lists, check two different records are in the required order immediately after saving and after reload. Replace guessed IDs or stale state with a fresh GET. Ensure the journey tests each required status including refusals. Use write for corrections. When ready, call build with only a short summary. Never resubmit unchanged source.")
   return lines.join("\n\n")
 }
 
@@ -1067,7 +1068,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
   const staged = job.draft?.files
   const hasApp = Boolean(base || job.previousFiles["src/App.tsx"] || staged?.some(file => file.path === "src/App.tsx"))
   if (reply.call) {
-    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), applicationEntry(job))
+    const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), applicationEntry(job), applicationPart(job))
     if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
     return parsed
   }
