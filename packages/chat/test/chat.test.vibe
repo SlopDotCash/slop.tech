@@ -1531,7 +1531,7 @@ export default function App() {
     try done(try fresh.transport.tool("chat_answer", { ...catalog, answer: "Rename the button to Browse plants." }, ids.make("IdemKey")), "Change the catalog after the last repair")
     try fresh.cells.deliverAll()
     const renamed = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the renamed catalog")
-    try same([renamed.buildState.phase, renamed.buildState.repairs], ["checking", 0])
+    try same([renamed.buildState.phase, renamed.buildState.repairs], ["checking", undefined])
     const key = renamed.buildState.runKey as InstanceKey
     const rejected = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
       runKey: key, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
