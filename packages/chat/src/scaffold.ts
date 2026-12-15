@@ -105,7 +105,7 @@ const Edit = Schema.Struct({
   before: Schema.NonEmptyString.annotate({
     description: "Short exact substring that occurs once. Prefer a single token or expression over an indented block. Use separate edits for other occurrences.",
   }),
-  after: Schema.String,
+  after: Schema.String.annotate({ description: 'Replacement text. To remove an unused import use the empty string "". Never repeat before.' }),
 })
 const Write = Schema.Struct({
   files: Schema.Array(SourceFile),
