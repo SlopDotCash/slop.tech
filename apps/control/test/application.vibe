@@ -218,9 +218,8 @@ export effect function checkApplication(dir: string, sha: string, branch: string
   const checked = try Effect.tryPromise(() => checkedCommit(dir, sha, ref))
   const details = summary(checked)
   if (checked.kind !== "passed") return details
-  const read = project?.apiChecks?.find(row => mayProbePreview(row.method, row.status, !row.path.includes(":"), !!checked.bundle.server?.sessionCookie))
   const start = try Clock.currentTimeMillis
-  const preview = try Effect.result(Effect.timeout(verifyApplicationPreview(checked, sha, ref, name, read), "3 minutes"))
+  const preview = try Effect.result(Effect.timeout(verifyApplicationPreview(checked, sha, ref, name, project?.apiChecks), "3 minutes"))
   if (Result.isFailure(preview)) {
     const failedSeconds = Math.max(1, Math.ceil(((try Clock.currentTimeMillis) - start) / 1000))
     const issue = Schema.is(PreviewIssue)(preview.failure) ? preview.failure : "previewVerification"
@@ -465,10 +464,10 @@ const PreviewPost = Schema.Struct({ id: Schema.NonEmptyString, content: Schema.S
 const PreviewPosts = Schema.Struct({ items: Schema.Array(PreviewPost) })
 const PreviewChallenge = Schema.Struct({ challengeId: Schema.NonEmptyString })
 
-type PreviewRead = (typeof ApiChecks.Type)[number]
 type PreviewApp = "project" | "feed" | "cash"
 
-effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: string, grant: string, sha: string, name: PreviewApp, read?: PreviewRead) {
+export effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: string, grant: string, sha: string,
+  name: PreviewApp, checks: typeof ApiChecks.Type = [], sessionCookie = false) {
   const send = (path: string, status: number, body?: unknown, session?: string) => effect {
     const response = try Effect.tryPromise(signal => serve(origin + path, {
       signal, method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
@@ -480,6 +479,7 @@ effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: str
   }
   const json = (response: Response) => Effect.tryPromise(() => response.json())
   if (name === "project") {
+    const read = checks.find(row => mayProbePreview(row.method, row.status, !row.path.includes(":"), sessionCookie))
     if (!read) return "page" as const
     const response = try send(read.path, read.status)
     if (response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw "Expected an API response"
@@ -520,7 +520,7 @@ effect function previewApi(serve: ReturnType<typeof publishedRoute>, origin: str
 
 const IsolatedDatabase = Schema.Struct({ result: Schema.Struct({ id: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)) }) })
 
-export effect function verifyApplicationPreview(checked: Extract<Checked, { kind: "passed" }>, sha: string, branch: string, name: PreviewApp, read?: PreviewRead) {
+export effect function verifyApplicationPreview(checked: Extract<Checked, { kind: "passed" }>, sha: string, branch: string, name: PreviewApp, checks?: typeof ApiChecks.Type) {
   provide startTwins(["clock", "cloudflare", "r2"]) {
     const thread = ids.parse("ThreadId", branch.slice("thread/".length))
     const server = checked.bundle.server
@@ -572,12 +572,12 @@ export effect function verifyApplicationPreview(checked: Extract<Checked, { kind
     if (!registration) throw "previewRegistration"
     const entry = try Effect.mapError(Effect.tryPromise(() => issuePrivatePreview(db, ingress, { ...preview, registration }, Date.now())), () => "previewRegistration")
     const { grant, origin, request } = try Effect.mapError(openPrivatePreview(serve, entry, sha, "0".repeat(40)), () => "previewAccess")
-    const path = name === "feed" ? "/api/feed" : name === "cash" ? "/api/v1/projects" : read?.path ?? "/"
+    const path = name === "feed" ? "/api/feed" : name === "cash" ? "/api/v1/projects" : server ? "/api" : "/"
     const expired = publishedRoute(db, "production", ingress, prefix, namespace, () => Date.now() + 3_600_001)
     if ((try request(origin + path)).status !== 404 ||
         (try Effect.tryPromise(() => expired(entry))).status !== 404 ||
         (try Effect.tryPromise(() => expired(origin + path, { headers: { cookie: grant } }))).status !== 404) throw "previewAccess"
-    const api = try Effect.mapError(Effect.scoped(Effect.timeout(previewApi(serve, origin, grant, sha, name, read), "60 seconds")), () => "previewApi")
+    const api = try Effect.mapError(Effect.scoped(Effect.timeout(previewApi(serve, origin, grant, sha, name, checks, !!server?.sessionCookie), "60 seconds")), () => "previewApi")
     return { sha, private: true, api, providers: "simulated" } as const
   }
 }

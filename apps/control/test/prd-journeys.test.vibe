@@ -13,7 +13,7 @@ import { identity } from "@vc/identity"
 import { hmacSha256Hex, mirrorRefusalMessage, projects, parseProject } from "@vc/projects"
 import { prd } from "@vc/prd"
 import { swarmWithAdmission } from "@vc/swarm"
-import { applicationSession, grantStorage, publicationFixture, publishedRoute } from "./application.vibe"
+import { applicationSession, grantStorage, previewApi, publicationFixture, publishedRoute } from "./application.vibe"
 import { CellStore, Clock, Courier, ProviderInputs, cellsOf, serveCell, BuildOwnerSchema, ExportReceipt, RevisionArtifactSchema, SourceComparison, SourceHistory, advertisedCommit, artifactsRepoName, cellName, ids, pushId, revisionWindowSeconds, SourceRevisionSchema, threadNumberOf } from "@vc/kit"
 import type { CellRuntime, Endpoints, CellRef, CourierShape, InstanceKey, Instant, OrgId, PersonId, ProjectId, Signal } from "@vc/kit"
 import { fullTwinLayer, inCells, inStack, openDatabase, scratchDir, scriptBoatCommands, sendHttp } from "@vc/harness"
@@ -693,6 +693,19 @@ it.live(`spec/chat/index.md, "Story: Talk to one chat per project"; spec/hosting
     const grant = access.headers.get("set-cookie")?.split(";")[0]
     if (!grant) return try Effect.die("Missing private preview grant")
     try same([access.status, access.headers.get("location")], [303, root + "/"])
+    try same(try previewApi(serve, root, grant, first.sha, "project", discussionProject.apiChecks, true), "page")
+    try same(try previewApi(serve, root, grant, first.sha, "project", [
+      ...discussionProject.apiChecks,
+      { story: "Keep member data private", method: "GET", path: "/api/member/:id", status: 403 },
+      { story: "Keep member data private", method: "GET", path: "/api/me", status: 401 },
+    ], true), "protected")
+    try same(try previewApi(serve, root, grant, first.sha, "project", [
+      { story: "Read the board", method: "GET", path: "/api/board", status: 200 },
+    ]), "read")
+    const wrongStatus = try Effect.result(previewApi(serve, root, grant, first.sha, "project", [
+      { story: "Read the board", method: "GET", path: "/api/board", status: 401 },
+    ]))
+    try same(Result.isFailure(wrongStatus), true)
     const later = Date.now() + 3_600_001
     const afterExpiry = publishedRoute(db, "production", ingress, prefix, dispatch.namespace, () => later)
     const readPosts = (cookie: string) => afterExpiry(root + "/api/posts?limit=1", { headers: { cookie } })
