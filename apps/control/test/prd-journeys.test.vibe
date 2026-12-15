@@ -2611,7 +2611,7 @@ it.live(`Meter private uploads through a lost wallet acknowledgement (spec/cache
       })
       try same(created.kind, "done")
       try cells.settle()
-      const at = 1_767_227_400_000
+      const at = Date.now()
       const env = { CACHE_DB: cache.db, AUTH_SECRET: ids.make("IdemKey"), now: () => at }
       for (const [orgId, key, body] of [[org, "alpha", "first"], [org, "beta", "second"], [other, "gamma", "unowned"]] as const) {
         const status = try promise(async () => {
@@ -2635,7 +2635,7 @@ it.live(`Meter private uploads through a lost wallet acknowledgement (spec/cache
       try sample()
       try drain()
       try same(try pending(), 1)
-      try same(try promise(() => cache.db.prepare("SELECT org FROM cache_usage_outbox").first<string>("org")), other)
+      try same(try promise(() => cache.db.prepare("SELECT org FROM cache_usage_outbox WHERE lease_until=-1").first<string>("org")), other)
       const statement = try read(organization, "billing", "" as InstanceKey, acting)
       const lines = statement?.rows?.filter(Schema.is(UsageReceiptSchema))
       try same(lines?.map((line) => line.meter === "cache" && [line.project, line.byteHours, line.readings, line.charged]), [[project, 11, 1, 0]])

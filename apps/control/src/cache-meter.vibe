@@ -10,8 +10,9 @@ import { ProjectHistory, removedSince } from "./policies.vibe"
 const Reading = Schema.Struct({
   org: Schema.String, project: Schema.String, hour: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   bytes: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(cacheQuotaBytes)),
-  lease_until: Schema.Int,
+  lease_until: Schema.Int, sampled_at: Schema.Int,
 })
+const History = Schema.Struct({ ...ProjectHistory.fields, createdAt: Schema.Int })
 const retry = { retryable: true }
 
 export effect function drainCache(db: D1DatabaseLike, read: Cells.Shape["read"], usage: UsageSink) {
@@ -22,10 +23,12 @@ export effect function drainCache(db: D1DatabaseLike, read: Cells.Shape["read"],
       const batch = await db.prepare(`UPDATE cache_usage_outbox SET lease_until=unixepoch()+60
         WHERE rowid IN (
           SELECT rowid FROM cache_usage_outbox
-          WHERE lease_until <= unixepoch() AND hour <= unixepoch()/3600
-            AND EXISTS (SELECT 1 FROM cache_usage_hours WHERE hour=cache_usage_outbox.hour)
+          WHERE lease_until BETWEEN 0 AND unixepoch()
+            AND EXISTS (SELECT 1 FROM cache_usage_hours h WHERE h.hour=cache_usage_outbox.hour
+              AND h.sampled_at / 3600000=h.hour AND h.sampled_at < (unixepoch()+1)*1000)
           ORDER BY lease_until,hour LIMIT 20
-        ) RETURNING org,project,hour,bytes,lease_until`).all()
+        ) RETURNING org,project,hour,bytes,lease_until,
+          (SELECT sampled_at FROM cache_usage_hours h WHERE h.hour=cache_usage_outbox.hour) AS sampled_at`).all()
       return batch.results
     },
     catch: () => retry,
@@ -36,10 +39,21 @@ export effect function drainCache(db: D1DatabaseLike, read: Cells.Shape["read"],
     const project = ids.parse("ProjectId", row.project)
     if (!org || !project) return false
     const frame = try read({ kind: "project", org, project }, "projects", project as unknown as InstanceKey, edgeViewer)
-    const history = frame?.rows?.find(Schema.is(ProjectHistory))
-    if (!frame || frame.seq <= 0 || parseProject(frame.state)?.phase !== "Active" ||
-        (history && removedSince(history, row.hour * 3_600_000))) return false
+    const state = parseProject(frame?.state)
+    if (!frame || !state) return false
+    const history = frame.rows?.find(Schema.is(History))
     const { hour, bytes } = row
+    if (state.phase === "Absent" || state.phase === "Deleted" || state.phase === "Purged" ||
+        (history && (history.createdAt > row.sampled_at || removedSince(history, row.sampled_at)))) {
+      try Effect.tryPromise({
+        try: () => db.prepare(`UPDATE cache_usage_outbox SET lease_until=-1
+          WHERE org=? AND project=? AND hour=? AND bytes=? AND lease_until=?`)
+          .bind(org, project, hour, bytes, row.lease_until).run(),
+        catch: () => retry,
+      })
+      return false
+    }
+    if (frame.seq <= 0 || state.phase !== "Active" || !history) return false
     const settled = try Effect.result(usage({ kind: "cache", org, project, hour, bytes, receipt: "cache/" + project + "/" + hour }))
     if (Result.isFailure(settled)) return false
     const removed = try Effect.result(Effect.tryPromise(() => db.prepare(`DELETE FROM cache_usage_outbox

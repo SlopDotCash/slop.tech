@@ -322,8 +322,11 @@ change a sealed hour, even when the original snapshot was empty. Manual
 sweeps, usage estimates, declared sizes and idle days never authorize debits.
 
 The same transaction queues each nonempty reading for the control worker.
-Control checks project ownership before submitting it as internal usage.
-It removes the pending reading only after wallet acknowledgement. A lost
+Control checks the active project in that organization and the sampling
+time before submitting internal usage. A confirmed missing or deleted
+project, or a sample from before creation or restoration, puts the reading
+aside for review without charging it. An unavailable project read retries.
+Control removes the pending reading only after wallet acknowledgement. A lost
 reply retries with the same organization, project, hour and byte count.
 The wallet accepts at most one measurement for that project-hour, rejects
 changed replays and carries fractions across hours. Billing uses no runtime

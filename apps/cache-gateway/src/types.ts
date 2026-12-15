@@ -127,7 +127,7 @@ export interface MetadataStore {
 }
 
 export interface MetadataIndex extends MetadataStore {
-  captureHourlyUsage?(atMs: number): Promise<void>;
+  captureHourlyUsage?(atMs: number, quotaBytes: number): Promise<void>;
   listUsage(namespace: string, atMs: number, projectId?: string): Promise<readonly UsageGroup[]>;
   admit(record: CacheEntryRecord, quotaBytes: number): Promise<readonly CacheEntryRecord[] | null>;
   touch(record: CacheEntryRecord, access: CacheAccess): Promise<CacheEntryRecord | null>;

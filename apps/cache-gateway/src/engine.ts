@@ -590,7 +590,7 @@ async function usageSummary(cfg: ResolvedEngineConfig, { orgId, principal }: Usa
 }
 
 export function createCacheEngine(config: EngineConfig): CacheEngine {
-  const quotaBytes = config.quotaBytes ?? DEFAULT_ORG_QUOTA_BYTES;
+  const quotaBytes = Math.min(config.quotaBytes ?? DEFAULT_ORG_QUOTA_BYTES, DEFAULT_ORG_QUOTA_BYTES);
   const gbMonthMillicents = config.gbMonthMillicents ?? DEFAULT_GB_MONTH_MILLICENTS;
   const resolved: ResolvedEngineConfig = {
     blobStore: config.blobStore,

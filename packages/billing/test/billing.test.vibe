@@ -191,7 +191,7 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     }
     assert.deepEqual(try supportRows(payee, paying), [{ project: usageProject, calls: 3, tokens: 666, seconds: 8400, charged: 159, prompts: 10 }])
     assert.deepEqual([repaired.freePromptsUsed, repaired.spent, repaired.machineProviderMilli], [10, paidUsage.spent, paidUsage.machineProviderMilli + 10000])
-    const gb = 1024 ** 3
+    const gb = 1_073_741_824
     const firstHour = Math.floor((try env.clock.now) / 3_600_000) - 15
     const cache = { org: usageOrg, project: usageProject, kind: "cache", receipt: "storage", hour: firstHour, bytes: 20 * gb }
     for (let n = 0; n < 13; n++) {
@@ -203,10 +203,10 @@ it.live(`Know what everything costs, never be surprised by a bill, try before pa
     assert.strictEqual((try settle("cache-over", { ...cache, hour: firstHour + 13, bytes: cache.bytes + 1 })).kind, "refused")
     assert.strictEqual((try settle("cache-org", { ...cache, org, hour: firstHour + 13 })).kind, "refused")
     const boundaryBytes = Math.ceil(20 * gb / 3)
-    const next = { ...cache, hour: firstHour + 13, bytes: boundaryBytes - 1 }
+    const belowThreshold = { ...cache, hour: firstHour + 13, bytes: boundaryBytes - 1 }
     const neighbor = ids.make("ProjectId")
-    assert.strictEqual((try settle("cache-next", next)).kind, "ack")
-    assert.strictEqual((try settle("cache-neighbor", { ...next, project: neighbor, bytes: 10 * gb })).kind, "ack")
+    assert.strictEqual((try settle("cache-next", belowThreshold)).kind, "ack")
+    assert.strictEqual((try settle("cache-neighbor", { ...belowThreshold, project: neighbor, bytes: 10 * gb })).kind, "ack")
     assert.strictEqual((try wallet(payee, paying)).spent, repaired.spent)
     assert.strictEqual((try settle("cache-byte", { ...cache, hour: firstHour + 14, bytes: 1 })).kind, "ack")
     const cached = try wallet(payee, paying)

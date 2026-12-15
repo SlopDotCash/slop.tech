@@ -75,7 +75,8 @@ const Carry = Schema.fromJsonString(Schema.Struct({
 const CacheCarry = Schema.fromJsonString(Schema.Struct({
   creditCarry: count.check(Schema.isLessThan(cacheCreditScale)), costCarry: count.check(Schema.isLessThan(cacheCostScale)),
 }))
-const Mark = Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String, units: count }))
+const Mark = Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String, units }))
+const CacheMark = Schema.fromJsonString(Schema.Struct({ fingerprint: Schema.String, units: cacheBytes }))
 
 function rateOf(item: Exclude<Reading, { kind: "cache" }>): UsageRate {
   if (item.kind === "surplus") return "SurplusCost"
@@ -92,7 +93,7 @@ effect function quote(item: Reading, wallet: Wallet) {
   const fingerprint = item.kind === "cache" ? String(item.bytes)
     : JSON.stringify([item.project, item.kind === "surplus" ? [item.model, item.buyerCostMicro, item.inputTokens, item.outputTokens] : item.kind === "runner" ? item.platform : item.kind])
   const [previous] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind='usageMark' and id=?", id)
-  const mark = previous && (try orDie(Schema.decodeUnknownEffect(Mark)(previous.body)))
+  const mark = previous && (try orDie(Schema.decodeUnknownEffect(item.kind === "cache" ? CacheMark : Mark)(previous.body)))
   const carryKind = item.kind === "cache" ? "cacheCarry" : "usageCarry"
   const [remaining] = store.rows<{ readonly body: string }>("select body from row where area='billing' and kind=? and id=?", carryKind, item.project)
   const carry = remaining ? try orDie(Schema.decodeUnknownEffect(item.kind === "cache" ? CacheCarry : Carry)(remaining.body)) : { creditCarry: 0, costCarry: 0 }

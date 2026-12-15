@@ -686,6 +686,21 @@ describe(`Cache Gateway Worker (spec/cache/index.md, "Story: Never install twice
       { org, project: "prj_" + "C".repeat(26), hour: hour + 1, bytes: 3, lease_until: 0 },
       { org, project: sibling, hour: hour + 1, bytes: 3, lease_until: 0 },
     ]);
+    const expanded = await cacheGatewayWorker.fetch(new Request("https://cache.example/v1/usage/" + org, {
+      headers: { authorization: `Bearer ${legacy}` },
+    }), { ...env, QUOTA_BYTES: 21 * BYTES_PER_GB });
+    expect(await expanded.json()).toMatchObject({ quotaBytes: 20 * BYTES_PER_GB });
+    now++;
+    expect((await call("/v1/entries/sibling", second, "GET")).status).toBe(200);
+    now++;
+    await put("unattributed", legacy, "x");
+    now += 3_600_000;
+    await cacheGatewayWorker.scheduled({ scheduledTime: now }, { ...env, QUOTA_BYTES: 4 });
+    expect(sqlite.prepare("SELECT project, bytes FROM cache_usage_outbox WHERE hour = ?").all(hour + 2))
+      .toEqual([{ project: sibling, bytes: 3 }]);
+    expect(await (await call("/v1/usage/" + org, legacy, "GET")).json()).toMatchObject({
+      entryCount: 2, bytesUsed: 4, byProject: { [sibling]: 3 }, hourlyMillicents: (3 / BYTES_PER_GB) * 1_500 / 720,
+    });
   });
 
   it(`persists metadata cleanly through KV and D1 adapters (spec/cache/index.md, "Story: Never install twice")`, async () => {
