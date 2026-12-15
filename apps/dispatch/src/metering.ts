@@ -67,7 +67,7 @@ export function estimateCpuMs(durationMs: number, status: number, websocket: boo
 
 /** @throws {never} */
 export function prepareEgressMeasure(response: Response, method: string, websocket: boolean) {
-  const body = response.body
+  const body: ReadableStream<Uint8Array> | null = response.body
   if (method === "HEAD" || !body || response.status === 204 || response.status === 304 || (websocket && response.status === 101)) {
     return { response, bytes: Promise.resolve(0) }
   }
