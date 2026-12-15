@@ -1006,6 +1006,8 @@ export async function checksInstallation(endpoints: { readonly github: string; r
     await git("branch", "thread/two");
     await git("branch", "thread/three");
     await git("branch", "thread/review");
+    await git("branch", "thread/test");
+    await git("branch", "thread/invalid-test");
     await git("branch", "thread/invalid");
     await git("branch", "thread/timeout");
     const basic = Buffer.from("x-access-token:" + token).toString("base64");
