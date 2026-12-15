@@ -106,13 +106,18 @@ const Write = Schema.Struct({
   remaining: Schema.optional(Schema.Array(SourceFile.fields.path).check(Schema.isMaxLength(32))),
   next: Schema.optional(Schema.String.check(Schema.isMaxLength(1200))),
 })
+const SourceCode = Schema.NonEmptyString.check(Schema.makeFilter((text) =>
+  !/^(?:[\w.-]*\/)*[\w.-]+\.(?:[jt]sx?|mjs|sql)$/.test(text.trim())))
 const Entry = Schema.Struct({
-  entry: SourceFile.fields.content,
-  files: Schema.optional(Write.fields.files),
+  sourceCode: SourceCode.annotate({ description: "Full source code as a string. Include the imports and exports. Never give a file name." }),
+  files: Schema.optional(Write.fields.files).annotate({ description: "Other files only. Omit if none." }),
   remaining: Write.fields.remaining,
   next: Write.fields.next,
 })
-const WorkerEntry = Schema.Struct({ migration: Schema.NullOr(SourceFile.fields.content), ...Entry.fields })
+const WorkerEntry = Schema.Struct({
+  initialSql: Schema.NullOr(SourceCode).annotate({ description: "SQL to create the initial SQLite tables or null if none. Never give a file name." }),
+  ...Entry.fields,
+})
 const Requirements = Schema.NonEmptyString.check(Schema.isMaxLength(32000))
 const Proposal = Schema.Struct({ requirements: Requirements, server: Schema.optional(Schema.Boolean), apiChecks: Schema.optional(ApiChecks) })
 const DataFlow = Schema.Literals(["static", "thisBrowser", "serverRead", "sharedChanges"])
@@ -145,6 +150,7 @@ export interface DraftImport {
   readonly file: string
   readonly name: string
   readonly target?: string
+  readonly declaration?: string
 }
 
 /** @throws {never} */
@@ -152,13 +158,18 @@ export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftI
   const names = new Set([...Object.keys(starter), ...files.map(file => file.path)])
   for (const { path, content } of files) {
     if (!/\.(?:[jt]sx?|mjs)$/.test(path)) continue
-    for (const { n: name, d } of declaredImports(content)) {
+    for (const { n: name, d, ss, se } of declaredImports(content)) {
       if (d !== -1 || !name || name.length > 256) continue
       if (/^\.\.?\//.test(name)) {
         const target = URL.parse(name, "https://draft.invalid/" + path)?.pathname.slice(1)
-        if (!target || !sourcePath.test(target) || names.has(target)) continue
+        if (!target || names.has(target)) continue
+        if (!sourcePath.test(target)) {
+          if (/\.[^/]+$/.test(target) || !sourcePath.test(target + ".js")) continue
+          if (["", "/index"].some(base => [".js", ".jsx", ".ts", ".tsx", ".mjs", ".json", ".css"].some(ext =>
+            names.has(target + base + ext)))) continue
+        }
         if (/\.jsx?$/.test(target) && [".ts", ".tsx"].some(ext => names.has(target.replace(/\.jsx?$/, ext)))) continue
-        return { file: path, name, target }
+        return { file: path, name, target, declaration: content.slice(ss, Math.min(se, ss + 384)) }
       }
       if (!path.startsWith("src/") || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
       const dependency = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/")
@@ -195,8 +206,8 @@ export interface CoordinatorContext {
 export function coordinatorTools({ mode, phase, committed, entry }: CoordinatorContext) {
   const stage = entry ? {
     name: write.name,
-    description: "Provide entry as the full source of " + entry + ". Use files only for additional modules." +
-      (entry === "server/index.mjs" ? " Provide migration as initial SQLite statements or null if none are needed." : ""),
+    description: "Provide sourceCode as the full source of " + entry + ". Use files only for additional modules." +
+      (entry === "server/index.mjs" ? " Provide initialSql as initial SQLite statements or null if none are needed." : ""),
     input_schema: Schema.toJsonSchemaDocument(entry === "server/index.mjs" ? WorkerEntry : Entry, strict).schema,
   } : write
   const tools = mode === "Plan" ? [plan, question] : phase === "start" ? [plan, write, design, build, question]
@@ -425,9 +436,9 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
       const result = Schema.decodeUnknownOption(Schema.toCodecJson(format))(call.input, strict)
       if (Option.isNone(result)) return undefined
       const source = result.value
-      const files = [{ path: entry, content: source.entry }]
-      if ("migration" in source && typeof source.migration === "string") {
-        files.push({ path: "server/migrations/0001_schema.sql", content: source.migration })
+      const files = [{ path: entry, content: source.sourceCode }]
+      if ("initialSql" in source && typeof source.initialSql === "string") {
+        files.push({ path: "server/migrations/0001_schema.sql", content: source.initialSql })
       }
       batch = { files: [...files, ...(source.files ?? [])], remaining: source.remaining, next: source.next }
     }

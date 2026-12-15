@@ -429,7 +429,7 @@ first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
-invalidates the batch. Preserve ordinary file writes for split replies,
+or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
 inspections, existing server modules, review, repairs and imports.
 When one part needs several batches, the agent can name the modules
 it still needs to write for that part. Stay on the same part until
@@ -444,6 +444,9 @@ Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
 needs work. Give the agent the importing file and the missing name. It
 can write the dependency, change the import or use the installed runtime.
+When a relative import omits the extension, check the possible source and
+directory index files first. Show the agent the import declaration so it can
+match the exports or remove an unnecessary import.
 Keep named work outstanding even if an import changes. Check the revised
 source again before review. Unrecognized syntax still goes through the
 compiler and the Worker bundler. Do not execute the draft to inspect it.
@@ -506,6 +509,8 @@ submitted revision, even if the saved files left it out. For backend
 failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
+For an unknown name, show the missing identifier from the verified
+source and ask for its import or declaration in the same repair.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
 For a missing property, compare the field with the declared type. In a

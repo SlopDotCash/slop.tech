@@ -1411,7 +1411,8 @@ it.live(`Finish imported modules, review every batch and repair the submitted ca
     const apiChecks = [{ method: "GET", path: "/api/plants", status: 200, story: brief }]
     const catalogPage = (title: string) => ({
       path: "src/App.tsx",
-      content: `import names from "./names.json"
+      content: `import "./theme"
+import names from "./names.json"
 import { useState } from "react"
 export default function App() {
   const [plants, list] = useState<string[]>([])
@@ -1426,27 +1427,31 @@ export default function App() {
     try scriptReplies(fresh.endpoints.llm,
       { kind: "tool_use", name: "plan", input: { dataFlow: "serverRead", requirements: brief, apiChecks } },
       { kind: "tool_use", name: "write", input: {
-        entry: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
-        migration,
+        sourceCode: 'import plants from "./handler.mjs"\nexport default { fetch() { return Response.json(plants, {status:201}) } }',
+        initialSql: migration,
         files: [
           { path: "server/resources.json", content: '{"readOnly":true}' },
           { path: "server/plants.json", content: JSON.stringify(["server-catalog", "fern", "sage".repeat(23000)]) },
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        entry: 'import "missing-router"\n' + catalogPage("Load").content,
+        sourceCode: 'import "missing-router"\n' + catalogPage("Load").content,
         files: [
           { path: "src/names.json", content: JSON.stringify({ fern: "Fern", others: "plant-labels" + "moss".repeat(23000) }) },
         ],
       } },
       { kind: "tool_use", name: "write", input: {
-        entry: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }',
+        sourceCode: "server/check.mjs", files: [{ path: "server/discarded.mjs", content: "export const invalid = true" }],
       } },
+      { kind: "tool_use", name: "write", input: { files: [
+        { path: "server/check.mjs", content: 'import assert from "node:assert/strict"\nexport default async function check(request, site) { assert.equal((await request("/api/plants")).status, 200); await site.page.getByRole("button").click(); await site.page.getByText("Fern").waitFor() }' },
+      ] } },
       submitReview(),
       { kind: "tool_use", name: "write", input: { files: [
         { path: "server/handler.mjs", content: 'export { default } from "./plants.json"\nexport const example = \'import "./not-code.mjs"\'' },
       ] } },
       { kind: "tool_use", name: "write", input: { files: [catalogPage("Load")] } },
+      { kind: "tool_use", name: "write", input: { files: [{ path: "src/theme/index.ts", content: "export const page = 'catalog'" }] } },
       submitReview(), submitReview("Show plants"), submitReview(),
     )
     try done(try fresh.transport.tool("chat_startThread", { ...catalog, prompt: brief, mode: "Plan" }, ids.make("IdemKey")), "plan a catalog")
@@ -1458,7 +1463,10 @@ export default function App() {
     const delivered = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
     const calls = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(delivered.json)
     const corrections = calls.messages.filter(({ prompt }) => prompt.includes("Fix this import before submitting"))
-    try same(corrections.length, 3)
+    try same(corrections.length, 4)
+    try check(calls.messages.some(({ prompt }) => prompt.includes("That whole batch was discarded")) &&
+      !calls.messages.some(({ prompt }) => prompt.includes("server/discarded.mjs")), "a path cannot replace source or stage sibling files")
+    try check(corrections[3]?.prompt.includes("src/theme") && corrections[3]?.prompt.includes("declaration"), "check extensionless imports against directory entry points")
     try check(corrections[0]?.prompt.includes("server/handler.mjs") && corrections[1]?.prompt.includes("server/handler.mjs") &&
       corrections[2]?.prompt.includes("missing-router"), "an early submission leaves unresolved imports open until corrected")
     const reviews = calls.messages.filter(({ prompt }) => prompt.includes(brief) && prompt.includes("Review every approved story"))
@@ -1472,7 +1480,7 @@ export default function App() {
     const sql = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=server/migrations/0001_schema.sql`, { headers: repoHeaders }))
     try same(sql.text, migration)
     for (const path of ["server/index.mjs", "src/App.tsx", "server/check.mjs"]) {
-      try check(calls.messages.some(({ prompt }) => prompt.includes("Return the complete source of " + path + " as write.entry")), "each initial write has a single destination")
+      try check(calls.messages.some(({ prompt }) => prompt.includes("Return the complete source of " + path + " as write.sourceCode")), "each initial write has a single destination")
     }
     try same((try tip(fresh.repo, branch))?.parents, [])
     const target: CellRef = { kind: "thread", ...catalog }
