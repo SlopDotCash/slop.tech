@@ -1213,7 +1213,9 @@ pure def repairStage(stage: str): int =
   if (stage == "Types") 1 else if (stage == "Tests") 2
   else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
 
-pure def afterRepairCheck(furthest: int, attempts: int, stage: str): { furthest: int, attempts: int } = {
+type RepairProgress = { furthest: int, attempts: int }
+
+pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
   val reached = repairStage(stage)
   {
     furthest: if (reached > furthest) reached else furthest,
