@@ -1169,9 +1169,15 @@ the reviewed files and plan. A stale request, saved change, pending file,
 paired edit or new instruction cannot be bundled into that retry.
 After local edits fail, a blank answer or “Retry” cannot turn the transfer
 into a model request. The builder supplies a new instruction first.
-After three unsuccessful repairs in a row the coordinator asks for
-direction before using more credit. A new user instruction starts a new
-attempt. A superseded result cannot start work on a newer revision.
+After three repairs without passing the furthest failing check, ask for
+direction. An accepted report on the same thread can show that a repair
+has passed that check and reached a later failure. Start a new allowance
+of three only then. The four repairable stages in order are Types, Tests,
+Exploration and Preview, so the agent can make at most twelve repairs
+per instruction. An earlier failure, a different error at the same stage,
+a missing stage or a progress update cannot renew the allowance. Remember
+the furthest stage across revisions, queue waits and restarts. A new user
+instruction starts a new attempt. A superseded result cannot start work on a newer revision.
 
 Recording a failed check sends the thread back to work as soon as its
 project has a free place under its parallel limit. This fresh start can be
@@ -1202,6 +1208,26 @@ the thread waiting for a builder. Each new instruction starts a fresh budget.
 
 ```quint
 pure val automaticRepairLimit = 3
+
+pure def repairStage(stage: str): int =
+  if (stage == "Types") 1 else if (stage == "Tests") 2
+  else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
+
+pure def afterRepairCheck(furthest: int, attempts: int, stage: str): { furthest: int, attempts: int } = {
+  val reached = repairStage(stage)
+  {
+    furthest: if (reached > furthest) reached else furthest,
+    attempts: if (furthest > 0 and reached > furthest) 0 else attempts
+  }
+}
+
+pure def lawOnlyProgressRenewsRepairs(furthest: int, attempts: int, stage: str): bool = {
+  val checked = afterRepairCheck(furthest, attempts, stage)
+  (furthest >= 0 and furthest <= 4 and attempts > 0) implies
+    (checked.furthest >= furthest and checked.furthest <= 4 and
+      ((checked.attempts == 0) == (furthest > 0 and repairStage(stage) > furthest)) and
+      (checked.attempts == 0 or checked.attempts == attempts))
+}
 
 pure def mayAttemptRepair(attempt: int, hasSubmitter: bool): bool =
   hasSubmitter and attempt > 0 and attempt <= automaticRepairLimit

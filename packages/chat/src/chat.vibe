@@ -1197,7 +1197,7 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
     }
     if (ready !== "ready") return try blocked(ready)
     if (jobInput.repairs && !Chat.mayAttemptRepair(jobInput.repairs, Boolean(jobInput.person))) {
-      return stopped(jobInput.person ? "Three automatic repairs failed. Review the failed check in Build and tell me what to change." : blockedWork.membership)
+      return stopped(jobInput.person ? "I couldn’t get past this check in three attempts. Review it in Build and tell me what to change." : blockedWork.membership)
     }
     if (jobInput.recovery) {
       const { recovery } = jobInput
@@ -1548,7 +1548,7 @@ const prepareCoordinate: NonNullable<ChatJob["prepare"]> = ({ cell, key, before,
   if (repairing) {
     try writeBuildState(key, {
       ...buildState,
-      repairs,
+      repairs: Math.min(repairs, Chat.automaticRepairLimit),
       phase: "writing",
       currentStep: repairs > Chat.automaticRepairLimit ? "Reviewing failed checks" : `Repairing failed checks · ${repairs} of ${Chat.automaticRepairLimit}`,
       error: undefined,
@@ -2625,6 +2625,7 @@ const chatAccepts = [
       const submitted = Schema.is(Submission)(submission) && submission.runKey === msg.runKey ? submission : undefined
       const repairable = !msg.setupFailure && msg.repairable && submitted !== undefined && !submitted.checkpointId
       if (repairable && msg.focus) try writeRowJson("submission", key, { ...submitted, focus: msg.focus, expectation: msg.expectation })
+      const progress = repairable ? Chat.afterRepairCheck(build.furthestRepairStage ?? 0, build.repairs ?? 0, msg.failedStage ?? "") : undefined
       if (problem) {
         try appendTurn(key, {
           role: "system",
@@ -2638,6 +2639,7 @@ const chatAccepts = [
       }
       try writeBuildState(key, {
         ...build,
+        ...(progress && { furthestRepairStage: progress.furthest, repairs: progress.attempts }),
         repairable,
         setupFailure: msg.setupFailure,
         phase: msg.passed ? "previewing" : "failed",

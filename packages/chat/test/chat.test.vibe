@@ -1504,6 +1504,22 @@ export default function App() {
     try check(focus.includes("assertion failed in server/check.mjs at line 2") && focus.includes("HTTP 201") &&
       focus.includes("assert.equal") && focus.includes("GET /api/plants → HTTP 200") && !focus.includes("D1 .all()"), "locate the submitted assertion and repair its cause")
     try same((try tip(fresh.repo, branch))?.parents, [catalogState.buildState.sha])
+    for (const seq of [34, 35, 36]) {
+      const before = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the remaining repair allowance")
+      const attemptKey = before.buildState.runKey as InstanceKey
+      try same([before.buildState.repairs, before.buildState.phase], [seq - 33, "checking"])
+      const reason = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+        runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: seq === 35 ? "Types" : "Preview", repairable: true,
+      }, seq)
+      if (seq < 36) try scriptReplies(fresh.endpoints.llm, submitReview(seq === 34 ? "View plants" : "Display catalog"))
+      try runtime.command({ kind: "signal", signal: { ...reason, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
+      try fresh.cells.deliverAll()
+      if (seq === 36) {
+        const last = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Stop on the repeated preview failure")
+        try same([last.state.stage, last.buildState.phase, try head(fresh.repo, branch)], ["Waiting", "failed", before.buildState.sha])
+        try check(last.buildState.error?.includes("three attempts") === true, "returning to the same check cannot restart automatic repairs")
+      }
+    }
   }
 })
 
@@ -1649,13 +1665,16 @@ it.live(`Edit an imported application across packages without replacing the fron
       try check(prompt.includes("separate accounts only when the plan requires them"), "public workflows need no invented accounts")
     }
     const journey = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the journey")
+    try same([journey.buildState.repairs, journey.buildState.furthestRepairStage], [1, 4])
     const journeyKey = journey.buildState.runKey as InstanceKey
     const missing = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
       runKey: journeyKey, threadId: thread, passed: false, failedStage: "Preview", repairable: true, focus: "backend",
       expectation: 2, diagnostic: "The rejection was missing.",
     }, 32)
+    const component = "apps/app/src/Limit.tsx"
+    const limit = "export function Limit() { const [total] = useState(30); return <span>{total}</span> }"
     try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
-      summary: "Check a refused limit.", files: [{ path: "server/check.mjs", content:
+      summary: "Check a refused limit.", files: [{ path: component, content: limit }, { path: "server/check.mjs", content:
         'import assert from "node:assert/strict"\nexport default async function check(request) { await request("/api/messages",{method:"POST"}); assert.equal((await request("/api/messages?limit=30")).status, 200); assert.equal((await request("/api/messages?limit=-1")).status, 400) }' }],
     } })
     try runtime.command({ kind: "signal", signal: { ...missing, cause: { cell: from, area: "checks", key: journeyKey, seq: 32 } } })
@@ -1666,6 +1685,25 @@ it.live(`Edit an imported application across packages without replacing the fron
     try check(outcome.includes("GET /api/messages → HTTP 400") && outcome.includes("Keep all other requests") &&
       !outcome.includes("The topic ID is a number.") && !outcome.includes("D1 .all()"), "the missing API result takes priority over earlier repairs")
     try check((try read("server/check.mjs")).text.includes("limit=-1"), "the correction exercises a refused request")
+    const second = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Review the second preview repair")
+    try same([second.buildState.repairs, second.buildState.furthestRepairStage], [2, 4])
+    const latestKey = second.buildState.runKey as InstanceKey
+    const regression = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: latestKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([component]), code: "TS2304", line: 1, column: limit.indexOf("useState") + 1 },
+    }, 33)
+    const imported = 'import { useState } from "react"\n' + limit
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Import the missing hook.", files: [{ path: component, content: imported }],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...regression, cause: { cell: from, area: "checks", key: latestKey, seq: 33 } } })
+    try cells.deliverAll()
+    const third = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "A regression uses the remaining attempt")
+    try same([third.buildState.repairs, third.buildState.furthestRepairStage, third.buildState.phase], [3, 4, "checking"])
+    try same((try read(component)).text, imported)
+    const retried = try Effect.tryPromise(() => sendHttp("GET", `${endpoints.llm}/__twin/messages`))
+    const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(retried.json)
+    try check(prompts.messages.at(-1)?.prompt.includes('The name "useState" is undeclared'), "use the reported source position to name a missing import")
     const protectedHead = try head(repo, branch)
     try scriptReplies(endpoints.llm,
       { kind: "tool_use", name: "write", input: { files: [{ path, content: "export const maximumReplies = 40" }], next: "Review the new limit." } },

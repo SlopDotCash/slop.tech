@@ -65,6 +65,7 @@ export interface ThreadBuildState {
   readonly threadSha?: string
   readonly listing?: typeof ListingSchema.Type
   readonly repairs?: number
+  readonly furthestRepairStage?: number
   readonly repairable?: boolean
   readonly setupFailure?: RevisionSetupFailure
   readonly requirements?: string

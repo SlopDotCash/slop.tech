@@ -468,8 +468,11 @@ Stories: [Never install twice](../cache/index.md#story-never-install-twice),
 Spec: [checks](../checks/). Prototype: `#build`.
 
 - Build shows which revision ran, what changed, what passed, and what needs
-  attention. A failed thread check starts up to three automatic repairs
-  per instruction. A repeated failure asks the person for direction.
+  attention. The agent tries up to three repairs before asking for help.
+  When a verified run clears the previous failure and reaches a later
+  stage, it can fix that stage automatically. Regressions and changed
+  error messages cannot restart the count. The four repairable stages
+  allow at most twelve repairs per instruction.
   The agent looks up the failing module at the checked revision.
   While checks run, Chat and Build show the current activity on the
   assigned machine. Ignore a late update from an earlier attempt.
