@@ -382,6 +382,17 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
+    const unobserved = Array.from({ length: 128 }, (_, index) => ({
+      story: "Check post " + index, method: "GET", path: "/api/posts/" + index, status: 404,
+    }));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: unobserved }));
+    const allMissing = failed(`export default async request => {
+      await request("/api/posts")
+    }`);
+    assert.ok(allMissing.includes("SLOP_SERVER:serverJourney " + JSON.stringify({
+      expectation: 1, method: "GET", status: 404, alsoMissing: unobserved.slice(1).map((_, index) => index + 2),
+    })));
+    assert.ok(!allMissing.includes("Check post "));
     writeFileSync(requirements, JSON.stringify({ server: true, shared: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },

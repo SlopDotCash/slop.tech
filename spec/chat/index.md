@@ -539,7 +539,11 @@ If a required API result is missing, identify its method, route and
 status from the submitted plan for this attempt. Keep the result's
 position for Plan only when the current revision failed its checks and
 the position is in that submission. A setup problem cannot implicate
-a requirement. Clear the position when checking again or submitting
+a requirement. After a completed journey, include all remaining unmet
+outcomes in the same repair so the agent can fix them together. Match
+each to the approved plan by its position, never by an untrusted route
+or description. Keep each position only once, in increasing order.
+Clear the positions when checking again or submitting
 a new revision. Begin with the server and its journey. When a request
 or a database check fails in a large project, read its server modules
 and latest migration before unrelated views fill the source window.
@@ -1401,6 +1405,13 @@ pure def lawOnlyFailedPlanOutcomes(passed: bool, setup: bool, position: int, cou
   (marksOutcome(passed, setup, position, count) implies
     (not(passed) and not(setup) and 1 <= position and position <= count)) and
   (count > 0 implies marksOutcome(false, false, count, count))
+
+pure def nextMissingOutcome(prior: int, position: int, count: int): bool =
+  prior > 0 and position > prior and marksOutcome(false, false, position, count)
+
+pure def lawUnmetOutcomesStayInPlan(prior: int, position: int, count: int): bool =
+  nextMissingOutcome(prior, position, count) implies
+    (prior >= 1 and prior < position and position <= count)
 
 pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
   val reached = repairStage(stage)

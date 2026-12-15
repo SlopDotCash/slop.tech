@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"; spec/chat/index.md, "Story: See what is running"; spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/hosting/index.md, "Story: Preview every change"; spec/containers/index.md, "Story: Start working in seconds"; spec/projects/index.md, "Story: Start a project from a prompt"
 import type { PreviewPosition } from "../PreviewPicker.tsx"
-import { AppAccessRequest, ApiChecks, checksRunKey, ExpectationIndex, ids, ListingSchema, matchesCheckRun, revisionChecksKey, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
+import { AdditionalExpectations, AppAccessRequest, ApiChecks, checksRunKey, ExpectationIndex, ids, ListingSchema, matchesCheckRun, revisionChecksKey, surplusModels, SurplusTier, SourceRevisionSchema, threadNumberOf, type InstanceKey, type OrgId, type ProjectId, type ThreadId } from "@vc/kit"
 import { Schema } from "effect"
 import { type PromptAttachment, toAttachmentInput } from "../../attachments.ts"
 import {
@@ -54,6 +54,7 @@ export const BuildStepSchema = Schema.Struct({
 export const BuildStateSchema = Schema.Struct({
   apiChecks: Schema.optional(ApiChecks),
   failedExpectation: Schema.optional(ExpectationIndex),
+  alsoMissing: Schema.optional(AdditionalExpectations),
   requirements: Schema.optional(Schema.String),
   listing: Schema.optional(ListingSchema),
   phase: Schema.Literals(["idle", "provisioning", "container", "writing", "checking", "previewing", "ready", "waiting", "failed", "done"]),
@@ -188,11 +189,14 @@ export function workerTask(thread: Thread) {
   }
 }
 
-export function failedOutcome(thread: Thread | undefined) {
+export function failedOutcomes(thread: Thread | undefined) {
   const build = thread?.buildState
   if (!thread?.checksFailed || thread.merged || build?.phase !== "failed" || !build.failedExpectation || !build.sha ||
-      build.runKey !== checksRunKey(`refs/heads/thread/${thread.id}`, build.sha)) return undefined
-  return build.apiChecks?.[build.failedExpectation - 1]
+      build.runKey !== checksRunKey(`refs/heads/thread/${thread.id}`, build.sha)) return []
+  const rows = build.apiChecks
+  if (!rows?.[build.failedExpectation - 1]) return []
+  const failed = new Set([build.failedExpectation, ...(build.alsoMissing ?? [])])
+  return rows.filter((_, index) => failed.has(index + 1))
 }
 
 export function planReady(thread: Thread): boolean {

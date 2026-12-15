@@ -191,8 +191,11 @@ retry action and keep the previous published version unchanged.
 For each approved backend story check, observe a response to its expected
 method and path with its expected status. A named path parameter matches
 one segment. Never count an HTML page, a different method, or an unobserved
-request. If a check is missing, identify it by its number in the plan and
-report the expected method and status. For a failed API call, report the
+request. After a completed journey, identify every missing result by its
+number in the approved plan, in plan order. Report the expected method
+and status of the first one and how many more are missing. Keep the
+report bounded to the 128 approved outcomes. Do not infer any remaining
+failures when the journey itself stopped early. For a failed API call, report the
 request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.

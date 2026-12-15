@@ -204,7 +204,7 @@
     const expected = s.threads.flatMap((t) => {
       const latest = s.runs.find((run) => !run.cancelled && run.thread === t.id);
       return (t.apiChecks || []).map(([result, request], i) => ({
-        story: t.checkStory, result, request, failed: latest?.state === "fail" && latest.failedExpectation === i + 1,
+        story: t.checkStory, result, request, failed: latest?.state === "fail" && (latest.failedExpectation === i + 1 || latest.alsoMissing?.includes(i + 1)),
       }));
     });
     return Map.groupBy(expected, (check) => {

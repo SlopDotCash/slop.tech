@@ -558,6 +558,10 @@ Spec: [checks](../checks/). Prototype: `#build`.
   For a failed test, explain what went wrong in plain language. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
+  If a completed test missed several required API results, show the
+  affected checks in Plan and include them together in the same repair.
+  When a control stays disabled, trace the step to its required inputs.
+  Preserve the form's validation and the original acceptance checks.
   Explain when a save failed because the database and the application
   disagree. Guide the agent to the query and migrations, preserving
   existing records. Keep private database details out of Build.

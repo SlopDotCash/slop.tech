@@ -1239,11 +1239,11 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
   assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedChecks, apiChecks)
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
-  const failedPlan = (requirements: string) => act(() => srv.publish(chatSub, {
+  const failedPlan = (requirements: string, alsoMissing?: readonly number[]) => act(() => srv.publish(chatSub, {
     ...waitingPlan, mode: "Build", need: "Retry", checksFailed: true,
   }, [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [], turns: [], buildState: {
     phase: "failed", sha, runKey, branch: `thread/${threadId}`, currentStep: "Checks failed", steps: [],
-    error: "An unauthorized change succeeded.", requirements, apiChecks, failedExpectation: 3,
+    error: "An unauthorized change succeeded.", requirements, apiChecks, failedExpectation: alsoMissing ? 1 : 3, alsoMissing,
   } }]))
   const failedLink = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "Review failed check in Plan")
   failedPlan(revised)
@@ -1257,6 +1257,15 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const markedChecks = () => [...document.querySelectorAll("li")].filter((row) => row.textContent?.includes("Needs attention") && !row.querySelector("li"))
   assert.strictEqual(markedChecks().length, 1)
   assert.include(markedChecks()[0]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
+  visit("Build")
+  failedPlan(revised, [3])
+  await page.shows("Review 2 failed checks in Plan")
+  const reviewBoth = [...document.querySelectorAll<HTMLAnchorElement>("main a")].find(link => link.textContent === "Review 2 failed checks in Plan")
+  act(() => reviewBoth?.click())
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 2))
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "share-a-task")
+  assert.include(markedChecks()[0]?.textContent ?? "", "GET /api/tasks/:id · 200")
+  assert.include(markedChecks()[1]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
   visit("Build")
   failedPlan(revised + "\n## Sharing\n### Share a task\nAnother task.")
   await waitForUi(() => assert.isTrue(new URL(failedLink()?.href ?? "/", location.href).pathname.endsWith("/prd")))

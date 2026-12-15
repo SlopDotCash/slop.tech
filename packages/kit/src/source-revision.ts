@@ -4,6 +4,7 @@ import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
 
 export const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
+export const AdditionalExpectations = Schema.Array(ExpectationIndex).check(Schema.isMinLength(1), Schema.isMaxLength(127))
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -240,6 +241,7 @@ export const ServerProbe = Schema.Union([Observation, Schema.Struct({
   expectation: Schema.optionalKey(ExpectationIndex),
 }), Schema.Struct({
   expectation: ExpectationIndex,
+  alsoMissing: Schema.optionalKey(AdditionalExpectations),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 }), Schema.Struct({

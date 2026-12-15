@@ -434,6 +434,7 @@ interface FailureGuidance {
   readonly diagnostic: string
   readonly log?: string
   readonly expectation?: number
+  readonly alsoMissing?: readonly number[]
   readonly repairable: boolean
   readonly focus?: typeof RepairFocus.Type
   readonly setupFailure?: RevisionSetupFailure
@@ -479,6 +480,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ? "A source file has incomplete syntax. Check the reported line and the code just before it."
     : probe && "check" in probe ? `${journeyGuidance[probe.check]} See server/check.mjs${probe.at ? ` at line ${probe.at.line}, column ${probe.at.column}` : ""}.` +
       (last ? ` Last request ${last.request} (${last.method}, HTTP ${last.status}).` : "")
+    : probe && "alsoMissing" in probe && probe.alsoMissing ? `${1 + probe.alsoMissing.length} backend checks did not reach their expected results. The first is check ${probe.expectation} (${probe.method}, HTTP ${probe.status}). Review the missing outcomes in Plan.`
     : probe && "expectation" in probe ? `Backend check ${probe.expectation} in the plan never reached the expected result (${probe.method}, HTTP ${probe.status}). Check the route and the scenario in server/check.mjs.`
     : probe ? `Backend check failed after request ${probe.request} (${probe.method}, HTTP ${probe.status}). Check the response and the expected result in server/check.mjs.`
     : issue ? issueGuidance[issue] : started
@@ -494,6 +496,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     : issue === "listResponse" ? "list" : issue === "explorerReload" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
+    ...(probe && "alsoMissing" in probe ? { alsoMissing: probe.alsoMissing } : {}),
     ...(testFinding ? { log: `${diagnostic}\nTest · line ${testFinding.line}` } : {}),
     ...(compiler ? { log: `${diagnostic}\n${compiler.code} · line ${compiler.line}, column ${compiler.column}` } : {}),
     ...(repairable && focus ? { focus } : {}),
@@ -1107,7 +1110,7 @@ const checksEmits = [
     },
     (_msg, from) => ({ cell: from, key: "" as InstanceKey }),
   ),
-  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly expectation?: number; readonly repairable?: boolean; readonly focus?: typeof RepairFocus.Type; readonly setupFailure?: RevisionSetupFailure }>(
+  emit<Run, unknown, { readonly runKey: string; readonly threadId: ThreadId; readonly trigger: Trigger; readonly passed: boolean; readonly stage: Stage; readonly shows: Run["shows"]; readonly openedIn: Run["openedIn"]; readonly billed: number; readonly reused: number; readonly failedStage?: Stage; readonly diagnostic?: string; readonly expectation?: number; readonly alsoMissing?: readonly number[]; readonly repairable?: boolean; readonly focus?: typeof RepairFocus.Type; readonly setupFailure?: RevisionSetupFailure }>(
     emitChecksResultChat,
     (after, _before, detail, key) => {
       if (after.trigger !== "Push" || (after.result !== "Passed" && !(after.result === "Failed" && after.opened))) return undefined

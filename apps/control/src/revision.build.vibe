@@ -182,7 +182,7 @@ export effect function collectRevision(
   const issue = commandIssue(built)
   if (issue) throw new RevisionBuildFailed({ retryable: issue === "timeout", stage: "build", issue })
   if (!built.success) {
-    const [, code, raw] = /SLOP_SERVER:(\w+)(?: (\{[^\n]{1,160}\}))?/.exec(built.stderr) ?? []
+    const [, code, raw] = /SLOP_SERVER:(\w+)(?: (\{[^\n]{1,512}\}))?/.exec(built.stderr) ?? []
     const server = Option.getOrUndefined(Schema.decodeUnknownOption(RevisionServerIssue)(code))
     const probe = server === "serverJourney" ? Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(ServerProbe))(raw)) : undefined
     throw new RevisionBuildFailed({ retryable: false, stage: !server && built.exitCode === artifactFailure ? "artifact" : "build", issue: server, probe })

@@ -263,7 +263,10 @@ attention” beside that result. Use the submitted check's place in the
 approved plan, even if several checks use the same route. In Build, let the
 person open the exact story directly. Match a single story heading using
 the same names as Plan. Fall back to the entire PRD for absent or repeated
-headings. Keep unrelated results unmarked and drop the warning with the
+headings. Mark every missing result from the same completed journey.
+When they span multiple stories, open the full PRD with their count
+on the Build link. When all belong to one unambiguous story, open that
+story. Keep unrelated results unmarked and drop all warnings with the
 failed revision.
 
 A proposed story is a requirement. Only a linked specification with a result
