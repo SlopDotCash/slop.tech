@@ -34,6 +34,7 @@ export {
   previewRouteKey,
   productionRouteKey,
   registerPrivatePreview,
+  revokeMemberPreviews,
   storeProductionPolicy,
   storeProjectPolicy,
   storeReviewPublication,
