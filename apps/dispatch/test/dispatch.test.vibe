@@ -23,6 +23,7 @@ import dispatchWorker, {
 } from "../src/index.ts"
 
 module node {
+  import { rejects } from "node:assert/strict"
   import { DatabaseSync } from "node:sqlite"
   import { chromium } from "playwright"
   import {
@@ -167,7 +168,7 @@ module node {
     const first = await reader.read()
     const event = new TextDecoder().decode(first.value)
     if (disconnect) await reader.cancel()
-    else await assert.rejects(reader.read(), /Stream ended unexpectedly/)
+    else await rejects(reader.read(), /Stream ended unexpectedly/)
     return event
   }
 
