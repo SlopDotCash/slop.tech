@@ -19,17 +19,21 @@ import {
   validateAttachmentBatch,
 } from "../src/index.ts"
 import type { ChatMetaRow, ProjectReadiness, PromptAttachmentInput, ThreadBuildState, ThreadSnapshot } from "../src/index.ts"
+import { serverBuiltin } from "../gen/chat.effect.vibe"
 import { memberOf } from "./session.auth.vibe"
 
 module git {
   import { execFile } from "node:child_process"
+  import { builtinModules } from "node:module"
   import { promisify } from "node:util"
+
+  export const bareNames = builtinModules.filter(name => !name.includes(":"))
 
   export async function compare(command: string, env: Readonly<Record<string, string>>) {
     return (await promisify(execFile)("sh", ["-c", command], { env: { PATH: process.env.PATH, ...env } })).stdout
   }
 }
-import { compare } from git
+import { bareNames, compare } from git
 
 const storyChat = `spec/chat/index.md, "Story: Talk to one chat per project"`
 const storyRunning = `spec/chat/index.md, "Story: See what is running"`
@@ -1408,6 +1412,8 @@ it.live(`Finish imported modules, review every batch and repair the submitted ca
   provide startTwins(["clock", "llm", "artifacts", "boat", "harness"]) {
     const fresh = try editorSession()
     const catalog = { org: fresh.org, project: fresh.project, thread: ids.make("ThreadId") }
+    try check(bareNames.every(name => serverBuiltin(false, name) && !serverBuiltin(true, name)),
+      "only server and test modules can use Node built-ins without installing a package")
     const brief = "Read the plant catalog."
     const apiChecks = [{ method: "GET", path: "/api/plants", status: 200, story: brief }]
     const catalogPage = (title: string) => ({

@@ -461,8 +461,10 @@ without asking them to manage files.
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
 needs work. Include the Worker and its checks as well as the browser.
-A server or test can use built-in Node modules through either common
-spelling. Give the agent the importing file and the missing name. It
+Server and test imports may use Node 26's built-in modules with or
+without the node prefix. Check bare module names against the same Node
+release that builds the application. Give the agent the importing file
+and the missing name. It
 can write the dependency, change the import or use the installed runtime.
 When a relative import omits the extension, check the possible source and
 directory index files first. Show the agent the import declaration so it can
@@ -738,6 +740,19 @@ pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJo
 
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart
+
+pure def serverBuiltin(browser: bool, moduleName: str): bool =
+  not(browser) and Set(
+    "_http_agent", "_http_client", "_http_common", "_http_incoming", "_http_outgoing",
+    "_http_server", "_tls_common", "_tls_wrap", "assert", "assert/strict", "async_hooks", "buffer",
+    "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel",
+    "dns", "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2", "https",
+    "inspector", "inspector/promises", "module", "net", "os", "path", "path/posix", "path/win32",
+    "perf_hooks", "process", "punycode", "querystring", "readline", "readline/promises", "repl",
+    "stream", "stream/consumers", "stream/promises", "stream/web", "string_decoder", "sys",
+    "timers", "timers/promises", "tls", "trace_events", "tty", "url", "util", "util/types", "v8",
+    "vm", "wasi", "worker_threads", "zlib"
+  ).contains(moduleName)
 
 pure def pendingModules(named: bool, unresolved: bool): bool =
   named or unresolved

@@ -2,9 +2,8 @@
 import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetupFailure, type SurplusTier } from "@vc/kit"
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
-import { isBuiltin } from "node:module"
 import starter from "./starter.json" with { type: "json" }
-import type { ApplicationPart, Mode } from "../gen/chat.ts"
+import { serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -208,7 +207,7 @@ export function unresolvedImport(files: ReadonlyArray<GeneratedAppFile>): DraftI
         if (/\.jsx?$/.test(target) && [".ts", ".tsx"].some(ext => names.has(target.replace(/\.jsx?$/, ext)))) continue
         return { file: path, name, target, declaration: content.slice(ss, Math.min(se, ss + 384)) }
       }
-      if ((!path.startsWith("src/") && isBuiltin(name)) || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
+      if (serverBuiltin(path.startsWith("src/"), name) || !/^(?:@[\w.-]+\/)?[\w-][\w.-]*(?:\/|$)/.test(name)) continue
       const dependency = name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/")
       if (!Object.hasOwn(runtime.dependencies, dependency) && !Object.hasOwn(runtime.devDependencies, dependency)) {
         return { file: path, name, declaration: content.slice(ss, Math.min(se, ss + 384)) }
