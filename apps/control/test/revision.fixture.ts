@@ -359,6 +359,12 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!badMethod.includes("token=private"));
+    const relative = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.request.post("/api/posts?token=private")
+    }`);
+    assert.match(relative, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
+    assert.ok(!/token=private|"status":200/.test(relative));
     const multiple = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.setContent("<button>private-label</button><button>private-label</button>")

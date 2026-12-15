@@ -460,6 +460,11 @@ the other visitor's screen. Do not use this hint for imports, checks
 that delegate to a helper module or a second recovery without progress.
 Only the running application can establish whether the browsers share
 a saved change.
+For a new self-contained check that uses a browser request client with
+a relative API URL, keep the staged source and return it once for
+correction. The page is already open. Direct calls go through the
+provided request function. A journey must still use the controls to
+change data and read it back. Keep each status and assertion.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -845,6 +850,13 @@ pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: b
   (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
     (shared and standalone and not(mentionsOpen) and not(retrying))) and
   revisitSharing(true, true, false, false)
+
+pure def revisitRequest(standalone: bool, relative: bool, retrying: bool): bool =
+  standalone and relative and not(retrying)
+
+pure def lawReviewRelativeRequest(standalone: bool, relative: bool, retrying: bool): bool =
+  (revisitRequest(standalone, relative, retrying) implies (standalone and relative and not(retrying))) and
+  revisitRequest(true, true, false)
 
 pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
   part == AppJourney and newFile and waits >= 6

@@ -322,6 +322,10 @@ export function discussionCreation(server = discussionProject.server, ...modules
       { path: "server/check.mjs", content: "export default async function check() { throw new Error('Missing browser check') }" },
     ] } },
     { kind: "tool_use", name: "build", input: { summary: "Submit without a second browser." } },
+    { kind: "tool_use", name: "write", input: { files: [
+      { path: "server/check.mjs", content: 'export default async function check(request, site) {\n  await site.page.request.get("/api/board")\n  await site.open()\n}' },
+    ] } },
+    { kind: "tool_use", name: "build", input: { summary: "Read a board through the browser request client." } },
     { kind: "tool_use", name: "write", input: {
       files: [{ path: "server/check.mjs", content: journey }], remaining: ["server/resources.json"],
     } },

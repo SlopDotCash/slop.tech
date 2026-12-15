@@ -886,6 +886,7 @@
   "                const check = [\"ERR_MODULE_NOT_FOUND\",\"ERR_PACKAGE_PATH_NOT_EXPORTED\",\"ERR_UNKNOWN_FILE_EXTENSION\"].includes(error?.code) ? \"import\"",
   "                  : error?.code === \"ERR_ASSERTION\" ? \"assertion\" : error?.name === \"TimeoutError\" ? \"wait\"",
   "                  : typeof error?.message === \"string\" && error.message.slice(0, 512).includes(\"strict mode violation:\") ? \"ambiguous\"",
+  "                  : error?.name === \"TypeError\" && error?.code === \"ERR_INVALID_URL\" ? \"type\"",
   "                  : error instanceof SyntaxError ? \"syntax\" : error instanceof ReferenceError ? \"name\" : error instanceof TypeError ? \"type\" : undefined",
   "                if (!check) return",
   "                const markers = [journeyURL + \":\", checkPath + \":\"]",

@@ -203,7 +203,9 @@ request number, method and status. Build links the expected backend
 checks to Plan. Chat uses the submitted plan to identify the story
 affected by a missing observation.
 When the check itself cannot run, distinguish a missing import, invalid
-syntax, an undefined name and calling an unsupported method. Include a
+syntax, an undefined name and calling an unsupported method. Recognize
+a browser wrapper reporting an invalid URL when the check uses its
+request client with a relative API path. Keep the URL private. Include a
 line and column only from the actual journey module. Keep an API failure
 ahead of any secondary error in the test. Never report a successful
 response as the cause of a runtime error in the test.
