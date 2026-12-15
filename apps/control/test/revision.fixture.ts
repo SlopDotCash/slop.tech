@@ -262,7 +262,18 @@ const BoatCreate = Schema.Struct({
   ttlSeconds: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 
-export function packWorkspace(prepare: string, pack: (outputPath: string, tools: string) => string) {
+type Pack = (outputPath: string, tools: string) => string;
+interface PackFixture {
+  cwd: string;
+  dist: string;
+  env: NodeJS.ProcessEnv;
+  sha: string;
+  requirements: string;
+  failed: (check: string, issue?: "serverJourney" | "serverInteraction" | "serverClient") => string;
+}
+const rejectedPost = { story: "Reject invalid posts", method: "POST", path: "/api/posts", status: 400 };
+
+function withWorkspace<T>(prepare: string, pack: Pack, run: (fixture: PackFixture) => T): T {
   const cwd = mkdtempSync(join(tmpdir(), "slop-pack-"));
   const env = { PATH: process.env.PATH, SLOP_DIST: "apps/app/dist/web" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -299,12 +310,6 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       } }`);
     writeFileSync(join(dist, "notify.js"), `export const publish = (db, text) => db.prepare("INSERT INTO posts VALUES (?)").bind(text).run()`);
     mkdirSync(join(cwd, "server"));
-    writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
-      export default async function check(request) {
-        await request("/api/posts", { method: "POST", body: "Published" });
-        assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
-      }`);
-    execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
     const failed = (check: string, issue: "serverJourney" | "serverInteraction" | "serverClient" = "serverJourney") => {
       writeFileSync(join(cwd, "server/check.mjs"), check);
       const result = spawnSync("sh", ["-ec", pack("failed.bin", import.meta.dirname)], { cwd, env, encoding: "utf8" });
@@ -312,6 +317,15 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       assert.ok(result.stderr.includes("SLOP_SERVER:" + issue), result.stderr.slice(-500));
       return result.stderr;
     };
+    const requirements = join(cwd, "slop.project.json");
+    return run({ cwd, dist, env, sha: git("rev-parse", "HEAD"), requirements, failed });
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+}
+
+export function checkApiFailures(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
     failed(`export default async request => { await request("/api/posts"); await request("/api/posts") }`);
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
     const brokenImport = failed('import "missing-private-check-module"');
@@ -321,8 +335,6 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         const response = await request("/api/posts?token=hidden", { method: "POST", body: "private-value" })
         assert.equal(response.status, 400, "private-assertion")
       }`);
-    const requirements = join(cwd, "slop.project.json");
-    const rejectedPost = { story: "Reject invalid posts", method: "POST", path: "/api/posts", status: 400 };
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
     const linked = mismatch();
     assert.match(linked, /"last":\{"request":1,"method":"POST","status":200\},"expectation":1\}/);
@@ -333,13 +345,6 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       }`);
     assert.match(crashed, /"last":\{"request":1,"method":"POST","status":500\},"expectation":1\}/);
     assert.ok(!/private-message|private-assertion|unavailable/.test(crashed));
-    const conflict = failed(`import assert from "node:assert/strict"
-      export default async request => {
-        const response = await request("/api/posts?reserve", { method: "POST", body: "private-post" })
-        assert.ok(![...response.headers.keys()].some(name => name.startsWith("x-slop-")))
-        assert.equal(response.status, 201)
-      }`);
-    assert.ok(!/private-post|reserve|SQLITE|D1_ERROR|ON CONFLICT/.test(conflict));
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const ambiguous = mismatch();
     assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
@@ -368,6 +373,12 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!badMethod.includes("token=private"));
+  });
+}
+
+export function checkBrowserFailures(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ failed, requirements }) => {
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
     const relative = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.request.post("/api/posts?token=private")
@@ -462,6 +473,25 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
+  });
+}
+
+export function packWorkspace(prepare: string, pack: Pack) {
+  return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
+    writeFileSync(join(cwd, "server/check.mjs"), `import { strict as assert } from "node:assert";
+      export default async function check(request) {
+        await request("/api/posts", { method: "POST", body: "Published" });
+        assert.deepEqual(await (await request("/api/posts")).json(), [{ body: "Published" }]);
+      }`);
+    execFileSync("sh", ["-ec", pack("site.bin", import.meta.dirname)], { cwd, env });
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
+    const conflict = failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?reserve", { method: "POST", body: "private-post" })
+        assert.ok(![...response.headers.keys()].some(name => name.startsWith("x-slop-")))
+        assert.equal(response.status, 201)
+      }`);
+    assert.ok(!/private-post|reserve|SQLITE|D1_ERROR|ON CONFLICT/.test(conflict));
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
       { story: "Record visits", method: "GET", path: "/api/visits", status: 200 },
@@ -560,14 +590,12 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       }`);
     execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
     return {
-      sha: git("rev-parse", "HEAD"), artifact: readFileSync(join(cwd, "site.bin")),
+      sha, artifact: readFileSync(join(cwd, "site.bin")),
       visits: readFileSync(join(cwd, "visits.bin")),
       ordered: readFileSync(join(cwd, "ordered.bin")),
       postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,
     };
-  } finally {
-    rmSync(cwd, { force: true, recursive: true });
-  }
+  });
 }
 
 export const localFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
