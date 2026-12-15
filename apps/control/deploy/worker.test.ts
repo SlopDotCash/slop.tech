@@ -523,15 +523,50 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
   await high.waitFor();
   await page.getByRole("link", { name: "Explore The Feed" }).click();
   expect(await project.inputValue()).toBe("feed");
+  const interrupted = requests.length;
   await page.route(pack, (route) => route.abort());
   await project.selectOption("cash");
   await retry.waitFor();
+  expect(requests.slice(interrupted).filter((path) => path === "/guest/cash/workspace.pack")).toHaveLength(2);
   await page.unroute(pack);
   await retry.click();
   expect(await project.inputValue()).toBe("cash");
+  await page.setViewportSize({ width: 320, height: 480 });
+  const workspace = "/guest/operator/workspace.pack";
+  const prototype = "/guest/operator/prototype.pack";
+  const operatorPacks = (from: number) => requests.slice(from).filter((path) => path.startsWith("/guest/operator/"));
+  const accounts = page.frameLocator('iframe[sandbox="allow-scripts"][title="Sloperator guest app"]')
+    .getByRole("heading", { name: /^accounts$/i, level: 1 });
   await project.selectOption("operator");
   await page.waitForURL(`${origin}/examples/operator`);
   expect(await project.inputValue()).toBe("operator");
+  await accounts.waitFor();
+  await page.goBack();
+  await page.waitForURL(`${origin}/examples/cash`);
+  await page.locator('iframe[title="slop.cash guest app"]').waitFor();
+  const forward = requests.length;
+  const stalled = Promise.withResolvers<Route>();
+  await page.route(origin + prototype, (route) => stalled.resolve(route), { times: 1 });
+  const [slow] = await Promise.all([page.waitForRequest(origin + prototype), page.goForward()]);
+  await Promise.all([
+    page.waitForEvent("requestfailed", { predicate: (item) => item === slow }),
+    page.waitForRequest((item) => item !== slow && item.url() === origin + prototype)
+      .then(async () => (await stalled.promise).continue()),
+  ]);
+  await accounts.waitFor();
+  expect(page.url()).toBe(`${origin}/examples/operator`);
+  expect(operatorPacks(forward)).toEqual([workspace, prototype, prototype]);
+  await home.last().click();
+  await page.locator("#made:focus").waitFor();
+  const reentry = requests.length;
+  await page.route(origin + workspace, (route) => route.abort("connectionreset"), { times: 1 });
+  await Promise.all([
+    page.waitForEvent("requestfailed", { predicate: (item) => item.url() === origin + workspace }),
+    page.getByRole("link", { name: "Explore Sloperator" }).click(),
+  ]);
+  await accounts.waitFor();
+  expect(page.url()).toBe(`${origin}/examples/operator`);
+  expect(operatorPacks(reentry)).toEqual([workspace, workspace, prototype]);
   await home.last().click();
   await page.waitForURL(`${origin}/#made`);
   expect(await prompt.inputValue()).toBe(brief);

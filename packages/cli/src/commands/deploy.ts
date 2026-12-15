@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
-import { Schema } from "effect";
+import { createHash } from "node:crypto";
+import { Option, Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -39,6 +40,51 @@ function studioShell(page: string) {
   if (/<div\b[^>]*\sid="root"/.test(shell) && /<script\b[^>]*\ssrc="\/assets\/[^"]+\.js"/.test(shell)) return shell;
 }
 
+const GuestManifest = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+
+function guestPacks(dist?: string) {
+  const packs = new Map<string, { page: string; size: number; digest: string }>();
+  if (!dist) return packs;
+  const root = path.join(dist, "guest");
+  const manifest = path.join(root, "manifest.json");
+  const decoded = Schema.decodeUnknownOption(GuestManifest)(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf8") : "");
+  if (Option.isNone(decoded)) throw new Error("Missing or invalid guest/manifest.json in the web build.");
+  for (const project of Object.keys(guestBuilds)) {
+    for (const kind of ["workspace", "app", "prototype"]) {
+      const key = `${project}/${kind}.pack`;
+      const file = path.join(root, key);
+      const digest = decoded.value[key];
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || !stat.size || !digest || createHash("sha256").update(fs.readFileSync(file)).digest("hex") !== digest) {
+        throw new Error(`Missing or invalid guest/${key} in the web build.`);
+      }
+      packs.set(`/guest/${key}`, { page: `/examples/${project}`, size: stat.size, digest });
+    }
+  }
+  return packs;
+}
+
+async function packDigest(response: Response, size: number) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  if (response.status !== 200) {
+    await reader.cancel();
+    return null;
+  }
+  const hash = createHash("sha256");
+  let remaining = size;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) return remaining === 0 ? hash.digest("hex") : null;
+    remaining -= chunk.value.byteLength;
+    if (remaining < 0) {
+      await reader.cancel();
+      return null;
+    }
+    hash.update(chunk.value);
+  }
+}
+
 async function verifyRelease(url: string, dist?: string): Promise<DeploymentReceipt> {
   const revision = process.env.DEPLOY_SHA;
   if (revision !== undefined && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Deploy requires a full Git commit SHA.");
@@ -48,6 +94,7 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
   const html = /^text\/html(?:;|$)/i;
   const document = { redirect: "manual", headers: { accept: "text/html" }, expectedHeaders: { "content-type": html } } as const;
   const pages = new Map<string, string>();
+  const packs = guestPacks(dist);
   const receipt = await verifyDeploymentEndpoints(url, [
     { ...document, path: "/" },
     {
@@ -60,10 +107,15 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     ...Object.keys(guestBuilds).map((project) => ({
       ...document, path: `/examples/${project}`,
     })),
+    ...Array.from(packs, ([asset, pack]) => ({
+      path: new URL(asset, url).href, redirect: "manual" as const, bodyIncludes: [pack.digest],
+    })),
   ], {
     throwOnFailure: false,
     fetch: async (input, init) => {
       const response = await fetch(input, init);
+      const pack = packs.get(new URL(response.url).pathname);
+      if (pack) return new Response(await packDigest(response, pack.size), { status: response.status });
       if (!response.ok || !html.test(response.headers.get("content-type") ?? "")) return response;
       const page = await response.text();
       if (built && response.status === 200 && new URL(response.url).pathname !== "/api/v1/health" && !page.startsWith(built) && studioShell(page)) {
@@ -74,7 +126,8 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     },
   });
   const shell = built ?? studioShell(pages.get(receipt.probes[0].url) ?? "");
-  const probes = receipt.probes.map((probe) => {
+  const assets = receipt.probes.filter((probe) => packs.has(new URL(probe.url).pathname));
+  const probes = receipt.probes.filter((probe) => !assets.includes(probe)).map((probe) => {
     const path = new URL(probe.url).pathname;
     if (!probe.ok) {
       if (probe.error === stale) return { ...probe, status: 200, error: `Invalid Studio shell at ${path}` };
@@ -86,11 +139,20 @@ async function verifyRelease(url: string, dist?: string): Promise<DeploymentRece
     }
     if (path === "/api/v1/health") return probe;
     const page = pages.get(probe.url);
-    if (shell && page?.startsWith(shell) && page.includes("</body>")) return probe;
-    const reason = !shell && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
-    return { ...probe, ok: false, error: `${reason} at ${path}` };
+    if (!shell || !page?.startsWith(shell) || !page.includes("</body>")) {
+      const reason = !shell && path !== "/" ? "No valid homepage to compare" : "Invalid Studio shell";
+      return { ...probe, ok: false, error: `${reason} at ${path}` };
+    }
+    const downloads = assets.filter((item) => packs.get(new URL(item.url).pathname)?.page === path);
+    const failed = downloads.find((item) => !item.ok);
+    if (failed) return { ...failed, url: probe.url, error: `Invalid download at ${new URL(failed.url).pathname}` };
+    return {
+      ...probe,
+      attempts: Math.max(probe.attempts, ...downloads.map((item) => item.attempts)),
+      durationMs: Math.max(probe.durationMs, ...downloads.map((item) => item.durationMs)),
+    };
   });
-  return { ...receipt, probes, ok: probes.every((probe) => probe.ok) };
+  return { ...receipt, probes, ok: receipt.ok && probes.every((probe) => probe.ok) };
 }
 
 function verificationFailure(receipt: DeploymentReceipt, phase: "Verification" | "Post-deploy verification") {

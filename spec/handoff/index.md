@@ -506,6 +506,9 @@ turn. A commit needs something uncommitted and leaves nothing uncommitted;
 it adds a commit to the branch, not an entry to the history. A computer that
 has gone quiet does neither until it is back: a turn running on it when it
 went quiet ends there and sends nothing.
+After reconnecting I can finish and commit a change on my computer,
+hand the thread to the cloud for a second commit and come back with the
+latest note and no uncommitted changes.
 
 ```quint
 pure def canStartTurn(w: Work, by: Actor): bool =
@@ -536,6 +539,18 @@ pure def commitChanges(w: Work, by: Actor): Work =
 pure def canCommitCloudChanges(w: Work, by: Actor): bool =
   by == CloudHarness and w.driver == Cloud and w.uncommitted > 0 and not(w.machineAway)
 pure def commitCloudChanges(w: Work, by: Actor): Work = commitChanges(w, by)
+
+pure def sometimesBothDriversCommitted(w: Work): bool =
+  w.driver == Local and w.handoffs == 2 and w.turns == 2 and w.commits == 2 and
+  w.handedNote == w.note and w.carried == 0 and w.uncommitted == 0
+
+pure val eval_witness_sometimesBothDriversCommitted =
+  (("requestCode", Person), ("confirmCode", Person), ("signInVendor", Local, Person),
+   ("offerBox", VibeCloud), ("signInVendor", Cloud, Person), ("startDriving", Local, Person),
+   ("leaveMachine", VibeCloud), ("machineBack", LocalHarness),
+   ("startTurn", LocalHarness), ("endTurn", 1, LocalHarness), ("commitChanges", LocalHarness),
+   ("handOff", Cloud, Person), ("startCloudTurn", CloudHarness), ("endCloudTurn", 1, CloudHarness),
+   ("commitCloudChanges", CloudHarness), ("handOff", Local, Person))
 ```
 
 ### The harness on my computer, while signed in, says when its vendor has its own handoff to its own cloud
