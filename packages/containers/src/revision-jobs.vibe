@@ -1,7 +1,8 @@
 // spec/containers/index.md, "Story: Start working in seconds"; spec/system/index.md, "A box asks its organization for a lease, and the organization answers each ask"
-import { BuildOwnerSchema, CellStore, Permits, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
+import { BuildOwnerSchema, CellStore, Permits, RevisionActivity, RevisionChecksSchema, SourceRevisionSchema, fingerprint, revisionWindowSeconds, stageSeconds } from "@vc/kit"
 import type { BuildOwner, IdemKey, InstanceKey, Job, JobPlan, RevisionChecks, RevisionSetupFailure, SourceRevision } from "@vc/kit"
 import type { BoatCommandResult } from "./providers.ts"
+import { revisionStep } from "../gen/containers.ts"
 import { emitContainersReportRevisionChecks } from "../gen/containers.effect.vibe"
 import type { Container, Event } from "../gen/containers.effect.vibe"
 
@@ -22,6 +23,7 @@ export const SourceRevisionWithRunKey = Schema.Struct({
 })
 
 schema ContainerDetailRow {
+  activity?: RevisionActivity
   sandboxId?: string
   currentCommand?: string
   lastOutput?: string
@@ -172,6 +174,7 @@ export effect function readContainerDetail(key: InstanceKey) {
 export effect function writeContainerDetail(
   key: InstanceKey,
   patch: {
+    readonly activity?: typeof RevisionActivity.Type
     readonly sandboxId?: string
     readonly currentCommand?: string
     readonly lastOutput?: string
@@ -182,6 +185,7 @@ export effect function writeContainerDetail(
   const [row] = store.rows<{ readonly body: string }>("SELECT body FROM row WHERE area = 'containers' AND kind = 'detail' AND id = ?", key)
   const existing = row === undefined ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(StoredContainerDetail)(row.body))
   const next: ContainerDetail = {
+    activity: patch.activity ?? existing?.activity,
     ...(patch.sandboxId ?? existing?.sandboxId ? { sandboxId: patch.sandboxId ?? existing?.sandboxId } : {}),
     ...(patch.currentCommand ?? existing?.currentCommand ? { currentCommand: patch.currentCommand ?? existing?.currentCommand } : {}),
     ...(patch.lastOutput ?? existing?.lastOutput ? { lastOutput: patch.lastOutput ?? existing?.lastOutput } : {}),
@@ -222,6 +226,7 @@ effect function recordChecks(key: InstanceKey, request: typeof SourceRevisionWit
     key, JSON.stringify(checks))
   const { outcome } = checks
   try writeContainerDetail(key, {
+    ...(runKey ? { activity: { runKey, step: "Report" as const } } : {}),
     ...(sandboxId !== undefined ? { sandboxId } : {}),
     currentCommand: `${sandboxId === undefined ? "prepare" : "check"} ${source.sha.slice(0, 8)}`,
     lastOutput: outcome.kind === "passed"
@@ -267,6 +272,7 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         store.run("INSERT OR IGNORE INTO row (area, kind, id, body) VALUES ('containers', 'leasedRevision', ?, ?)",
           key, JSON.stringify({ source: baseSource, sandbox: sandbox.value, owner, runKey }))
         try writeContainerDetail(key, {
+          ...(runKey ? { activity: { runKey, step: "Checkout" as const } } : {}),
           sandboxId: sandbox.value.sandboxId,
           currentCommand: `checkout ${baseSource.ref} @ ${baseSource.sha.slice(0, 8)}`,
           lastOutput: "Sandbox ready",
@@ -301,9 +307,8 @@ export function revisionJobs(work: LeasedRevisionWork): ReadonlyArray<Job<Event,
         const { source, runKey, sandbox } = revision.value
         const progress = Option.getOrUndefined(Schema.decodeUnknownOption(Progress)(result))
         if (progress) {
-          const phase = progress.seconds.length
-          const label = phase === 0 ? "Installing dependencies" : phase === 1 ? "Generating modules" : phase === 2 ? "Checking the app" : "Building the preview"
-          try writeContainerDetail(key, { sandboxId: sandbox.sandboxId, currentCommand: label, lastOutput: `${phase} stages passed` })
+          const step = revisionStep(progress.seconds.length)
+          try writeContainerDetail(key, { sandboxId: sandbox.sandboxId, ...(runKey ? { activity: { runKey, step } } : {}) })
           return { kind: "accepted" as const, detail: undefined, next: { afterMs: 15_000, input: { ...revision.value, progress } } }
         }
         return try recordChecks(key, { ...source, runKey }, result, sandbox.sandboxId)

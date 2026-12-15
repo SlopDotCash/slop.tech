@@ -59,7 +59,11 @@ the agent's answer and one expandable progress line. Each step shows a
 checkmark when complete, a rotating cycle during work, an x on failure
 and an empty circle while queued. People can stop an active agent or steer
 the work. Review links appear when the current turn finishes. Build holds
-the check details and release controls. Version History holds source export.
+the check details and release controls. Show the current build activity
+in Chat and Build while waiting for results. Follow the project, run
+and container together, including after a retry. For an external run,
+name GitHub Actions. Until results arrive, avoid fabricated stage counts.
+Version History holds source export.
 Neither a file list nor a commit identifier belongs in the conversation.
 The batch merge operation remains available to authorized API clients.
 

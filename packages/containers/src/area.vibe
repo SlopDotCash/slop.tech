@@ -230,6 +230,7 @@ const containerLens: Lens<Container, Container, unknown> = {
   },
   rows: (key: InstanceKey) => effect {
     const detail = try readContainerDetail(key)
+    if (detail && "activity" in detail && detail.activity) return [{ kind: "container_detail" as const, activity: detail.activity }]
     const state = try baseContainerLens.load(key)
     if (detail === undefined && state.phase === "Cold") return []
     return [{

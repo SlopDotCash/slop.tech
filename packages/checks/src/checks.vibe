@@ -23,6 +23,7 @@ import {
   emitChecksStoreCache,
   canReplayTaskChecks,
   canReuseStage,
+  mayWatchRevision,
   toolReadChecks,
   toolRetryRevision,
   upNext,
@@ -87,6 +88,7 @@ export interface ChecksStageDetail {
 
 export interface ChecksDetailRow {
   readonly kind: "checks_detail"
+  readonly container?: string
   readonly runKey: string
   readonly thread: string
   readonly stages: ReadonlyArray<ChecksStageDetail>
@@ -111,6 +113,7 @@ const BuildRevision = Schema.Struct({
 })
 const QueuedRevision = Schema.Struct({
   ...BuildRevision.fields,
+  container: Schema.optional(Schema.String),
   queuedAt: Schema.optional(Schema.Int),
   retry: Schema.optional(Schema.Literal(true)),
 })
@@ -210,6 +213,7 @@ const StoredStageMeta = Schema.Struct({
 })
 
 schema StoredChecksDetail {
+  container?: string
   runKey: string
   thread: string
   runner?: Binding
@@ -248,7 +252,7 @@ function normalizeThreadRef(raw: string): string {
   return raw.replace(/^refs\/heads\/(?:thread\/)?/, "").trim()
 }
 
-function detailField(detail: unknown, field: "thread" | "ref" | "sha" | "previewUrl" | "previewHtml"): string | undefined {
+function detailField(detail: unknown, field: "container" | "thread" | "ref" | "sha" | "previewUrl" | "previewHtml"): string | undefined {
   if (typeof detail !== "object" || detail === null) return undefined
   const record = detail as Record<string, unknown>
   const value = record[field]
@@ -521,7 +525,10 @@ effect function persistChecksDetail(key: InstanceKey, accepted: Run, detail: unk
 
   if (accepted.trigger !== "NotArrived" || existing !== undefined || resolvedThread !== "" || sha !== undefined) {
     const runner = existing?.runner ?? (!existing && accepted.external && Option.isSome(source) ? try actionsBinding(source.value.project) : undefined)
+    const container = mayWatchRevision(accepted) ? existing?.container ??
+      (Option.isSome(source) ? ids.parse("ContainerId", detailField(detail, "container")) : undefined) : undefined
     const nextDetail: StoredChecksDetail = {
+      ...(container ? { container } : {}),
       runKey: key as string,
       thread: resolvedThread,
       ...(runner ? { runner } : {}),
@@ -579,6 +586,7 @@ function buildDetailRow(runKey: InstanceKey, run: Run, stored: StoredChecksDetai
   })
   return {
     kind: "checks_detail",
+    ...(mayWatchRevision(run) && stored?.container ? { container: stored.container } : {}),
     runKey: runKey as string,
     thread: stored?.thread || threadFromRunKey(runKey as string),
     stages,
@@ -983,7 +991,7 @@ const retryTool = (allowed?: (source: SourceRevision) => boolean) => bindTools(
         const attempt = external ? ids.make("RunId") : ids.make("ContainerId")
         const runKey = checksRunKey(checksRunKey(source.ref, source.sha), attempt)
         const trigger: Trigger = external ? "GitHubMerge" : isMainBranchRef(source.ref) ? "Merge" : "Push"
-        try send(runKey, { type: "arrive", trigger }, "checks", { ...source, owner, queuedAt: now, retry: true })
+        try send(runKey, { type: "arrive", trigger }, "checks", { ...source, owner, queuedAt: now, retry: true, ...(!external && { container: attempt }) })
         return { runKey }
       },
     },
@@ -1171,7 +1179,8 @@ effect function arriveRevision(source: typeof QueuedRevision.Type, allowed?: (so
   const trigger: Trigger = isMainBranchRef(source.ref)
     ? (external ? "GitHubMerge" : "Merge")
     : (external ? "GitHubPush" : "Push")
-  const arrive = { key, event: { type: "arrive" as const, trigger }, detail: source }
+  const detail = !external && allowed ? { ...source, container: ids.make("ContainerId") } : source
+  const arrive = { key, event: { type: "arrive" as const, trigger }, detail }
   const previous = try resolveLatestRunKey(source.ref as InstanceKey)
   if (previous !== source.ref && (try baseChecksLens.load(previous)).result === "Running") {
     return [{ ...supersede, key: previous }, arrive]
@@ -1236,8 +1245,8 @@ const requestLeasedRevision = (allowed: (source: SourceRevision) => boolean) => 
     const project = ids.parse("ProjectId", revision.project)
     if (org === undefined || project === undefined) return undefined
     const runKey = key as string
-    const container = revision.retry ? ids.parse("ContainerId", runKey.split(":").at(-1)) : ids.make("ContainerId")
-    if (!container) return undefined
+    const container = ids.parse("ContainerId", revision.container)
+    if (!container || revision.retry && runKey.split(":").at(-1) !== container) return undefined
     return {
       ...revision,
       org,
@@ -1300,7 +1309,9 @@ function checksArea(allowed?: (source: SourceRevision) => boolean, actions?: Ext
         if (key !== first && key !== checksRunKey(first, from.container)) return []
         const current = try currentRevision(key)
         const run = try baseChecksLens.load(key)
-        if (Option.isNone(current) || !sameRevision(current.value, report.source) || run.external || run.result !== "Running" || run.position !== 0) return []
+        if (Option.isNone(current) || !sameRevision(current.value, report.source) || !mayWatchRevision(run)) return []
+        const container = (try readStoredDetail(key))?.container
+        if (container && container !== from.container) return []
         return [{ event: beginReport(report), detail: report }]
       },
       () => checksSelf,

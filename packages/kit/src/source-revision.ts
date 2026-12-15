@@ -201,6 +201,10 @@ export const CompilerFinding = Schema.Struct({
   line: coordinate,
   column: coordinate,
 })
+export const RevisionActivity = Schema.Struct({
+  runKey: Schema.NonEmptyString,
+  step: Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]),
+})
 export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literals(["backend", "list"])])
 export const ServerProbe = Schema.Union([Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),

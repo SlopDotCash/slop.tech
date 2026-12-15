@@ -3,7 +3,7 @@
 // spec/identity/index.md, "Story: Close the organization"
 // spec/billing/index.md, "Story: Know what everything costs"; spec/billing/index.md, "Each paid builder includes generation and shared infrastructure credit"
 import { BuilderPlanSchema, BusinessReport, BusinessReports, DomainOrderSchema, InvoiceSummary, UsageReceiptSchema, Schemas as BillingSchemas, dayLine, providerCostOf } from "@vc/billing"
-import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
+import { AppAccessRequest, type CellRef, type Frame, type IdemKey, type InstanceKey, type OrgId, type PersonId, type ProjectId, previewAddress, ReleasePin, RevisionActivity, SurplusTier, Transport, mostSubscriptions } from "@vc/kit"
 import { accessChecks } from "./screens/account/access.vibe"
 import { may } from "./shell/may.ts"
 import { SignInRefused, viewer } from "./session.vibe"
@@ -203,6 +203,8 @@ export schema CheckStageRow {
 
 export schema ChecksCellFrame {
   readonly runKey?: string
+  readonly container?: string
+  readonly external?: boolean
   readonly thread?: string
   readonly trigger: "NotArrived" | "Push" | "Merge"
   readonly position: number
@@ -238,6 +240,7 @@ export schema HostingCellFrame {
 }
 
 export schema ContainerCellFrame {
+  readonly activity?: RevisionActivity
   readonly phase: "Cold" | "Provisioning" | "Ready" | "Busy" | "Hibernated" | "Destroyed"
   readonly restored: boolean
   readonly runs: number
@@ -587,6 +590,8 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       && ORDERED_CHECK_STAGES.every(([name], i) => detailStages[i]?.name === name && detailStages[i]?.state === "ok")
     const previewUrl = normalizePreviewUrl(typeof detailRec?.previewUrl === "string" ? detailRec.previewUrl : undefined)
     return {
+      external: raw.external === true,
+      ...(typeof detailRec?.container === "string" ? { container: detailRec.container } : {}),
       ...(typeof detailRec?.runKey === "string" && (result !== "Passed" || complete) ? { runKey: detailRec.runKey } : {}),
       ...(typeof detailRec?.thread === "string" ? { thread: detailRec.thread } : {}),
       trigger,
@@ -644,6 +649,7 @@ export function normalizeCellState<A>(watch: Watch<A>, raw: unknown, rows?: Read
       : "Cold"
     return {
       phase,
+      activity: Option.getOrUndefined(Schema.decodeUnknownOption(RevisionActivity)(detailRec?.activity)),
       restored: raw.restored === true,
       runs: num(raw.runs),
       stopped: raw.stopped === true,

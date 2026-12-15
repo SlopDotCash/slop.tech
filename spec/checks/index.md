@@ -319,7 +319,12 @@ A GitHub timeout still needs the matching run and current revision.
 Keep the actual stage durations even when one stage exceeds ten minutes.
 The ten-minute grace period for a billing pause applies separately.
 Polling an in-progress command does not complete a stage or start a new
-machine. Reduce a large verifier report to its required stage outcomes
+machine. Assign one container to each internal attempt at dispatch.
+Before the report arrives, show that container's activity only for the
+active run. A report from another container cannot complete the attempt.
+Progress carries no result, billing, repair, preview or release authority.
+Stop following it on cancellation, replacement or the first result.
+Reduce a large verifier report to its required stage outcomes
 and elapsed times inside the sandbox. Require agreement between the
 verifier's exit status, every result row and the overall result.
 
@@ -329,6 +334,13 @@ pure def canReportRevisionChecks(r: Run, seconds: int, restored: bool): bool =
     else canFailStage(r, seconds) or (arrived(r) and r.result == Running and seconds == 0))
 pure def reportRevisionChecks(r: Run, seconds: int, restored: bool): Run =
   if (restored) runStage(r, seconds) else failStage(r, seconds)
+
+pure def mayWatchRevision(r: Run): bool =
+  not(r.external) and arrived(r) and r.result == Running and r.position == 0
+
+pure def lawProgressEndsWithReport(r: Run, seconds: int, restored: bool): bool =
+  canReportRevisionChecks(r, seconds, restored) implies
+    not(mayWatchRevision(reportRevisionChecks(r, seconds, restored)))
 ```
 
 ### A stage runs only when every stage before it passed
