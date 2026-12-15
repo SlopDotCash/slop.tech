@@ -1,6 +1,6 @@
 // spec/projects/index.md, "Story: Start a project from a prompt"
 import { assert, it } from "@effect/vitest"
-import { Layer, ManagedRuntime } from "effect"
+import { Layer, ManagedRuntime, Schema } from "effect"
 import { createRoot } from "react-dom/client"
 import { vi } from "vitest"
 import { page } from "vitest/browser"
@@ -54,7 +54,32 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
         },
         { timeout: 8000 },
       )
-      for (const tab of ["#chat", "#plan", "#build", "#publish", "#design"]) await visit(tab)
+      for (const tab of ["#chat", "#plan", "#build"]) await visit(tab)
+      const run = host.querySelector<HTMLAnchorElement>('a[href*="/slop.tech/actions/runs/"]')
+      const download = host.querySelector<HTMLAnchorElement>('a[download="' + project + '-verification.json"]')
+      assert.ok(download)
+      const record = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+        sha: Schema.String,
+        applicationCheck: Schema.optional(Schema.Struct({
+          run: Schema.String, source: Schema.String, sha: Schema.String, tree: Schema.String, model: Schema.String,
+          apiChecks: Schema.Array(Schema.Unknown), preview: Schema.Struct({ sha: Schema.String, api: Schema.String, private: Schema.Boolean }),
+        })),
+      })))(decodeURIComponent(download.href.slice(download.href.indexOf(",") + 1)))
+      if (project === "feed") {
+        const checked = record.applicationCheck
+        assert.ok(checked && run)
+        assert.equal(run.href, checked.run)
+        assert.equal(checked.source, record.sha)
+        assert.equal(checked.model, "scripted")
+        assert.equal(checked.tree, "8561cd201aabb0608fcede1f1b0864d54bfd05a7")
+        assert.equal(checked.apiChecks.length, 17)
+        assert.deepEqual(checked.preview, { sha: checked.sha, private: true, api: "post" })
+        assert.include(host.textContent ?? "", "simulated providers")
+      } else {
+        assert.isNull(run)
+        assert.isUndefined(record.applicationCheck)
+      }
+      for (const tab of ["#publish", "#design"]) await visit(tab)
       if (project === "operator") {
         await page.getByRole("combobox", { name: "Start screen" }).selectOptions("5")
         await page.getByRole("link", { name: "Website plan" }).click()

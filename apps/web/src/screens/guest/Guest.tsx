@@ -857,7 +857,7 @@ function Chat({ preview }: { preview: string }) {
   )
 }
 function Build({ preview }: { preview: string }) {
-  const { item, audit, record, scenes, url } = useLibrary()
+  const { item, audit, applicationCheck, record, scenes, url } = useLibrary()
   const { pack, hosting, errors, warnings } = audit
   const counts = item.audit
   const missing = item.docs.length - counts.stored
@@ -870,11 +870,19 @@ function Build({ preview }: { preview: string }) {
           <span>Build · {item.name}</span>
           {external(short, url + "/tree/" + item.sha)}
         </header>
-        <h1>{pack?.pack === "accepted" ? "Web package verified locally" : "Packaging blocked"}</h1>
-        <p>
-          Slop.tech packaged the web build and served it in a local Worker. Each of the {pretty(pack.files)} files
-          matched the original bytes and commit ID.
-        </p>
+        <h1>{pack.pack !== "accepted" ? "Packaging blocked"
+          : applicationCheck ? "Web and backend checks passed" : "Web package verified locally"}</h1>
+        {applicationCheck ? (
+          <p>
+            An adapted import passed {applicationCheck.expectations} API checks. In a private preview, a test user signed in,
+            posted, received the live update and read the saved post back. {external("View run", applicationCheck.run)}
+          </p>
+        ) : (
+          <p>
+            Slop.tech packaged the web build and served it in a local Worker. Each of the {pretty(pack.files)} files
+            matched the original bytes and commit ID.
+          </p>
+        )}
         <div className={styles.tools}>
           <a href={preview} className={styles.solid}>
             View preview <Icon name="arrow" />
@@ -918,7 +926,8 @@ function Build({ preview }: { preview: string }) {
             for review.
           </p>
         )}
-        <h2>Local verification</h2>
+        <h2>{applicationCheck ? "Guest preview" : "Local verification"}</h2>
+        {applicationCheck && <p>The public preview serves the web build only. Its data is separate from the private test.</p>}
         <div className={styles.facts}>
           <div>
             Web build{" "}
@@ -998,11 +1007,18 @@ function Build({ preview }: { preview: string }) {
         )}
         <h2>What remains unverified</h2>
         <p>
-          These results cover the pinned revision and the listed checks. Prompt-to-app generation, a hosted rebuild and
-          production deployment remain unverified.{" "}
-          {item.id === "operator"
-            ? "Native desktop operations require the installed app."
-            : "The server and external services run separately from the website."}
+          {applicationCheck ? (
+            <>The import used a scripted conversation and simulated providers. Generating this app from a prompt,
+              connecting live services and deploying to production remain unverified.</>
+          ) : (
+            <>
+              These results cover the pinned revision and the listed checks. Prompt-to-app generation, a hosted rebuild and
+              production deployment remain unverified.{" "}
+              {item.id === "operator"
+                ? "Native desktop operations require the installed app."
+                : "The server and external services run separately from the website."}
+            </>
+          )}
         </p>
         <h2>Repository checks</h2>
         <div className={styles.facts}>
