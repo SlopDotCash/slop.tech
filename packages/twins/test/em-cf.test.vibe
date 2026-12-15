@@ -256,7 +256,7 @@ it.live(`Preview every change & Keep secrets in their environment & Take it back
       const hd2 = try call("POST", hdBase, { name: "pg-two", origin: { scheme: "postgres", host: "db2.internal", port: 5432, database: "app2", user: "vc", password: "p2" } })
       const hd3 = try call("POST", hdBase, { name: "pg-three", origin: { scheme: "postgres", host: "db3.internal", port: 5432, database: "app3", user: "vc", password: "p3" } })
       const deployPg = (id: string, version: number) => promise(() => multipart("PUT", `${api}/accounts/acc_1/workers/dispatch/namespaces/prod/scripts/posts`, [
-        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "hyperdrive", name: "POSTS", id }] }) },
+        { name: "metadata", content: JSON.stringify({ main_module: "worker.js", compatibility_date: "2026-11-01", bindings: [{ type: "hyperdrive", name: "POSTS", id }] }), type: "application/json" },
         { name: "worker.js", content: `export default { fetch(request, env) {
           const url = new URL(env.POSTS.connectionString)
           return new Response(url.hostname === "127.0.0.1" ? url.port : "unexpected", { headers: { "x-version": "${version}" } })
