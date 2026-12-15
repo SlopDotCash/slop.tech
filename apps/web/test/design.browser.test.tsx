@@ -35,7 +35,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   const first = "Design the booking form."
   const last = "The booking form is ready."
-  const open = (state: "Live" | "Lapsed") => mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
+  const open = (state: "Live" | "Lapsed", automatic = false) => mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
     [`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`]: { state: { threads: [{
       id: threadId, title: "Booking form", state: "review", checksPassed: true,
       buildState: { phase: "ready", currentStep: "Ready", steps: [], sha, runKey },
@@ -43,7 +43,9 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
         { id: "first", from: "user", text: first },
         { id: "failure", from: "agent", kind: "error", text: "The provider was unavailable." },
         { id: "again", from: "user", text: "Try again and include all available dates. ".repeat(80) },
-        { id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." },
+        { id: "preparing", from: "system", kind: "progress", text: "Setting up your workspace." },
+        automatic ? { id: "auto", from: "system", kind: "progress", failedCheck: true, text: "The time selector did not open." }
+          : { id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." },
         { id: "last", from: "agent", kind: "summary", text: last },
       ],
     }] } },
@@ -107,4 +109,20 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   assert.lengthOf(page.getByText("Earlier attempt failed", { exact: true }).elements(), 2)
   assert.notInclude(expired.text(), "Checks passed. Preview ready.")
   assert.notInclude(expired.text(), "Open preview")
+  await expired.close()
+  const auto = open("Live", true)
+  await auto.shows("Checks passed. Preview ready.")
+  const earlierChecks = page.getByText("Earlier failed checks", { exact: true })
+  const attempts = earlierChecks.element().closest("details")
+  assert.ok(attempts)
+  assert.isFalse(attempts.open)
+  await act(async () => { await earlierChecks.click() })
+  assert.isTrue(attempts.open)
+  assert.include(attempts.textContent, "The time selector did not open.")
+  assert.notInclude(attempts.textContent, "Setting up your workspace.")
+  await auto.close()
+  const lapsed = open("Lapsed", true)
+  await lapsed.shows("This preview has expired.")
+  await lapsed.shows("Earlier failed checks")
+  assert.notInclude(lapsed.text(), "Checks passed. Preview ready.")
 })

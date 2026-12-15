@@ -219,6 +219,7 @@ it.live(`Talk to one chat per project: mode switching, thread start triggers coo
     const branch = `thread/${thread}`
     const latest = try tip(repo, branch)
     try same([checked.state.stage, checked.buildState.phase, checked.buildState.sha, latest?.parents], ["Review", "checking", latest?.sha, [built.buildState.sha]])
+    try same(checked.messages.at(-1)?.text, "I sent the same files for another check.")
     try same([checked.buildState.requirements, checked.buildState.diff, checked.buildState.error, checked.buildState.setupFailure], [built.buildState.requirements, built.buildState.diff, undefined, undefined])
     try check(!!checked.buildState.runKey && checked.buildState.runKey !== runKey, "verification has its own run")
     try done<ThreadSnapshot>(try transport.tool("chat_answer", retry, retryId), "same retry receipt")
@@ -1508,6 +1509,7 @@ export default function App() {
       const before = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Check the remaining repair allowance")
       const attemptKey = before.buildState.runKey as InstanceKey
       try same([before.buildState.repairs, before.buildState.phase], [seq - 33, "checking"])
+      try same(before.messages.filter((message) => message.kind === "progress" && message.failedCheck).length, seq - 33)
       const reason = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
         runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: seq === 35 ? "Types" : "Preview", repairable: true,
       }, seq)
@@ -1517,7 +1519,11 @@ export default function App() {
       if (seq === 36) {
         const last = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Stop on the repeated preview failure")
         try same([last.state.stage, last.buildState.phase, try head(fresh.repo, branch)], ["Waiting", "failed", before.buildState.sha])
+        try same([last.buildState.sha, last.buildState.runKey, last.buildState.repairable], [before.buildState.sha, attemptKey, true])
+        try same([last.buildState.steps.find(step => step.id === "checks")?.status, last.previewReady, last.canMerge], ["failed", false, false])
         try check(last.buildState.error?.includes("three attempts") === true, "returning to the same check cannot restart automatic repairs")
+        const retry = fresh.transport.tool("chat_answer", { ...catalog, retryChecks: last.buildState.sha }, ids.make("IdemKey")) catch (error) => error
+        try same(retry.kind, "NotAnInput")
       }
     }
   }

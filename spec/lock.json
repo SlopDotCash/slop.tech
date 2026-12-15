@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "514e588f318a",
+        "bac360afb8f1",
         "5a48e810db08",
         "39d527e405bc"
       ],
@@ -1433,7 +1433,7 @@
       ],
       "Story: See what is running / Everything under a working thread can be stopped while the thread stays open": [
         "e3b0c44298fc",
-        "acfd8671f23f",
+        "0b5f26f169c9",
         "39d527e405bc"
       ],
       "## Story: Decide what waits on me": [
@@ -3358,7 +3358,7 @@
         "89f9a55b13d6"
       ],
       "## Story: Give a goal and let it run": [
-        "976719d9ded1"
+        "72a6e828aa0b"
       ],
       "Story: Give a goal and let it run / A goal counts its tasks as blocked, ready, running, retrying, ready for review, waiting on me, stopped, merged or dropped": [
         "ce5f6a44c11d",
@@ -3474,8 +3474,8 @@
         "e10f95d3f79e"
       ],
       "Story: Work in parallel, always / Every ready task starts at once, up to the places that are free": [
-        "1e325896b54a",
-        "7fd03cdd0c6b",
+        "fc9c81f42152",
+        "9496030af1cd",
         "e10f95d3f79e"
       ],
       "Story: Work in parallel, always / The project chat reports a worker handoff for an active task": [
@@ -3491,7 +3491,7 @@
       "Story: Work in parallel, always / A ready task does not wait while there is room for it": [
         "e3b0c44298fc",
         "51ac717e6a61",
-        "3aa3206e4723"
+        "ef20507a5743"
       ],
       "Story: Work in parallel, always / Every task that has started has a branch of its own": [
         "e3b0c44298fc",

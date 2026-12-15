@@ -2964,11 +2964,6 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same(afterHandoff.length, 2)
       try check(afterHandoff[1]?.includes("Offer rentals on weekdays.") === true, "Chat received the exact PRD request")
       try same((try status(weekdays)).phase, "failed")
-      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { person, instruction: "Add weekday rentals and show availability.", tasks: 2, startable: 1, limit: 1 }, id: "plan" })
-      try same(planned.kind, "ack")
-      try projectCell.pump
-      const included = try calls()
-      try same(included.length, 3)
       try same(try statement(), before)
       const colleague = ids.make("PersonId")
       const confirm = (role: "Developer" | "Billing" | "Removed", revision: number) => wallet.command({
@@ -3019,7 +3014,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try (try cells.at(revoked)).pump
       try same((try status(revoked)).phase, "failed")
       try same(try visibleDraft(acting), personal)
-      try same(try calls(), included)
+      try same(try calls(), afterHandoff)
       try same(try projectAdmission(workCells)(revoked, "infrastructure", colleague), "membership")
       try same(try projectAdmission(workCells)(revoked, "infrastructure"), "membership")
       try same((try confirm("Billing", 3)).kind, "ack")
@@ -3038,14 +3033,14 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try projectCell.pump
       try (try cells.at(queued)).pump
       try (try cells.at(delayed)).pump
-      try same(try calls(), included)
+      try same(try calls(), afterHandoff)
       const app = { summary: "Show holiday rentals", files: [{ path: "src/App.tsx", content: "export default function App() { return <main>Holiday rentals</main> }" }] }
       try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { replies: [{ kind: "text", text: JSON.stringify(app) }] } }))
       const fresh = try draft("restored days")
       try projectCell.pump
       try (try cells.at(fresh)).pump
       const restoredCalls = try calls()
-      try same(restoredCalls.length, included.length + 1)
+      try same(restoredCalls.length, afterHandoff.length + 1)
       try check(restoredCalls.at(-1)?.includes("Offer rentals on restored days.") === true, "only the new request runs after restoration")
       const merge = () => effect {
         const target = try cells.at(fresh)
@@ -3065,9 +3060,17 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try merge()
       try (try cells.at(fresh)).pump
       try same(try reviewState(), { stage: "Done", merging: false, merged: true })
+      const rentalPlan = { summary: "Schedule weekday rentals.", tasks: ["List rentals.", "Show dates for each rental."] }
+      try Effect.tryPromise(() => sendHttp("POST", `${endpoints.llm}/__twin/script`, { body: { reply: { kind: "text", text: JSON.stringify(rentalPlan) } } }))
+      const planned = try projectCell.command({ kind: "outside", type: "swarm.plan", body: { person, instruction: "Add weekday rentals and show availability.", tasks: 2, startable: 1, limit: 1 }, id: "plan" })
+      try same(planned.kind, "ack")
+      try projectCell.pump
+      const included = try calls()
+      try same(included.length, restoredCalls.length + 1)
+      try same(try statement(), before)
+      const queuedGoal = try read(setup, "swarm", "" as InstanceKey, acting)
+      try Schema.decodeUnknownEffect(Schema.Struct({ running: Schema.Literal(1), waiting: Schema.Literal(0) }))(queuedGoal?.state)
       const weekends = try draft("weekends")
-      const dispatched = try projectCell.command({ kind: "outside", type: "swarm.dispatch", body: { person }, id: "dispatch" })
-      try same(dispatched.kind, "ack")
       try Effect.promise(() => sendHttp("POST", endpoints.clock.replace(/\/clock$/, "/__control/clock"), { body: { advance: trialLength * dayMs } }))
       try projectCell.pump
       try (try cells.at(weekends)).pump
@@ -3079,7 +3082,7 @@ it.live(`spec/projects/index.md, "Story: Start a project from a prompt"; spec/ch
       try same((try status(expired)).phase, "failed")
       try same(try projectAdmission(workCells)(expired, "infrastructure", person), "ready")
       try Schema.decodeUnknownEffect(Schema.Struct({ balance: Schema.Literal(1500), trialDays: Schema.Literal(0), trialCredit: Schema.Literal(0), paidFor: Schema.Literal(0) }))((try statement())?.state)
-      try same(try calls(), restoredCalls)
+      try same(try calls(), included)
       const prefixes = [projectFiles(setup, "chat"), `native/v1/${org}/${project}/`, `downloads/${org}/${project}/`, `exports/${org}/${project}/`]
       const protectedKeys = [`signing/v1/${org}/Windows`, `downloads/${org}/${ids.make("ProjectId")}/windows/latest.json`]
       for (const key of [prefixes[1] + "bundle", prefixes[2] + "windows/latest.json", prefixes[3] + ids.make("IdemKey"), ...protectedKeys]) {
@@ -3501,13 +3504,12 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const projRt = try env.stack.cells.at(projRef)
 
       const text = "Build a calendar and an availability picker independently, then connect them."
+      const assignments = ["Build the date grid.", "Build the time selector.", "Connect both inputs."]
       const script = try Effect.tryPromise(() => sendHttp("POST", env.endpoints.llm + "/__twin/script", {
-        body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text } },
+        body: { apiKeys: [env.stack.cells.secrets.LLM_API_KEY], reply: { kind: "text", text: JSON.stringify({ summary: text, tasks: assignments }) } },
       }))
       try expectStatus(script, 200, "j7 plan response")
       try projRt.command({ kind: "outside", type: "swarm.plan", id: "j7-plan", body: { person: owner, instruction: "Let visitors pick an available calendar date.", tasks: 3, startable: 2, limit: 8 } })
-      try env.stack.cells.settle()
-      try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: { person: owner } })
       try env.stack.cells.settle()
 
       const workers = () => effect {
@@ -3522,6 +3524,9 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       const accepted = try workers()
       try same(accepted.length, 2)
       try same(new Set(accepted.map(({ id }) => id)).size, 2)
+      try projRt.command({ kind: "outside", type: "swarm.dispatch", id: "j7-d1", body: { person: owner } })
+      try env.stack.cells.settle()
+      try same(try workers(), accepted)
       const threads = () => effect {
         const response = try env.stack.fetchControl(`/api/v1/lists/threads?org=${org}&project=${project}`, {
           headers: { authorization: `Bearer session:${owner}` },
@@ -3560,6 +3565,7 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
         if (!worker) return try Effect.die("No worker for this chat branch")
         const task = [`${project}-t1`, `${project}-t2`].find((name) => worker.prompt.includes(name))
         if (!task || !worker.prompt.includes(text)) return try Effect.die("Worker needs its own task and the paid plan")
+        try same(assignments.filter((part) => worker.prompt.includes(part)), [assignments[task.endsWith("-t1") ? 0 : 1]])
         try same(chat.messages.map(({ kind }) => kind), ["ack"])
         try check(chat.messages.some((message) => message.text.includes(task) && message.text.includes(branch)), "chat acknowledges its own worker and branch")
         byTask.set(task, { thread, receipt: worker.id })

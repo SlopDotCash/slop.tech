@@ -229,6 +229,7 @@ effect function readTurns(key: InstanceKey): ReadonlyArray<StoredTurn>!! {
     ...(typeof item.clientId === "string" ? { clientId: item.clientId } : {}),
     role: (item.role === "assistant" || item.role === "system" ? item.role : "user") as ThreadTurnRole,
     kind: (item.kind ?? "message") as ThreadTurnKind,
+    ...(item.failedCheck === true && { failedCheck: true as const }),
     ...(item.action === undefined ? {} : { action: item.action }),
     ...(item.mode === undefined ? {} : { mode: item.mode }),
     ...(Schema.is(SurplusTier)(item.tier) ? { tier: item.tier } : {}),
@@ -1728,6 +1729,9 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
         })
         const refresh = result.refreshSha || result.retirePreview
         if (refresh) try writeFiles(key, {})
+        const exhausted = current.repairable && (job.repairs ?? 0) > Chat.automaticRepairLimit &&
+          current.sha && current.sha === job.threadSha && current.runKey === checksRunKey(`refs/heads/${job.branch}`, current.sha)
+        const sha = refresh ? undefined : job.retryChecks ?? (exhausted ? current.sha : undefined)
         const failedSteps = current.steps.map((step) =>
           step.status === "running" || step.id === "code"
             ? { ...step, status: "failed" as const, finishedAt: now, detail: result.message }
@@ -1739,8 +1743,8 @@ const chatJobs = (admit?: ProjectAdmission, readFile?: AttachmentReader): Readon
           phase: "failed",
           currentStep: "Build failed",
           previewUrl: undefined,
-          sha: job.retryChecks && !refresh ? job.retryChecks : undefined,
-          runKey: job.retryChecks && !refresh ? checksRunKey(`refs/heads/${job.branch}`, job.retryChecks) : undefined,
+          sha,
+          runKey: sha ? checksRunKey(`refs/heads/${job.branch}`, sha) : undefined,
           steps: failedSteps,
           error: result.message,
           updatedAt: now,
@@ -2643,6 +2647,7 @@ const chatAccepts = [
         try appendTurn(key, {
           role: "system",
           kind: repairable ? "progress" : "error",
+          ...(repairable && { failedCheck: true as const }),
           mode: "Build",
           text: submitted?.checkpointId ? `${problem} Send a new instruction if you want the model to fix the file.` : problem,
           ...(submitted?.checkpointId ? { preview: { kind: "retired" as const } } : {}),

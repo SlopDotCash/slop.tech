@@ -79,6 +79,7 @@ export const MessageSchema = Schema.Struct({
   from: Schema.Literals(["user", "agent", "system"]),
   tier: Schema.optional(SurplusTier),
   kind: Schema.optional(Schema.Literals(["message", "ack", "progress", "question", "summary", "error"])),
+  failedCheck: Schema.optional(Schema.Literal(true)),
   text: Schema.String,
   mode: Schema.optional(Schema.Literals(["plan", "build"])),
   attachments: Schema.optional(Schema.Array(AttachmentSchema)),
