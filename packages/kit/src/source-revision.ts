@@ -107,7 +107,7 @@ export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string
   return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
 }
 
-export const revisionWindowSeconds = 4 * 60 * 60
+export const revisionWindowSeconds = 6 * 60 * 60
 export const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(revisionWindowSeconds))
 
 // spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"

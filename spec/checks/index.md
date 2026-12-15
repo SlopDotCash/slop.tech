@@ -304,7 +304,9 @@ using scripted model replies. Build the commit fetched from the thread.
 Check the tree against the reviewed adaptation before running it.
 In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.
-In slop.cash, verify session isolation, reject a replayed assertion and
+Use the published slop.cash repository’s main branch at the recorded
+revision. Run its release evidence tests as shipped with that revision.
+Verify session isolation, reject a replayed assertion and
 check the wallet sign-in preference from a second sign-in to the account.
 Use disposable credentials and leave real login providers disconnected.
 Report both revisions, the verified tree, the workflow and artifact
@@ -329,7 +331,7 @@ in the build log and the thread. Distinguish workspace access, starting the
 machine, installing its tools, reading the commit and delivering the result.
 Keep commands, credentials and provider responses out of those messages.
 An interrupted check never authorizes a source edit or a preview.
-Give a large revision up to four hours to run, including generation,
+Give a large revision up to six hours to run, including generation,
 verification and packaging. Stop the machine as soon as work finishes.
 Use the same limit for the leased machine, the GitHub job and the
 isolated reproduction. Keep the existing allowance for queueing and
