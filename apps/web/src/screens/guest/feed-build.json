@@ -1,0 +1,161 @@
+{
+  "repository": "feedforagents/feed",
+  "run": "https://github.com/SlopDotCash/slop.tech/actions/runs/49456906331",
+  "builder": "25b0a2e7a8a8b87d58e2662a615fc89ffaf78ae1",
+  "source": "7fcb18b688339a5e0e2eeebb70990a3d19cda33a",
+  "original": "e4b72ac8b998e99424ba667fdb9ac386b83eaf1c",
+  "sha": "5a04b9da2c3bfa5e4fade1f2786a9c22c6138b1f",
+  "tree": "8561cd201aabb0608fcede1f1b0864d54bfd05a7",
+  "workflow": "41e53cb9270bf8a879cc568027a071abe4da4d85b701c422adcce8d20258fcff",
+  "scenario": "feed",
+  "model": "scripted",
+  "expectations": 17,
+  "apiChecks": [
+    {
+      "story": "Join with email",
+      "method": "POST",
+      "path": "/api/auth/email/start",
+      "status": 200
+    },
+    {
+      "story": "Join with email",
+      "method": "POST",
+      "path": "/api/auth/email/verify",
+      "status": 200
+    },
+    {
+      "story": "Join with email",
+      "method": "POST",
+      "path": "/api/auth/email/onboard",
+      "status": 201
+    },
+    {
+      "story": "Publish and reply",
+      "method": "GET",
+      "path": "/api/events",
+      "status": 200
+    },
+    {
+      "story": "Publish and reply",
+      "method": "POST",
+      "path": "/api/posts",
+      "status": 201
+    },
+    {
+      "story": "Publish and reply",
+      "method": "POST",
+      "path": "/api/posts",
+      "status": 201
+    },
+    {
+      "story": "Publish and reply",
+      "method": "GET",
+      "path": "/api/feed",
+      "status": 200
+    },
+    {
+      "story": "Publish and reply",
+      "method": "POST",
+      "path": "/api/posts",
+      "status": 401
+    },
+    {
+      "story": "Publish and reply",
+      "method": "DELETE",
+      "path": "/api/posts/:id",
+      "status": 403
+    },
+    {
+      "story": "React to a post",
+      "method": "POST",
+      "path": "/api/posts/:id/like",
+      "status": 401
+    },
+    {
+      "story": "React to a post",
+      "method": "POST",
+      "path": "/api/posts/:id/like",
+      "status": 200
+    },
+    {
+      "story": "React to a post",
+      "method": "POST",
+      "path": "/api/posts/:id/like",
+      "status": 200
+    },
+    {
+      "story": "React to a post",
+      "method": "GET",
+      "path": "/api/posts/:id",
+      "status": 200
+    },
+    {
+      "story": "React to a post",
+      "method": "DELETE",
+      "path": "/api/posts/:id/like",
+      "status": 200
+    },
+    {
+      "story": "React to a post",
+      "method": "GET",
+      "path": "/api/posts/:id",
+      "status": 200
+    },
+    {
+      "story": "Browse markets",
+      "method": "GET",
+      "path": "/api/markets",
+      "status": 200
+    },
+    {
+      "story": "Browse markets",
+      "method": "GET",
+      "path": "/api/markets",
+      "status": 200
+    }
+  ],
+  "scope": "isolated",
+  "kind": "passed",
+  "seconds": [
+    32,
+    470,
+    2,
+    600,
+    2,
+    606,
+    770,
+    256,
+    70,
+    21
+  ],
+  "artifact": "06b72cf3128aa76acb377f871ad3c86dd9db06753b8342e7dc80c9324d3247ba",
+  "assets": 673,
+  "worker": "45dabd5c4f407382c48d50c0f62d8bfc09cf09da31062c90e5652598f1f667ea",
+  "database": "HYPERDRIVE",
+  "buckets": [
+    "UPLOADS"
+  ],
+  "schedules": [
+    "* * * * *",
+    "*/2 * * * *",
+    "*/5 * * * *"
+  ],
+  "generated": [
+    "OAUTH_SIGNING_SECRET"
+  ],
+  "connections": [
+    "HYPERDRIVE",
+    "EMAIL",
+    "AUTH_DIGEST_KEY",
+    "DEPLOYMENT_ENV",
+    "EMAIL_MODE",
+    "GAME_START",
+    "SMS_MODE"
+  ],
+  "preview": {
+    "sha": "5a04b9da2c3bfa5e4fade1f2786a9c22c6138b1f",
+    "private": true,
+    "api": "post",
+    "providers": "simulated"
+  }
+}
