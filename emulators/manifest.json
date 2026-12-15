@@ -69,8 +69,8 @@
         "packages/twins/src/cloudflare.vibe"
       ],
       "status": "unverified",
-      "contractHash": "2e8541a3730e1fb2604df6f0cbad4296b75bccd449e6d0d3cfe6b7eb5aab623f",
-      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, isolated PostgreSQL via Hyperdrive, and workerd preview runtime emulator (mounted at /cloudflare)."
+      "contractHash": "151cfeccfd22f352c8d8259dc4ac23076c6193c77670b0a97cb8b42a33d5e9a4",
+      "notes": "Cloudflare Workers for Platforms, Assets upload, custom hostnames, DNS-over-HTTPS TXT queries over the same DNS records, Registrar sandbox and extension metadata, GraphQL metering, isolated PostgreSQL via Hyperdrive, and workerd previews with shared D1 and R2 storage across revisions (mounted at /cloudflare)."
     },
     {
       "service": "devices",

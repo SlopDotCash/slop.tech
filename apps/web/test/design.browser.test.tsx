@@ -51,6 +51,8 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
         ] : [{ id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." }]),
         { id: "last", from: "agent", kind: "summary", text: last },
         ...(followUp ? [
+          { id: "final-check", from: "system", kind: "progress", failedCheck: true, text: "Duration was missing after saving." },
+          { id: "exhausted", from: "agent", kind: "error", text: "Automatic repair stopped after three attempts." },
           { id: "duration", from: "user", text: "Show the duration." },
           { id: "duration-reply", from: "agent", kind: "summary", text: followUp },
         ] : []),
@@ -139,7 +141,9 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   assert.deepStrictEqual(Array.from(retained.querySelectorAll("p"), (p) => p.textContent), [
     "Some dates were missing.",
     "The time selector did not open.",
+    "Duration was missing after saving.",
   ])
+  await later.shows("Automatic repair stopped after three attempts.")
   assert.notInclude(later.text(), "Checks passed. Preview ready.")
   await later.close()
   const lapsed = open("Lapsed", true)

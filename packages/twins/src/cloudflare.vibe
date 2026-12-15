@@ -5,7 +5,7 @@ module node {
   import { spawn } from "node:child_process"
   import { realpathSync } from "node:fs"
   import { createRequire } from "node:module"
-  import { join } from "node:path"
+  import { basename, join } from "node:path"
   import { createServer, connect } from "node:net"
 
   export interface Workerd {
@@ -47,7 +47,7 @@ module node {
     readonly port: number
     readonly dispatch?: (url: string, init: { method: string; headers: Record<string, string>; body?: Uint8Array<ArrayBuffer>; redirect: "manual" }) => Promise<Response>
     readonly state: { log: string; exited: boolean }
-    readonly kill: () => void
+    readonly kill: () => void | Promise<void>
   }
 
   async function startDatabase() {
@@ -89,7 +89,7 @@ module node {
   }
 
   export async function serveApplication(root: string, script: {
-    readonly name: string
+    readonly durableDir: string
     readonly main: string
     readonly modules: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>
     readonly compatibilityDate: string
@@ -110,15 +110,18 @@ module node {
     }
     const offline = () => new Response(null, { status: 503 })
     const links = Object.fromEntries(script.bindings.filter(b => b.type === "service").map(b => [String(b.name), offline]))
-    const worker = new Miniflare(convertV4MiniflareOptions({
+    const key = basename(script.durableDir)
+    const options = convertV4MiniflareOptions({
       cf: false, host: "127.0.0.1", logRequests: false, resourcePersistencePath: join(root, "storage"),
+      isolatedResourcePersistencePath: script.durableDir, unsafeDevRegistryPath: join(root, "registry"),
       workers: [{
-        name: script.name, modules, compatibilityDate: script.compatibilityDate, compatibilityFlags: [...script.compatibilityFlags],
+        name: "app-" + key, modules, compatibilityDate: script.compatibilityDate, compatibilityFlags: [...script.compatibilityFlags],
         bindings: Object.fromEntries(script.bindings.filter(b => b.type === "secret_text" || b.type === "plain_text").map(b => [String(b.name), String(b.text)])),
         hyperdrives, d1Databases: Object.fromEntries(databases), r2Buckets: Object.fromEntries(buckets),
-        serviceBindings: { ...links, ASSETS: "assets" }, outboundService: offline,
-      }, { name: "assets", modules: true, script: assets, compatibilityDate: script.compatibilityDate }],
-    }))
+        serviceBindings: { ...links, ASSETS: "assets-" + key }, outboundService: offline,
+      }, { name: "assets-" + key, modules: true, script: assets, compatibilityDate: script.compatibilityDate }],
+    })
+    const worker = new Miniflare({ ...options, unsafeEnableSharedStorage: true })
     try {
       const address = await worker.ready
       const state = { log: "", exited: false }
@@ -127,7 +130,7 @@ module node {
         return outgoing(response)
       }, kill: () => {
         state.exited = true
-        void worker.dispose().catch(() => undefined)
+        return worker.dispose()
       } }
     } catch (error) {
       await worker.dispose()
@@ -164,9 +167,8 @@ module node {
     return { port: 0, state: { log, exited: true }, kill: () => {} }
   }
 
-  /** @throws {never} */
-  export function halt(runtime: Runtime | undefined): void {
-    runtime?.kill()
+  export async function halt(runtime: Runtime | undefined): Promise<void> {
+    await runtime?.kill()
   }
 
   function outgoing(response: {
@@ -629,9 +631,9 @@ effect function cloudflareWorld(controls: Controls) {
   const settings = { registrar: "success", hostnameActivationMs: 60_000, hostnameCertificateActivationMs: 60_000, omitPendingHostnameStatus: false, maxHyperdriveConfigs: 100, requireAssetsBinding: false, strictMigrations: false }
   const refused = try refusals()
   const tokens = try apiTokens()
-  try addFinalizer(() => sync(() => {
-    for (const script of scripts.values()) halt(script.runtime)
-  }))
+  try addFinalizer(() => effect {
+    for (const script of scripts.values()) try stop(script)
+  })
 
   function ok(result: unknown, status = 200, extra: Json = {}) {
     return reply({ success: true, errors: [], messages: [], result, ...extra }, status)
@@ -680,9 +682,10 @@ effect function cloudflareWorld(controls: Controls) {
     return { id: d.id, source: "api", strategy: d.strategy, versions: d.versions, created_on: iso(d.createdOn), annotations: d.annotations }
   }
 
-  function stop(script: Script | undefined) {
+  effect function stop(script: Script | undefined) {
     if (script === undefined) return
-    halt(script.runtime)
+    if (script.ready) try Deferred.await(script.ready)
+    try promise(() => halt(script.runtime))
     script.runtime = undefined
     script.ready = undefined
   }
@@ -835,7 +838,7 @@ effect function cfUpload(w: CfWorld, request: HttpServerRequest.HttpServerReques
   }
 
   const now = try w.controls.now
-  w.stop(previous)
+  try w.stop(previous)
   const unsupported = rawBindings.filter((b) => !["plain_text", "secret_text", "json", "durable_object_namespace", "assets", "kv_namespace", "d1", "hyperdrive", "r2_bucket"].includes(String(b.type)))
   const etag = sha256Hex(modules.map((m) => `${m.name}:${sha256Hex(m.bytes)}`).join(","))
   const compatDate = typeof metadata.compatibility_date === "string" ? metadata.compatibility_date : "2026-01-01"
@@ -1269,7 +1272,7 @@ effect function cfNamespaces(w: CfWorld, request: HttpServerRequest.HttpServerRe
   if (!w.namespaces.has(inAccount(name))) return try w.fail(404, 100119, "Dispatch namespace not found")
   if (request.method === "DELETE") {
     for (const [k, s] of w.scripts) if (s.account === account && s.namespace === name) {
-      w.stop(s)
+      try w.stop(s)
       discard(s.durableDir)
       w.scripts.delete(k)
     }
@@ -1287,14 +1290,14 @@ effect function cfSecrets(w: CfWorld, request: HttpServerRequest.HttpServerReque
     const cleaned = raw.name.trim()
     script.secrets.set(cleaned, raw.text)
     script.modifiedOn = try w.controls.now
-    w.stop(script)
+    try w.stop(script)
     return try w.ok({ name: cleaned, type: "secret_text" })
   }
   if (secretName !== undefined && request.method === "DELETE") {
     if (!script.secrets.has(secretName)) return try w.fail(404, 10007, `Secret ${secretName} not found`)
     script.secrets.delete(secretName)
     script.modifiedOn = try w.controls.now
-    w.stop(script)
+    try w.stop(script)
     return try w.ok(null)
   }
   return try w.fail(405, 10000, "Method not allowed")
@@ -1321,7 +1324,7 @@ effect function cfDeployments(w: CfWorld, request: HttpServerRequest.HttpServerR
   const target = script.versions.find((v) => v.id === chosenRef.version_id)
   if (target === undefined) return try w.fail(404, 10007, "Target version not found")
   const now = try w.controls.now
-  w.stop(script)
+  try w.stop(script)
   script.modules = target.modules
   script.main = target.main
   script.compatibilityDate = target.compatibilityDate
@@ -1358,7 +1361,7 @@ effect function cfScripts(w: CfWorld, request: HttpServerRequest.HttpServerReque
   if (rest[0] === "deployments") return try cfDeployments(w, request, script)
   if (rest.length > 0) return try w.fail(404, 10007, `No route for ${rest.join("/")}`)
   if (request.method === "DELETE") {
-    w.stop(script)
+    try w.stop(script)
     discard(script.durableDir)
     w.scripts.delete(w.key(account, namespace, name))
     return try w.ok(null)
