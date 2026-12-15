@@ -151,9 +151,13 @@ const Design = Schema.Struct({ summary: Schema.NonEmptyString, requirements: Req
 const Build = Schema.Struct({ ...Design.fields, ...Proposal.fields, requirements: Schema.optional(Requirements), listing: Schema.optional(ListingSchema) })
 const Confirmation = Schema.Struct({ summary: Build.fields.summary })
 const Repair = Schema.Struct({ ...Confirmation.fields, edits: Schema.Array(Edit).check(Schema.isMinLength(1), Schema.isMaxLength(50)) })
+const Numbered = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }))
+const Selection = Schema.Struct({
+  ...Confirmation.fields, edits: Schema.Array(Numbered).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
+})
 const WithOptions = Schema.Struct({
   ...Confirmation.fields,
-  edits: Schema.Array(Schema.Union([Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 })), Edit]))
+  edits: Schema.Array(Schema.Union([Numbered, Edit]))
     .check(Schema.isMinLength(1), Schema.isMaxLength(50)),
 })
 const strict = { onExcessProperty: "error" } as const
@@ -225,8 +229,8 @@ const repairRevision = {
   input_schema: Schema.toJsonSchemaDocument(Repair, strict).schema,
 }
 const selectRepair = {
-  name: build.name, description: "Submit a repair. In edits, use the numbers of applicable suggested replacements or provide your own exact edits. Each number is valid only in this reply.",
-  input_schema: Schema.toJsonSchemaDocument(WithOptions, strict).schema,
+  name: build.name, description: "Submit the suggested fixes by number for checking. Each number applies one complete fix for this reply. Use write for custom changes.",
+  input_schema: Schema.toJsonSchemaDocument(Selection, strict).schema,
 }
 const confirmReview = {
   name: build.name, description: "Confirm the batch you just reviewed with a short summary. To fix a file, call write instead.",
@@ -356,7 +360,7 @@ export function updateBuildStep(
 function listRepairExamples(files: Readonly<Record<string, string>>) {
   const examples: Array<typeof Edit.Type> = []
   for (const [path, code] of Object.entries(files)) {
-    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) || !code.includes("env.DB")) continue
+    if (!/(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) || path.endsWith("/check.mjs") || !code.includes("env.DB")) continue
     for (const [before, name] of code.matchAll(/\bconst (\w+) = await [^;\n]{1,148}\.all\(\)/g)) {
       if (examples.length >= 4) break
       if (code.includes(name + ".results") || code.indexOf(before) !== code.lastIndexOf(before)) continue
@@ -371,8 +375,8 @@ function listRepairExamples(files: Readonly<Record<string, string>>) {
 }
 
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type) {
-  if (focus === "list") return listRepairExamples(files)
-  const edits: Array<typeof Edit.Type> = []
+  if (focus === "list") return listRepairExamples(files).map(edit => [edit])
+  const edits: Array<Array<typeof Edit.Type>> = []
   const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
   if (!assertion && focus !== "reload") return edits
   const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
@@ -381,24 +385,34 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   const numeric = modules.some(([path, code]) => migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
   const fields = modules.filter(([path, code]) => path.endsWith(".tsx") && /<input\b/.test(code))
   for (const [path, code] of modules) {
-    const propose = (before: string, after: string) => {
-      if (edits.length < 6 && code.includes(before) && code.indexOf(before) === code.lastIndexOf(before)) edits.push({ path, before, after })
+    if (path.endsWith("/check.mjs")) continue
+    const propose = (...parts: Array<[string, string]>) => {
+      if (edits.length < 6 && parts.every(([before]) => code.includes(before) && code.indexOf(before) === code.lastIndexOf(before))) {
+        edits.push(parts.map(([before, after]) => ({ path, before, after })))
+      }
     }
-    if (path.endsWith(".tsx") && focus === "reload" && /\{\s*(?:is)?loading\s*\?\s*\(/i.test(code)) {
-      propose(") : (", ") : null}{(")
+    if (path.endsWith(".tsx") && focus === "reload") {
+      const loading = /\{\s*((?:is)?loading)\s*\?\s*\([^)]{1,720}\) : \(\s*<[^()]{0,200}\bform\b/i.exec(code)
+      const form = /<form\b[^>]*>[\s\S]{1,4000}?<\/form>/.exec(code)
+      if (loading && form && code.indexOf("<form") === code.lastIndexOf("<form") &&
+          form.index >= loading.index && form.index < loading.index + loading[0].length &&
+          /<button\s+[^>]*type="submit"[^>]*>/.test(form[0]) && !/\bdisabled\b/.test(form[0])) {
+        propose([") : (", ") : null}{("], ['type="submit"', 'type="submit" disabled={' + loading[1] + "}"])
+      }
     }
-    if (multiline && fields.length === 1 && fields[0][0] === path && /<input\s+[^>]{0,480}\btype="text"[^>]{0,480}\/>/.test(code)) {
-      propose("<input", "<textarea")
-      propose('type="text"', "rows={3}")
-      propose("HTMLInputElement", "HTMLTextAreaElement")
+    if (multiline && fields.length === 1 && fields[0][0] === path && code.indexOf("<input") === code.lastIndexOf("<input") &&
+        /<input\s+[^>]{0,480}\btype="text"[^>]{0,480}\/>/.test(code)) {
+      const parts: Array<[string, string]> = [["<input", "<textarea"], ['type="text"', "rows={3}"]]
+      if (code.includes("HTMLInputElement")) parts.push(["HTMLInputElement", "HTMLTextAreaElement"])
+      propose(...parts)
     }
     if (!assertion?.order) continue
     if (path.endsWith(".tsx")) {
       const insert = /\[\.\.\.(\w+),\s*(\{[^\n[\]{}]{1,200}\}|\w+)\]/.exec(code)
-      if (insert) propose(insert[0], "[" + insert[2] + ", ..." + insert[1] + "]")
+      if (insert) propose([insert[0], "[" + insert[2] + ", ..." + insert[1] + "]"])
     } else if (numeric && /(?:^|\/)server\/.*\.(?:mjs|js|ts)$/.test(path) && /\bselect\s+(?:id\b|\*)/i.test(code)) {
-      const by = /\bORDER BY \w+ (DESC|ASC)\b(?!\s*,)/i.exec(code)
-      if (by) propose(by[0], by[0] + ", id " + by[1])
+      const by = /\bORDER BY (?:created_?at|updated_?at|posted_?at|timestamp|date) (DESC|ASC)\b(?!\s*,)/i.exec(code)
+      if (by) propose([by[0], by[0] + ", id " + by[1]])
     }
   }
   return edits
@@ -429,7 +443,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : repair === "sharing" ? "Extend the journey in server/check.mjs. Verify the value saved by the first visitor in a separate browser with site.open(). Keep every existing assertion."
       : repair === "compiler" ? "Use the compiler location. Inspect the declaration if needed. Correct the underlying type or syntax."
       : "Compare the route, browser behavior and check. Correct the implementation or a mistaken test without reducing coverage.",
-    choices ? "Choose only the suggested edits that implement the plan. Each number stands for the exact replacement shown. Do not retype the supplied code. If an edit is missing, give your own short exact edit or use write."
+    choices ? "Choose only the suggested edits that implement the plan. Each number applies all replacements shown for one fix. Do not retype the supplied code. Use write if you need a different edit."
       : "Prefer write with files: [] and edits: [{path, before, after}]. Copy one short, unique excerpt exactly from the file. Change only what is necessary. Use relative paths and keep each file in one batch. If replacing a module, supply its full corrected content.",
     phase === "staged" ? "Review the staged change. If complete, call build with files: [], server and a short summary of the cause and fix."
       : choices ? "Call build with a short summary and edits containing the selected numbers. Each number must be listed once. Do not claim the checks passed."
@@ -534,7 +548,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
     entry?: string
     part?: ApplicationPart
     repairSource?: Readonly<Record<string, string>>
-    options?: ReadonlyArray<typeof Edit.Type>
+    options?: ReadonlyArray<ReadonlyArray<typeof Edit.Type>>
   } = {},
 ): ParsedCodePlan | undefined {
   if (call.name === question.name) {
@@ -579,7 +593,7 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
           const candidate = options?.[edit - 1]
           if (!candidate || selected.has(edit)) return undefined
           selected.add(edit)
-          edits.push(candidate)
+          edits.push(...candidate)
         }
       }
       const files = applyEdits({ files: [], edits }, repairSource)

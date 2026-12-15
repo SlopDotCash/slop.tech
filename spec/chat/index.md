@@ -489,8 +489,14 @@ shown for the repair, in order. If any excerpt is absent, repeated or
 unchanged, discard all replacements and ask for a corrected batch.
 Offer a small set of exact changes for the model to review when
 a reported failure and the visible source point to them. Include both
-sides of a list ordering mismatch when identifiable. The model may
-choose offered replacements by number or supply its own exact edits.
+sides of a list ordering mismatch when identifiable. Never suggest a
+duplicate sort key. Skip ambiguous controls and edits to a check itself.
+A loading-state suggestion must concern the form hidden during the
+read. Let people type while it loads and guard submitting a change
+before the initial read finishes. Group dependent replacements under
+one number so the model cannot choose just part of a control change.
+Offer a numbered choice in the build tool. Keep the write tool for
+custom edits and keep accepting exact repairs from earlier clients.
 Never apply a suggestion without a selection. Number the visible
 suggestions from one for this reply alone. Reject a repeated or
 unknown number and the entire batch containing it. Recheck uniqueness

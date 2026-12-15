@@ -1551,7 +1551,8 @@ export default function App() {
       }
     }
     const screen = catalogPage("Show plants")
-    const client = screen.content.replace("<main>", '<main><input type="text" aria-label="Notes" />')
+    const client = screen.content.replace("  return <main>", '  const [loading] = useState(false)\n  return <main>' +
+      '{loading ? (<p>Loading</p>) : (<form><input type="text" aria-label="Notes" /><button type="submit">Save</button></form>)}')
     const checkPath = "server/check.mjs"
     const oldJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
     const journey = oldJourney.text.slice(0, oldJourney.text.lastIndexOf("}")) +
@@ -1576,7 +1577,7 @@ export default function App() {
         { kind: "tool_use", name: "build", input: {
           summary: seq === 37 ? "Display plants in order." : "Allow multiple lines of notes.",
           edits: seq === 37 ? [{ path: worker, before: "Response.json(plants)", after: "Response.json(plants.toSorted())" }]
-            : [1, { path: screen.path, before: 'type="text"', after: "rows={3}" }],
+            : [1, { path: screen.path, before: 'aria-label="Notes"', after: 'aria-label="Notes" spellCheck' }],
         } },
       )
       try runtime.command({ kind: "signal", signal: { ...latest, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
@@ -1591,7 +1592,20 @@ export default function App() {
         request.includes("rows={3}"), "identify the failing control separately from the previous list check")
     }
     const notes = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
-    try same(notes.text, client.replace('<input type="text"', "<textarea rows={3}"))
+    const edited = client.replace('<input type="text" aria-label="Notes"', '<textarea rows={3} aria-label="Notes" spellCheck')
+    try same(notes.text, edited)
+    const pending = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the form on refresh")
+    const pendingKey = pending.buildState.runKey as InstanceKey
+    const reload = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: pendingKey, threadId: catalog.thread, passed: false, failedStage: "Exploration", repairable: true, focus: "reload",
+    }, 39)
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Keep the form mounted and wait for saved data before accepting a write.", edits: [1],
+    } })
+    try runtime.command({ kind: "signal", signal: { ...reload, cause: { cell: from, area: "checks", key: pendingKey, seq: 39 } } })
+    try fresh.cells.deliverAll()
+    const ready = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(ready.text, edited.replace(") : (", ") : null}{(").replace('type="submit"', 'type="submit" disabled={loading}'))
     const finalJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
     try same(finalJourney.text, journey)
   }
