@@ -898,7 +898,9 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           observations.serverFailure = web.diagnostic
           const diagnostic = try Effect.result(buildRevision(config, pinned, checkout))
           if (Result.isSuccess(diagnostic)) return try Effect.die("A failed API journey cannot be published")
-          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", { request: 2, method: "GET", status: 200 }])
+          try same([diagnostic.failure.issue, diagnostic.failure.probe], ["serverJourney", {
+            check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
+          }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
           try same(observations.disposed, 9)
         },
@@ -1312,7 +1314,23 @@ it.live(`spec/checks/index.md, "Story: Check every change"; spec/identity/index.
         try cells.at(box)
         for (let elapsed = 0; elapsed < 45; elapsed += 5) try cells.advance(5 * minuteMs)
         try same([(try status(next)).result, observations.created, observations.disposed, try tenants()], ["Running", 2, 1, []])
+        if (box.kind !== "container") return try Effect.die("Missing revision worker")
+        const activeKey = checksRunKey(main, next)
+        const activeFrame = try read(ref, "checks", activeKey, owner)
+        const activeDetail = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(activeFrame?.rows?.[0])
+        try same(activeDetail.container, box.container)
+        const progress = try read(box, "containers", box.container as unknown as InstanceKey, owner)
+        try same(progress?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Generate" } }])
         observations.generating = false
+        observations.verifying = "private output\nSLOP_PHASE Proofs\nSLOP_PHASE Tests\n"
+        try cells.advance(minuteMs)
+        const activity = () => read(box, "containers", box.container as unknown as InstanceKey, owner)
+        try same((try activity())?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Tests" } }])
+        observations.verifying = "SLOP_PHASE Package\n"
+        try cells.advance(minuteMs)
+        try same((try activity())?.rows, [{ kind: "container_detail", activity: { runKey: activeKey, step: "Verify" } }])
+        try same([(try status(next)).result, try tenants()], ["Running", []])
+        observations.verifying = undefined
         try cells.advance(minuteMs)
         const resumed = try status(next)
         try same(resumed.result, "Passed")
@@ -2232,7 +2250,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2252,7 +2270,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/review/ind
                 continue
               }
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, network: 9, source: 9 }[fault])
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)
@@ -3585,7 +3603,11 @@ it.live(`Journey 7: Swarm multi-task parallel goal — follow two accepted worke
       try same([resumed.group, resumed.running.agents, resumed.buildState.branch, resumed.messages.filter((m) => m.kind === "ack").length], ["Working", 1, branch, 1])
       try projRt.command({ kind: "outside", type: "swarm.fail", id: "j7-old-receipt", body: { attempt: "Second", ...first } })
       try projRt.command({ kind: "outside", type: "repo.pushed", id: source.id, body: { ...source, thread: first.thread, via: "edge" } })
-      const box = { kind: "container" as const, org, project, container: ids.make("ContainerId") }
+      const runningChecks = try firstFrame(projRt.watch("checks", runKey, releaseOwner(org, owner)))
+      const assigned = try Schema.decodeUnknownEffect(Schema.Struct({ container: Schema.String }))(runningChecks?.rows?.[0])
+      const container = ids.parse("ContainerId", assigned.container)
+      if (!container) return try Effect.die("Missing checker for the current revision")
+      const box = { kind: "container" as const, org, project, container }
       try projRt.command({ kind: "signal", signal: {
         id: "j7-checked", from: box, to: projRef, key: runKey,
         cause: { cell: box, area: "containers", key: "" as InstanceKey, seq: 1 },

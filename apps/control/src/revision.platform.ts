@@ -1,6 +1,6 @@
 // spec/checks/index.md, "Story: Check every change"
 import type { R2ObjectBody } from "@cloudflare/workers-types";
-import { fetchWithoutRedirect, AppResources, CompilerFinding, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
+import { fetchWithoutRedirect, AppResources, CompilerFinding, ExplorationIssue, RevisionServerIssue, ServerProbe, SourceRevisionSchema, stageSeconds, type RevisionAsset, type RevisionServer } from "@vc/kit";
 import { Buffer } from "node:buffer";
 import { Option, Schema } from "effect";
 import { digest } from "./edge.web.ts";
@@ -35,7 +35,7 @@ export class InvalidManifest extends Error {}
 const CheckReceipt = Schema.fromJsonString(Schema.Struct({
   request: Schema.NonEmptyString, sha: SourceRevisionSchema.fields.sha, branch: Schema.NonEmptyString,
   seconds: Schema.Array(stageSeconds).check(Schema.isMaxLength(10)), failedSeconds: Schema.optional(stageSeconds),
-  issue: Schema.optional(Schema.Union([RevisionServerIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "staleSpec", "unproved"])])),
+  issue: Schema.optional(Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals(["staleLockfile", "unsupportedToolchain", "contractTools", "unproved"])])),
   probe: Schema.optional(ServerProbe),
   compiler: Schema.optional(CompilerFinding),
 }));
@@ -53,7 +53,7 @@ export async function readCheckArtifact(bytes: Uint8Array<ArrayBuffer>, expected
   if (failedSeconds !== undefined) {
     if (seconds.length > 9 || expected.conclusion !== "failure" || bytes.length !== end + 1 || (probe && issue !== "serverJourney") ||
         ((issue === "staleLockfile" || issue === "unsupportedToolchain" || issue === "contractTools") && seconds.length !== 0) ||
-        (issue === "unproved" && seconds.length !== 6) || (issue === "staleSpec" && seconds.length !== 8) ||
+        (issue === "unproved" && seconds.length !== 6) || (Schema.is(ExplorationIssue)(issue) && seconds.length !== 8) ||
         (compiler && (seconds.length !== 5 || issue))) {
       throw new InvalidManifest("Invalid failure report");
     }

@@ -59,7 +59,13 @@ the agent's answer and one expandable progress line. Each step shows a
 checkmark when complete, a rotating cycle during work, an x on failure
 and an empty circle while queued. People can stop an active agent or steer
 the work. Review links appear when the current turn finishes. Build holds
-the check details and release controls. Version History holds source export.
+the check details and release controls. Show the current build activity
+in Chat and Build while waiting for results. Follow the project, run
+and container together, including after a retry. For an external run,
+name GitHub Actions. For a hosted check, update the same line as the
+runner moves through model checks, proofs, tests and browser checks.
+Until results arrive, avoid fabricated stage counts.
+Version History holds source export.
 Neither a file list nor a commit identifier belongs in the conversation.
 The batch merge operation remains available to authorized API clients.
 
@@ -398,6 +404,12 @@ feed or detail view also reads them. For shared
 changes or an API that accepts changes, include both a successful change
 and a refused request so the builder can see which invalid action the
 server prevents. A read alone cannot cover a shared change.
+Carry the requirement to check another session from the plan through
+corrections, edits and repairs of the same project. Save it with the
+approved checks. Restore it with the source when changing revisions.
+For required text, refuse a value that contains only spaces. Test the
+boundary at the API. When a list changes, check its contents and order
+before and after reloading, then verify what a second person should see.
 If the model leaves the data flow or required outcomes out, ask it to
 complete the plan once before showing it for approval. Keep the original
 request and any required writes through inspections and the correction.
@@ -411,6 +423,14 @@ first missing part of the draft. Start with the server, connect the
 interface to its actual routes and exercise both through the running
 app. Show the current part in Chat. Choose it from the staged source,
 even when the agent writes the interface first or omits its next step.
+For the first write of each missing part, the agent can give the source
+directly. Place it at the Worker, page or journey entry point. With the
+first Worker, ask for the initial SQL migration or an explicit choice
+that none is needed. Save supplied SQL at the first numbered path.
+Keep extra modules in that same batch. Check every file, including the
+assigned paths, together before staging any of them. A conflicting path
+or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
+inspections, existing server modules, review, repairs and imports.
 When one part needs several batches, the agent can name the modules
 it still needs to write for that part. Stay on the same part until
 each named file is staged. Keep outstanding paths across inspections,
@@ -419,13 +439,58 @@ but cannot clear a path by omitting it. A submission that supplies the
 last missing file still goes through a separate review. Keep the same
 limits on draft steps and bytes. Show the builder the current part
 without asking them to manage files.
+
+Before submitting a new server app, check its static imports. A file
+that points to a missing source module or an unavailable package still
+needs work. Give the agent the importing file and the missing name. It
+can write the dependency, change the import or use the installed runtime.
+When a relative import omits the extension, check the possible source and
+directory index files first. Show the agent the import declaration so it can
+match the exports or remove an unnecessary import.
+Keep named work outstanding even if an import changes. Check the revised
+source again before review. Unrecognized syntax still goes through the
+compiler and the Worker bundler. Do not execute the draft to inspect it.
+Review the exact content of every staged file. When the draft exceeds
+one prompt, bring the modules still
+due for review to the front of the next prompt. A submission confirms
+only unchanged files shown to that review or confirmed earlier. Writing
+a new version cancels that module's confirmation. Reading files alone
+cannot confirm a review. Continue automatically under the same approval
+and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project
 provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
-Exercise rejected inputs as well as successes, including values just
+For a list, match the records returned by the server to the array the
+interface renders. A D1 query also returns execution metadata. Keep it
+out of the records. A failed render should lead the repair back through
+the response, the component and the check, preserving real records.
+Give the agent instructions specific to the reported problem. For
+a list repair, read the page and its endpoint first. Prefer a small
+edit to the mismatched field. Keep the existing assertions and make
+tests and project files available for inspection by path.
+If a required API result is missing, identify its method, route and
+status from the submitted plan for this attempt. Begin with the server
+and its journey. Include the person's requests and the current failure.
+Keep earlier repair guesses out of the instructions. Check whether the
+journey made the request with the right inputs before changing the
+endpoint. Exercise rejected inputs as well as successes, including values just
 outside any specified limits. Check the saved result in a fresh browser
-when the plan calls for sharing across browsers.
+when the plan calls for sharing across browsers. If that read is
+missing, start with the browser journey alone. Preserve its assertions
+and open the other browser after saving. Inspect the interface when a
+second browser opens but fails to read the result. Use distinct values
+for independent writes and check the specific value each action saved.
+When a browser step matches multiple elements, start with the journey,
+clarify the data and narrow the lookup to its intended target. Never
+select an arbitrary match to make a check pass. When an assertion
+fails, show the agent its exact location and the immediately preceding
+steps from the submitted journey. If the assertion points to a planned
+response, prioritize that endpoint and its required status. When only
+the order of the records differs, look first at how the page refreshes
+the list after a change. Inspect the server query when the fresh data
+is in the wrong order too. Compare the result with the approved behavior
+before editing. Preserve every acceptance condition.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.
@@ -448,6 +513,21 @@ submitted revision, even if the saved files left it out. For backend
 failures, start with the server and the journey that tests it. Keep the
 ordinary file and size limits. An explicit inspection still chooses its
 own files. A hint never follows a new submission or a changed branch.
+For an unknown name, show the missing identifier from the verified
+source and ask for its import or declaration in the same repair. Group
+the related locations in this file. Resolve their names against the
+submitted source and correct them together. Never infer a missing
+declaration from a different version or a location outside the file.
+Keep the compiler location on follow-up reads while the verified module
+is in context. Point out the relevant line from the builder's own files.
+For a missing property, compare the field with the declared type. In a
+new project the screen can use fetch with no props, or read the request
+phase from the supplied state.
+If a repair would submit the same source, discard that batch. Point the
+agent back to the failed check and ask for a concrete edit under the
+same single recovery limit as a repeated write. A new summary or a
+source read cannot spend another repair or reset this limit. Keep the
+failed revision until the agent produces a change.
 For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
@@ -508,10 +588,23 @@ pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bo
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
 
+pure def needsRepairEdit(repairing: bool, changedSource: bool): bool =
+  repairing and not(changedSource)
+
+pure def lawRepairNeedsChangedSource(changedSource: bool): bool =
+  (needsRepairEdit(true, changedSource) == not(changedSource)) and
+    not(needsRepairEdit(false, changedSource))
+
 pure def lawDraftWritesNeedCurrentBuild(mode: Mode, sameBase: bool, writing: bool, stepNumber: int, staged: int): bool =
   mayContinueDraft(mode, sameBase, writing, stepNumber, staged) implies
     (sameBase and (writing implies mode == Build) and 1 <= stepNumber and stepNumber <= 64 and
       (stepNumber > 24 implies (mode == Build and staged >= stepNumber - 24)))
+
+pure def requiresOtherSession(saved: bool, correcting: bool, shared: bool): bool =
+  saved or correcting or shared
+
+pure def lawKeepOtherSessionCheck(saved: bool, correcting: bool, shared: bool): bool =
+  (saved or correcting) implies requiresOtherSession(saved, correcting, shared)
 
 pure def serverPlanReady(readOk: bool, hasMutation: bool, changed: bool, refused: bool): bool =
   readOk and (not(hasMutation) or (changed and refused))
@@ -549,6 +642,16 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
 
+pure def applicationEntry(part: ApplicationPart, continuing: bool, staged: bool): str =
+  if (continuing or part == AppReview or (part == AppBackend and staged)) ""
+  else if (part == AppBackend) "server/index.mjs"
+  else if (part == AppInterface) "src/App.tsx"
+  else "server/check.mjs"
+
+pure def lawEntryOnlyForMissingPart(part: ApplicationPart, continuing: bool, staged: bool): bool =
+  (applicationEntry(part, continuing, staged) != "") ==
+    (not(continuing) and part != AppReview and (part != AppBackend or not(staged)))
+
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
@@ -556,11 +659,27 @@ pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJo
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart
 
+pure def pendingModules(named: bool, unresolved: bool): bool =
+  named or unresolved
+
 pure def maySubmitDraft(complete: bool, firstServerBuild: bool, reviewing: bool, pending: bool): bool =
   complete and not(pending) and (not(firstServerBuild) or reviewing)
 
+pure def lawResolveDraftImports(named: bool, unresolved: bool): bool =
+  (named or unresolved) implies not(maySubmitDraft(true, true, true, pendingModules(named, unresolved)))
+
 pure def lawFirstServerBuildNeedsReview(complete: bool, reviewing: bool, pending: bool): bool =
   maySubmitDraft(complete, true, reviewing, pending) implies (complete and reviewing and not(pending))
+
+pure def moduleReviewed(unchanged: bool, shown: bool, prior: bool): bool =
+  unchanged and (shown or prior)
+
+pure def reviewComplete(total: int, reviewed: int): bool =
+  total > 0 and reviewed == total
+
+pure def lawReviewCoversEveryModule(total: int, reviewed: int, shown: bool, prior: bool): bool =
+  not(moduleReviewed(false, shown, prior)) and not(moduleReviewed(true, false, false)) and
+    (reviewComplete(total, reviewed) implies (total > 0 and reviewed == total))
 
 pure def lawFinishNamedModules(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): bool =
   if (pending) activePart(nextPart, writing, true) == writing and not(maySubmitDraft(true, true, true, true))
@@ -1061,9 +1180,15 @@ the reviewed files and plan. A stale request, saved change, pending file,
 paired edit or new instruction cannot be bundled into that retry.
 After local edits fail, a blank answer or “Retry” cannot turn the transfer
 into a model request. The builder supplies a new instruction first.
-After three unsuccessful repairs in a row the coordinator asks for
-direction before using more credit. A new user instruction starts a new
-attempt. A superseded result cannot start work on a newer revision.
+After three repairs without passing the furthest failing check, ask for
+direction. An accepted report on the same thread can show that a repair
+has passed that check and reached a later failure. Start a new allowance
+of three only then. The four repairable stages in order are Types, Tests,
+Exploration and Preview, so the agent can make at most twelve repairs
+per instruction. An earlier failure, a different error at the same stage,
+a missing stage or a progress update cannot renew the allowance. Remember
+the furthest stage across revisions, queue waits and restarts. A new user
+instruction starts a new attempt. A superseded result cannot start work on a newer revision.
 
 Recording a failed check sends the thread back to work as soon as its
 project has a free place under its parallel limit. This fresh start can be
@@ -1094,6 +1219,28 @@ the thread waiting for a builder. Each new instruction starts a fresh budget.
 
 ```quint
 pure val automaticRepairLimit = 3
+
+pure def repairStage(stage: str): int =
+  if (stage == "Types") 1 else if (stage == "Tests") 2
+  else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
+
+type RepairProgress = { furthest: int, attempts: int }
+
+pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
+  val reached = repairStage(stage)
+  {
+    furthest: if (reached > furthest) reached else furthest,
+    attempts: if (furthest > 0 and reached > furthest) 0 else attempts
+  }
+}
+
+pure def lawOnlyProgressRenewsRepairs(furthest: int, attempts: int, stage: str): bool = {
+  val checked = afterRepairCheck(furthest, attempts, stage)
+  (furthest >= 0 and furthest <= 4 and attempts > 0) implies
+    (checked.furthest >= furthest and checked.furthest <= 4 and
+      ((checked.attempts == 0) == (furthest > 0 and repairStage(stage) > furthest)) and
+      (checked.attempts == 0 or checked.attempts == attempts))
+}
 
 pure def mayAttemptRepair(attempt: int, hasSubmitter: bool): bool =
   hasSubmitter and attempt > 0 and attempt <= automaticRepairLimit

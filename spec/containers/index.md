@@ -34,6 +34,16 @@ An active process is still running. A missing, mismatched or lost process
 is never a pass. Confirm the final exit status before using its output.
 Recheck the original membership before and after every delivery and close
 the sandbox on cancellation, failure or completion.
+For a revision, publish only its run key and current step as progress.
+Show checkout while preparing the source and collection after the command
+ends. During a command, derive the step from its preceding durations.
+The verifier runs the model through exploration together. During this
+command only, refine the step from its latest recognized activity.
+Show one active phase while checks overlap. If the activity is missing
+or unknown, keep the general verification step. Activity cannot skip a
+stage, publish a result or supply a duration. Packaging starts only
+after all nine earlier stages. Keep provider identifiers,
+commands and output out of the revision progress feed.
 If a lease expires or the project halts while a check is in progress,
 send one interrupted result for the pending revision and remove its
 machine. Late results cannot replace the interruption. A restart while
@@ -78,6 +88,24 @@ an Owner, an Admin or a Developer, and not a Billing member or a Reviewer.
 type Role = Owner | Admin | Developer | Billing | Reviewer
 type Phase = Cold | Provisioning | Ready | Busy | Hibernated | Destroyed
 type Destination = PackageRegistry | GitHub | AgentVendor | OtherHost
+type RevisionStep = Install | Generate | Verify | Package | Models | Simulation | Types | Proofs | Tests | Stories | Browser | Review | Replay
+pure def revisionStep(completed: int): RevisionStep =
+  if (completed == 0) Install
+  else if (completed == 1) Generate
+  else if (completed == 9) Package
+  else Verify
+
+pure def activeRevisionStep(completed: int, observed: RevisionStep): RevisionStep =
+  if (completed == 2 and observed != Install and observed != Generate and observed != Package) observed
+  else revisionStep(completed)
+
+pure def lawActivityCannotAdvanceBuild(completed: int, observed: RevisionStep): bool =
+  ((activeRevisionStep(completed, observed) == Package) == (completed == 9)) and
+  (activeRevisionStep(completed, observed) != revisionStep(completed) implies completed == 2)
+
+pure def lawPackageAfterVerification(completed: int): bool =
+  (revisionStep(completed) == Package) == (completed == 9)
+
 type Container = {
   phase: Phase, restored: bool, idle: int, asleep: int, billed: int, charged: int, runs: int,
   sleptBySweeper: bool, swept: bool, saved: int, stopped: bool, halted: bool, spare: bool,

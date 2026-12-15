@@ -55,6 +55,7 @@ import {
   followsBranch,
   handoffOf,
   hostingOf,
+  revisionActivityOf,
   revisionChecks,
   revisionSource,
   retryFor,
@@ -819,7 +820,9 @@ function useThreadWorkspace(where: Where) {
   const needHandoff = !build && projectId && active.workerGoal === undefined && (active.state === "working" || active.state === "waiting")
   const handoffLive = valueOf(useFrame(where.runtime, needHandoff ? handoffOf(where.org, projectId, threadId) : undefined, "missing"))
   const threads = projectThreads(liveThreads, listedThreads, active)
-  const checks = resolveChecks(checksLive)
+  const revisionFrame = useFrame(where.runtime, canBuild ? revisionActivityOf(where.org, projectId, checksLive) : undefined, "missing")
+  const activity = revisionFrame.kind === "value" && !revisionFrame.refreshing ? revisionFrame.value.activity : undefined
+  const checks = resolveChecks(checksLive, activity)
   const preview = branchChanged ? { state: "None" as const } : resolvePreview(active, mainChecks ? undefined : checksLive, hostingLive)
   const buildSteps = deriveBuildSteps(active, checks, preview)
   const activeTitle = active.title || project?.name || projectLive?.name || "New thread"
@@ -837,7 +840,7 @@ function useThreadWorkspace(where: Where) {
     : working && active.workerGoal !== undefined ? active.buildState?.currentStep ?? "Running task"
     : working ? active.mode === "plan" && active.buildState?.phase !== "writing" ? "Drafting your plan" : active.buildState?.phase === "container" || active.buildState?.phase === "provisioning" ? "Setting up your workspace" : active.buildState?.currentStep || "Making changes"
     : active.buildState?.developing ? "Saving your changes"
-    : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activeStage ? `Checking ${checks.activeStage}` : "Running checks"
+    : pendingReview || (active.merged && checks.result === "Running") ? checks.result === "Passed" ? "Preparing preview" : checks.activity ?? "Running checks"
     : undefined
   const focus = studioFocus(where)
   const stale = !!focus.revision && focus.revision !== revision && (!followBranch || !!revision)
@@ -904,7 +907,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : checks.result === "Failed" ? "Checks failed"
     : checks.result === "Cancelled" ? "Checks cancelled"
     : checkFrame.kind === "failed" && checkFrame.trouble !== "missing" ? "Check results unavailable"
-    : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activeStage ? `Checking ${checks.activeStage}` : "Waiting for branch checks"
+    : branchChanged ? checks.result === "Passed" ? "Git push passed checks" : checks.activity ?? "Waiting for branch checks"
     : active.merging ? "Merging for release"
     : active.buildState?.developing ? "Saving your changes"
     : active.conflict ? "Resolve the conflict in Chat"
@@ -915,7 +918,7 @@ function CheckedBuild({ where, workspace, busy, context, runAction, retryChecks 
     : source && checks.result === "Passed" ? "Import verified"
     : canMerge ? "Build complete"
     : reviewingPlan ? "Review your plan"
-    : checks.activeStage ? `Checking ${checks.activeStage}`
+    : checks.activity ? checks.activity
     : active.state === "working" ? active.buildState?.currentStep ?? "Building"
     : active.merged ? "Checking merged revision"
     : source ? "Checking imported revision"

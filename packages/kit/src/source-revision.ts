@@ -107,7 +107,7 @@ export const pushId: (repo: Pick<SourceRevision, "org" | "project">, ref: string
   return `repo:${repo.org}/${repo.project}:${ref}:${sha}`
 }
 
-export const revisionWindowSeconds = 4 * 60 * 60
+export const revisionWindowSeconds = 6 * 60 * 60
 export const stageSeconds = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(revisionWindowSeconds))
 
 // spec/containers/index.md, "A cold container is provisioned while its project is not stopped, and is ready once its cache is restored"
@@ -195,28 +195,44 @@ export const RevisionServerIssue = Schema.Literals([
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
 const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
-export const CompilerFinding = Schema.Struct({
-  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+const Diagnostic = Schema.Struct({
   code: Schema.String.check(Schema.isPattern(/^TS[1-9][0-9]{3,4}$/)),
   line: coordinate,
   column: coordinate,
 })
-export const RepairFocus = Schema.Union([CompilerFinding, Schema.Literal("backend")])
-export const ServerProbe = Schema.Union([Schema.Struct({
+export const CompilerFinding = Schema.Struct({
+  file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  ...Diagnostic.fields,
+  related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
+})
+export const VerificationPhase = Schema.Literals(["Models", "Simulation", "Types", "Proofs", "Tests", "Stories", "Browser", "Review", "Replay"])
+export const RevisionActivity = Schema.Struct({
+  runKey: Schema.NonEmptyString,
+  step: Schema.Union([Schema.Literals(["Checkout", "Install", "Generate", "Verify", "Package", "Report"]), VerificationPhase]),
+})
+export const RepairFocus = Schema.Union([CompilerFinding, Schema.Struct({ assertion: coordinate, order: Schema.optionalKey(Schema.Literal(true)) }), Schema.Literals(["backend", "list", "sharing", "selector"])])
+const Observation = Schema.Struct({
   request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
+})
+export const ServerProbe = Schema.Union([Observation, Schema.Struct({
+  check: Schema.Literals(["assertion", "order"]),
+  at: Schema.Struct({ line: coordinate, column: coordinate }),
+  last: Schema.optionalKey(Observation),
+  expectation: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))),
 }), Schema.Struct({
   expectation: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 })),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
   status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
 }), Schema.Struct({
-  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "wait"]),
+  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]),
   at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
 })])
-const revisionIssue = Schema.Union([RevisionServerIssue, Schema.Literals([
+export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout"])
+const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
-  "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved", "staleSpec",
+  "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved",
 ])])
 export type RevisionIssue = typeof revisionIssue.Type
 

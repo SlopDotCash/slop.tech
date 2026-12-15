@@ -83,7 +83,7 @@ export async function packageCommit(remote: string, branch: string, sha: string,
       "fetch", "--no-tags", "--depth=1", remote, branch]);
     await run("git", ["checkout", "--detach", "FETCH_HEAD"]);
     assert.equal((await run("git", ["rev-parse", "HEAD"])).stdout.trim(), sha);
-    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ apiChecks: ApiChecks, requirements: Schema.String })))(
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ shared: Schema.Literal(true), apiChecks: ApiChecks, requirements: Schema.String })))(
       readFileSync(join(cwd, "slop.project.json"), "utf8"),
     );
     assert.deepStrictEqual(plan.apiChecks, discussionProject.apiChecks);
@@ -240,6 +240,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       export default { async fetch(request, { DB, ASSETS }) {
         if (!new URL(request.url).pathname.startsWith("/api/")) return ASSETS.fetch(request);
         await DB.prepare("CREATE TABLE IF NOT EXISTS posts (body TEXT)").run();
+        if (new URL(request.url).searchParams.has("unavailable")) return new Response("private-message", { status: 500 });
         if (request.method === "POST") await publish(DB, await request.text());
         return Response.json((await DB.prepare("SELECT body FROM posts").all()).results);
       } }`);
@@ -262,19 +263,55 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     failed(`export default async request => { await request("/api/posts", {headers:{cookie:"vc_session=private"}}) }`);
     const brokenImport = failed('import "missing-private-check-module"');
     assert.ok(brokenImport.includes('SLOP_SERVER:serverJourney {"check":"import"}') && !brokenImport.includes("missing-private-check-module"));
+    const mismatch = () => failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?token=hidden", { method: "POST", body: "private-value" })
+        assert.equal(response.status, 400, "private-assertion")
+      }`);
+    const requirements = join(cwd, "slop.project.json");
+    const rejectedPost = { story: "Reject invalid posts", method: "POST", path: "/api/posts", status: 400 };
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost] }));
+    const linked = mismatch();
+    assert.match(linked, /"last":\{"request":1,"method":"POST","status":200\},"expectation":1\}/);
+    const crashed = failed(`import assert from "node:assert/strict"
+      export default async request => {
+        const response = await request("/api/posts?unavailable", { method: "POST" })
+        assert.equal(response.status, 400, "private-assertion")
+      }`);
+    assert.match(crashed, /"last":\{"request":1,"method":"POST","status":500\},"expectation":1\}/);
+    assert.ok(!/private-message|private-assertion|unavailable/.test(crashed));
+    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [rejectedPost, rejectedPost] }));
+    const ambiguous = mismatch();
+    assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
+    assert.ok(!/private-assertion|private-value|token=hidden/.test(linked + ambiguous));
+    const compare = (values: string[]) => failed(`import assert from "node:assert/strict"
+      export default async () => {
+        assert.deepEqual(${JSON.stringify(values)}, ["hidden-first", "hidden-second", "hidden-first"])
+      }`);
+    const order = compare(["hidden-first", "hidden-first", "hidden-second"]);
+    const different = compare(["hidden-second", "hidden-second", "hidden-first"]);
+    assert.match(order, /SLOP_SERVER:serverJourney \{"check":"order","at":\{"line":3,/);
+    assert.match(different, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":3,/);
+    assert.ok(!(order + different).includes("hidden-"));
     const badMethod = failed(`export default async request => {
       await request("/api/posts")
       await request.post("/api/posts?token=private")
     }`);
     assert.match(badMethod, /SLOP_SERVER:serverJourney \{"check":"type","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!badMethod.includes("token=private"));
+    const multiple = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.setContent("<button>private-label</button><button>private-label</button>")
+      await site.page.getByRole("button", {name:"private-label"}).click()
+    }`);
+    assert.match(multiple, /SLOP_SERVER:serverJourney \{"check":"ambiguous","at":\{"line":4,"column":\d+\}\}/);
+    assert.ok(!/private-label|"status":200/.test(multiple));
     const stalled = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.getByText("private-selector").waitFor({timeout:150})
     }`);
     assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!stalled.includes("private-selector"));
-    const requirements = join(cwd, "slop.project.json");
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -285,7 +322,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       await request("/api/posts/7",{ method:"PATCH" })
     }`);
     assert.match(missing, /SLOP_SERVER:serverJourney \{"expectation":2,"method":"PATCH","status":403\}/);
-    writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
+    writeFileSync(requirements, JSON.stringify({ server: true, shared: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },
     ] }));
@@ -306,6 +343,17 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
         assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
       }`);
     assert.ok(stale.includes('SLOP_SERVER:serverJourney {"check":"readback"}'));
+    const alone = failed(`import assert from "node:assert/strict";
+      export default async (request, site) => {
+        const other = await site.open()
+        await other.evaluate(async () => (await fetch("/api/posts")).json())
+        await site.page.evaluate(async () => {
+          await fetch("/api/posts", {method:"POST", body:"Written"})
+          await fetch("/api/posts")
+        })
+        assert.deepEqual(await (await request("/api/posts")).json(), [{body:"Written"}])
+      }`);
+    assert.ok(alone.includes('SLOP_SERVER:serverJourney {"check":"sharing"}'));
     writeFileSync(requirements, JSON.stringify({ server: true }));
     const submit = `export default async (request, site) => {
       await request("/api/posts", { method:"POST", body:"Written" })
@@ -573,11 +621,12 @@ export function stubBoatRevision(
     failNextCommand: boolean;
     generations: number;
     generating?: boolean;
+    verifying?: string | undefined;
     loseGenerationStart?: boolean;
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "staleSpec" | "unproved" | "staleLockfile";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "staleSpec" | "unproved" | "staleLockfile";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -772,11 +821,13 @@ export function stubBoatRevision(
     if (box && processId) {
       const current = processes.get(processId);
       if (!current || current.sandboxId !== id) return Response.json({}, { status: 404 });
-      const running = Boolean(current.generation && observations.generating);
+      const verify = current.command.includes("check --frozen --json --timings");
+      const running = Boolean(current.generation && observations.generating) || (verify && observations.verifying !== undefined);
       const started = Date.now() - (current.generation && observations.generating === false ? 46 * 60_000 : 500);
       return Response.json({
         type: "command.status", known: true, processId, command: current.command, startedAt: new Date(started).toISOString(),
-        status: running ? "running" : "exited", running, success: true, stdout: "", stderr: "",
+        status: running ? "running" : "exited", running, success: true, stdout: "",
+        stderr: running ? (verify ? observations.verifying : "SLOP_PHASE Browser\n") : "",
         ...running ? { exitCode: null } : { exitCode: 0, finishedAt: new Date().toISOString(), ...current.output },
       });
     }
@@ -848,8 +899,9 @@ export function stubBoatRevision(
         const results = ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]
           .slice(0, ok ? 7 : 4)
           .map((phase) => phase === "types" && !ok ? { phase, ok, seconds: 1, ...observations.typeError } : { phase, ok: true, seconds: 1 });
-        if (observations.failure === "staleSpec" || observations.failure === "unproved") {
-          const index = observations.failure === "staleSpec" ? 6 : 4;
+        if (observations.failure === "staleSpec" || observations.failure === "unproved" ||
+            observations.failure === "listResponse" || observations.failure === "explorerTimeout") {
+          const index = observations.failure === "unproved" ? 4 : 6;
           return respond({ success: false, exitCode: 1, stdout: JSON.stringify({
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, issue: observations.failure }],
           }) });

@@ -1417,8 +1417,9 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   const child = "c".repeat(40)
   const retryKey = `refs/heads/${branch}:${child}`
   const branchSub = `project:${srv.orgId}/${projectId}/checks/refs/heads/${branch}`
-  const advanceChecks = (position: number) => srv.publish(branchSub, { trigger: "Push", result: "Running", position },
-    [{ kind: "checks_detail", thread: threadId, runKey: retryKey, sha: child }])
+  const advanceChecks = (position: number, container?: string, external = false) =>
+    srv.publish(branchSub, { trigger: "Push", result: "Running", position, external },
+      [{ kind: "checks_detail", thread: threadId, runKey: retryKey, sha: child, container }])
   act(() => {
     advanceChecks(0)
     srv.publish(chatSub, { ...running, stage: "Review", agents: 0, failures: 1 }, [{
@@ -1427,7 +1428,34 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
     }])
   })
   await retryProgress("Checking Set up")
-  act(() => advanceChecks(2))
+  const machine = ids.make("ContainerId")
+  const revisionSub = `container:${srv.orgId}/${projectId}/${machine}/containers/${machine}`
+  const activity = (step: string, runKey = retryKey) => srv.publish(revisionSub, { phase: "Busy" },
+    [{ kind: "container_detail", activity: { step, runKey }, currentCommand: "private command", lastOutput: "private output" }])
+  act(() => {
+    srv.publish(revisionSub, { phase: "Cold" }, [])
+    advanceChecks(0, machine)
+  })
+  await waitForUi(() => assert.include(srv.watchRequests, revisionSub))
+  await retryProgress("Starting the build")
+  act(() => activity("Package", retryKey + ":previous"))
+  await retryProgress("Starting the build")
+  act(() => activity("Generate"))
+  await retryProgress("Generating modules")
+  act(() => activity("Verify"))
+  await retryProgress("Checking the app")
+  act(() => activity("Tests"))
+  await retryProgress("Running app tests")
+  act(() => activity("Browser"))
+  await retryProgress("Testing in a browser")
+  assert.notInclude(document.body.textContent ?? "", "private command")
+  assert.notInclude(document.body.textContent ?? "", "private output")
+  assert.notInclude(document.body.textContent ?? "", "0 of 10 checks passed")
+  act(() => activity("Package"))
+  await retryProgress("Building the preview")
+  act(() => advanceChecks(0, machine, true))
+  await retryProgress("Running GitHub Actions")
+  act(() => advanceChecks(2, machine))
   await retryProgress("Checking Model")
   await page.shows("2 of 10 checks passed")
   act(() => srv.publish(branchSub, { trigger: "Push", result: "Failed", position: 2 },
