@@ -523,9 +523,11 @@ async function verifyGuestRecovery(browser: Browser, origin: string) {
   await high.waitFor();
   await page.getByRole("link", { name: "Explore The Feed" }).click();
   expect(await project.inputValue()).toBe("feed");
+  const interrupted = requests.length;
   await page.route(pack, (route) => route.abort());
   await project.selectOption("cash");
   await retry.waitFor();
+  expect(requests.slice(interrupted).filter((path) => path === "/guest/cash/workspace.pack")).toHaveLength(2);
   await page.unroute(pack);
   await retry.click();
   expect(await project.inputValue()).toBe("cash");

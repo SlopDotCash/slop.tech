@@ -35,7 +35,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
   const stages = ["Restore", "Generate", "Model", "Simulate", "Replay", "Types", "Proofs", "Tests", "Exploration", "Preview"]
   const first = "Design the booking form."
   const last = "The booking form is ready."
-  const app = mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
+  const open = (state: "Live" | "Lapsed") => mountApp(`/${orgId}/${projectId}/design?view=edit&thread=${threadId}`, { projectId, frames: {
     [`thread:${orgId}/${projectId}/${threadId}/chat/${threadId}`]: { state: { threads: [{
       id: threadId, title: "Booking form", state: "review", checksPassed: true,
       buildState: { phase: "ready", currentStep: "Ready", steps: [], sha, runKey },
@@ -43,7 +43,7 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
         { id: "first", from: "user", text: first },
         { id: "failure", from: "agent", kind: "error", text: "The provider was unavailable." },
         { id: "again", from: "user", text: "Try again and include all available dates. ".repeat(80) },
-        { id: "preview-failed", from: "agent", kind: "error", text: "The build could not save the preview." },
+        { id: "preview-failed", from: "system", kind: "error", text: "The build could not save the preview." },
         { id: "last", from: "agent", kind: "summary", text: last },
       ],
     }] } },
@@ -53,9 +53,10 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
       rows: [{ kind: "checks_detail", runKey, thread: threadId, sha, stages: stages.map((name) => ({ name, status: "ok" })) }],
     },
     [`${project}/hosting/`]: { state: { pushed: 1 }, rows: [{
-      kind: "hosting_detail", previews: [{ thread: threadNumberOf(threadId), threadId, sha, state: "Live", previewUrl }],
+      kind: "hosting_detail", previews: [{ thread: threadNumberOf(threadId), threadId, sha, state, previewUrl }],
     }] },
   } })
+  const app = open("Live")
   await app.shows("Versions and client comments")
   await app.shows("Open preview")
   await app.shows(last)
@@ -100,4 +101,10 @@ it('Read a long conversation beside the preview (spec/chat/index.md, "Story: Tal
     assert.isAtMost(visible(latest).bottom, visible(composer).top)
     assert.isAtMost(document.documentElement.scrollWidth, window.innerWidth)
   })
+  await app.close()
+  const expired = open("Lapsed")
+  await expired.shows("This preview has expired.")
+  assert.lengthOf(page.getByText("Earlier attempt failed", { exact: true }).elements(), 2)
+  assert.notInclude(expired.text(), "Checks passed. Preview ready.")
+  assert.notInclude(expired.text(), "Open preview")
 })
