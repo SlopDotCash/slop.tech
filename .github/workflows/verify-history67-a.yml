@@ -1,0 +1,99 @@
+name: Review history67-a specifications
+on:
+  push:
+    branches: [codex/slop-record-history67-a]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TURBO_CACHE_DIR: .turbo/ci-cache
+      TURBO_CONCURRENCY: "50%"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Check generation exclusions and locate pnpm store
+        id: store
+        run: |
+          jq -e '.spec.exclude | index("product") != null' vibestack.json
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: packages
+        with:
+          path: ${{ steps.store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: node-cache-${{ runner.os }}-${{ steps.store.outputs.arch }}-pnpm-
+      - uses: actions/cache/restore@v6
+        id: tools
+        with:
+          path: |
+            ~/.cache/vibestack
+            ~/.cache/ms-playwright
+            ~/.quint
+          key: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: vibestack-tools-${{ runner.os }}-${{ runner.arch }}-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vibestack doctor --install
+      - uses: actions/cache/restore@v6
+        id: verification
+        with:
+          path: .spec-cache/action-*.json.zst
+          key: verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: |
+            verification-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'vibestack.json') }}-
+            verification-${{ runner.os }}-${{ runner.arch }}-
+      - uses: actions/cache/restore@v6
+        id: stages
+        with:
+          path: |
+            .spec-cache/prove-*.json.zst
+            .spec-cache/simulate-*.json.zst
+            .spec-cache/types-*.json.zst
+            .spec-cache/traces-*.json.zst
+          key: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: stages-root-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.base.json', 'vibestack.json') }}-
+      - uses: actions/cache/restore@v6
+        id: workspace
+        with:
+          path: ${{ env.TURBO_CACHE_DIR }}
+          key: workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-${{ github.sha }}
+          restore-keys: |
+            workspace-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'turbo.json', 'vibestack.json') }}-
+      - run: command -v sqlite3 || (sudo apt-get update -qq && sudo apt-get install -y sqlite3)
+      - run: pnpm check --timings
+      - name: Export only the generated specification record
+        run: |
+          git switch -c recorded-check
+          git add spec/lock.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Record verified check history67-a specifications'
+          git bundle create check.bundle refs/heads/recorded-check ^HEAD^
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recorded-check
+          path: check.bundle
+          if-no-files-found: error
+          retention-days: 1
+      - run: pnpm all build
+      - run: pnpm exec node prototype/build.mjs
+      - name: Check generated Studio pages
+        run: |
+          git diff --stat -- prototype/index.html prototype/artifact.html
+          sha256sum prototype/index.html prototype/artifact.html
+          tar -czf pages.tar.gz prototype/index.html prototype/artifact.html
+      - uses: actions/upload-artifact@v7
+        with:
+          name: studio-pages
+          path: pages.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+      - run: pnpm lint
+      - run: pnpm test:deploy --only
