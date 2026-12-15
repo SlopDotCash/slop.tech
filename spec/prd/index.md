@@ -258,6 +258,15 @@ Describe the intended result and show the request and expected status
 when opening its section. If a story heading is absent or ambiguous,
 keep those checks visible with their original name in the full PRD.
 These are expectations until a build of this revision verifies them.
+When the current build stops on an expected backend result, put “Needs
+attention” beside that result. Use the submitted check's place in the
+approved plan, even if several checks use the same route. In Build, let the
+person open the exact story directly. Match a single story heading using
+the same names as Plan. Fall back to the entire PRD for absent or repeated
+headings. Keep the link and warning while the failed build waits for an
+available worker or the agent asks for direction after a failed repair.
+Keep unrelated results unmarked and drop the warning with the failed
+revision.
 
 A proposed story is a requirement. Only a linked specification with a result
 can show a rule as proved or tested. A build checks a revision as a whole.
@@ -370,6 +379,11 @@ with the state from main's latest check
 ([Checks](../checks/)). A thread's unwritten or unmerged story or rule, and
 its branch check, show only in that thread (Changes and Checks) until it is
 merged.
+
+If a story has no individual rule results, show “No rule results” and
+leave it out of the count. An empty list provides no evidence that any
+rule passed or that a check is running. Keep the story and any recorded
+request checks visible.
 
 ### Each rule shows one state: proved, tested, failing or not checked
 

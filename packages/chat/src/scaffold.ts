@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayOfferClosing, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -62,6 +62,7 @@ export interface ThreadBuildState {
   readonly server?: boolean
   readonly shared?: true
   readonly apiChecks?: typeof ApiChecks.Type
+  readonly failedExpectation?: number
   readonly planBase?: string | null
   readonly threadSha?: string
   readonly listing?: typeof ListingSchema.Type
@@ -90,6 +91,7 @@ export interface ThreadBuildState {
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 export const migrationPath = /^(?:apps\/app\/)?(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/
+export const serverModule = /(?:^|\/)(?:server|src\/(?:api|worker))\/.*\.(?:[jt]sx?|mjs|vibe)$/
 export const sourcePath = new RegExp(/^(?=.{1,256}$)(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?(?:src|server|test)\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*(?!package\.json$)[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:tsx?|jsx?|mjs|vibe|css|json|sql)$/.source + "|" + migrationPath.source)
 export const readablePath = new RegExp(sourcePath.source + "|^(?:(?:apps|packages)/[A-Za-z0-9][A-Za-z0-9_-]*/)?(?:package\\.json|index\\.html|spec/(?:[A-Za-z0-9_-]+/)*index\\.md)$")
 const Inspect = Schema.Struct({
@@ -125,7 +127,7 @@ const WorkerEntry = Schema.Struct({
   ...Entry.fields,
   files: Schema.optional(Write.fields.files).annotate({ description: "Extra backend modules or migrations only, under server/. Omit if none." }),
   sourceCode: SourceCode.annotate({
-    description: "Complete JavaScript Worker. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. For D1 lists use const { results } = await env.DB.prepare(sql).all() and return Response.json(results).",
+    description: "Complete JavaScript Worker. Write export default { async fetch(request, env) { ... } } with the actual route handlers, validation and queries. For one saved row use const row = await env.DB.prepare(sql).bind(value).first(). Only .all() puts the list in results.",
   }),
 })
 const InterfaceEntry = Schema.Struct({
@@ -248,7 +250,7 @@ export interface CoordinatorContext {
   readonly part?: ApplicationPart
   readonly entry?: string
   readonly choices?: boolean
-  readonly repair?: "list" | "backend" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
+  readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "assertion" | "compiler" | "test"
 }
 
 /** @throws {never} */
@@ -374,9 +376,56 @@ function listRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
   return examples
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type) {
+function rowRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
+  const examples: Array<Array<typeof Edit.Type>> = []
+  for (const [path, code] of modules) {
+    if (!serverModule.test(path)) continue
+    for (const [before, pattern, name] of code.matchAll(/\bconst\s+(\{\s*results(?:\s*:\s*([a-zA-Z_$][\w$]*))?\s*\})\s*=\s*await\s+env\.DB\.prepare\([^;\n]{1,320}\.first\(\)/g)) {
+      if (code.indexOf(before) !== code.lastIndexOf(before)) continue
+      examples.push([{ path, before, after: before.replace(pattern, () => name ?? "results") }])
+      if (examples.length === 4) return examples
+    }
+  }
+  return examples
+}
+
+function closingRepair(files: Readonly<Record<string, string>>, path: string | undefined,
+  finding: Extract<typeof RepairFocus.Type, { readonly code: string }>) {
+  const locations = [finding, ...(finding.related ?? [])].filter(place => place.code === "TS1005")
+  const hint = finding.closing
+  if (!hint || !path || !mayOfferClosing(finding.code, Object.hasOwn(files, path), locations.length)) return []
+  if (new Set(locations.map(at => at.line + ":" + at.column)).size !== locations.length) return []
+  const code = files[path]
+  const lines = code.split("\n")
+  const rows = new Map<number, string>()
+  for (const { line, column } of locations.sort((a, b) => b.column - a.column)) {
+    const index = line - 1
+    const start = column - 1
+    const text = rows.get(index) ?? lines[index]
+    if (!text || start > text.length || (hint.replace && (![")", "]", "}"].includes(text[start]) || text[start] === hint.token))) return []
+    rows.set(index, text.slice(0, start) + hint.token + text.slice(start + Number(hint.replace)))
+  }
+  const result: Array<typeof Edit.Type> = []
+  for (const [index, fixed] of rows) {
+    let start = index, end = index + 1
+    let before = lines[index]
+    if (code.indexOf(before) !== code.lastIndexOf(before)) {
+      if (index && !rows.has(index - 1)) start--
+      else if (end < lines.length && !rows.has(end)) end++
+      before = lines.slice(start, end).join("\n")
+    }
+    if (before.length > 2048 || code.indexOf(before) !== code.lastIndexOf(before)) return []
+    const after = [...lines.slice(start, index), fixed, ...lines.slice(index + 1, end)].join("\n")
+    result.push({ path, before, after })
+  }
+  return [result]
+}
+
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
+  if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   const modules = Object.entries(files).filter(([path]) => !checks.test(path))
+  if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
   const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
@@ -423,6 +472,7 @@ export const serverCheckGuide = [
   "For a list that will not render, compare the actual JSON response to the value used by map or filter. D1 .all() puts the array in its results field. Use const { results } = await env.DB.prepare(sql).all() and return Response.json(results) for a list API. Use the real response shape consistently in the server, screen and check. Do not hide missing data by falling back to an empty list.",
   "In server/check.mjs, site exposes only site.page and site.open(). const other = await site.open() returns a Page directly. Neither site nor request exposes env, a database or buckets.",
   "Use HTTP status and response bodies for assertions. The only response headers forwarded are content-type, content-encoding, content-range, accept-ranges, etag and retry-after. Cache-Control is unavailable.",
+  "Use await locator.waitFor() on its own. It returns no value. To verify order, compare await locator.allTextContents() with the expected sequence after the rows load.",
   "After a write, verify the saved values or uploaded bytes with a fresh GET. Check display order immediately and again after reload. Exercise the real controls on site.page. After the write completes, reload and check the visible result. The browser itself must make a planned GET after its write.",
   "Use separate accounts only when the plan requires them. Use request.session() per actor only for a declared sessionCookie.",
 ].join(" ")
@@ -438,6 +488,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     guard,
     "Repair the reported failure on the submitted revision. Send one tool call. Keep the approved plan, API outcomes, tests, tooling, dependencies and other behavior intact. Never suppress an error or weaken a check.",
     repair === "list" ? "Trace the returned value into the component. Fix the data shape at its source. Preserve the fields of each record and the ordering. Leave tests unchanged."
+      : repair === "database" ? "Compare the failing operation with the actual schema. Preserve stored records and existing test expectations. Use inspect to read any migrations or handlers you need."
       : repair === "test" ? "Trace the reported test through the code it exercises. Use inspect to read that implementation. Fix the cause and keep every existing check."
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
       : repair === "reload" ? "Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
@@ -497,7 +548,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     ...(complete || part === "AppBackend" ? [
       "For shared records, users, workflows, persistence or APIs implement a real server. Use the existing Worker where present. Otherwise create server/index.mjs with export default { async fetch(request, env, ctx) { ... } }. Implement the actual fetch body here with routes under /api/. Match each method, path and status in the plan. Check the type and size of user input, trim required text and reject invalid changes before writing. Import local .mjs modules for complex logic.",
-      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING * to get the saved row. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
+      "Worker requests use new URL(request.url).pathname. Use Response.json(data, {status:201}) or new Response(null, {status:204}). Use the runtime's fetch. For SQLite use INTEGER PRIMARY KEY. Bind individual parameters, never a single array. Use const row = await env.DB.prepare(sql).bind(value).first() with INSERT ... RETURNING *. That returns the saved row itself or null. Return Response.json(row, {status:201}) on success. For lists use const { results } = await env.DB.prepare(sql).all() then return Response.json(results). Use .run() for other changes. Its insert ID is result.meta.last_row_id. The check verifies that data was actually saved.",
       "env.DB is a private Cloudflare D1 database. Add numbered migrations like server/migrations/0001_posts.sql. When the project already has migrations, append to its existing folder after the last numbered file. Never edit a migration in Git. Use prepared statements with bound parameters and atomic conditional updates or DB.batch. Enforce permissions, ownership and valid transitions on the server. Never trust an actor ID from the client. When accounts are required, authenticate app sessions with opaque random tokens in X-App-Token. No fake persistence, auth, payments or sample responses presented as live data.",
       "For exclusive claims, enforce uniqueness in the database. Validate the chosen item, then INSERT ... ON CONFLICT (...) DO NOTHING RETURNING * using .first(). An empty result means another user won. Return the planned conflict status. Never overwrite a winner or rely on a separate read to reserve an item.",
       "For an ordinary D1 app omit server/resources.json. Do not request optional settings, secrets or services unless required by the approved plan.",

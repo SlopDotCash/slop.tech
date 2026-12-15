@@ -398,7 +398,7 @@ function summary(checked: Checked) {
     const { kind, seconds, failedSeconds, issue, probe, compiler, testFinding } = checked
     return { kind, seconds, failedSeconds, stage: orderedStages[seconds.length], issue, probe,
       ...(testFinding ? { testFinding: { reason: testFinding.reason, line: testFinding.line } } : {}),
-      ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column, related: compiler.related } } : {}) }
+      ...(compiler ? { compiler: { code: compiler.code, line: compiler.line, column: compiler.column, related: compiler.related, closing: compiler.closing } } : {}) }
   }
   const { assets, server } = checked.bundle
   return {

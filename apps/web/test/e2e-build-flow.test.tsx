@@ -584,6 +584,13 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   const iframe = await waitForUi(() => document.querySelector<HTMLIFrameElement>('iframe[title="Live preview"]') ?? assert.fail("no preview iframe"), { timeout: 4000 })
   assert.strictEqual(iframe.getAttribute("src"), previewUrl)
   assert.notInclude(document.body.textContent ?? "", "f".repeat(64))
+  const copyMember = document.querySelector<HTMLButtonElement>('button[aria-label="Copy member link"]') ?? assert.fail("missing member link")
+  act(() => copyMember.click())
+  const member = new URL(await navigator.clipboard.readText())
+  assert.strictEqual(member.origin, window.location.origin)
+  assert.strictEqual(member.pathname, `/${srv.orgId}/${projectId}/design`)
+  assert.deepEqual([...member.searchParams], [["revision", sha], ["view", "edit"]])
+  assert.strictEqual(member.hash, "")
   assert.strictEqual(iframe.getAttribute("sandbox"), "allow-scripts allow-forms")
   assert.strictEqual(iframe.getAttribute("referrerpolicy"), "no-referrer")
   assert.isFalse(iframe.hasAttribute("srcdoc"))
@@ -1024,7 +1031,7 @@ it(`Real-shape todo app lifecycle: prompt -> expandable progress -> 10-stage che
   assert.strictEqual(srv.toolCalls.filter((call) => call.tool === "projects_exportProject").at(-1)?.input.selected, next)
 })
 
-it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
+it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 400 reconnect loop on real orgs (spec/chat/index.md, "Story: Decide what waits on me"; spec/prd/index.md, "Story: Follow a link both ways"; spec/checks/index.md, "Story: Check every change"; spec/handoff/index.md, "Story: Start on my computer, continue in the browser"; spec/swarm/index.md, "Story: Give a goal and let it run")`, async () => {
   const srv = await startRealShapeServer()
   cleanups.push(srv.close)
 
@@ -1239,6 +1246,46 @@ it(`Plan mode, Waiting/Retry, failed checks gating, exact tool payloads, and no 
   assert.strictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedPlan, revised)
   assert.deepStrictEqual(srv.toolCalls.filter((c) => c.tool === "chat_answer").at(-1)?.input.expectedChecks, apiChecks)
   await waitForUi(() => assert.strictEqual(window.location.pathname, `/${srv.orgId}/${projectId}/chat/${threadId}`))
+  const exhausted = { ...waitingPlan, mode: "Build", room: true, agents: 1, failures: 4 }
+  const awaitingWorker = { ...waitingPlan, mode: "Build", stage: "Review", need: "NoNeed", room: false, checksFailed: true, failures: 1 }
+  const failedPlan = (requirements: string, state = exhausted, report = { runKey, threadSha: sha }) => act(() => srv.publish(chatSub, state,
+    [{ kind: "chat_meta", title: "Todo Pro", draftAttachments: [], turns: [], buildState: {
+      phase: "failed", sha, ...report, branch: `thread/${threadId}`, steps: [], repairable: true,
+      currentStep: state.checksFailed ? "Checks failed" : "Build failed",
+      error: state.checksFailed ? "An unauthorized change succeeded." : "I couldn’t get past this check in three attempts. Review it in Build and tell me what to change.",
+      requirements, apiChecks, failedExpectation: 3,
+    } }]))
+  const failedLink = () => [...document.querySelectorAll<HTMLAnchorElement>("main a")].find((a) => a.textContent === "Review failed check in Plan")
+  failedPlan(revised)
+  visit("Build")
+  await page.shows("Review failed check in Plan")
+  const openStory = failedLink() ?? assert.fail("Missing failed story")
+  act(() => openStory.click())
+  await page.shows("Needs attention")
+  assert.isTrue(window.location.pathname.endsWith("/prd/plan-assignments"))
+  assert.strictEqual(new URLSearchParams(window.location.search).get("story"), "share-a-task")
+  const markedChecks = () => [...document.querySelectorAll("li")].filter((row) => row.textContent?.includes("Needs attention") && !row.querySelector("li"))
+  assert.strictEqual(markedChecks().length, 1)
+  assert.include(markedChecks()[0]?.textContent ?? "", "PATCH /api/tasks/:id · 403")
+  visit("Build")
+  const repeated = revised + "\n## Sharing\n### Share a task\nAnother task."
+  failedPlan(repeated)
+  await waitForUi(() => assert.isTrue(new URL(failedLink()?.href ?? "/", location.href).pathname.endsWith("/prd")))
+  act(() => failedLink()?.click())
+  await page.shows("Needs attention")
+  assert.include(markedChecks()[0]?.textContent ?? "", "Share a task")
+  const otherSha = "a".repeat(40)
+  failedPlan(repeated, exhausted, { runKey: runKey.replace(sha, otherSha), threadSha: sha })
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  failedPlan(repeated, awaitingWorker)
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  failedPlan(repeated, awaitingWorker, { runKey, threadSha: otherSha })
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  failedPlan(repeated, { ...exhausted, need: "Retry", agents: 0, restarted: true })
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 1))
+  publishRevised()
+  await waitForUi(() => assert.strictEqual(markedChecks().length, 0))
+  visit("Chat")
   const running = { ...waitingPlan, stage: "Working", mode: "Build", need: "NoNeed", agents: 1 }
   for (const currentStep of ["Building the backend", "Connecting the interface", "Writing browser and API checks", "Reviewing the app against your plan"]) {
     act(() => srv.publish(chatSub, running, [{ kind: "chat_meta", title: "Todo Pro", turns: [], draftAttachments: [],

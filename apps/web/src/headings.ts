@@ -32,6 +32,15 @@ function anchor(title: string, used: Set<string>) {
   return key
 }
 
+export function storyIndex(sections: readonly PlanSection[]) {
+  const entries = sections.flatMap((section) => section.proposals.map((story) => ({ section, story })))
+  const stories = Map.groupBy(entries, ({ story }) => story.title.trim())
+  return (title: string) => {
+    const named = stories.get(clean(title).trim())
+    return named?.length === 1 ? named[0] : undefined
+  }
+}
+
 export function outline(text: string) {
   const sections: PlanSection[] = []
   const headings = new Set<string>()

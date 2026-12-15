@@ -277,6 +277,7 @@ const Preview = Schema.fromJsonString(Schema.Struct({
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   sha: Schema.String, scriptName: Schema.String, deployedAt: Schema.Int,
   sessionCookie: Schema.optionalKey(AppCookie),
+  memberRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   secret: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 }))
 type StoredPreview = typeof Preview.Type
@@ -312,6 +313,17 @@ function verifiedPreview(payload: unknown) {
   return row
 }
 
+const memberPreviews = "route_key GLOB ? AND json_extract(payload, '$.org') = ?"
+
+export async function revokeMemberPreviews(db: DispatchRouteDatabase, org: string, revision: number): Promise<void> {
+  if (!ids.parse("OrgId", org) || !Number.isSafeInteger(revision) || revision <= 0) throw new Error("Invalid roster revision")
+  const installed = await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_private_preview'").bind().first()
+  if (!installed) return
+  await db.prepare(`UPDATE dispatch_private_preview SET payload = json_set(payload, '$.memberRevision', ?)
+    WHERE ${memberPreviews} AND COALESCE(json_extract(payload, '$.memberRevision'), 0) < ?`)
+    .bind(revision, `preview:${org.toLowerCase()}--*`, org, revision).run()
+}
+
 export async function registerPrivatePreview(
   db: DispatchRouteDatabase, host: PreviewHost, target: PreviewBuild & Pick<StoredPreview, "org" | "project" | "version">, now: number,
 ): Promise<string> {
@@ -321,10 +333,12 @@ export async function registerPrivatePreview(
   await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_private_preview (
     route_key TEXT PRIMARY KEY, generation INTEGER NOT NULL, handle TEXT NOT NULL UNIQUE, payload TEXT NOT NULL
   )`).bind().run()
-  await db.prepare(`INSERT INTO dispatch_private_preview (route_key, generation, handle, payload) VALUES (?, ?, ?, ?)
+  await db.prepare(`INSERT INTO dispatch_private_preview (route_key, generation, handle, payload)
+    SELECT ?, ?, ?, json_patch(?, json_object('memberRevision', MAX(json_extract(payload, '$.memberRevision'))))
+    FROM dispatch_private_preview WHERE ${memberPreviews}
     ON CONFLICT(route_key) DO UPDATE SET generation = excluded.generation, handle = excluded.handle, payload = excluded.payload
     WHERE excluded.generation > dispatch_private_preview.generation`)
-    .bind(key, preview.version, hex(crypto.getRandomValues(new Uint8Array(16))), payload).run()
+    .bind(key, preview.version, hex(crypto.getRandomValues(new Uint8Array(16))), payload, `preview:${preview.org.toLowerCase()}--*`, preview.org).run()
   const row = await db.prepare("SELECT handle, payload FROM dispatch_private_preview WHERE route_key = ? AND generation = ?")
     .bind(key, preview.version).first<{ readonly handle: string; readonly payload: string }>()
   if (!row) throw new Error("Superseded preview")
@@ -418,7 +432,7 @@ export async function storeReviewPublication(db: DispatchRouteDatabase, share: R
 export async function lookupReviewPublication(
   db: D1DatabaseLike, host: PreviewHost, key: { readonly token: string } | { readonly linkHash: string }, now: number,
 ) {
-  const row = await db.prepare(`SELECT s.token,s.expires_at,r.payload FROM dispatch_review s
+  const row = await db.prepare(`SELECT s.token,s.expires_at,json_remove(r.payload, '$.memberRevision') AS payload FROM dispatch_review s
     JOIN dispatch_private_preview r ON r.handle = s.handle
     JOIN dispatch_org_policy p ON p.org_id = s.org_id
     WHERE ${"token" in key ? "s.token IN (?, ?)" : "s.link_hash = ?"} AND s.active = 1 AND (s.expires_at IS NULL OR s.expires_at > ?)

@@ -50,7 +50,9 @@ const Failed = Schema.Struct({
   kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
   issue: Schema.optionalKey(Schema.NonEmptyString),
   connections: Schema.optionalKey(names),
-  compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related })),
+  compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related,
+    closing: Schema.optionalKey(Schema.Struct({ token: Schema.Literals([")", "]", "}"]), replace: Schema.Boolean })),
+  })),
   testFinding: Schema.optionalKey(Schema.Struct({
     reason: Schema.Literals(["assertion", "timeout", "exception", "generatedOnly"]), line: Schema.Int,
   })),
@@ -61,6 +63,7 @@ const Failed = Schema.Struct({
     }),
     Schema.Struct({
       method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
+      database: Schema.optionalKey(Schema.Literals(["conflictKey", "column", "table", "bindings", "duplicate", "required", "reference", "syntax"])),
     }),
     Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
   ])),

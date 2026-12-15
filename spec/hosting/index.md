@@ -333,7 +333,10 @@ request. Closing the share or replacing the preview revokes that access
 even in an open browser. Keep the grant out of app code and telemetry.
 
 Keep a preview open while another thread changes or its entry link
-renews in the background. Use the new link for opening and copying.
+renews in the background. Use the new link to open the app. Copy member
+link copies the Studio address of that project, thread and revision.
+The recipient signs in and opens it with their own membership. Never
+put a signed entry link on the clipboard. A client uses Review instead.
 Unsent input in the running app survives until the builder refreshes,
 the origin, registration or revision changes, or access ends.
 Refresh in Design asks for the current preview again. If the entry link

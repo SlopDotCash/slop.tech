@@ -1,4 +1,5 @@
 // spec/identity/index.md, "Story: Sign in and stay signed in"; spec/identity/index.md, "Story: Work as a team"
+import { revokeMemberPreviews } from "@vc/dispatch"
 import { leasedHosting } from "@vc/hosting"
 import type { AreaModule } from "@vc/kit"
 import { makeJsonWebResponse } from "./auth.platform.ts"
@@ -27,8 +28,10 @@ export function productionAuthBundle(deps: AuthWorkerDeps, waitUntil?: WaitUntil
   const staffAudit = d1StaffAudit(deps.db)
   const passkeyStepUps = d1PasskeyStepUps(deps.db)
   const builds = deps.builds
+  const routes = deps.routes
   const bootstrap = deps.cells === undefined ? undefined : organizationBootstrap(deps.db, deps.cells,
-    builds ? (org) => Effect.runPromise(builds.drain(org)) : undefined)
+    builds ? (org) => Effect.runPromise(builds.drain(org)) : undefined,
+    routes ? (org, revision) => revokeMemberPreviews(routes, org, revision) : undefined)
   const authSecret = deps.secrets.AUTH_SECRET?.trim() ?? ""
   const staffSecret = deps.secrets.STAFF_SECRET?.trim() ?? ""
   const configuredOrigin = deps.secrets.VC_ORIGIN?.trim()

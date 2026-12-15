@@ -939,16 +939,17 @@
       const retry = retryable(s, r);
       const title = retry && r.access ? "Production needs access" : r.cancelled ? "Build cancelled" : issue ? "Checks failed" : publish ? "Ready to review" : r.state === "ok" ? "Checks passed" : "Running checks";
       const label = r.trigger === "merge" ? "Main" : r.title;
+      const failedCheck = latest && issue && t?.apiChecks?.[r.failedExpectation - 1];
       return `<div class="page"><div class="build-work">
         <section class="stack loose">
           <div class="stack tight"><span class="quiet">${esc(label)}</span><h1 role="status">${title}</h1></div>
-          ${t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} backend checks in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
+          ${failedCheck ? ui.btn("Review failed check in Plan", null, { go: VC.failedStoryRoute(s, t.checkStory), kind: "ghost", size: "sm" }) : t?.apiChecks?.length ? ui.btn(`${t.apiChecks.length} backend checks in Plan`, null, { go: "prd", kind: "ghost", size: "sm" }) : ""}
           ${issue ? `<div class="well stack" role="alert">${esc(trace?.rule || issue[3] || STAGE[issue[0]])}${t?.checksFailed ? "<span>Waiting to retry this change.</span>" : ""}</div>` : ""}
           <div class="row wrap">
             ${retry ? ui.btn("Retry checks", "retry-checks", { data: { id: r.id } }) : ""}
             ${publish ? ui.btn("Review release", null, { go: "ship?version=" + encodeURIComponent(s.envs.find((e) => e.id === r.env)?.version || ""), kind: "primary" }) : ""}
             ${merge ? checked.length > 1 ? ui.btn(`Merge all ready (${checked.length})`, "merge-ready", { kind: "primary" }) : VC.mergeButton(s, t, "primary", "sm") : ""}
-            ${ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" })}
+            ${trace || !t?.apiChecks?.length ? ui.btn(trace ? "Review requirement" : "View plan", null, { go: trace ? ruleLink(s, trace) : "prd", size: "sm" }) : ""}
             ${ui.btn(issue ? "Discuss in Chat" : "Open chat", null, { go: t ? "chat/" + t.id : "chat", kind: "ghost", size: "sm" })}
           </div>
           <div><h2>Latest checks</h2>${selected.map((item) => `<a class="build-run" href="#build?run=${item.id}" data-go="build?run=${item.id}"${item === r ? ' aria-current="page"' : ""}><span>${esc(item.title)}</span><span class="row small">${runDot(item)}${WORD[item.state]}</span></a>`).join("")}</div>

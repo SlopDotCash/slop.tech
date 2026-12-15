@@ -444,6 +444,14 @@ For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
 module also works on its own. Reject a file name or blank text in
 place of code, including in separately supplied declarations.
+While writing a new browser check, a model can get stuck repeating
+waits for the same value. When the identical wait appears at least six
+times in a run of visible checks without an intervening action, discard
+that batch and ask for one short journey covering the same outcomes.
+Use the existing single retry before progress. Keep the earlier modules
+and every planned check. Never use this to rewrite an existing test.
+A successful wait already verifies visibility. Check values directly
+when order matters.
 Keep extra modules in that same batch. Check every file, including the
 assigned paths, together before staging any of them. A conflicting path
 or a file name in place of source invalidates the batch. Preserve ordinary file writes for split replies,
@@ -487,8 +495,11 @@ provides. Use the Worker bindings directly. When connecting the user
 interface, keep staged server modules and migrations in place. Check
 the server's real response shape and read the saved value after writing.
 For a list, match the records returned by the server to the array the
-interface renders. A D1 query also returns execution metadata. Keep it
-out of the records. A failed render should lead the repair back through
+interface renders. D1 returns the array in `results` for a list query.
+A call to `first()` returns the row itself or null. Keep the query
+metadata out of the records. During review and a failed request, point
+out a single row being unpacked as a list. Let the agent check the
+selected columns and correct the binding. A failed render should lead the repair back through
 the response, the component and the check, preserving real records.
 Give the agent instructions specific to the reported problem. For
 a list repair, read the page and its endpoint first. Prefer a small
@@ -505,7 +516,8 @@ unchanged, discard all replacements and ask for a corrected batch.
 Offer a small set of exact changes for the model to review when
 a reported failure and the visible source point to them. Include both
 sides of a list ordering mismatch when identifiable. Never suggest a
-duplicate sort key. Skip ambiguous controls and edits to a check itself.
+duplicate sort key. Skip ambiguous controls and leave the check's
+expectations intact.
 A loading-state suggestion must concern the form hidden during the
 read. Let people type while it loads and guard submitting a change
 before the initial read finishes. Group dependent replacements under
@@ -520,8 +532,14 @@ Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
 
 If a required API result is missing, identify its method, route and
-status from the submitted plan for this attempt. Begin with the server
-and its journey. Include the person's requests and the current failure.
+status from the submitted plan for this attempt. Keep the result's
+position for Plan only when the current revision failed its checks and
+the position is in that submission. A setup problem cannot implicate
+a requirement. Clear the position when checking again or submitting
+a new revision. Begin with the server and its journey. When a request
+or a database check fails in a large project, read its server modules
+and latest migration before unrelated views fill the source window.
+Include the person's requests and the current failure.
 Keep earlier repair guesses out of the instructions. Check whether the
 journey made the request with the right inputs before changing the
 endpoint. Exercise rejected inputs as well as successes, including values just
@@ -596,6 +614,13 @@ submitted source and correct them together. Never infer a missing
 declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
+For a syntax error with a verified closing character, offer the agent
+one group of exact replacements in the matching, fully read source.
+Use only the reported columns. Replace only another closing character,
+or insert without deleting text. Every excerpt must match exactly once
+and the whole group must apply together. Never infer missing identifiers
+or change what a test asserts. Let the model review the proposed change
+and rerun the entire check after a repair.
 For a missing property, compare the field with the declared type. In a
 new project the screen can use fetch with no props, or read the request
 phase from the supplied state.
@@ -610,6 +635,10 @@ For schema changes add numbered SQL files in `server/migrations/` or
 the existing migrations directory at the root of the repository or app.
 Show the latest migration in the file list. Only append new migrations.
 Refuse a change to a migration already in Git before writing the branch.
+For a database error, show the relevant server modules and latest
+migration first. Compare the operation with the saved schema. Fix
+the query, or add a migration when the approved data rules need one.
+Do not drop records or relax a constraint to make a failing write pass.
 Use a scheduled handler for recurring
 work. Declare additional provider bindings only by name and explain any
 connections that the project still needs.
@@ -703,6 +732,13 @@ pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
 
+pure def mayOfferClosing(code: str, sourceMatches: bool, locations: int): bool =
+  code == "TS1005" and sourceMatches and locations >= 1 and locations <= 4
+
+pure def lawClosingNeedsMatchedSource(code: str, sourceMatches: bool, locations: int): bool =
+  mayOfferClosing(code, sourceMatches, locations) implies
+    (sourceMatches and code == "TS1005" and locations >= 1 and locations <= 4)
+
 pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
   not(testFailure and testFile) or (coverageOnly and keptLines)
 
@@ -725,6 +761,13 @@ pure def nextApplicationPart(hasClient: bool, hasServer: bool, hasJourney: bool)
 
 pure def lawReviewNeedsEachPart(hasClient: bool, hasServer: bool, hasJourney: bool): bool =
   (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview) == (hasClient and hasServer and hasJourney)
+
+pure def repeatingJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
+  part == AppJourney and newFile and waits >= 6
+
+pure def lawOnlyRetryNewJourney(part: ApplicationPart, newFile: bool, waits: int): bool =
+  (repeatingJourney(part, newFile, waits) implies (newFile and part == AppJourney and waits > 1)) and
+    repeatingJourney(AppJourney, true, 6) and not(repeatingJourney(AppJourney, true, 5))
 
 pure def applicationEntry(part: ApplicationPart, continuing: bool, staged: bool): str =
   if (continuing or part == AppReview or (part == AppBackend and staged)) ""
@@ -1328,6 +1371,14 @@ pure def repairStage(stage: str): int =
   else if (stage == "Exploration") 3 else if (stage == "Preview") 4 else 0
 
 type RepairProgress = { furthest: int, attempts: int }
+
+pure def marksOutcome(passed: bool, setup: bool, position: int, count: int): bool =
+  not(passed) and not(setup) and position > 0 and position <= count
+
+pure def lawOnlyFailedPlanOutcomes(passed: bool, setup: bool, position: int, count: int): bool =
+  (marksOutcome(passed, setup, position, count) implies
+    (not(passed) and not(setup) and 1 <= position and position <= count)) and
+  (count > 0 implies marksOutcome(false, false, count, count))
 
 pure def afterRepairCheck(furthest: int, attempts: int, stage: str): RepairProgress = {
   val reached = repairStage(stage)
