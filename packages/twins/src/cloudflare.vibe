@@ -54,7 +54,7 @@ module node {
     const { PGlite } = await import("@electric-sql/pglite")
     const { PGLiteSocketServer } = await import("@electric-sql/pglite-socket")
     const db = new PGlite()
-    const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 0, maxConnections: 8 })
+    const socket = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 0, maxConnections: 32 })
     const close = async () => {
       try { await socket.stop() } finally { await db.close() }
     }

@@ -77,6 +77,15 @@ export default async function check(request, { page, open }) {
   assert.equal(reacted.content, content)
   assert.deepEqual([reacted.likedByViewer, reacted.likeCount], [true, 1])
   assert.deepEqual([authored.likedByViewer, authored.likeCount], [false, 1])
+  const visitors = await Promise.all(Array.from({ length: 12 }, async () => {
+    const response = await request(path)
+    assert.equal(response.status, 200)
+    return (await response.json()).post
+  }))
+  for (const visitor of visitors) {
+    assert.equal(visitor.content, content)
+    assert.deepEqual([visitor.likedByViewer, visitor.likeCount], [false, 1])
+  }
   assert.deepEqual(await neighbor(like, { method: "DELETE" }), { postId: original.id, liked: false, likeCount: 0 })
   const removed = (await neighbor(path)).post
   assert.deepEqual([removed.likedByViewer, removed.likeCount], [false, 0])

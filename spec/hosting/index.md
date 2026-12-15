@@ -210,7 +210,8 @@ only within the same account, namespace, organization, project and
 branch. A repository cannot choose a provider resource by identifier.
 In the isolated Cloudflare service give each known Hyperdrive
 configuration its own local PostgreSQL database. Reuse that database
-within the same configuration, including across Worker versions. Never
+within the same configuration, including across Worker versions. Keep
+the same 32-connection limit as the application check. Never
 connect to the configured origin. Release it with the test account.
 Never create a paid service as a side effect of a build. Report every
 missing connection by kind and binding name in one result. Keep credentials,

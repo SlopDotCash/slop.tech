@@ -212,8 +212,9 @@ Run probes with the same restricted headers and response visibility as
 the deployed app. Test separately signed-in users with isolated sessions.
 Read Worker requirements from the project and its deployment manifest.
 Build compatible Node modules for the Worker runtime. Use disposable
-PostgreSQL for a Hyperdrive project, and verify SQLite migrations and
-requested schedules where present. Use isolated test values for credentials.
+PostgreSQL for a Hyperdrive project. Allow up to 32 local connections
+so several browsers can read concurrently during live updates. Verify
+SQLite migrations and requested schedules where present. Use isolated test values for credentials.
 A check may supply local values for its declared settings and secret bindings,
 for example to route test delivery to an offline email inbox.
 For a declared HTTP service the check can link a Worker from the same
@@ -308,6 +309,8 @@ In The Feed, post from one account. Check delivery on an open stream
 and read the saved conversation in a separately signed-in browser.
 Deny a non-author's deletion and a visitor's reaction. Retry a member's
 like, check the shared count and per-account selection, then undo it.
+While the like is active, twelve simultaneous visitors must each see
+one like and no personal selection.
 After a reload, check that markets are public and positions are personal.
 Use the published slop.cash repository’s main branch at the recorded
 revision. Run its release evidence tests as shipped with that revision.

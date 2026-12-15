@@ -796,7 +796,7 @@
   "                  const { PGLiteSocketServer } = require(\"@electric-sql/pglite-socket\")",
   "                  sql = new PGlite()",
   "                  await sql.waitReady",
-  "                  socket = new PGLiteSocketServer({ db: sql, host: \"127.0.0.1\", port: 0, maxConnections: 8 })",
+  "                  socket = new PGLiteSocketServer({ db: sql, host: \"127.0.0.1\", port: 0, maxConnections: 32 })",
   "                  await socket.start()",
   "                  hyperdrives[postgres] = \"postgresql://postgres:postgres@\" + socket.getServerConn() + \"/postgres\"",
   "                }",
