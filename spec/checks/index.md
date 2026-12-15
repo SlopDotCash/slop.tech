@@ -318,9 +318,12 @@ hosted generator. Never update the original checkout or publish the run.
 If the selected repository lacks the approved commit, stop before install.
 For a failed workflow report the check stage, failure category and any
 safe API observation. Keep file contents and subprocess output private.
-Remove the disposable copy on every exit. Retry a late tool cache write
-during cleanup. If cleanup still fails, preserve the original stage and
-failure, warn that the builder must be discarded and withhold success.
+When the deadline expires or the operator cancels, stop the verifier and
+its child processes, including test workers in separate process groups.
+Leave concurrent checks running. Remove the disposable copy on every exit.
+Retry a late tool cache write during cleanup. If cleanup still fails,
+preserve the original stage and failure, warn that the builder must be
+discarded and withhold success.
 
 A report from an earlier push leaves the current run alone.
 Accepting a report records the restore outcome immediately, then subsequent

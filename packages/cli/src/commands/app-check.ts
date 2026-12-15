@@ -1,7 +1,7 @@
 // spec/checks/index.md, "The leased container reports results for the revision it actually checked"
 import workflow from "@vc/checks/slop-checks.json" with { type: "json" };
 import { Schema } from "effect";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -85,21 +85,54 @@ const Created = Schema.fromJsonString(Schema.Union([
 type Step = (name: string) => void;
 type Project = { readonly kind: "discussion" } | { readonly kind: "feed" | "cash" | undefined; readonly directory: string };
 
+export function stopApplicationCheck(job: ChildProcess) {
+  if (job.pid === undefined || job.exitCode !== null || job.signalCode !== null) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/pid", String(job.pid), "/t", "/f"], { stdio: "ignore", timeout: 5000 });
+    } catch {
+      job.kill("SIGKILL");
+    }
+    return;
+  }
+  const children = new Map<number, number[]>();
+  try {
+    const list = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5000 });
+    for (const line of list.split("\n")) {
+      const row = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (!row) continue;
+      const parent = Number(row[2]);
+      const pids = children.get(parent) ?? [];
+      pids.push(Number(row[1]));
+      children.set(parent, pids);
+    }
+  } catch {
+    children.clear();
+  }
+  const tree = new Set([job.pid]);
+  for (const parent of tree) for (const child of children.get(parent) ?? []) tree.add(child);
+  try {
+    process.kill(-job.pid, "SIGKILL");
+  } catch {
+    job.kill("SIGKILL");
+  }
+  tree.delete(job.pid);
+  for (const pid of tree) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      continue;
+    }
+  }
+}
+
 async function control(root: string, env: NodeJS.ProcessEnv, ms: number, program: string, ...args: string[]) {
   const signal = AbortSignal.timeout(ms);
   const grouped = process.platform !== "win32";
   const job = spawn(process.execPath, ["--import", "vibelang/register", "--input-type=module", "--eval", program, ...args], {
     cwd: join(root, "apps/control"), env, stdio: ["ignore", "pipe", "ignore"], detached: grouped,
   });
-  const stop = () => {
-    if (job.pid === undefined || job.exitCode !== null || job.signalCode !== null) return;
-    if (!grouped) return job.kill("SIGKILL");
-    try {
-      process.kill(-job.pid, "SIGKILL");
-    } catch {
-      job.kill("SIGKILL");
-    }
-  };
+  const stop = () => stopApplicationCheck(job);
   signal.addEventListener("abort", stop);
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);

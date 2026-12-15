@@ -1,6 +1,8 @@
 // spec/identity/index.md, "Story: Suspend an organization"; spec/keys/index.md, "Story: Issue and revoke keys"; spec/billing/index.md, "Story: Know what everything costs"; spec/containers/index.md, "Story: Clean up after me"
 import { createHmac } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { stopApplicationCheck } from "../src/commands/app-check.ts";
 import { snapshotHost } from "../src/commands/snapshots.ts";
 import { nativeHost, reconcile } from "../src/commands/native.ts";
 import { devices } from "../src/native-device.ts";
@@ -184,6 +186,27 @@ describe("Ops CLI commands: cells, seed, Stripe and staff", () => {
       expect(result.out + result.err).not.toContain(dir);
       expect(result.out + result.err).not.toContain("uncommitted-token");
       expect(status()).toEqual(before);
+      if (process.platform !== "win32") {
+        const worker = 'require("node:net").createServer().listen(0, "127.0.0.1", () => process.stdout.write(String(process.pid)))';
+        const job = spawn(process.execPath, ["-e", `
+          require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(worker)}], { stdio: "inherit", detached: true })
+        `], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+        const signal = AbortSignal.timeout(4000);
+        let pid: number | undefined;
+        try {
+          const [ready] = await once(job.stdout, "data", { signal });
+          pid = Number(ready);
+          expect(pid).toBeGreaterThan(1);
+          const closed = once(job, "close", { signal });
+          stopApplicationCheck(job);
+          await closed;
+          expect(job.signalCode).toBe("SIGKILL");
+          pid = undefined;
+        } finally {
+          if (pid && pid > 1) process.kill(pid, "SIGKILL");
+          job.kill("SIGKILL");
+        }
+      }
     } finally {
       vi.unstubAllEnvs();
       fs.rmSync(dir, { recursive: true, force: true });
