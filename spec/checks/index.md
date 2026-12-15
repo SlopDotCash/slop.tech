@@ -260,8 +260,10 @@ Include the last observed request number, method and status as context
 when available. The last response need not be the cause. If an equality
 check compares that status with a single different approved status on
 the same method and route, link the corresponding story by its position
-in the plan. Leave ambiguous matches unlinked. Never copy
-the assertion text, expected or received values into the report.
+in the plan. Leave ambiguous matches unlinked. For a strict comparison
+of short lists of text or integer values, distinguish a change of order
+from a change of membership. Count duplicates. Never copy the assertion
+text or any of the compared values into the report.
 The generated server journey checks the API through HTTP. It can open a
 second page and inspect the rendered app after a reload. It has no direct
 access to Worker bindings. Verify saved content with a fresh read, then

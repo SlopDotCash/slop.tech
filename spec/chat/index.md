@@ -462,9 +462,11 @@ and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. When an assertion
 fails, show the agent its exact location and the immediately preceding
 steps from the submitted journey. If the assertion points to a planned
-response, prioritize that endpoint and its required status. Compare
-the result with the approved
-behavior before editing. Preserve every acceptance condition.
+response, prioritize that endpoint and its required status. When only
+the order of the records differs, look first at how the page refreshes
+the list after a change. Inspect the server query when the fresh data
+is in the wrong order too. Compare the result with the approved behavior
+before editing. Preserve every acceptance condition.
 When all three are present, review them together against the plan and
 submit the whole draft for checks. A response that adds the final part
 stages that part for a separate review turn even if it asks to submit.

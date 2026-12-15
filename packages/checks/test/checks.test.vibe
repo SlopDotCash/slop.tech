@@ -656,12 +656,20 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
         try same([diagnosis.focus.assertion, diagnosis.expectation], [3, 2])
         try check(diagnosis.diagnostic.includes("server/check.mjs at line 3") && diagnosis.diagnostic.includes("Last request 5 (POST, HTTP 201)") &&
           !observed.includes("private-token"), "report the failing assertion without copying its values or a response body")
-        const stale = try fail(failures.length + 6, "missingDependency", 5)
+        const ordering = try fail(failures.length + 6, "serverJourney", 9, undefined, "order")
+        try cells.settle()
+        const comparison = notices.find(entry => entry.message.includes(ordering))?.message ?? ""
+        const ordered = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          diagnostic: Schema.String, focus: Schema.Struct({ assertion: Schema.Int, order: Schema.Literal(true) }),
+        })))(comparison)
+        try check(ordered.diagnostic.includes("different order") && ordered.focus.assertion === 3 && !comparison.includes("private-token"),
+          "identify a misplaced result without exposing the compared lists")
+        const stale = try fail(failures.length + 7, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 7)
+        try push(failures.length + 8)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

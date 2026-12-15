@@ -284,6 +284,15 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     const ambiguous = mismatch();
     assert.match(ambiguous, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":4,"column":\d+\},"last":\{"request":1,"method":"POST","status":200\}\}/);
     assert.ok(!/private-assertion|private-value|token=hidden/.test(linked + ambiguous));
+    const compare = (values: string[]) => failed(`import assert from "node:assert/strict"
+      export default async () => {
+        assert.deepEqual(${JSON.stringify(values)}, ["hidden-first", "hidden-second", "hidden-first"])
+      }`);
+    const order = compare(["hidden-first", "hidden-first", "hidden-second"]);
+    const different = compare(["hidden-second", "hidden-second", "hidden-first"]);
+    assert.match(order, /SLOP_SERVER:serverJourney \{"check":"order","at":\{"line":3,/);
+    assert.match(different, /SLOP_SERVER:serverJourney \{"check":"assertion","at":\{"line":3,/);
+    assert.ok(!(order + different).includes("hidden-"));
     const badMethod = failed(`export default async request => {
       await request("/api/posts")
       await request.post("/api/posts?token=private")
