@@ -365,6 +365,13 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!stalled.includes("private-selector"));
+    const disabled = failed(`export default async (request, site) => {
+      await request("/api/posts")
+      await site.page.setContent("<button disabled>private-submit</button>")
+      await site.page.getByRole("button", {name:"private-submit"}).click({timeout:600})
+    }`);
+    assert.match(disabled, /SLOP_SERVER:serverJourney \{"check":"disabled","at":\{"line":4,"column":\d+\}\}/);
+    assert.ok(!/private-submit|"status":200/.test(disabled));
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },

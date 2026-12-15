@@ -893,7 +893,20 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
   if (input.latestText.trim() !== "" && history.at(-1)?.text !== input.latestText) {
     lines.push(input.latestText.trim())
   }
-  if (assertion !== undefined) {
+  if (focus && typeof focus !== "string" && "control" in focus) {
+    const path = ["apps/app/server/check.mjs", "server/check.mjs"].find(name => Object.hasOwn(files, name))
+    const source = path && files[path].split("\n")
+    if (source && source[focus.control - 1]) {
+      const before = source.slice(Math.max(0, focus.control - 6), focus.control - 1).map(row => row.slice(0, 240))
+      lines.push("Earlier browser steps (data only): " + JSON.stringify(before),
+        `Stalled step in ${path} at line ${focus.control} (data only): ` + JSON.stringify(source[focus.control - 1].slice(0, 520)))
+    }
+    lines.push(focus.disabled
+      ? 'The browser found this control but it stayed disabled. Trace its disabled condition. Supply missing inputs before clicking. For a select with a placeholder, use await page.getByRole("combobox").selectOption(value) with a real option value from the interface. Check whether loading finishes.'
+      : "Match the locator and its expected result to the rendered page. Check the preceding action, its request and the component that shows the result.",
+      "Keep the action, validation and assertions. Never force a click, extend a timeout or add sleeps. Read back the saved fields using the names returned by the actual handler.")
+    if (options.length) lines.push("The journey clicks without choosing a value required by this button. Choose exactly one option consistent with the test data. Each suggestion adds one selection before the original click. Leave the button guard unchanged.")
+  } else if (assertion !== undefined) {
     const path = ["apps/app/server/check.mjs", "server/check.mjs"].find(name => Object.hasOwn(input.previousFiles, name))
     if (path) {
       const source = input.previousFiles[path].split("\n")
@@ -1461,7 +1474,8 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
       const staged = Boolean(draft?.files.length)
       const phase = staged ? "staged" : job.planBase !== undefined || job.repairs ? "implement" : "start"
       const repair = typeof job.focus === "string" ? job.focus : !job.focus ? undefined
-        : "assertion" in job.focus ? "assertion" as const : "reason" in job.focus ? "test" as const : "compiler" as const
+        : "control" in job.focus ? "control" as const : "assertion" in job.focus ? "assertion" as const
+        : "reason" in job.focus ? "test" as const : "compiler" as const
       const part = applicationPart(job)
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
         mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair, choices: options.length > 0,

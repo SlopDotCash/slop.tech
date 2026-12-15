@@ -1675,6 +1675,39 @@ export default function App() {
     }
     const finalJourney = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
     try same(finalJourney.text, journey)
+    const choose = catalogPage("Load")
+    const filtered = choose.content.replace("  return <main>", "  const [category, setCategory] = useState('')\n  return <main>" +
+      '<select value={category} onChange={e => setCategory(e.target.value)}><option value="">Choose</option>' +
+      '<option value="indoor">Indoor</option><option value="outdoor">Outdoor</option></select>')
+      .replace("<button", "<button disabled={!category}")
+    const click = '  await site.page.getByRole("button", { name: "Load" }).click()'
+    const waiting = ['import assert from "node:assert/strict"', "export default async function check(request, site) {",
+      '  assert.equal((await request("/api/plants")).status, 200)', click, '  await site.page.getByText("Fern").waitFor()', "}"].join("\n")
+    try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Ask which category to load.", files: [{ path: screen.path, content: filtered }, { path: checkPath, content: waiting }],
+    } })
+    try done(try fresh.transport.tool("chat_steer", { ...catalog, note: "Choose the indoor category before loading the catalog." }, ids.make("IdemKey")), "Add a category")
+    try fresh.cells.deliverAll()
+    const choosing = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "Find the disabled action")
+    const chooseKey = choosing.buildState.runKey as InstanceKey
+    const stalled = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: chooseKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true, focus: { control: 4, disabled: true },
+    }, 41)
+    try scriptReplies(fresh.endpoints.llm,
+      { kind: "tool_use", name: "build", input: { summary: "Try two conflicting selections.", edits: [1, 2] } },
+      { kind: "tool_use", name: "build", input: { summary: "Choose indoor before clicking Load.", edits: [1] } },
+    )
+    try runtime.command({ kind: "signal", signal: { ...stalled, cause: { cell: from, area: "checks", key: chooseKey, seq: 41 } } })
+    try fresh.cells.deliverAll()
+    const picked = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${checkPath}`, { headers: repoHeaders }))
+    try same(picked.text, waiting.replace(click, '  await site.page.getByRole("combobox").selectOption("indoor")\n' + click))
+    const untouched = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
+    try same(untouched.text, filtered)
+    const instructions = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
+    const reported = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(instructions.json)
+    const correctionPrompt = reported.messages.at(-1)?.prompt ?? ""
+    try check(correctionPrompt.includes("Stalled step in server/check.mjs at line 4") && correctionPrompt.includes("That whole batch was discarded") &&
+      correctionPrompt.includes("Never force a click"), "retain the failed step when rejecting conflicting choices")
   }
 })
 

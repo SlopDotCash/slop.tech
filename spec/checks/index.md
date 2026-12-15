@@ -263,6 +263,10 @@ The journey compares the actual value or verifies the promised privacy
 from the other session. Tell the agent which interaction is missing.
 Tell the agent when the browser never read the saved change. Distinguish
 waiting too long from a single browser action matching several elements.
+If a timed-out browser action found a disabled control, say which
+requirement to check first, such as a missing field or a pending load.
+Only a failed preview with a matching step can direct this repair.
+A timeout without that evidence cannot identify a disabled control.
 Locate the failing step in the journey without copying the selector,
 page content or URL. Never attribute a browser error to a successful
 request. Reserve request context for failed responses and assertions.
@@ -666,6 +670,12 @@ pure def useTestLocation(s: Stage, failed: bool, located: bool): bool =
 
 pure def lawTestLocationBelongsToFailure(s: Stage, failed: bool, located: bool): bool =
   useTestLocation(s, failed, located) implies (s == Tests and failed and located)
+
+pure def useJourneyStep(s: Stage, failed: bool, located: bool): bool =
+  s == Preview and failed and located
+
+pure def lawJourneyStepNeedsLocation(s: Stage, failed: bool, located: bool): bool =
+  useJourneyStep(s, failed, located) implies (s == Preview and failed and located)
 
 pure def useDatabaseFailure(s: Stage, started: bool, status: int): bool =
   s == Preview and started and status == 500

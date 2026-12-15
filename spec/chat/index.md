@@ -529,7 +529,8 @@ Offer a numbered choice in the build tool. Keep the write tool for
 custom edits and keep accepting exact repairs from earlier clients.
 Never apply a suggestion without a selection. Number the visible
 suggestions from one for this reply alone. Reject a repeated or
-unknown number and the entire batch containing it. Recheck uniqueness
+unknown number, or competing replacements for the same source, and
+discard the entire batch containing it. Recheck uniqueness
 as each edit applies. Keep test expectations and data access unchanged.
 Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
@@ -552,6 +553,14 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+For a stalled browser step, compare the reported line and preceding
+actions with the actual controls. Check a disabled action for a missing
+required value or an unfinished load. If a single form has one required
+choice with known options, the agent can select an insertion before the
+failed click. Keep the click and all existing assertions. Never force
+the action, relax validation or lengthen a wait to hide the problem.
+For a new journey, derive the input fields, actions and persisted data
+from the staged app. Never copy values or fields from an example.
 When a browser step matches multiple elements, start with the journey,
 clarify the data and narrow the lookup to its intended target. If an
 earlier setup request created a second match, distinguish the setup

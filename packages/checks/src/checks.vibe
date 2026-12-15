@@ -12,6 +12,7 @@ import {
   acceptSwarmReviewChecks,
   mayRepairSource,
   useDatabaseFailure,
+  useJourneyStep,
   useTestLocation,
   mayRetryRevision,
   emitChecksFailSwarm,
@@ -425,6 +426,7 @@ const journeyGuidance = {
   sharing: "Verify the saved change in a second browser. After saving on site.page, use await site.open(), sign in if needed and check that the page reads the result through the planned GET.",
   readback: "The browser saved a change but never read it back. Reload after the save, then check that the page fetches and shows the saved result.",
   ambiguous: "The browser found several matches for a single step. Use distinct values for separate actions and check the intended item.",
+  disabled: "The control stayed disabled. Check for a required field, a missing selection or data that never finished loading.",
   wait: "The browser timed out waiting for a step. Check the control name and the result the page should show.",
 }
 
@@ -483,7 +485,10 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
     ? stageGuidance[stage]
     : "GitHub Actions could not verify this revision. Check the workflow on main and the App’s access, then push again."
   const repairable = mayRepairSource(stage, started, sourceFailure)
-  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
+  const step = fault?.check === "disabled" || fault?.check === "wait" ? fault.at : undefined
+  const control = useJourneyStep(stage, started, !!step) && step
+    ? { control: step.line, ...(fault?.check === "disabled" && { disabled: true as const }) } : undefined
+  const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
     : issue === "listResponse" ? "list" : issue === "explorerReload" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
