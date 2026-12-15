@@ -8,6 +8,7 @@ import { buffer } from "node:stream/consumers";
 import { deviceCertificate, snapshotHost } from "@repo/cli";
 import { nativeWorkflow } from "@vc/builds";
 import { applicationVerificationSource, checksWorkflow } from "@vc/checks";
+import { describeProbe, ServerProbe } from "@vc/checks/journey";
 import type { DispatchNamespaceBinding } from "@vc/dispatch";
 import { deleteDispatchWorker, uploadDispatchWorker, type DispatchConfig } from "@vc/hosting";
 import { ApiChecks, type CompilerFinding } from "@vc/kit";
@@ -378,6 +379,8 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(stalled, /SLOP_SERVER:serverJourney \{"check":"wait","at":\{"line":3,"column":\d+\}\}/);
     assert.ok(!stalled.includes("private-selector"));
+    const readProbe = (text: string) =>
+      Schema.decodeUnknownSync(Schema.fromJsonString(ServerProbe))(/SLOP_SERVER:serverJourney (\{[^\n]*\}) /.exec(text)?.[1] ?? "");
     const disabled = failed(`export default async (request, site) => {
       await request("/api/posts")
       await site.page.setContent("<button disabled>private-submit</button>")
@@ -385,6 +388,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
     }`);
     assert.match(disabled, /SLOP_SERVER:serverJourney \{"check":"disabled","at":\{"line":4,"column":\d+\}\}/);
     assert.ok(!/private-submit|"status":200/.test(disabled));
+    assert.match(describeProbe(readProbe(disabled), false), /control stayed disabled.*line 4/);
     writeFileSync(requirements, JSON.stringify({ server: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Deny another member's edit", method: "PATCH", path: "/api/posts/:id", status: 403 },
@@ -417,6 +421,7 @@ export function packWorkspace(prepare: string, pack: (outputPath: string, tools:
       expectation: 1, method: "GET", status: 404, alsoMissing: unobserved.slice(1).map((_, index) => index + 2),
     })));
     assert.ok(!allMissing.includes("Check post "));
+    assert.match(describeProbe(readProbe(allMissing), false), /^128 backend checks .*check 1 /);
     writeFileSync(requirements, JSON.stringify({ server: true, shared: true, apiChecks: [
       { story: "Create a post", method: "POST", path: "/api/posts", status: 200 },
       { story: "Read posts", method: "GET", path: "/api/posts", status: 200 },

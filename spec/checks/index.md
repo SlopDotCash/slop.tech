@@ -335,6 +335,10 @@ change, an origin credential or a private environment into the check.
 Run the same workflow and validate the same receipt and artifact used
 by hosted verification. A source snapshot or an earlier bundle cannot
 stand in for this run.
+Use the hosted journey report for the command line as well. Keep
+the location of a disabled control and the numbers of all unobserved
+outcomes. Explain the failure in the same language as Build, without
+printing the request URL, private page content or raw server errors.
 
 For an ordinary checkout, check the same commit on a disposable preview
 branch. Upload the verified bytes and open the private page through the

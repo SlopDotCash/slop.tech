@@ -2,9 +2,9 @@
 import { Schema } from "effect"
 import type { InstanceKey } from "./kit.ts"
 import { ids } from "./ids.ts"
+import { coordinate, ServerProbe } from "./server-probe.ts"
 
-export const ExpectationIndex = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 128 }))
-export const AdditionalExpectations = Schema.Array(ExpectationIndex).check(Schema.isMinLength(1), Schema.isMaxLength(127))
+export { AdditionalExpectations, ExpectationIndex, ServerProbe } from "./server-probe.ts"
 export const ApiChecks = Schema.Array(Schema.Struct({
   story: Schema.NonEmptyString.check(Schema.isMaxLength(120)),
   method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
@@ -200,7 +200,6 @@ export const RevisionServerIssue = Schema.Literals([
   "serverPreviewPage", "serverPreviewRead", "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
-const coordinate = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 131073 }))
 const ImportError = Schema.Literals(["ESBUILD_EXPORT", "ESBUILD_RESOLVE"])
 export const isBundleImport = Schema.is(ImportError)
 const Diagnostic = Schema.Struct({
@@ -231,29 +230,6 @@ export const RepairFocus = Schema.Union([
   Schema.Struct({ control: coordinate, disabled: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload"]),
 ])
-const Observation = Schema.Struct({
-  database: Schema.optionalKey(Schema.Literals(["conflictKey", "column", "table", "bindings", "duplicate", "required", "reference", "syntax"])),
-  request: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
-  method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
-  status: Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 })),
-})
-export const ServerProbe = Schema.Union([Observation, Schema.Struct({
-  check: Schema.Literals(["assertion", "order"]),
-  at: Schema.Struct({ line: coordinate, column: coordinate }),
-  last: Schema.optionalKey(Observation),
-  expectation: Schema.optionalKey(ExpectationIndex),
-}), Schema.Struct({
-  expectation: ExpectationIndex,
-  alsoMissing: Schema.optionalKey(AdditionalExpectations),
-  method: Schema.Literals(["GET", "POST", "PUT", "PATCH", "DELETE"]),
-  status: Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 499 })),
-}), Schema.Struct({
-  check: Schema.Literal("disabled"),
-  at: Schema.Struct({ line: coordinate, column: coordinate }),
-}), Schema.Struct({
-  check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]),
-  at: Schema.optionalKey(Schema.Struct({ line: coordinate, column: coordinate })),
-})])
 export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty"])
 const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",

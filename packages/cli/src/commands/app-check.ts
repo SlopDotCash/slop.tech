@@ -1,4 +1,5 @@
 // spec/checks/index.md, "The leased container reports results for the revision it actually checked"
+import { describeProbe, ServerProbe } from "@vc/checks/journey";
 import workflow from "@vc/checks/slop-checks.json" with { type: "json" };
 import { Schema } from "effect";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -56,17 +57,7 @@ const Failed = Schema.Struct({
   testFinding: Schema.optionalKey(Schema.Struct({
     reason: Schema.Literals(["assertion", "timeout", "exception", "generatedOnly"]), line: Schema.Int,
   })),
-  probe: Schema.optionalKey(Schema.Union([
-    Schema.Struct({
-      check: Schema.Literals(["assertion", "order"]), at: Schema.Struct(compiler), expectation: Schema.optionalKey(Schema.Int),
-      last: Schema.optionalKey(Schema.Struct({ request: Schema.Int, method: Schema.NonEmptyString, status: Schema.Int })),
-    }),
-    Schema.Struct({
-      method: Schema.NonEmptyString, status: Schema.Int, expectation: Schema.optionalKey(Schema.Int), request: Schema.optionalKey(Schema.Int),
-      database: Schema.optionalKey(Schema.Literals(["conflictKey", "column", "table", "bindings", "duplicate", "required", "reference", "syntax"])),
-    }),
-    Schema.Struct({ check: Schema.Literals(["import", "syntax", "name", "type", "readback", "sharing", "wait", "ambiguous"]), at: Schema.optionalKey(Schema.Struct(compiler)) }),
-  ])),
+  probe: Schema.optionalKey(ServerProbe),
 });
 const Passed = Schema.Struct({
   kind: Schema.Literal("passed"), seconds, artifact: digest, assets: Schema.Int,
@@ -258,6 +249,10 @@ async function verify(context: CliContext, project: Project, scratch: string, st
     ...(scenario ? { scenario, model: "scripted", expectations, apiChecks: prepared.apiChecks } : {}), scope: "isolated", ...checked,
   };
   if (checked.kind === "failed") {
+    if (checked.stage === "Preview" && checked.issue === "serverJourney" && checked.probe) {
+      const database = checked.failedSeconds > 0 && "request" in checked.probe && checked.probe.status === 500;
+      return { ok: false, message: describeProbe(checked.probe, database), data };
+    }
     const code = checked.compiler?.code ?? checked.testFinding?.reason ?? checked.issue;
     const issue: Readonly<Record<string, string>> = {
       assertion: "The application returned a different result than its test expected",
