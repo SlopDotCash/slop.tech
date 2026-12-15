@@ -50,7 +50,9 @@ const Failed = Schema.Struct({
   kind: Schema.Literal("failed"), stage: Schema.NonEmptyString, seconds, failedSeconds: Schema.Int,
   issue: Schema.optionalKey(Schema.NonEmptyString),
   connections: Schema.optionalKey(names),
-  compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related })),
+  compiler: Schema.optionalKey(Schema.Struct({ ...diagnostic, related,
+    closing: Schema.optionalKey(Schema.Struct({ token: Schema.Literals([")", "]", "}"]), replace: Schema.Boolean })),
+  })),
   testFinding: Schema.optionalKey(Schema.Struct({
     reason: Schema.Literals(["assertion", "timeout", "exception", "generatedOnly"]), line: Schema.Int,
   })),

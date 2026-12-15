@@ -830,7 +830,12 @@ function promptSource(input: CoordinateJobInput) {
 }
 
 function offeredRepairs(job: CoordinateJobInput) {
-  return job.repairs && job.focus && !job.draft?.files.length ? repairOptions(promptSource(job), job.focus) : []
+  const focus = job.focus
+  if (!job.repairs || !focus || job.draft?.files.length) return []
+  const files = promptSource(job)
+  const matched = typeof focus !== "string" && "closing" in focus && focus.closing
+    ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
+  return repairOptions(files, focus, matched)
 }
 
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
@@ -929,6 +934,9 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
         const name = excerpt?.slice(focus.column - 1).match(/^[A-Za-z_$][\w$]{0,99}/)?.[0]
         lines.push("The name " + (name ? JSON.stringify(name) : "at that location") + " is undeclared. Restore every missing import and type declaration in this file. Keep the implementation intact.")
         if (path.endsWith(".tsx")) lines.push('Import the hooks in use, e.g. import { useEffect, useState } from "react". Define state types from the API. For a controlled input declare the value and setter together with useState.')
+      }
+      if (focus.code === "TS1005" && focus.closing && options.length) {
+        lines.push("Only one group of closing characters let this file parse. Check the surrounding expressions and keep all behavior and test expectations. Choose the group if correct. The app still needs a full check.")
       }
       if (focus.code === "TS2339") lines.push("This property is missing from the declared type. Read its declaration, then use the correct field or remove the unused property. Do not silence the compiler.")
     }

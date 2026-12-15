@@ -615,6 +615,16 @@ absolute paths, snippets or the surrounding log. Ignore an ambiguous
 location. A hint belongs only to that failed type check. It gives the
 agent no new permission to read or change files.
 
+For a missing token (TS1005), the verifier can also report a closing
+parenthesis, square bracket or brace and whether to insert it or replace
+an existing closing character. Only consider a tracked JavaScript or
+TypeScript file of at most 128 KiB with up to four such locations. Parse
+the original file and trial changes in memory without running them or
+writing to disk. If the original parses, or zero or multiple corrections
+parse, omit the hint. Apply the same trial to every reported TS1005 in
+the file. Never send a source excerpt or arbitrary replacement. A parse
+does not establish correctness. Keep the check failed.
+
 When Tests fails, identify a failing application test in the checked
 commit. The isolated runner and GitHub Actions may return one path digest,
 one line and a category. Distinguish a failed expectation, a timeout, an

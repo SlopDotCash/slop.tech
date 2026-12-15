@@ -505,7 +505,8 @@ unchanged, discard all replacements and ask for a corrected batch.
 Offer a small set of exact changes for the model to review when
 a reported failure and the visible source point to them. Include both
 sides of a list ordering mismatch when identifiable. Never suggest a
-duplicate sort key. Skip ambiguous controls and edits to a check itself.
+duplicate sort key. Skip ambiguous controls and leave the check's
+expectations intact.
 A loading-state suggestion must concern the form hidden during the
 read. Let people type while it loads and guard submitting a change
 before the initial read finishes. Group dependent replacements under
@@ -594,6 +595,13 @@ submitted source and correct them together. Never infer a missing
 declaration from a different version or a location outside the file.
 Keep the compiler location on follow-up reads while the verified module
 is in context. Point out the relevant line from the builder's own files.
+For a syntax error with a verified closing character, offer the agent
+one group of exact replacements in the matching, fully read source.
+Use only the reported columns. Replace only another closing character,
+or insert without deleting text. Every excerpt must match exactly once
+and the whole group must apply together. Never infer missing identifiers
+or change what a test asserts. Let the model review the proposed change
+and rerun the entire check after a repair.
 For a missing property, compare the field with the declared type. In a
 new project the screen can use fetch with no props, or read the request
 phase from the supplied state.
@@ -700,6 +708,13 @@ pure def lawWritablePlanChecksBothOutcomes(readOk: bool, changed: bool, refused:
 pure def mayWriteSource(existing: bool, path: str): bool =
   existing or (path != "src/main.tsx" and path != "src/Screen.tsx" and path != "src/workspace.vibe" and
     path != "test/app.test.vibe" and path != "test/drivers/index.ts")
+
+pure def mayOfferClosing(code: str, sourceMatches: bool, locations: int): bool =
+  code == "TS1005" and sourceMatches and locations >= 1 and locations <= 4
+
+pure def lawClosingNeedsMatchedSource(code: str, sourceMatches: bool, locations: int): bool =
+  mayOfferClosing(code, sourceMatches, locations) implies
+    (sourceMatches and code == "TS1005" and locations >= 1 and locations <= 4)
 
 pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
   not(testFailure and testFile) or (coverageOnly and keptLines)

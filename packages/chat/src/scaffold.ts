@@ -3,7 +3,7 @@ import { ApiChecks, ListingSchema, viewPath, type RepairFocus, type RevisionSetu
 import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
-import { serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { mayOfferClosing, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -374,7 +374,40 @@ function listRepairExamples(files: Readonly<Record<string, string>>) {
   return examples
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type) {
+function closingRepair(files: Readonly<Record<string, string>>, path: string | undefined,
+  finding: Extract<typeof RepairFocus.Type, { readonly code: string }>) {
+  const locations = [finding, ...(finding.related ?? [])].filter(place => place.code === "TS1005")
+  const hint = finding.closing
+  if (!hint || !path || !mayOfferClosing(finding.code, Object.hasOwn(files, path), locations.length)) return []
+  if (new Set(locations.map(at => at.line + ":" + at.column)).size !== locations.length) return []
+  const code = files[path]
+  const lines = code.split("\n")
+  const rows = new Map<number, string>()
+  for (const { line, column } of locations.sort((a, b) => b.column - a.column)) {
+    const index = line - 1
+    const start = column - 1
+    const text = rows.get(index) ?? lines[index]
+    if (!text || start > text.length || (hint.replace && (![")", "]", "}"].includes(text[start]) || text[start] === hint.token))) return []
+    rows.set(index, text.slice(0, start) + hint.token + text.slice(start + Number(hint.replace)))
+  }
+  const result: Array<typeof Edit.Type> = []
+  for (const [index, fixed] of rows) {
+    let start = index, end = index + 1
+    let before = lines[index]
+    if (code.indexOf(before) !== code.lastIndexOf(before)) {
+      if (index && !rows.has(index - 1)) start--
+      else if (end < lines.length && !rows.has(end)) end++
+      before = lines.slice(start, end).join("\n")
+    }
+    if (before.length > 2048 || code.indexOf(before) !== code.lastIndexOf(before)) return []
+    const after = [...lines.slice(start, index), fixed, ...lines.slice(index + 1, end)].join("\n")
+    result.push({ path, before, after })
+  }
+  return [result]
+}
+
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
+  if (typeof focus !== "string" && "code" in focus) return closingRepair(files, matched, focus)
   if (focus === "list") return listRepairExamples(files).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
   const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined

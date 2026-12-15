@@ -207,6 +207,7 @@ const Diagnostic = Schema.Struct({
 export const CompilerFinding = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   ...Diagnostic.fields,
+  closing: Schema.optionalKey(Schema.Struct({ token: Schema.Literals([")", "]", "}"]), replace: Schema.Boolean })),
   related: Schema.optionalKey(Schema.Array(Diagnostic).check(Schema.isBetweenLength(1, 11))),
 })
 export const TestFinding = Schema.Struct({
