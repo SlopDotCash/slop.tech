@@ -487,6 +487,14 @@ For a targeted repair on a submitted revision, let the agent submit a
 summary and exact replacements together. Apply them only to the files
 shown for the repair, in order. If any excerpt is absent, repeated or
 unchanged, discard all replacements and ask for a corrected batch.
+Offer a small set of exact changes for the model to review when
+a reported failure and the visible source point to them. Include both
+sides of a list ordering mismatch when identifiable. The model may
+choose offered replacements by number or supply its own exact edits.
+Never apply a suggestion without a selection. Number the visible
+suggestions from one for this reply alone. Reject a repeated or
+unknown number and the entire batch containing it. Recheck uniqueness
+as each edit applies. Keep test expectations and data access unchanged.
 Continue to accept whole corrected files and staged edits. No repair
 may submit an unchanged revision.
 

@@ -1569,18 +1569,22 @@ export default function App() {
         runKey: attemptKey, threadId: catalog.thread, passed: false, failedStage: "Preview", repairable: true,
         focus: seq === 37 ? { assertion: 4, order: true } : { assertion: 5 },
       }, seq)
-      try scriptReplies(fresh.endpoints.llm, { kind: "tool_use", name: "build", input: {
-        summary: seq === 37 ? "Display plants in order." : "Allow multiple lines of notes.",
-        edits: seq === 37 ? [{ path: worker, before: "Response.json(plants)", after: "Response.json(plants.toSorted())" }] : [
-          { path: screen.path, before: "<input", after: "<textarea" },
-          { path: screen.path, before: 'type="text"', after: "rows={3}" },
-        ],
-      } })
+      try scriptReplies(fresh.endpoints.llm,
+        { kind: "tool_use", name: "build", input: {
+          summary: "Reject an unavailable or repeated suggestion.", edits: seq === 37 ? [1] : [1, 1],
+        } },
+        { kind: "tool_use", name: "build", input: {
+          summary: seq === 37 ? "Display plants in order." : "Allow multiple lines of notes.",
+          edits: seq === 37 ? [{ path: worker, before: "Response.json(plants)", after: "Response.json(plants.toSorted())" }]
+            : [1, { path: screen.path, before: 'type="text"', after: "rows={3}" }],
+        } },
+      )
       try runtime.command({ kind: "signal", signal: { ...latest, cause: { cell: from, area: "checks", key: attemptKey, seq } } })
       try fresh.cells.deliverAll()
       const transcript = try Effect.tryPromise(() => sendHttp("GET", `${fresh.endpoints.llm}/__twin/messages`))
       const messages = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(transcript.json)
       const request = messages.messages.at(-1)?.prompt ?? ""
+      try check(request.includes("That whole batch was discarded"), "reject an unavailable or repeated suggestion atomically")
       if (seq === 37) try check(request.includes("Response.json(plants)") && request.includes("plants.map") &&
         request.includes("submit handler") && request.includes("server query"), "compare the page and server ordering in one repair")
       else try check(request.includes("assertion failed in server/check.mjs at line 5") && request.includes("rendered control") &&
