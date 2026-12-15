@@ -300,6 +300,8 @@ I set a cap, and work by the key starts, only while I build in the organization.
 I set it myself, signed in; an agent of mine never does: raising a limit is a
 cap raise, never an agent's own step
 ([Approvals](../approvals/index.md#story-step-up-for-anything-risky)).
+Once my signed-in subscription has room again, no new turn can spend
+from the key while work switches back.
 
 ```quint
 pure val centsValues = Set(0, 50, 500, 2000)
@@ -307,7 +309,7 @@ pure def canSetKeyCap(w: Work, by: Actor, cents: int): bool = by == Me and w.bui
 pure def setKeyCap(w: Work, by: Actor, cents: int): Work = { ...w, keyCap: cents }
 pure def canStartKeyTurn(w: Work, by: Actor, cents: int): bool =
   by == Me and w.builds and w.way == ByKey and not(w.turn) and cents > 0 and w.keySpend + cents <= w.keyCap and
-  keyUsable(w)
+  keyUsable(w) and not(canResume(w, VibeCloud))
 pure def startKeyTurn(w: Work, by: Actor, cents: int): Work = { ...w, turn: true, keySpend: w.keySpend + cents }
 pure def alwaysKeySpendIsWithinItsCap(w: Work): bool = 0 <= w.keySpend and w.keySpend <= w.keyCap
 ```
@@ -588,7 +590,8 @@ pure def alwaysQuestionIsOpenOnlyAtTheLimit(w: Work): bool =
 ### Waiting work resumes on my subscription once its window has room, and not before
 
 Signed-in work that fell back to the key goes back to the subscription the
-same way. Only VibeCloud resumes it.
+same way. If the window resets during a key turn, that turn finishes on
+the key and the next uses my subscription. Only VibeCloud resumes it.
 
 ```quint
 pure def offSubscription(w: Work): bool = (w.way == Waiting or w.way == ByKey) and signedIn(w.account, w)
@@ -603,6 +606,11 @@ pure def leadsToKeyWorkGoesBack(w: Work, later: Work): bool =
   (w.way == ByKey and signedIn(w.account, w) and not(w.turn) and not(atLimit(w))) implies
     not(later.way == ByKey and signedIn(later.account, later) and not(later.turn))
 pure val fair_resume = "weak"
+pure def sometimesResumed(w: Work): bool = w.reason == Resumed and onSubscription(w) and w.keySpend > 0
+pure val eval_witness_sometimesResumed = (
+  ("signIn", Me, VendorA, OnDevice), ("setKeyCap", Me, 500), ("startTurn", Me, 100),
+  ("endTurn", VibeCloud), ("reportReset", VibeCloud, FirstA, 30), ("reroute", VibeCloud),
+  ("startKeyTurn", Me, 50), ("resetWindow", VibeCloud, FirstA), ("endTurn", VibeCloud), ("resume", VibeCloud))
 ```
 
 ### Work can move to the other vendor, fall back to the key, wait, or move to my second account
