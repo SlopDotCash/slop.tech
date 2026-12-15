@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "bac360afb8f1",
+        "918d648dcb08",
         "5a48e810db08",
         "39d527e405bc"
       ],
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "ac47d5fe4781",
-        "ca056c2b0d5e",
+        "5afe3ed484a9",
+        "6662d2137510",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -2436,7 +2436,7 @@
         "c112cd34f493"
       ],
       "Story: Preview every change / Each thread has its own preview at its own address, and a deploy from one thread never changes another thread's preview": [
-        "a2d3a567dcbd",
+        "fd7acbb6dd83",
         "f63d16868bcd",
         "c112cd34f493"
       ],
@@ -2759,7 +2759,7 @@
         "ddd3710b45d9"
       ],
       "Story: Watch logs, requests, errors and cost / Logs are kept for 7 days and then deleted, while requests, errors and cost per resource appear on one page": [
-        "a58673625b67",
+        "06a91ad3d34a",
         "8c7b29c13304",
         "3ed307cc79c0"
       ],
@@ -3051,7 +3051,7 @@
         "5995253d5539"
       ],
       "## Story: Start a project from a prompt": [
-        "3881510cde07"
+        "1917f1e48c23"
       ],
       "Story: Start a project from a prompt / A project is absent, provisioning, active, deleted or purged": [
         "a3bfe2e3816e",
