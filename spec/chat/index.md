@@ -671,6 +671,11 @@ links appear once the work settles. Build holds the detailed checks and
 Design holds the preview. In Design, switching
 between desktop, tablet and mobile widths keeps the same verified app
 running. On narrow screens the tablet preview scrolls within the panel.
+When Design places chat beside the preview, the conversation opens at the
+latest message. Reading older messages scrolls only the transcript. It
+keeps the composer and preview in place and never hides text behind the
+composer. Narrow screens stack the preview and chat. Earlier failed attempts
+remain readable as history, with current errors shown separately.
 
 **Undo** beside the last completed request compares that change against
 the exact thread head, or main after merging. A builder confirms the

@@ -357,7 +357,7 @@ async function putEntry(cfg: ResolvedEngineConfig, input: PutInput): Promise<Put
   let removed: readonly CacheEntryRecord[] | null;
   try {
     if (existing) await purgeEntry(cfg, existing);
-    removed = await cfg.metadataIndex.admit(record, cfg.quotaBytes);
+    removed = await cfg.metadataIndex.admit({ ...record, admittedAtMs: cfg.now() }, cfg.quotaBytes);
   } catch (error) {
     const current = await cfg.metadataIndex.get(ns.namespace, input.key);
     if (current?.r2Key !== r2Key) await discardUpload(cfg, r2Key);
@@ -474,35 +474,42 @@ async function removeEntry(cfg: ResolvedEngineConfig, input: DeleteInput): Promi
   return { ok: true, deleted: await purgeEntry(cfg, existing) };
 }
 
+function estimate(cfg: ResolvedEngineConfig, bytes: number, projects: ReadonlyMap<string, number>) {
+  let attributed = 0;
+  for (const size of projects.values()) attributed += size;
+  const billedGb = attributed / BYTES_PER_GB;
+  return {
+    exactGb: bytes / BYTES_PER_GB,
+    billedGb,
+    hourlyMillicents: billedGb * cfg.gbMonthMillicents / HOURS_PER_MONTH,
+    quotaGb: cfg.quotaGb,
+    gbMonthRateMillicents: cfg.gbMonthMillicents,
+    byProject: Object.fromEntries(projects),
+  };
+}
+
 async function emitMetering(cfg: ResolvedEngineConfig, nowMs: number, snapshot?: readonly CacheEntryRecord[]): Promise<readonly MeteringRecord[]> {
   const all = snapshot ?? await cfg.metadataIndex.listAll();
-  const byOrg = new Map<string, { bytes: number; count: number; byProject: Record<string, number> }>();
+  const byOrg = new Map<string, { bytes: number; count: number; byProject: Map<string, number> }>();
   for (const entry of all) {
-    if (entry.namespace === SHARED_NAMESPACE || entry.orgId === null || isExpired(entry, nowMs)) continue;
-    const acc = byOrg.get(entry.orgId) ?? { bytes: 0, count: 0, byProject: {} };
+    if (entry.namespace === SHARED_NAMESPACE || entry.orgId === null || isExpired(entry, nowMs) ||
+        (entry.admittedAtMs ?? entry.createdAtMs) > nowMs) continue;
+    const acc = byOrg.get(entry.orgId) ?? { bytes: 0, count: 0, byProject: new Map<string, number>() };
     acc.bytes += entry.sizeBytes;
     acc.count += 1;
-    const proj = entry.projectId ?? "_org";
-    acc.byProject[proj] = (acc.byProject[proj] ?? 0) + entry.sizeBytes;
+    const proj = entry.projectId;
+    if (proj !== null) acc.byProject.set(proj, (acc.byProject.get(proj) ?? 0) + entry.sizeBytes);
     byOrg.set(entry.orgId, acc);
   }
   const records: MeteringRecord[] = [];
   for (const [orgId, acc] of byOrg.entries()) {
-    const exactGb = acc.bytes / BYTES_PER_GB;
-    const billedGb = acc.bytes === 0 ? 0 : Math.min(cfg.quotaGb, Math.ceil(exactGb));
-    const hourlyMillicents = Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH);
     const reading: MeteringRecord = {
       id: `mtr_${orgId}_${String(nowMs)}`,
       orgId,
       recordedAtMs: nowMs,
       bytesUsed: acc.bytes,
-      exactGb,
-      billedGb,
-      quotaGb: cfg.quotaGb,
-      hourlyMillicents,
-      gbMonthRateMillicents: cfg.gbMonthMillicents,
+      ...estimate(cfg, acc.bytes, acc.byProject),
       entryCount: acc.count,
-      byProject: acc.byProject,
     };
     await cfg.metadataIndex.recordMetering(reading);
     records.push(reading);
@@ -516,6 +523,7 @@ async function sweepEntries(cfg: ResolvedEngineConfig, nowMs: number): Promise<S
   let expiredBytes = 0;
   const orgEntries = new Map<string, CacheEntryRecord[]>();
   for (const entry of all) {
+    if ((entry.admittedAtMs ?? entry.createdAtMs) > nowMs) continue;
     if (isExpired(entry, nowMs)) {
       if (!await cfg.metadataIndex.remove(entry)) continue;
       expiredCount += 1;
@@ -553,45 +561,36 @@ async function usageSummary(cfg: ResolvedEngineConfig, { orgId, principal }: Usa
   }
   const projectId = principal.kind === "platform" ? undefined : principal.projectId;
   const nowMs = cfg.now();
-  const entries = await cfg.metadataIndex.listNamespace(orgNamespace(orgId), projectId);
+  const entries = await cfg.metadataIndex.listUsage(orgNamespace(orgId), nowMs, projectId);
   let bytesUsed = 0;
   let entryCount = 0;
   const byKind: Record<string, { count: number; bytes: number }> = {};
-  const byProject: Record<string, number> = {};
+  const byProject = new Map<string, number>();
   for (const entry of entries) {
-    if (isExpired(entry, nowMs) || (projectId !== undefined && entry.projectId !== projectId)) continue;
+    if (projectId !== undefined && entry.projectId !== projectId) continue;
     bytesUsed += entry.sizeBytes;
-    entryCount += 1;
+    entryCount += entry.entryCount;
     const k = byKind[entry.kind] ?? { count: 0, bytes: 0 };
-    k.count += 1;
+    k.count += entry.entryCount;
     k.bytes += entry.sizeBytes;
     byKind[entry.kind] = k;
-    if (projectId === undefined) {
-      const p = entry.projectId ?? "_org";
-      byProject[p] = (byProject[p] ?? 0) + entry.sizeBytes;
+    if (projectId === undefined && entry.projectId !== null) {
+      byProject.set(entry.projectId, (byProject.get(entry.projectId) ?? 0) + entry.sizeBytes);
     }
   }
   const totals = { ok: true, orgId, bytesUsed, entryCount, byKind } as const;
   if (projectId !== undefined) return { ...totals, projectId };
-  const exactGb = bytesUsed / BYTES_PER_GB;
-  const billedGb = bytesUsed === 0 ? 0 : Math.min(cfg.quotaGb, Math.ceil(exactGb));
-  const hourlyMillicents = Math.floor((billedGb * cfg.gbMonthMillicents) / HOURS_PER_MONTH);
   const recentMetering = await cfg.metadataIndex.listMetering(orgId);
   return {
     ...totals,
     quotaBytes: cfg.quotaBytes,
-    exactGb,
-    billedGb,
-    quotaGb: cfg.quotaGb,
-    hourlyMillicents,
-    gbMonthRateMillicents: cfg.gbMonthMillicents,
-    byProject,
+    ...estimate(cfg, bytesUsed, byProject),
     recentMetering,
   };
 }
 
 export function createCacheEngine(config: EngineConfig): CacheEngine {
-  const quotaBytes = config.quotaBytes ?? DEFAULT_ORG_QUOTA_BYTES;
+  const quotaBytes = Math.min(config.quotaBytes ?? DEFAULT_ORG_QUOTA_BYTES, DEFAULT_ORG_QUOTA_BYTES);
   const gbMonthMillicents = config.gbMonthMillicents ?? DEFAULT_GB_MONTH_MILLICENTS;
   const resolved: ResolvedEngineConfig = {
     blobStore: config.blobStore,

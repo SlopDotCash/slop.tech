@@ -80,6 +80,8 @@ const makeOversizedFile = (name: string, type: string, size: number) => {
 }
 
 interface FakeServerOptions {
+  readonly projectId?: string
+  readonly frames?: Readonly<Record<string, { readonly state: unknown; readonly rows?: readonly unknown[] }>>
   readonly signedIn?: boolean
   readonly sessionReady?: Promise<void>
   readonly socialReplies?: ReadonlyArray<Promise<Response>>
@@ -91,7 +93,7 @@ interface FakeServerOptions {
   readonly stagedFiles?: ReadonlyArray<unknown>
 }
 
-export function attachmentJourneys(webRequest?: typeof validateRequest) {
+export function appJourney(webRequest?: typeof validateRequest) {
   function makeFakeServer(options: FakeServerOptions = {}) {
     let isSignedIn = options.signedIn ?? true
     let sessionPerson = options.person ?? "mara"
@@ -104,7 +106,7 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     const loseReply = new Set<string>()
     const corruptReply = new Set<string>()
     let projects = [
-      { id: "harbor", name: "Harbor Booking", running: 1, waiting: 1 },
+      { id: options.projectId ?? "harbor", name: "Harbor Booking", running: 1, waiting: 1 },
     ]
 
     const scenes: Record<string, unknown> = {
@@ -239,8 +241,9 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
         const sub = url.searchParams.get("sub") ?? ""
         if (!isSignedIn) return jsonResponse({ error: "unauthorized" }, 401)
         if (sub.startsWith(`list:${orgId}:`)) return sseResponse([], true)
-        if (Object.hasOwn(scenes, sub)) {
-          const frame = { seq: 1, state: scenes[sub] }
+        const supplied = options.frames?.[sub]
+        if (supplied || Object.hasOwn(scenes, sub)) {
+          const frame = { seq: 1, state: scenes[sub], ...supplied }
           return sseResponse([`event: frame\ndata: ${JSON.stringify({ sub, frame })}\n\n`], true,
             sub.startsWith("thread:") ? (disconnect) => { disconnectChat = disconnect } : undefined)
         }
@@ -288,6 +291,11 @@ export function attachmentJourneys(webRequest?: typeof validateRequest) {
     return { server, redirects, text, shows, lands, close }
   }
 
+  return { orgId, mountApp }
+}
+
+export function attachmentJourneys(webRequest?: typeof validateRequest) {
+  const { mountApp } = appJourney(webRequest)
   const setTextarea = (el: HTMLTextAreaElement, value: string) => {
     act(() => {
       Reflect.set(HTMLTextAreaElement.prototype, "value", value, el)
