@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { Option, Schema } from "effect"
-import { entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
+import { offerInputRevision, entryControlsReady, extraObservations, bindMemberActions, offerFileActions, offerWorkflow, permitsTransition, returnsToClaim, stageWorkflow, standardFileWorkflow } from "../gen/chat.ts"
 import { entryBindings, files as standardActions } from "./planned-services.ts"
 import { entryStorage, entryHandlers, entryProjection } from "./entry-routes.ts"
 import { sessionFiles, type SessionBatch } from "./session-routes.ts"
@@ -321,6 +321,64 @@ export function workflowFiles(batch: SessionBatch, input: unknown) {
   ]
 }
 
+const observedRoute = Schema.Struct({ method: Schema.String, path: Schema.String })
+const maximum = Schema.optional(Schema.Int)
+const observedForm = Schema.Struct({
+  collections: Schema.Array(Schema.Struct({
+    create: observedRoute, fields: Schema.Array(Schema.Struct({ key, label, maximum })),
+  })),
+  links: Schema.optional(Schema.Struct({
+    replyLabel: Schema.optional(label), reply: Schema.NullOr(Schema.Struct({ ...observedRoute.fields, maximum })),
+  })),
+  file: Schema.optional(Schema.Unknown),
+})
+const metadata = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown))
+const repeated = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int))
+
+/** @throws {never} */
+export function workflowLimits(files: Readonly<Record<string, string>>, checks: NonNullable<SessionBatch["checks"]>,
+  story: string, request: string) {
+  const sizes = new Set(Array.from(request.matchAll(/\b([1-9]\d{0,3})[\s-]+(?:characters?|chars?)\b/gi), match => Number(match[1])))
+  if (!sizes.size) return []
+  const source = ["server/index.mjs", "src/App.tsx", "server/check.mjs"]
+  const config = files[source[0]]?.match(/^const plan = (\{\n[\s\S]*?^\})$/m)?.[1]
+  const counts = files[source[2]]?.match(/const repeats = new Map\(Object.entries\((\{.*\})\)\)/)?.[1]
+  if (!config || !counts) return []
+  const plan = Option.getOrUndefined(Schema.decodeUnknownOption(metadata)(config))
+  const repeats = Option.getOrUndefined(Schema.decodeUnknownOption(repeated)(counts))
+  if (!plan || !repeats || !Schema.is(observedForm)(plan) || JSON.stringify(plan, null, 2) !== config) return []
+  const entries = entryBindings(true, checks)
+  const same = files[source[0]] === service(config, !!plan.file, entries) &&
+    files[source[1]] === workflowScreen(config, !!plan.file, !!entries, !!entries?.claim) &&
+    files[source[2]] === workflowJourney(config, !!plan.file, repeats, !!entries)
+  if (!same) return []
+  const choices: { description: string; edits: { path: string; before: string; after: string }[] }[] = []
+  const offer = (action: typeof observedRoute.Type, name: string, prior: number, update: (size: number) => unknown) => {
+    const outcomes = checks.filter(item => item.story === story && item.method === action.method && item.path === action.path)
+    for (const size of sizes) {
+      if (!offerInputRevision(sizes.has(size), same, outcomes.some(item => item.status < 300),
+        outcomes.some(item => item.status === 400), size, prior)) continue
+      const after = JSON.stringify(update(size), null, 2)
+      const description = name + " on " + action.method + " " + action.path + " accepts " + size +
+        " characters. Show remaining or excess while typing. Prevent submission over the limit. Return 400 on a longer direct write. Exercise both boundaries in the browser and API."
+      choices.push({ description, edits: source.map(path => ({ path, before: config, after })) })
+    }
+  }
+  const links = plan.links
+  if (links?.reply && links.replyLabel) {
+    const reply = links.reply
+    offer(reply, links.replyLabel, reply.maximum ?? 500, size => ({ ...plan, links: { ...links, reply: { ...reply, maximum: size } } }))
+  }
+  for (const collection of plan.collections) for (const field of collection.fields) {
+    offer(collection.create, field.label, field.maximum ?? 500, size => ({
+      ...plan, collections: plan.collections.map(item => item === collection ? {
+        ...item, fields: item.fields.map(control => control === field ? { ...control, maximum: size } : control),
+      } : item),
+    }))
+  }
+  return choices.length <= 6 ? choices : []
+}
+
 const members = `CREATE TABLE members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
 `
 const records = `CREATE TABLE records (id INTEGER PRIMARY KEY, collection TEXT NOT NULL, owner INTEGER NOT NULL REFERENCES members(id), assignee INTEGER REFERENCES members(id), status TEXT NOT NULL, fields TEXT NOT NULL, CHECK (assignee IS NULL OR assignee <> owner));
@@ -340,9 +398,9 @@ function register(route, member, handle) {
   handlers[route.method + " " + route.path] = { member, handle }
 }
 
-function text(body, key, max) {
+function text(body, key, max, maximum) {
   const raw = body[key]
-  if (typeof raw !== "string" || raw.length > max || raw.includes("\\0")) return ""
+  if (typeof raw !== "string" || (maximum ? Array.from(raw).length > maximum : raw.length > max) || raw.includes("\\0")) return ""
   return raw.trim()
 }
 
@@ -372,7 +430,7 @@ for (const collection of plan.collections) {
   register(collection.create, true, async ({ body, userId, one, json }) => {
     const values = {}
     for (const field of collection.fields) {
-      const value = text(body, field.key, 500)
+      const value = text(body, field.key, 500, field.maximum)
       if (!value) return json({ error: "Check " + field.label + "." }, 400)
       values[field.key] = value
     }

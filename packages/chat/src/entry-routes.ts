@@ -25,7 +25,7 @@ export function entryProjection(actions: Actions) {
 }
 
 const respond = `  onEntry(plan.links.reply, async ({ body, userId, one, json }, id) => {
-    const value = text(body, "text", 500)
+    const value = text(body, "text", 500, plan.links.reply.maximum)
     if (!value) return json({ error: "Write a reply first." }, 400)
     const saved = await one("INSERT INTO replies(entry, member, text) VALUES (?, ?, ?) RETURNING id", id, userId, value)
     return json(saved, plan.links.reply.status)

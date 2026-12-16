@@ -1675,12 +1675,12 @@ pure def lawKeepAmendedOutcomes(edits: int, unique: int, known: bool, chars: int
       original > 0 and original <= original + extra and original + extra <= 128)) and
   mayExtendStories(1, 1, true, 32000, 128, 0) and not(mayExtendStories(1, 1, true, 100, 128, 1))
 
-pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, current: int): bool =
-  approved and unchanged and linked and validated and maximum >= 32 and maximum < current and current <= 500
+pure def offerInputRevision(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
+  approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500
 
-pure def lawInputRevisionUsesCheckedAction(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, current: int): bool =
-  (offerInputRevision(approved, unchanged, linked, validated, maximum, current) implies
-    (approved and unchanged and linked and validated and maximum >= 32 and maximum < current and current <= 500)) and
+pure def lawInputRevisionUsesCheckedAction(approved: bool, unchanged: bool, linked: bool, validated: bool, maximum: int, existingMax: int): bool =
+  (offerInputRevision(approved, unchanged, linked, validated, maximum, existingMax) implies
+    (approved and unchanged and linked and validated and maximum >= 32 and maximum < existingMax and existingMax <= 500)) and
   offerInputRevision(true, true, true, true, 32, 500) and
   not(offerInputRevision(true, true, true, false, 120, 500)) and
   not(offerInputRevision(true, true, true, true, 500, 500))
