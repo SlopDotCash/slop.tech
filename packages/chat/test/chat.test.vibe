@@ -1883,7 +1883,7 @@ it.live(`Review a shared catalog by story and test its saved member sessions (${
     }])
     try same(more("/api/:group/current"), undefined)
     try same(more("/api/plants/:plant"), undefined)
-    const ordered = more("/api/plants/current")?.filter(route => route.name.startsWith("DELETE "))
+    const ordered = more("/api/plants/current")?.routes.filter(route => route.name.startsWith("DELETE "))
     try same(ordered?.map(route => route.name), ["DELETE /api/plants/current", "DELETE /api/plants/:id"])
     try same(try head(garden.repo, "thread/" + review.thread), undefined)
     const handlers = {
