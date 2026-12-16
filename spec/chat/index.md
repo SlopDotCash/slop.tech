@@ -793,6 +793,13 @@ Compare both with the approved behavior
 before editing. Keep the ordering check read-only during automatic
 repair. Preserve every acceptance condition.
 
+When the browser reports a console error, inspect the page and the
+service it calls. Treat expected refusals as user-visible outcomes.
+For example, show the current reservation after a conflict, keep input
+available where retrying can help and let the visitor see why the
+request was refused. Fix the underlying error. Never disable console
+reporting, remove an assertion, or hide a failed operation.
+
 Keep the main controls on screen while a new read is pending. When
 the explorer repeatedly loses all actions on reload, start with the
 page. Preserve the request and its outcome. Make loading feedback

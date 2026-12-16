@@ -489,6 +489,7 @@
   "            const explorationIssue = row => {",
   "              if (row?.stage !== \"explore\" || typeof row.detail !== \"string\") return",
   "              const detail = row.detail.slice(0, 65536)",
+  "              if (/\\\\bnoConsoleErrors\\\\b/.test(row.summary) && detail.includes(\"noConsoleErrors was violated:\")) return \"explorerConsole\"",
   "              if (/Bombadil could not explore the page/.test(row.summary) && (",
   "                detail.includes(\"timed out waiting for response for Page.captureScreenshot\") ||",
   "                detail.includes(\"timed out while waiting for chrome/chromium to log 'DevTools listening on\"))) return \"explorerTimeout\"",

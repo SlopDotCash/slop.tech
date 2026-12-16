@@ -308,7 +308,7 @@ export interface CoordinatorContext {
   readonly allShown?: boolean
   readonly observations?: boolean
   readonly correction?: "row" | "conflict" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
-  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
+  readonly repair?: "verification" | "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "console" | "control" | "assertion" | "compiler" | "test" | "form" | "script"
 }
 
 /** @throws {never} */
@@ -673,6 +673,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
       : repair === "test" ? "Trace the reported test through the code it exercises. Read that implementation. Fix the cause and keep every existing check."
       : repair === "script" ? "Fix the reported JavaScript error in the standalone server/check.mjs. Keep every test and assertion, in order. Leave the app implementation intact. " + serverCheckGuide
       : repair === "assertion" ? "Trace the failing assertion back to the action, handler and saved data. Fix the cause. Never change the expected result to match a bug."
+      : repair === "console" ? "The browser logged an error. Trace the actual cause. Handle expected 4xx responses in the page with visible feedback and a recovery action before reaching the exception handler. Never override console methods or hide a failed action. Keep all tests."
       : repair === "reload" ? "Keep the first action visible even when the list is empty. Keep controls mounted during refresh. Preserve the existing request, form validation and tests. Only correct the interface."
       : repair === "control" ? "Trace the stalled browser step to the actual form and its events. Use the same controls as a person. Preserve the checks and the validation."
       : repair === "selector" ? "Fix the ambiguous browser step in server/check.mjs. Give each independent write a distinct value. Match the expected result exactly in its own region. Preserve every assertion."
@@ -749,7 +750,7 @@ export function chatSystemPrompt({ mode, phase, committed, part, repair, choices
     ] : []),
     ...(complete || part === "AppInterface" ? [
       'Use React 19 and strict TypeScript. Import the hooks you use from "react". Define each data type before use, e.g. type Row = { id: number } with useState<Row[]>([]). Never import a file you have not supplied. In a catch use error instanceof Error before reading error.message.',
-      "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Load saved data on page open. Use server IDs and reload after writes. Confirm whether the response is an array or an object containing one.",
+      "Await fetch and response.json() in async functions. Check response.ok before updating the interface. Handle expected refusals in the UI and return early. Do not throw or log expected validation, permission or conflict responses as crashes. Load saved data on page open. Use server IDs and reload after writes. Confirm whether the response is an array or an object containing one.",
       "A new project needs src/App.tsx exporting a default React component. Include the .ts or .tsx extension on local imports. Prefer export default function App() with no arguments and use fetch directly. Use same-origin credentials. Show specific errors and allow retry. The generated spec and driver verify request status only. Test actual product behavior separately. On existing projects change only the files needed, including backend-only edits. Render useful controls on first load. Preserve edits if data arrives late. Provide a retry after a failed read and block unsafe writes. Use accessible controls and explicit loading, empty and error states.",
     ] : []),
     ...(committed && complete ? [

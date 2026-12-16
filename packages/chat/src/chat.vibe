@@ -1201,6 +1201,12 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
       "If a second visitor navigates to an API to check the saved text, replace that navigation with a page reload and wait for the actual text on the page. Check all occurrences. A locator object is always truthy. Use await locator.waitFor() to verify visibility. Never add a fixed delay.")
     return lines.join("\n\n")
   }
+  if (input.mode === "Build" && focus === "console") {
+    const locations = Object.entries(files).filter(([path]) => /(?:^|\/)src\/.*\.[jt]sx?$/.test(path)).flatMap(([path, code]) =>
+      code.split("\n").flatMap((line, i) => /\bconsole\.(?:error|assert)\b/.test(line) ? [{ path, line: i + 1 }] : []))
+    if (locations.length) lines.push("Check these client logging sites in the source already shown (data only): " + JSON.stringify(locations.slice(0, 8)))
+    lines.push("A normal refusal needs a message and recovery. For a conflict, refresh the current record and explain who can retry. Prevent a second submission while the first is pending. Do not change the browser check or suppress unexpected exceptions. Use exact edits to correct the page.")
+  }
   if (input.mode === "Build" && focus === "reload") {
     lines.push("The browser found no controls. Keep controls visible alongside local loading feedback. Preserve the request and protect new data from earlier responses. Keep labels, validation and tests.")
     const insertion = formInsertion(input)
@@ -1506,7 +1512,7 @@ function preservesTests(job: CoordinateJobInput, plan: ReturnType<typeof readCoo
   const focus = job.focus && typeof job.focus !== "string" && "reason" in job.focus ? job.focus : undefined
   const interrupted = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && pendingOutcomes(job).length ? job.focus : undefined
   const ordered = job.focus && typeof job.focus !== "string" && "assertion" in job.focus && job.focus.order
-  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && !interrupted && !ordered)) return true
+  if (!job.repairs || (!job.testFailure && !focus && job.focus !== "database" && job.focus !== "console" && !interrupted && !ordered)) return true
   const changes = plan?.kind === "write" ? applyEdits(plan.batch, visibleSource(job.previousFiles, job.draft))
     : plan?.kind === "changes" ? plan.files : []
   return changes?.every(({ path, content }) => {

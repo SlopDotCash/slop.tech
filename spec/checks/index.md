@@ -729,6 +729,12 @@ how a new visitor starts with an empty account or database. This is
 different from a transient reload after a click. Do not rerun the same
 build automatically for an empty screen.
 
+A failed browser console property identifies a page that logged an error,
+even if its controls still respond. Report that failure to the person and
+direct the builder to the page's error handling. Exclude the exception
+message, form input and console output from the diagnostic. Keep the
+property active and recheck the corrected revision.
+
 ```quint
 pure def useCompilerLocation(s: Stage, failed: bool, bundler: bool): bool =
   failed and (if (bundler) s == Exploration else s == Types)

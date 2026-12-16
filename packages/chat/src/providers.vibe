@@ -372,7 +372,7 @@ const snapshot = () => {
   const lastMigration = names.filter(name => ${migrationPath}.test(name)).at(-1);
   const backend = focus === "backend" || focus === "database" || focus?.assertion || focus?.control;
   const rank = name => name === target ? -2 :
-    (focus?.order || focus?.control || focus === "reload") && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
+    (focus?.order || focus?.control || focus === "reload" || focus === "console") && (name === "src/App.tsx" || name === "apps/app/src/App.tsx") ? -2 :
     (focus === "sharing" || focus === "selector" || focus?.assertion || focus?.control || focus?.script) && (name === "server/check.mjs" || name === "apps/app/server/check.mjs") ? -1 :
     focus === "list" && /^(?:apps\\/app\\/)?(?:src\\/App\\.tsx|server\\/index\\.(?:mjs|ts))$/.test(name) ? -1 :
     backend && (/^(?:apps\\/app\\/)?server\\/(?:index\\.(?:mjs|ts)|check\\.mjs)$/.test(name) || name === lastMigration) ? -1 :

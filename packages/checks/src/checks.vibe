@@ -388,6 +388,7 @@ const issueGuidance: Readonly<Record<RevisionIssue, string>> = {
   unproved: "A proof obligation remains open. Fix the failing case or complete the proof before publishing.",
   staleSpec: "The saved requirements changed. Review the revised rules and refresh the verified specification.",
   listResponse: "A screen expected a list and received a different value. Check what the server returns and which field the screen displays.",
+  explorerConsole: "The page logged an error during a browser check. Check how it handles failed requests and what the visitor sees.",
   explorerEmpty: "The browser found no controls on the first screen. Check how a new visitor can start when there’s no saved data.",
   explorerReload: "The page lost its controls after reloading. Keep the form visible while data loads and check that empty or failed reads leave a usable page.",
   explorerTimeout: "The browser timed out while starting or capturing the page. Retry the build on a fresh machine.",
@@ -440,7 +441,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const sourceFailure = issue === undefined || issue === "missingDependency" || issue === "incompatibleTypes" ||
     issue === "serverEntry" || issue === "serverJourney" || issue === "serverPersistence" || issue === "serverCheckMissing" ||
     issue === "serverMigration" || issue === "serverSchedule" || issue === "serverBrowser" ||
-    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse" || issue === "explorerReload" || issue === "explorerEmpty"
+    issue === "serverInteraction" || issue === "serverClient" || issue === "listResponse" || issue === "explorerReload" || issue === "explorerEmpty" || issue === "explorerConsole"
   const probe = issue === "serverJourney" && outcome?.kind === "failed" && "probe" in outcome ? outcome.probe : undefined
   const location = outcome?.kind === "failed" && "compiler" in outcome ? outcome.compiler : undefined
   const compiler = location && useCompilerLocation(stage, started, isBundleImport(location.code)) ? location : undefined
@@ -473,7 +474,7 @@ function failureGuidance(stage: Stage, report?: RevisionChecks, external = false
   const focus: FailureGuidance["focus"] = compiler ?? testFinding ?? script ?? control ?? (storage ? "database" : fault?.check === "order" ? { assertion: fault.at.line, order: true }
     : fault?.check === "assertion" ? { assertion: fault.at.line, ...(fault.unseen && { unseen: fault.unseen }) }
     : fault?.check === "ambiguous" ? "selector" : fault?.check === "sharing" ? "sharing"
-    : issue === "listResponse" ? "list" : issue === "explorerReload" || issue === "explorerEmpty" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
+    : issue === "listResponse" ? "list" : issue === "explorerConsole" ? "console" : issue === "explorerReload" || issue === "explorerEmpty" ? "reload" : issue?.startsWith("server") ? "backend" : undefined)
   return {
     ...(probe && "expectation" in probe ? { expectation: probe.expectation } : {}),
     ...(probe && "alsoMissing" in probe ? { alsoMissing: probe.alsoMissing } : {}),

@@ -589,6 +589,8 @@ Spec: [checks](../checks/). Prototype: `#build`.
   revision. Show which real services still need authorization. Confirm that
   a post arrives live in The Feed before reloading the preview.
   For a failed test, explain what went wrong in plain language. The
+  browser distinguishes logged errors from a screen with no actions.
+  Expected rejections need clear feedback and recovery. The
   agent can find the failing test in the submitted revision and repair
   the code it exercises. Keep private test data out of the report.
   If a completed test missed several required API results, show the
