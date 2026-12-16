@@ -2367,6 +2367,52 @@ return json(await run("UPDATE plants SET owner = ? WHERE id = ?", userId, params
       const requestTables = (try requestFile("server/migrations/0001_schema.sql")).text
       try Effect.tryPromise(() => verifyEntries(requestApi, sessions, sessionTables + "\n" + requestTables, actor))
     }
+    for (const exclusion of ["", " Do not let members reply or vote."]) {
+      const tasks = { ...review, thread: ids.make("ThreadId") }
+      const actions = [
+        { title: "Member", services: ["membership"] }, { title: "Read", services: ["listEntries"] },
+        { title: "Post", services: ["createEntry"] }, { title: "Take", services: ["claimEntry"] },
+        { title: "Finish", services: ["completeByAuthor"] },
+      ]
+      const taskPlan = { entryName: "request", markName: "choice", dataFlow: "sharedChanges",
+        sections: [{ heading: "Requests", stories: actions }] }
+      try scriptReplies(garden.endpoints.llm,
+        { kind: "tool_use", name: "plan", input: { ...taskPlan, sections: [{ heading: "Requests", stories: [
+          ...actions.slice(0, 4),
+          { title: "Finish", requirements: "Only the author can finish the request.",
+            apiChecks: [200, 401, 403, 404, 409].map(status => ({ method: "POST", path: "/api/entries/:id/finish", status })) },
+        ] }] } },
+        { kind: "tool_use", name: "plan", input: taskPlan },
+        { kind: "tool_use", name: "workflow", input: {
+          title: "Requests", nameLabel: "Display name", joinButton: "Join", leaveButton: "Sign out",
+          entryLabel: "A request", submit: "Post", empty: "No requests yet.", claimButton: "Volunteer", completeButton: "Mark done",
+        } }, submitReview,
+      )
+      try done(try garden.transport.tool("chat_startThread", {
+        ...tasks, mode: "Plan", prompt: "A public board where members join, post requests and claim an open request. Only the author can mark it done." + exclusion,
+      }, ids.make("IdemKey")), "plan assignment without reactions")
+      try garden.cells.deliverAll()
+      const proposal = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", tasks, ids.make("IdemKey")), "review tasks")
+      const taskText = proposal.buildState.requirements ?? ""
+      const taskChecks = [
+        ...squareChecks.slice(0, 11), ...accept("Take", "POST", "/api/entries/:id/claim", 200, 401, 403, 404, 409),
+        ...accept("Finish", "POST", "/api/entries/:id/complete", 200, 401, 403, 404, 409),
+      ]
+      try same(proposal.buildState.apiChecks, taskChecks)
+      try check(taskText.includes("Only the author") && !taskText.includes("my choice"), "do not invent votes for assigned work")
+      try done(try garden.transport.tool("chat_answer", { ...tasks, answer: "Build it", approvePlan: true, expectedPlan: taskText,
+        expectedChecks: taskChecks }, ids.make("IdemKey")), "approve assignment without reactions")
+      try garden.cells.deliverAll()
+      const builtTasks = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", tasks, ids.make("IdemKey")), "see assigned work")
+      try same([builtTasks.buildState.error, builtTasks.buildState.phase, builtTasks.buildState.apiChecks], [undefined, "checking", taskChecks])
+      const taskFile = (path: string) => Effect.tryPromise(() => sendHttp("GET",
+        garden.repo + "/file?ref=thread/" + tasks.thread + "&path=" + path, { headers: repoHeaders }))
+      const taskScreen = (try taskFile("src/App.tsx")).text
+      const taskTables = (try taskFile("server/migrations/0001_schema.sql")).text
+      try check(taskScreen.includes("Volunteer") && taskScreen.includes("Mark done") &&
+        !taskTables.includes("CREATE TABLE marks") && !taskTables.includes("CREATE TABLE replies"), "generate only assignment and completion")
+      assignmentScreens.push(taskScreen)
+    }
     const polls = { ...review, thread: ids.make("ThreadId") }
     const choicesOnly = [
       { title: "Membership", services: ["membership"] },

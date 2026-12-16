@@ -1025,6 +1025,14 @@ in the plan, the approved request and the conditional database update.
 Never accept two conflicting policies or completion without assignment.
 Use custom actions for other policies.
 
+Taking work links a member to a post even when the board has no
+votes or replies. A custom check for a standard route has the same
+permissions as the named action. Decline an excluded action or a
+different person finishing the work, even if only the route gives
+it away. A fresh board needs a plan with stories. When a builder
+revises a shared plan, ask for the updated checks before approval.
+Do not silently carry the previous plan’s permissions into the edit.
+
 For a new board that explicitly asks for taking and finishing work,
 review the proposed actions before offering the plan. A second story
 that also reads the list or creates a post does not check a state
@@ -1571,6 +1579,16 @@ pure def lawKeepEntryRelationships(active: bool, join: bool, resume: bool, list:
   entryActionsFit(true, true, true, true, true, true, false, false) and
   entryActionsFit(true, true, true, true, true, false, true, true) and
   not(entryActionsFit(true, true, true, true, true, true, false, true))
+
+pure def linkedEntryActionsFit(active: bool, join: bool, resume: bool, list: bool, create: bool,
+    reply: bool, mark: bool, remove: bool, claim: bool): bool =
+  entryActionsFit(active, join, resume, list, create, reply, mark, remove) or
+    (claim and join and resume and list and create and not(reply or mark or remove))
+
+pure def lawAssignmentLinksMembersToEntries(join: bool, resume: bool, list: bool, create: bool, remove: bool, claim: bool): bool =
+  (linkedEntryActionsFit(true, join, resume, list, create, false, false, remove, claim)
+    == (join and resume and list and create and not(remove) and claim)) and
+  not(linkedEntryActionsFit(true, true, true, true, true, true, false, true, true))
 
 pure def entryChangesFit(claim: bool, author: bool, assignee: bool): bool =
   not(author and assignee) and ((author or assignee) implies claim)

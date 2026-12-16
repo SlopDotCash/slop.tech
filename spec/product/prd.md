@@ -639,6 +639,9 @@ Spec: [checks](../checks/). Prototype: `#build`.
   work each need a separate check. A successful post or list cannot
   stand in for either change. Race two volunteers and verify who can
   finish the work. Keep replies and votes through those changes.
+  Assignment also works on its own. Never require a vote or a reply
+  to take a request. Check who can finish it against the requested
+  policy even when the agent supplies the route directly.
   Explain a lost race beside the updated item, with the name of the
   person who took it. Remove the unavailable action.
   Keep the product name, a compact post field, and each entry's
