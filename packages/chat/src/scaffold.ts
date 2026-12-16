@@ -4,6 +4,7 @@ import { Option, Schema } from "effect"
 import { parse as parseImports } from "es-module-lexer/minimal/js"
 import starter from "./starter.json" with { type: "json" }
 import { mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, serverBuiltin, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { observeInput } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
 export type ThreadTurnRole = "user" | "assistant" | "system"
@@ -241,6 +242,12 @@ const SavedColumns = Schema.Struct({
     .check(Schema.isMinLength(1), Schema.isMaxLength(32))
     .annotate({ description: "Names of the table columns to return after saving, in order. Only public fields the caller needs. No SQL." }),
 })
+const Observation = Schema.Struct({ input: Numbered })
+const observe = {
+  name: "observe",
+  description: "Select one numbered form value visible after saving. Check this exact text on an independent page. The original steps stay in order.",
+  input_schema: Schema.toJsonSchemaDocument(Observation, strict).schema,
+}
 const returnRow = {
   name: "write", description: "Add RETURNING to this write and review the saved fields. Leave the rest of the program unchanged.",
   input_schema: Schema.toJsonSchemaDocument(SavedColumns, strict).schema,
@@ -294,12 +301,13 @@ export interface CoordinatorContext {
   readonly entry?: string
   readonly choices?: boolean
   readonly allShown?: boolean
+  readonly observations?: boolean
   readonly correction?: "row" | "visitor" | "request" | "outcomes" | "confirm" | { readonly remaining: number }
   readonly repair?: "list" | "backend" | "database" | "sharing" | "selector" | "reload" | "control" | "assertion" | "compiler" | "test" | "form"
 }
 
 /** @throws {never} */
-export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices, allShown, correction }: CoordinatorContext) {
+export function coordinatorTools({ mode, phase, committed, entry, part, repair, choices, allShown, correction, observations }: CoordinatorContext) {
   const stage = entry ? {
     name: write.name,
     description: (entry === "src/App.tsx" ? "Give the imports and types in declarations, then the rest of src/App.tsx in sourceCode."
@@ -310,7 +318,8 @@ export function coordinatorTools({ mode, phase, committed, entry, part, repair, 
   if (correction === "confirm") return [{ ...confirmReview, description: "Summarize the staged checks and submit them for verification." }]
   if (correction && correction !== "outcomes") {
     const edit = correction === "row" ? returnRow : typeof correction === "object" ? extendJourney(correction.remaining) : write
-    return allShown ? [edit] : [edit, inspect]
+    const tools = correction === "visitor" && observations ? [observe, edit] : [edit]
+    return allShown ? tools : [...tools, inspect]
   }
   const review = choices ? reviewChoices : confirmReview
   const submit = !committed || !repair ? build : repair === "form" ? formRepair
@@ -724,8 +733,9 @@ export function parseGeneratedApp(rawText: string, hasApp = false, staged = fals
 
 /** @throws {never} */
 export function parseToolCall(call: { readonly name: string; readonly input: unknown }, hasApp: boolean, staged = false,
-  { entry, part, repairSource, options, insertion, statement, extension, confirm }: {
+  { entry, part, repairSource, options, insertion, statement, extension, confirm, visitor }: {
     confirm?: boolean
+    visitor?: string
     extension?: { readonly path: string; readonly source: string; readonly statuses: readonly number[]; readonly total: number }
     statement?: { readonly path: string; readonly sql: string; readonly source: string }
     insertion?: { readonly path: string; readonly tag: string; readonly handler: string }
@@ -747,6 +757,14 @@ export function parseToolCall(call: { readonly name: string; readonly input: unk
   if (call.name === inspect.name) {
     const query = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.toCodecJson(Inspect))(call.input, strict))
     return query && (query.paths.length || query.match?.trim()) ? { kind: "inspect", query } : undefined
+  }
+  if (call.name === observe.name) {
+    if (!visitor) return undefined
+    const choice = Option.getOrUndefined(Schema.decodeUnknownOption(Observation)(call.input, strict))
+    const content = choice && observeInput(visitor, choice.input, staged && part === "AppReview")
+    if (!content || content.length > 128 * 1024) return undefined
+    const files = [{ path: "server/check.mjs", content }]
+    return validFiles(files, sourcePath) ? { kind: "write", batch: { files } } : undefined
   }
   if (extension) {
     if (call.name !== write.name) return undefined

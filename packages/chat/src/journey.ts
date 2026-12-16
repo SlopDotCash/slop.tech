@@ -1,6 +1,6 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
 import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program } from "acorn"
-import { reviewBindings } from "../gen/chat.ts"
+import { mayObserveInput, reviewBindings } from "../gen/chat.ts"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -120,7 +120,7 @@ function steps(program: Program) {
   const entry = program.body.find(row => row.type === "ExportDefaultDeclaration")?.declaration
   if (entry?.type === "FunctionDeclaration" || entry?.type === "FunctionExpression" || entry?.type === "ArrowFunctionExpression") {
     const site = entry.params[1]
-    if (entry.body.type === "BlockStatement" && site?.type === "Identifier") return { site: site.name, body: entry.body.body }
+    if (entry.body.type === "BlockStatement" && site?.type === "Identifier") return { site: site.name, body: entry.body.body, end: entry.body.end - 1 }
   }
 }
 
@@ -165,22 +165,80 @@ function receiver(node: Expression | undefined, method: string) {
     member.property.type === "Identifier" && member.property.name === method && member.object.type !== "Super") return member.object
 }
 
+function syntaxNodes(program: Program) {
+  const nodes: AnyNode[] = []
+  const astNode = (value: unknown): value is AnyNode =>
+    !!value && typeof value === "object" && "type" in value && typeof value.type === "string"
+  function visit(value: unknown) {
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child)
+    } else if (astNode(value)) {
+      nodes.push(value)
+      for (const child of Object.values(value)) visit(child)
+    }
+  }
+  visit(program)
+  return nodes
+}
+
 function bindingIssue(program: Program, path: string) {
-  let position: number | undefined
-  JSON.stringify(program, (_key: string, node: AnyNode | null | string | number | boolean | bigint) => {
-    if (position !== undefined || typeof node === "bigint") return undefined
-    if (!node || typeof node !== "object" || node.type !== "CallExpression") return node
+  for (const node of syntaxNodes(program)) {
+    if (node.type !== "CallExpression") continue
     const first = receiver(node, "bind")
-    if (!first) return node
+    if (!first) continue
     const base = receiver(first, "bind")
     const database = receiver(base ?? first, "prepare")
     const d1 = database?.type === "MemberExpression" && !database.computed && !database.optional &&
       database.object.type === "Identifier" && database.object.name === "env" &&
       database.property.type === "Identifier" && database.property.name === "DB"
-    if (reviewBindings(path, d1, !!base)) position = node.callee.end
-    return node
-  })
-  return position
+    if (reviewBindings(path, d1, !!base)) return node.callee.end
+  }
+}
+
+function filledInputs(program: Program) {
+  const inputs = new Set<string>()
+  for (const node of syntaxNodes(program)) {
+    if (node.type !== "BlockStatement") continue
+    const constants = new Map<string, string>()
+    for (const statement of node.body) {
+      if (statement.type === "VariableDeclaration" && statement.kind === "const") {
+        for (const { id, init } of statement.declarations) {
+          if (id.type === "Identifier" && init?.type === "Literal" && typeof init.value === "string") constants.set(id.name, init.value)
+        }
+      }
+      if (statement.type !== "ExpressionStatement" || statement.expression.type !== "AwaitExpression") continue
+      const call = statement.expression.argument
+      if (call.type !== "CallExpression") continue
+      const target = receiver(call, "fill")
+      if (!target) continue
+      const field = call.arguments[target.type === "CallExpression" ? 0 : 1]
+      const value = field?.type === "Literal" ? field.value : field?.type === "Identifier" ? constants.get(field.name) : undefined
+      if (typeof value === "string" && value.trim() && value.length <= 140) inputs.add(value)
+    }
+  }
+  return [...inputs].slice(0, 6)
+}
+
+/** @throws {never} */
+export function visitChoices(source: string) {
+  try {
+    const program = parse(source, moduleOptions)
+    const entry = steps(program)
+    if (!entry || entry.site !== "site" || /\botherVisitor\b/.test(source) ||
+      entry.body.some(row => row.type === "ReturnStatement" || row.type === "ThrowStatement")) return
+    const inputs = filledInputs(program)
+    return inputs.length ? { inputs, end: entry.end } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function observeInput(source: string, choice: number, reviewingVisitor: boolean) {
+  const visit = visitChoices(source)
+  if (!visit || !mayObserveInput(reviewingVisitor, visit.inputs.length, choice)) return
+  const value = JSON.stringify(visit.inputs[choice - 1])
+  const check = "\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText(" + value + ", { exact: true }).first().waitFor()\n"
+  return source.slice(0, visit.end) + check + source.slice(visit.end)
 }
 
 /** @throws {never} */

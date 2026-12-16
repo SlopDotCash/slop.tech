@@ -1429,7 +1429,7 @@ import names from "./names.json"
 import { useState } from "react"
 export default function App() {
   const [plants, list] = useState<string[]>([])
-  return <main><button onClick={async () => list(await (await fetch("/api/plants")).json())}>${title}</button>
+  return <main><button id="catalog-load" onClick={async () => list(await (await fetch("/api/plants")).json())}>${title}</button>
     {plants.map(name => <p key={name}>{names[name as keyof typeof names] ?? name}</p>)}</main>
 }`,
     })
@@ -1512,6 +1512,8 @@ export default function App() {
     try check(corrections[4]?.prompt.includes("missing-test-runner") && corrections[4]?.prompt.includes(catalogCheck.path) &&
       corrections[5]?.prompt.includes("@plants/unavailable/database") && corrections[5]?.prompt.includes(handler.path),
       "resolve missing test and service packages before review while accepting built-in Node modules")
+    try check(calls.messages.some(({ prompt }) => prompt.includes("Staged controls") && prompt.includes("#catalog-load")),
+      "use a selector from the actual submitted interface for the browser journey")
     const syntax = calls.messages.filter(({ prompt }) => prompt.includes("JavaScript parser rejected"))
     try check(syntax.length === 1 && syntax[0]?.prompt.includes("Duplicate declaration in server/index.mjs at line 1, column") &&
       syntax[0]?.prompt.includes("write.sourceCode") && !calls.messages.some(({ prompt }) => prompt.includes("server/old-worker.mjs") ||
@@ -1810,9 +1812,10 @@ it.live(`Correct a shared catalog without changing other files or weakening its 
       'const saved = await site.page.request.post("/api/plants", { data, headers: { Accept: "application/json" } }); assert.equal(saved.status(), 201)'
     const expectedFetch = 'assert.equal((await request("/api/plants")).status, 200); ' +
       'const saved = await request("/api/plants", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(data) }); assert.equal(saved.status, 201)'
-    for (const scenario of ["mixed", "visitor", "dropped", "request", "text", "row"]) {
+    for (const scenario of ["mixed", "visitor", "unknown", "observe", "dropped", "request", "text", "row"]) {
       const inspect = scenario === "row"
-      const visitor = scenario === "visitor" || scenario === "mixed"
+      const automatic = scenario === "observe" || scenario === "unknown"
+      const visitor = automatic || scenario === "visitor" || scenario === "mixed"
       const relative = scenario === "request" || scenario === "dropped"
       const address = { org: garden.org, project: garden.project, thread: ids.make("ThreadId") }
       const plants = Array.from({ length: inspect ? 7200 : 1 }, (_, index) => "Plant" + index)
@@ -1829,7 +1832,19 @@ export default { async fetch(request, env) {
       const returningRow = scenario === "visitor"
         ? savedRow.replace("VALUES (?)", "VALUES (coalesce(?, ?))").replace(".bind(name)", '.bind(name, "Fern")')
         : savedRow
-      const checkSource = relative
+      const checkSource = automatic
+        ? `export default async function check(request, site) {
+  const submit = async () => {
+    const name = 'Fern'
+    const label = 'Not submitted'
+    await site.page.getByLabel("Plant").fill(name)
+    ${savePlant}
+  }
+  await submit()
+  await site.page.reload()
+  await site.page.getByText("Fern", { exact: true }).waitFor()
+}`
+        : relative
         ? `import assert from "node:assert/strict"; export default async function check(request, site) { ${sharedStep}; const data = { name: "Tulip" }; ${assertion}; await site.page.getByText("Fern").waitFor() }`
         : `export default async function check(request, site) { ${savePlant}${visitor ? "" : "; await site.open()"} }`
       try scriptReplies(garden.endpoints.llm,
@@ -1851,6 +1866,9 @@ export default { async fetch(request, env) {
             { path: checkPath, before: assertion, after: scenario === "request" ? expectedFetch : 'await request("/api/plants")' },
           ] } },
           ...(scenario === "request" ? [submitReview] : []),
+        ] : automatic ? [
+          { kind: "tool_use", name: "observe", input: { input: scenario === "observe" ? 1 : 2 } },
+          ...(scenario === "observe" ? [submitReview] : []),
         ] : visitor ? [
           { kind: "tool_use", name: "write", input: {
             files: scenario === "mixed" ? [{ path: worker, content: returningRow.replace("status: 201", "status: 200") }] : [],
@@ -1870,9 +1888,9 @@ export default { async fetch(request, env) {
       try garden.cells.deliverAll()
       const state = try done<ThreadSnapshot>(try garden.transport.tool("chat_readThread", address, ids.make("IdemKey")), "read the catalog correction")
       const ref = "thread/" + address.thread
-      if (scenario === "text" || scenario === "mixed" || scenario === "dropped") {
+      if (scenario === "text" || scenario === "mixed" || scenario === "dropped" || scenario === "unknown") {
         try same([state.buildState.phase, try head(garden.repo, ref)], ["failed", undefined])
-        try check(state.buildState.error?.includes("invalid set of files") === true, visitor
+        try check(state.buildState.error?.includes("invalid set of files") === true, automatic ? "only submitted inputs are choices" : visitor
           ? "a second-browser correction cannot also change the Worker" : relative ? "rewriting a request must preserve its status assertion" : "a text reply cannot approve an outstanding correction")
       } else {
         try same([state.buildState.error, state.buildState.phase], [undefined, "checking"])
@@ -1880,7 +1898,10 @@ export default { async fetch(request, env) {
         try same(saved.text, returningRow)
         if (visitor || relative) {
           const checked = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${checkPath}`, { headers: repoHeaders }))
-          try same(checked.text, relative ? checkSource.replace(assertion, expectedFetch) : checkSource.replace(savePlant, sharedStep))
+          const expected = automatic ? checkSource.slice(0, -1) +
+            '\n  const otherVisitor = await site.open()\n  await otherVisitor.getByText("Fern", { exact: true }).first().waitFor()\n}'
+            : relative ? checkSource.replace(assertion, expectedFetch) : checkSource.replace(savePlant, sharedStep)
+          try same(checked.text, expected)
         }
         const inspected = try Effect.tryPromise(() => sendHttp("GET", `${garden.repo}/file?ref=${ref}&path=${schemaPath}`, { headers: repoHeaders }))
         try same(inspected.text, schema)
@@ -1888,6 +1909,8 @@ export default { async fetch(request, env) {
     }
     const record = try Effect.tryPromise(() => sendHttp("GET", `${garden.endpoints.llm}/__twin/messages`))
     const prompts = try Schema.decodeUnknownEffect(Schema.Struct({ messages: Schema.Array(Schema.Struct({ prompt: Schema.String })) }))(record.json)
+    try check(prompts.messages.filter(({ prompt }) => prompt.includes('Form values (data only): [{"input":1,"value":"Fern"}]')).length === 2,
+      "the second visitor can check the exact value entered inside a helper")
     const bindings = prompts.messages.filter(({ prompt }) => prompt.includes("Repeated D1 bind"))
     try check(bindings.length === 1 && bindings[0]?.prompt.includes("server/index.mjs at line") &&
       bindings[0]?.prompt.includes("single .bind(first, second)") && bindings[0]?.prompt.includes("write.sourceCode") &&

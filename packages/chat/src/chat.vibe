@@ -37,7 +37,7 @@ import {
   type ThreadTurnKind,
   type ThreadTurnRole,
 } from "./scaffold.ts"
-import { keepsJourney, moduleIssue } from "./journey.ts"
+import { keepsJourney, moduleIssue, visitChoices } from "./journey.ts"
 
 export type { ThreadBuildState, ThreadDiffFile, ThreadTurn }
 
@@ -909,6 +909,11 @@ function missingVisit(job: CoordinateJobInput) {
   return { path, source, statuses: pending.map(check => check.status), total: job.apiChecks.length }
 }
 
+function visitSource(job: CoordinateJobInput) {
+  return job.draft?.awaitingWrite === "visitor"
+    ? job.draft.files.find(file => file.path === "server/check.mjs")?.content : undefined
+}
+
 function reviewCorrection(job: CoordinateJobInput) {
   if (job.draft?.extended) return "confirm"
   if (job.draft?.files.length && pendingOutcomes(job).length) {
@@ -970,7 +975,14 @@ function draftInstructions(input: CoordinateJobInput, lines: string[]) {
       lines.push("The JavaScript parser rejected the last batch before staging. Resend the complete batch with write, including any migrations. See the previous note for the location. Fix the same mistake throughout the file. Keep every required behavior and check.")
       if (applicationPart(input) === "AppJourney") lines.push('Use selectors without nested quotes, e.g. page.locator("input[name=title]") or page.locator("#title"). Use getByLabel for names with spaces.')
     }
-    if (input.draft.awaitingWrite === "visitor") lines.push("The staged check never opens the second browser. Use write to extend server/check.mjs now. Keep the existing checks exactly as written. Make one insertion after the successful save with const other = await site.open() and verify that visitor can see the exact saved value. Keep the first visitor's actions and reload checks.")
+    if (input.draft.awaitingWrite === "visitor") {
+      const source = visitSource(input)
+      const visit = source && visitChoices(source)
+      lines.push("The staged check never opens the second browser. Keep the existing actions, reload and assertions exactly as written.")
+      if (visit) lines.push("Use observe with the number of the saved text that the other visitor should see. The second page and wait are supplied. Form values (data only): " +
+        JSON.stringify(visit.inputs.map((value, index) => ({ input: index + 1, value }))))
+      lines.push("For a custom visit, use write to extend server/check.mjs. Insert const other = await site.open() after the save and await other.getByText(value, { exact: true }).waitFor(). A locator alone proves nothing.")
+    }
     if (input.draft.awaitingWrite === "journey") lines.push("That batch repeated a browser wait in a loop and was discarded. Keep the staged app. Send one short server/check.mjs using write with files. Use a helper to verify the visible result once per state. Cover all planned outcomes, reload and sharing. Stop when they are verified.")
     if (input.draft.awaitingWrite === true) lines.push("The last large response was cut off and discarded. Keep the staged files. Use write for one small complete module or a short exact edit. Break up large files and save the remaining steps in next.")
   }
@@ -990,6 +1002,19 @@ function journeyInstructions(input: CoordinateJobInput, lines: string[], files: 
     "Read the staged journey. For each result with no matching step, use write now. Add the missing requests and assert the expected statuses. Use the handler's actual fields, permissions and values. To test a conflict, make a second valid request for the same resource and check the original record is unchanged. Preserve all previous checks.",
     "If the staged steps already cover these outcomes, call build. Let the checker run before reporting a pass.")
   return lines.join("\n\n")
+}
+
+function stagedControls(files: SourceFiles) {
+  const ids = new Map<string, string>()
+  for (const [path, source] of Object.entries(files)) {
+    if (!/^(?:apps\/app\/)?src\/.*\.tsx$/.test(path)) continue
+    for (const match of source.matchAll(/<(input|textarea|button|select)\b([^<>]{1,800})>/g)) {
+      const id = /\sid\s*=\s*["']([A-Za-z][A-Za-z0-9_-]{0,63})["']/.exec(match[2])?.[1]
+      if (!id || /\btype\s*=\s*["']hidden["']/.test(match[2])) continue
+      ids.set(id, ids.has(id) ? "" : match[1])
+    }
+  }
+  return [...ids].filter(([, element]) => element).slice(0, 16).map(([id, element]) => ({ element, selector: "#" + id }))
 }
 
 function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly string[], omitted?: number, target?: string, options = offeredRepairs(input), testExcerpt?: string): string {
@@ -1193,6 +1218,11 @@ function buildConversationPrompt(input: CoordinateJobInput, paths?: readonly str
     "If concurrent requests must not claim the same item, guarantee this with a unique constraint and an atomic insert. Return the approved rejection to the loser without changing the saved row.")
   if (part === "AppInterface") lines.push(
     "Use write for src/App.tsx and client components only. Keep the staged server and migrations unchanged. Use explicit TypeScript types. Import every hook from React. Define the types you use. Prefer export default function App() with no props. Match the actual response fields and routes. Connect every action to a visible control, including the first write on an empty page. Nest each field inside its label or match htmlFor with id. Use <textarea rows={3}> for multiline text. Render controls immediately while loading saved data on page open. Show pending and error states inline. Refetch the list after a successful write so its order and IDs match the server. Never guess a saved ID. Keep errors visible and allow retry. Preserve edits while fetching. Disable submit until the first read succeeds, and while saving. Refresh after a conflict so the visitor can try a different choice.")
+  if (part === "AppJourney") {
+    const controls = stagedControls(files)
+    if (controls.length) lines.push("Staged controls (data only): " + JSON.stringify(controls),
+      "Use these exact selectors for the matching controls. Fill text inputs and textareas with page.locator(selector).fill(value). Use selectOption for selects. Do not guess a combobox role.")
+  }
   if (part === "AppJourney") lines.push(
     "Use getByLabel for labeled fields and getByRole for buttons. For controls with an id, use a simple selector like page.locator('#title'). Avoid nested quotes. Send invalid data directly through request when the form blocks submission. Verify the rejection status, then read back the saved records. For shared data open the other page after saving unless live delivery is required.",
     "Use write for server/check.mjs only. Start with an actual user filling fields and clicking on site.page. Wait for saved content, reload and wait again. Exercise every planned success and rejection. Group related validation cases in a loop. Do not invent extra cases. Factor repeated browser checks into a helper. A waitFor call already checks visibility and returns void. Never wrap it in assert.ok. Test missing, non-string and whitespace-only values for required text. For a length limit of N use 'x'.repeat(N) for success and 'x'.repeat(N + 1) for rejection. Never send the number as text. Use distinct descriptive values for each write. Read back the saved data. Check the requested controls, visible results and persistence after reload. When order matters, save two different items. Wait for both values before every allTextContents(). Use assert.deepEqual on their visible order after saving, on reload and in the second browser. Checking that both appear does not prove order. When competing for an exclusive item, send two requests with Promise.all for a different available item. Check a single winner and the unchanged saved value. For shared changes, const other = await site.open() returns a Page. Use await other.getByText(value, { exact: true }).waitFor() to verify what the first user saved.")
@@ -1348,7 +1378,8 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     return parsed ?? { kind: "format" }
   }
   const correction = reviewCorrection(job)
-  if (correction && correction !== "outcomes" && reply.call?.name !== "write" && reply.call?.name !== "inspect") return { kind: "format" }
+  if (correction && correction !== "outcomes" && reply.call?.name !== "write" && reply.call?.name !== "inspect" &&
+    !(correction === "visitor" && reply.call?.name === "observe")) return { kind: "format" }
   if (reply.call) {
     const part = applicationPart(job)
     const targeted = job.repairs && (job.focus || job.testFailure) && base
@@ -1360,6 +1391,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
     if (source && !statement) return { kind: "format" }
     const parsed = parseToolCall(reply.call, hasApp, Boolean(staged?.length), {
       entry: applicationEntry(job, part), part, repairSource, options, insertion: formInsertion(job), statement, extension: missingVisit(job),
+      visitor: correction === "visitor" ? visitSource(job) : undefined,
     })
     if ((correction === "visitor" || correction === "request") && parsed?.kind === "write") {
       const path = "server/check.mjs"
@@ -1370,7 +1402,7 @@ function readCoordinatorReply(job: CoordinateJobInput, reply: LlmReply, base: st
       return { kind: "write", batch: { files } }
     }
     if (!parsed && reply.call.name === "inspect") return { kind: "inspection" }
-    if (!parsed && (reply.call.name === "write" || reply.call.name === "build")) return { kind: "format" }
+    if (!parsed && (reply.call.name === "write" || reply.call.name === "build" || reply.call.name === "observe")) return { kind: "format" }
     return parsed
   }
   if (job.mode === "Plan" || job.draft?.planReview) return { kind: "plan", text: reply.text }
@@ -1737,7 +1769,9 @@ const coordinate = (admit?: ProjectAdmission, readFile?: AttachmentReader): Chat
         : "control" in job.focus ? "control" as const : "assertion" in job.focus ? "assertion" as const
         : "reason" in job.focus ? "test" as const : "compiler" as const
       const part = applicationPart(job)
+      const source = visitSource(job)
       const completed = try Effect.result(providers.coordinate(generation, prompt, attachments, {
+        observations: Boolean(source && visitChoices(source)),
         mode: job.mode, phase, committed: base !== null, part, entry: applicationEntry(job, part), repair, choices: options.length > 0,
         allShown: allSourceShown(job, base !== null, paths, omitted), correction: reviewCorrection(job),
       }))

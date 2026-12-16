@@ -466,8 +466,19 @@ browser, return the draft to the agent once. Keep the first visitor's
 steps and all assertions. Ask it to read back the saved value through
 the other visitor's screen. Do not use this hint for imports, checks
 that delegate to a helper module or a second recovery without progress.
-Only the running application can establish whether the browsers share
-a saved change. At review, lead with confirmation for complete work.
+When drafting the browser journey, identify the form controls that have
+simple, distinct IDs in the staged screens. Use them as suggestions.
+The browser must still find those controls and exercise the form.
+When a missing visitor needs a correction, the agent can select one
+of up to six short values the journey fills in by literal text. Use
+only the submitted journey in this draft. Keep the values as data.
+Append a new page and a wait for that exact text to be visible there.
+Keep all original actions and assertions. Refuse an invalid selection,
+a change outside the check, or an insertion that would not preserve
+the original journey. Continue to allow a custom insertion when the
+second visitor needs additional steps. Only the running application can
+establish whether the browsers share a saved change. At review, lead
+with confirmation for complete work.
 When a database result, browser request or missing visitor returns for
 correction, offer the edit and any needed inspection. Keep confirmation
 for the review after the change. Keep the source and the same plan.
@@ -914,6 +925,14 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def mayObserveInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
+  reviewingVisitor and inputs <= 6 and 1 <= choice and choice <= inputs
+
+pure def lawObserveOnlySubmittedInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
+  (mayObserveInput(reviewingVisitor, inputs, choice) implies
+    (reviewingVisitor and choice >= 1 and choice <= inputs and 1 <= inputs and inputs <= 6)) and
+  mayObserveInput(true, 1, 1) and mayObserveInput(true, 6, 6) and not(mayObserveInput(false, 1, 1))
 
 pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
