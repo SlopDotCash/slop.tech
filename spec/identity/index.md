@@ -936,7 +936,10 @@ it only while its data is still kept. The workspace record sends its
 decision to every registered project in that organization, including
 projects without a production address. A change on a member record
 cannot delete or restore projects. Delivery retries after an interruption
-and resumes after a restart. Restoring brings
+and resumes after a restart. The sequence of decisions determines
+their order even when they share a timestamp. An accepted restore
+protects a project's data while delivery is pending, even beyond day 30.
+Restoring brings
 back, whole, every project that closing it deleted, and no other
 ([Projects](../projects/index.md#closing-the-organization-deletes-each-of-its-projects-at-once-and-each-is-kept-30-days-as-any-deleted-project-is)).
 Restoring undoes a change, so it is not on the approval list and asks for no
@@ -987,6 +990,10 @@ workspace record can authorize that purge. A member record cannot start
 the retention timer or refund the workspace. A legacy automatic closure
 without verified notice must be held for review. Restoring the workspace
 or closing it explicitly clears the automatic closure marker.
+Only an accepted workspace purge with the original owner's closure on
+record confirms the deadline to projects. Send that confirmation to
+each project, including a late registration or a project that missed
+the closure. A missing receipt cannot authorize erasure.
 
 ```quint
 pure val retentionDays = 30
@@ -1406,6 +1413,11 @@ pure val emitIdentityOrgRestoredProjects: W::Wire = {
   name: "identityOrgRestoredProjects", side: W::Emit, from: "identity",
   after: Set("restore"), to: "projects",
   does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val emitIdentityOrgPurgedProjects: W::Wire = {
+  name: "identityOrgPurgedProjects", side: W::Emit, from: "identity",
+  after: Set("purge"), to: "projects",
+  does: "confirmOrganizationPurge", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val emitIdentityPurgeRefundsBilling: W::Wire = {
   name: "identityPurgeRefundsBilling", side: W::Emit, from: "identity",

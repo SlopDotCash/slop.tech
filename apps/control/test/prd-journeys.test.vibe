@@ -2294,6 +2294,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try cells.settle()
           }
           const unlisted = ids.make("ProjectId")
+          const enrolling = ids.make("ProjectId")
           const removed = ids.make("ProjectId")
           const lifecycle = (id: ProjectId) => effect {
             const target = try cells.at({ kind: "project", org, project: id })
@@ -2331,7 +2332,6 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try older.command({ kind: "outside", type: "cron.projects_purge_30d", id: "early-project-purge",
               body: { sweep: "daily", now: try cells.clock.now, bucket: 1, target: removed, days: 30 } })
             try same(try lifecycle(removed), ["Deleted", false, 0])
-            const enrolling = ids.make("ProjectId")
             unavailable = true
             try session.tool("projects_create", { org, project: enrolling, origin: "Named", name: "Delayed" }, ids.make("IdemKey"))
             try cells.settle()
@@ -2726,16 +2726,55 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
             try cells.advance(29 * dayMs)
             try wake()
             try same(try lifecycle(unlisted), ["Deleted", true, 29])
+            const missed = ids.make("ProjectId")
+            const forwardLifecycle = deliver
+            const lateRestores: Signal[] = []
+            let recovering = false
+            let blocked = true
+            deliver = (signal) => effect {
+              if (signal.to.kind === "project" && signal.body.kind === "wire") {
+                if (signal.body.wire === "identityOrgRestoredProjects" &&
+                    (signal.to.project === enrolling || (!recovering && signal.to.project === unlisted))) {
+                  lateRestores.push(signal)
+                  throw { kind: "Unreachable" as const }
+                }
+                if (blocked && ((signal.to.project === missed && signal.body.wire === "identityOrgClosedProjects") ||
+                    (signal.to.project === unlisted && signal.body.wire === "identityOrgPurgedProjects"))) {
+                  throw { kind: "Unreachable" as const }
+                }
+              }
+              return try forwardLifecycle(signal)
+            }
             try session.tool("identity_restore", { org }, ids.make("IdemKey"))
             try cells.settle()
+            try cells.crash({ kind: "project", org, project: unlisted })
+            try cells.crash({ kind: "org", org })
+            try cells.advance(2 * dayMs)
+            try wake()
+            try same(try lifecycle(unlisted), ["Deleted", true, 29])
+            recovering = true
+            try cells.advance(minuteMs)
             try same(try lifecycle(unlisted), ["Active", false, 29])
+            try session.tool("projects_create", { org, project: missed, origin: "Named", name: "Unavailable" }, ids.make("IdemKey"))
+            try cells.settle()
             try confirmRemoval("identity_closeOrganization", { org })
+            try check(lateRestores.length >= 2, "both unavailable projects received a restore attempt")
+            for (const signal of lateRestores) try forwardLifecycle({ ...signal, id: `stale:${signal.id}` })
+            try same(try lifecycle(enrolling), ["Deleted", true, 0])
+            try same(try lifecycle(unlisted), ["Deleted", true, 0])
+            try same(try lifecycle(missed), ["Active", false, 0])
             try cells.crash({ kind: "project", org, project: unlisted })
             try cells.advance(30 * dayMs - minuteMs)
             try wake()
             try same(try lifecycle(unlisted), ["Deleted", true, 29])
             try cells.advance(minuteMs)
-            try same(try lifecycle(unlisted), ["Purged", false, 30])
+            try same(try lifecycle(unlisted), ["Deleted", true, 29])
+            try same(try lifecycle(enrolling), ["Purged", false, 30])
+            try cells.crash({ kind: "org", org })
+            blocked = false
+            try cells.advance(minuteMs)
+            for (const id of [unlisted, missed]) try same(try lifecycle(id), ["Purged", false, 30])
+            deliver = forwardLifecycle
           }
         }, effect {
           routesDb.close()

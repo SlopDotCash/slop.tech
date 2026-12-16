@@ -767,10 +767,15 @@ when it becomes active. A failed delivery to one project cannot prevent
 delivery to the others. Ignore decisions older than the last one applied.
 During retention a production address stopped by organization closure
 returns 503. A project deleted independently stays unavailable with 404.
-Neither permits a preview.
+Neither permits a preview. When a new owner closure supersedes an
+undelivered restore, restart retention at that new decision without
+reactivating the project. A duplicate closure cannot restart retention.
 
 ```quint
-pure def canRemoveWithOrganization(p: Project, by: Actor): bool = by == Owner and p.phase == Active
+pure val retentionDays = 30
+
+pure def canRemoveWithOrganization(p: Project, by: Actor): bool =
+  by == Owner and (p.phase == Active or (p.phase == Deleted and p.byOrganization and p.daysDeleted < retentionDays))
 pure def removeWithOrganization(p: Project, by: Actor): Project = { ...remove(p, by), byOrganization: true }
 
 pure def stepOrganizationOwnsDeletion(before: Project, via: str, after: Project): bool =
@@ -809,17 +814,22 @@ pure val eval_witness_sometimesDeletedForAnEmptyWallet =
 Only the purge ever takes a part away. Count 30 full days from the recorded
 deletion, or from the owner's decision when the organization closes.
 A sweep can check the deadline but cannot add elapsed days. A delayed
-delivery, retry or restart cannot reset the deadline.
+delivery, retry or restart cannot reset the deadline. A project deleted
+with its organization counts only the first 29 days locally. It keeps
+the project recoverable until the workspace confirms its own purge.
+A timely restore still applies if it arrives after day 30. Projects
+deleted independently use the full 30-day local clock.
 
 ```quint
-pure val retentionDays = 30
 pure val daysValues = Set(1, 10, 30)
 
 pure def atMost(a: int, b: int): int = if (a < b) a else b
 
-pure def canElapse(p: Project, days: int): bool = days > 0 and p.phase == Deleted
+pure def localRetention(p: Project): int = if (p.byOrganization) retentionDays - 1 else retentionDays
+pure def canElapse(p: Project, days: int): bool =
+  days > 0 and p.phase == Deleted and (not(p.byOrganization) or p.daysDeleted < localRetention(p))
 pure def elapse(p: Project, days: int): Project =
-  { ...p, daysDeleted: atMost(p.daysDeleted + days, retentionDays) }
+  { ...p, daysDeleted: atMost(p.daysDeleted + days, localRetention(p)) }
 
 pure def alwaysDaysWithinRetention(p: Project): bool = 0 <= p.daysDeleted and p.daysDeleted <= retentionDays
 
@@ -909,6 +919,19 @@ An export already saved by the owner stays with the owner. The project
 clears its own export record.
 
 ```quint
+pure def canConfirmOrganizationPurge(p: Project, by: Actor): bool =
+  by == Sweeper and p.phase == Deleted and p.byOrganization and p.daysDeleted < retentionDays
+pure def confirmOrganizationPurge(p: Project, by: Actor): Project =
+  { ...p, daysDeleted: retentionDays }
+
+pure def stepWorkspaceConfirmsDeadline(before: Project, via: str, after: Project): bool =
+  (before.phase == Deleted and before.byOrganization and before.daysDeleted < retentionDays and
+    after.daysDeleted >= retentionDays) implies via == "confirmOrganizationPurge"
+
+pure val eval_witness_canConfirmOrganizationPurge =
+  (("create", Named, Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner), ("provision", Owner),
+   ("removeWithOrganization", Owner), ("elapse", 30, Sweeper), ("confirmOrganizationPurge", Sweeper))
+
 pure def canPurge(p: Project, by: Actor): bool =
   by == Sweeper and p.phase == Deleted and p.daysDeleted >= retentionDays
 pure def purge(p: Project, by: Actor): Project =
@@ -1027,6 +1050,11 @@ pure val acceptIdentityOrgRestoredProjects: W::Wire = {
   name: "identityOrgRestoredProjects", side: W::Accept, from: "identity",
   after: Set("restore"), to: "projects",
   does: "restoreWithOrganization", as: "Owner", onRefused: W::Drop, machine: reflected
+}
+pure val acceptIdentityOrgPurgedProjects: W::Wire = {
+  name: "identityOrgPurgedProjects", side: W::Accept, from: "identity",
+  after: Set("purge"), to: "projects",
+  does: "confirmOrganizationPurge", as: "Sweeper", onRefused: W::Drop, machine: reflected
 }
 pure val acceptBillingEmptyWalletProjects: W::Wire = {
   name: "billingEmptyWalletProjects", side: W::Accept, from: "billing",

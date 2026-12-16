@@ -42,6 +42,7 @@ import {
   emitIdentityMemberLeftChat,
   emitIdentityOrgClosedProjects,
   emitIdentityOrgRestoredProjects,
+  emitIdentityOrgPurgedProjects,
   emitIdentityPurgeRefundsBilling,
   emitIdentityReinstateKeys,
   emitIdentityStopBuildingAgents,
@@ -432,6 +433,12 @@ const identityEmits = [
   emit(
     emitIdentityOrgRestoredProjects.instance,
     (after: Org) => ({ phase: after.phase }),
+    (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
+  ),
+  emit(
+    emitIdentityOrgPurgedProjects.instance,
+    (after: Org, _before: unknown, _detail: unknown, key: InstanceKey) =>
+      key === defaultKey && after.phase === "Purged" && !after.closedDormant ? { purged: true as const } : undefined,
     (_msg, from) => projectTargetForOrg(from, defaultProjectForOrg(orgOf(from)) as unknown as InstanceKey),
   ),
   emit(emitIdentityPurgeRefundsBilling.instance, (after: Org) => ({ refunded: after.balanceRefunded }), sameOrg),

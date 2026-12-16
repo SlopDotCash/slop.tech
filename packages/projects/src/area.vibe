@@ -239,7 +239,8 @@ const projectsLens: Lens<Project, Project, ProjectDetail> = {
 function projectClock(state: Project, _last: Instant, now: Instant, ticks: TimerTicks, _event: Event | undefined, store: Pick<SqlDriver, "rows">, key: InstanceKey) {
   const events: Array<Event> = []
   if (state.phase !== "Deleted") return { events }
-  const remaining = gen.retentionDays - state.daysDeleted
+  const remaining = gen.localRetention(state) - state.daysDeleted
+  if (state.byOrganization && remaining <= 0) return { events }
   const [source] = state.byOrganization ? store.rows<{ readonly closed: number | null }>(`
     SELECT json_extract(cause, '$.at') AS closed FROM log WHERE area = 'projects' AND key = ?
     AND json_extract(event, '$.type') = 'removeWithOrganization' ORDER BY seq DESC LIMIT 1`, key) : []
@@ -248,9 +249,9 @@ function projectClock(state: Project, _last: Instant, now: Instant, ticks: Timer
     ? ticks("deleted", DAY_MS, { wakeAfter: remaining })
     : Math.floor((now - closed) / DAY_MS) - state.daysDeleted
   if (days > 0) events.push({ type: "elapse", days: Math.min(days, remaining) })
-  if (days >= remaining) events.push({ type: "purge" })
+  if (!state.byOrganization && days >= remaining) events.push({ type: "purge" })
   const next = closed === undefined || closed === null ? undefined
-    : Math.max(now + 1, closed + gen.retentionDays * DAY_MS) as Instant
+    : Math.max(now + 1, closed + gen.localRetention(state) * DAY_MS) as Instant
   return { events, next }
 }
 
@@ -620,6 +621,21 @@ export const projects = defineArea({
       EmptyWireMsg,
       () => ({ event: { type: "restoreWithOrganization" as const } satisfies Event, detail: undefined }),
       () => succeed("Owner" as Actor),
+    ),
+    accept<Event, Actor, undefined, { readonly purged: true }>(
+      gen.acceptIdentityOrgPurgedProjects.instance,
+      Schema.Struct({ purged: Schema.Literal(true) }),
+      (_msg, cause, key, target) => effect {
+        if (cause.area !== "identity" || cause.key !== "" || cause.cell.kind !== "org" ||
+            target.kind !== "project" || target.org !== cause.cell.org || String(key) !== target.project) return []
+        const state = try baseProjectsLens.load(key)
+        if (!gen.canConfirmOrganizationPurge(state, "Sweeper")) return []
+        return [
+          { event: { type: "confirmOrganizationPurge" as const } satisfies Event, detail: undefined },
+          { event: { type: "purge" as const } satisfies Event, detail: undefined },
+        ]
+      },
+      () => succeed("Sweeper" as Actor),
     ),
     accept(
       gen.acceptBillingEmptyWalletProjects.instance,

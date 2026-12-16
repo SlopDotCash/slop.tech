@@ -3,7 +3,7 @@ import { graceHours } from "@vc/billing"
 import { decodeRouteRecord, ensureDomainAliases, productionRouteKey, storeProductionPolicy, storeProjectPolicy } from "@vc/dispatch"
 import type { DispatchConfig, DomainService } from "@vc/hosting"
 import { CellStore, cellName, ids } from "@vc/kit"
-import { canRemoveWithOrganization, canRestoreWithOrganization, parseProject, projectHistory } from "@vc/projects"
+import { canConfirmOrganizationPurge, canRemoveWithOrganization, canRestoreWithOrganization, parseProject, projectHistory, retentionDays } from "@vc/projects"
 import { purgeProjectFiles } from "./attachments.vibe"
 import type { Cells } from "./cells.vibe"
 import { edgeViewer } from "./edge.auth.vibe"
@@ -280,7 +280,7 @@ function publishProjectPolicy(db: D1DatabaseLike, courier: CourierShape, hasSwar
         const closure = Effect.tryPromise(async () => {
           const installed = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_org_lifecycle'").bind().first()
           if (!installed) return null
-          const row = await db.prepare("SELECT seq, at, closed FROM dispatch_org_lifecycle WHERE org_id = ?").bind(cell.org).first()
+          const row = await db.prepare("SELECT seq, at, phase, closureSeq, closureAt FROM dispatch_org_lifecycle WHERE org_id = ?").bind(cell.org).first()
           return row ? Schema.decodeUnknownSync(Closure)(row) : null
         }) catch () => undefined
         if (closure === undefined || (closure && !(try deliverClosure(courier, cell.org, cell.project, closure, seq)))) pending = true
@@ -310,23 +310,33 @@ function publishProjectPolicy(db: D1DatabaseLike, courier: CourierShape, hasSwar
 // spec/projects/index.md, "Closing the organization deletes each of its projects at once, and each is kept 30 days as any deleted project is"; spec/projects/index.md, "Restoring the organization restores each project its closing deleted, whole, and no other"
 const closeProjects = "identityOrgClosedProjects"
 const restoreProjects = "identityOrgRestoredProjects"
-const projectWires = new Set([closeProjects, restoreProjects])
-const Closure = Schema.Struct({ seq: Schema.Int, at: Schema.Int, closed: Schema.Literals([0, 1]) })
+const purgeProjects = "identityOrgPurgedProjects"
+const projectWires = new Set([closeProjects, restoreProjects, purgeProjects])
+const Closure = Schema.Struct({
+  seq: Schema.Int, at: Schema.Int, phase: Schema.Literals(["Active", "Deleted", "Purged"]),
+  closureSeq: Schema.NullOr(Schema.Int), closureAt: Schema.NullOr(Schema.Int),
+})
+const purgedWorkspace = Schema.is(Schema.Struct({ phase: Schema.Literal("Purged"), closedDormant: Schema.Literal(false), daysDeleted: Schema.Int }))
+const projectWire = (phase: typeof Closure.Type["phase"]) => phase === "Purged" ? purgeProjects : phase === "Deleted" ? closeProjects : restoreProjects
+const retentionMs = retentionDays * 24 * hour
 const ClosurePage = Schema.Struct({ ...Closure.fields, after: Schema.String, retry: Schema.optional(Schema.Array(Schema.String)) })
-const closureTransition = Schema.is(Schema.Struct({ type: Schema.Literals(["closeOrganization", "restore"]) }))
+const closureTransition = Schema.is(Schema.Struct({ type: Schema.Literals(["closeOrganization", "restore", "purge"]) }))
 
 async function closurePage(db: D1DatabaseLike, lists: ListsStore | undefined, org: OrgId, page: typeof ClosurePage.Type) {
   if (!page.after && !page.retry) {
     await db.prepare(`CREATE TABLE IF NOT EXISTS dispatch_org_lifecycle (
-      org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, at INTEGER NOT NULL, closed INTEGER NOT NULL)`).bind().run()
-    await db.prepare(`INSERT INTO dispatch_org_lifecycle (org_id, seq, at, closed) VALUES (?, ?, ?, ?)
-      ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, at = excluded.at, closed = excluded.closed
-      WHERE excluded.seq > dispatch_org_lifecycle.seq`).bind(org, page.seq, page.at, page.closed).run()
+      org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, at INTEGER NOT NULL, phase TEXT NOT NULL,
+      closureSeq INTEGER, closureAt INTEGER)`).bind().run()
+    await db.prepare(`INSERT INTO dispatch_org_lifecycle (org_id, seq, at, phase, closureSeq, closureAt) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(org_id) DO UPDATE SET seq = excluded.seq, at = excluded.at, phase = excluded.phase,
+        closureSeq = excluded.closureSeq, closureAt = excluded.closureAt
+      WHERE excluded.seq > dispatch_org_lifecycle.seq`).bind(org, page.seq, page.at, page.phase, page.closureSeq, page.closureAt).run()
   }
-  const current = await db.prepare("SELECT seq, at, closed FROM dispatch_org_lifecycle WHERE org_id = ?").bind(org).first()
+  const current = await db.prepare("SELECT seq, at, phase, closureSeq, closureAt FROM dispatch_org_lifecycle WHERE org_id = ?").bind(org).first()
   if (!Schema.is(Closure)(current) || current.seq < page.seq) throw new Error("Closure decision unavailable")
   if (current.seq > page.seq) return []
-  if (current.at !== page.at || current.closed !== page.closed) throw new Error("Conflicting closure decision")
+  if (current.at !== page.at || current.phase !== page.phase || current.closureSeq !== page.closureSeq ||
+      current.closureAt !== page.closureAt) throw new Error("Conflicting closure decision")
   if (page.retry) return page.retry
   const registered = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'dispatch_project_policy'").bind().first()
   const projects = new Set(await lists?.projectIds(org, page.after, deliveryPage))
@@ -342,14 +352,22 @@ async function closurePage(db: D1DatabaseLike, lists: ListsStore | undefined, or
 
 effect function deliverClosure(courier: CourierShape, org: OrgId, project: ProjectId, decision: typeof Closure.Type, enrollment = 0) {
   const from = { kind: "org" as const, org }
-  const wire = decision.closed ? closeProjects : restoreProjects
-  const reply = Effect.timeout(courier.deliver({
-    id: `${cellName(from)}:${wire}:${decision.seq}:${project}:${enrollment}`,
-    from, to: { kind: "project", org, project }, key: project as unknown as InstanceKey,
-    cause: { cell: from, area: "identity", key: "" as InstanceKey, seq: decision.seq, at: decision.at as Instant },
-    body: { kind: "wire", wire, msg: { seq: decision.seq, at: decision.at, closed: decision.closed } },
-  }), "5 seconds") catch () => undefined
-  return reply !== undefined && reply.kind !== "refused"
+  const send = ({ phase, seq, at, closureSeq, closureAt }: typeof Closure.Type) => effect {
+    const wire = projectWire(phase)
+    const reply = Effect.timeout(courier.deliver({
+      id: `${cellName(from)}:${wire}:${seq}:${project}:${enrollment}:${decision.seq}`,
+      from, to: { kind: "project", org, project }, key: project as unknown as InstanceKey,
+      cause: { cell: from, area: "identity", key: "" as InstanceKey, seq, at: at as Instant },
+      body: { kind: "wire", wire, msg: { seq, at, phase, closureSeq, closureAt } },
+    }), "5 seconds") catch () => undefined
+    return reply !== undefined && reply.kind !== "refused"
+  }
+  if (decision.phase === "Purged") {
+    const { closureSeq, closureAt } = decision
+    if (!closureSeq || !closureAt || closureSeq >= decision.seq || decision.at - closureAt < retentionMs) return false
+    if (!(try send({ phase: "Deleted", seq: closureSeq, at: closureAt, closureSeq: null, closureAt: null }))) return false
+  }
+  return try send(decision)
 }
 
 function publishClosure(db: D1DatabaseLike, lists: ListsStore | undefined, courier: CourierShape): Job<unknown, unknown> {
@@ -357,11 +375,20 @@ function publishClosure(db: D1DatabaseLike, lists: ListsStore | undefined, couri
     name: "organization_project_lifecycle",
     keepsTrying: true,
     when: (_state, event) => closureTransition(event),
-    prepare: ({ cell, key, event, now }) => effect {
+    prepare: ({ cell, key, event, now, accepted }) => effect {
       if (cell.kind !== "org" || key !== "" || !closureTransition(event)) return { kind: "skip" as const }
-      const [source] = (try CellStore).rows<{ readonly seq: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM log WHERE area = 'identity' AND key = ''")
+      const store = try CellStore
+      const [source] = store.rows<{ readonly seq: number }>("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM log WHERE area = 'identity' AND key = ''")
+      const phase = event.type === "purge" ? "Purged" : event.type === "closeOrganization" ? "Deleted" : "Active"
+      const [receipt] = phase === "Purged" ? store.rows<{ readonly seq: number; readonly at: number; readonly owner: number }>(`
+        SELECT seq, at, (json_extract(event, '$.type') = 'closeOrganization' AND json_extract("by", '$') = 'Owner'
+          AND json_extract(cause, '$.area') = '~tool') AS owner
+        FROM log WHERE area = 'identity' AND key = '' AND json_extract(event, '$.type') IN ('closeOrganization', 'closeDormant', 'restore')
+        ORDER BY seq DESC LIMIT 1`) : []
+      if (phase === "Purged" && (!purgedWorkspace(accepted) || accepted.daysDeleted < retentionDays ||
+          receipt?.owner !== 1 || now - receipt.at < retentionMs)) return { kind: "skip" as const }
       return { kind: "run" as const, input: {
-        seq: source.seq, at: now, closed: event.type === "closeOrganization" ? 1 : 0, after: "",
+        seq: source.seq, at: now, phase, closureSeq: receipt?.seq ?? null, closureAt: receipt?.at ?? null, after: "",
       } satisfies typeof ClosurePage.Type }
     },
     perform: (_key, _state, _idem, { cell, input }) => effect {
@@ -390,17 +417,30 @@ function receiveClosure(rule: AreaModule<string>["accepts"][number]): AreaModule
     event: (decision: typeof Closure.Type, cause, key, target) => effect {
       if (!validSource(cause, target, "identity") || target.kind !== "project" || String(key) !== target.project ||
           decision.seq !== cause.seq || decision.at !== cause.at || decision.at <= 0 ||
-          (decision.closed ? closeProjects : restoreProjects) !== rule.wire.name) return []
+          projectWire(decision.phase) !== rule.wire.name) return []
       const store = try CellStore
       const [row] = store.rows<{ readonly state: string }>("SELECT state FROM machine WHERE area = 'projects' AND key = ?", key)
       const state = parseProject(Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(row?.state)))
-      if (!state || state.phase === "Provisioning" || state.phase === "Absent" || !advancePolicy(store, "organization", cause.seq)) return []
-      const plan = []
-      if (canRestoreWithOrganization(state, "Owner")) plan.push({ event: { type: "restoreWithOrganization" }, detail: undefined })
-      if (decision.closed && (plan.length || canRemoveWithOrganization(state, "Owner"))) {
-        plan.push({ event: { type: "removeWithOrganization" }, detail: undefined })
+      if (!state || state.phase === "Provisioning" || state.phase === "Absent") return []
+      if (decision.phase === "Purged") {
+        const { closureSeq, closureAt } = decision
+        if (!closureSeq || !closureAt || closureSeq >= cause.seq || decision.at - closureAt < retentionMs ||
+            !canConfirmOrganizationPurge(state, "Sweeper")) return []
+        const [receipt] = store.rows<{ readonly seq: number; readonly at: number }>(`
+          SELECT json_extract(cause, '$.seq') AS seq, json_extract(cause, '$.at') AS at FROM log
+          WHERE area = 'projects' AND key = ? AND json_extract(event, '$.type') = 'removeWithOrganization'
+          ORDER BY seq DESC LIMIT 1`, key)
+        if (receipt?.seq !== closureSeq || receipt.at !== closureAt || !advancePolicy(store, "organization", cause.seq)) return []
+        return [
+          { event: { type: "confirmOrganizationPurge" }, detail: undefined },
+          { event: { type: "purge" }, detail: undefined },
+        ]
       }
-      return plan
+      if (!advancePolicy(store, "organization", cause.seq)) return []
+      if (decision.phase === "Deleted") return canRemoveWithOrganization(state, "Owner")
+        ? [{ event: { type: "removeWithOrganization" }, detail: undefined }] : []
+      return canRestoreWithOrganization(state, "Owner")
+        ? [{ event: { type: "restoreWithOrganization" }, detail: undefined }] : []
     },
   }
 }
