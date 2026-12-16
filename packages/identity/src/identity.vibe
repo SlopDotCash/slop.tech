@@ -116,7 +116,7 @@ function identityReads(key: InstanceKey, viewer: Acting): string {
   return "ReadRecord"
 }
 
-function identityClock(state: Org, last: Instant, now: Instant, ticks: TimerTicks, event?: Event) {
+function identityClock(state: Org, _last: Instant, _now: Instant, ticks: TimerTicks, event?: Event) {
   const events: Array<Event> = []
   if (state.linkSent && state.linkMinutes < linkLifeMinutes) {
     const minutes = ticks("link", minuteMs, { restart: event?.type === "sendLink" })
@@ -134,19 +134,6 @@ function identityClock(state: Org, last: Instant, now: Instant, ticks: TimerTick
     if (days > 0 && remaining > 0) events.push({ type: "elapse", days: Math.min(days, remaining) })
     if (days >= remaining) events.push({ type: "purge" })
   }
-  const elapsedDays = Math.floor((now - last) / dayMs)
-  if (state.phase === "Active" && !state.suspended && elapsedDays >= 1) {
-    if (!state.dormancyNoticed) {
-      const add = Math.min(elapsedDays, Math.max(0, dormancyLimit - state.dormantDays))
-      if (add > 0) events.push({ type: "ageDormant", days: add })
-      if (state.dormantDays + add >= dormancyLimit) events.push({ type: "sendDormancyNotice" })
-    } else {
-      const add = Math.min(elapsedDays, Math.max(0, dormancyNoticeDays - state.noticeDays))
-      if (add > 0) events.push({ type: "ageDormant", days: add })
-      if (state.noticeDays + add >= dormancyNoticeDays) events.push({ type: "closeDormant" })
-    }
-  }
-
   return { events }
 }
 
@@ -169,7 +156,10 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
     name: "sendDormancyNotice",
     when: (_accepted, event) => event.type === "sendDormancyNotice" || event.type === "closeOrganization" || event.type === "closeDormant",
     prepare: ({ event }) => effect {
-      if (event.type === "sendDormancyNotice") return { kind: "run" as const, input: undefined }
+      if (event.type === "sendDormancyNotice" || event.type === "closeDormant") throw {
+        kind: "NotAnInput" as const,
+        issues: "Automatic closure requires verified workspace inactivity and delivery of notice to an owner.",
+      }
       const db = try CellStore
       const [outstanding] = db.rows(`select 1 from row where area = 'billing' and kind = 'subscription' and id = ''
         and (json_type(body, '$.contract') is not null
@@ -180,16 +170,7 @@ const identityJobs: ReadonlyArray<Job<Event, Org, IdentityProviders>> = [
       }
       return { kind: "skip" as const }
     },
-    perform: (key, _accepted, idem) => effect {
-      const providers = try IdentityProviders
-      try (providers.sendEmail({
-        to: key.includes("@") ? key : `owners+${key}@slop.tech`,
-        subject: "Your slop.tech organization will close in 30 days due to inactivity",
-        text: "Sign in within 30 days to keep your organization open. If closed, your paid balance will be refunded in full.",
-        idempotencyKey: idem,
-      }) |> Effect.mapError(%, (err) => ({ retryable: err.retryable })))
-      return []
-    },
+    perform: () => Effect.fail({ retryable: false }),
   },
 ]
 
