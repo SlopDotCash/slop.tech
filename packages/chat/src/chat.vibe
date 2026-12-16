@@ -998,7 +998,7 @@ function offeredRepairs(job: CoordinateJobInput) {
   const files = promptSource(job)
   const matched = typeof focus !== "string" && "code" in focus
     ? Object.keys(files).find(path => fingerprint([path]) === focus.file) : undefined
-  return repairOptions(files, focus, matched, plannedForm(job))
+  return repairOptions(files, focus, matched, plannedForm(job), job.previousFiles)
 }
 
 function pendingOutcomes(job: CoordinateJobInput) {

@@ -727,7 +727,7 @@ function recoverClaim(files: Readonly<Record<string, string>>, focus: typeof Rep
   if (applyEdits({ files: [], edits }, files)) return [edits]
 }
 
-export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, claim?: FormContract) {
+export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string, form?: FormContract, submitted = files) {
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
@@ -755,9 +755,9 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
   }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
   const path = "server/index.mjs"
-  if (focus === "console") return recoverClaim(files, focus, claim) ?? []
-  if (claim?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
-    const edit = claimListEdit(path, files[path], claim.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
+  if (focus === "console") return recoverClaim(files, focus, form) ?? []
+  if (form?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
+    const edit = claimListEdit(path, files[path], form.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
     if (edit) return [edit]
   }
   if (focus === "backend") return rowRepairExamples(modules)
@@ -781,8 +781,8 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
           /<button\s+[^>]*type="submit"[^>]*>/.test(loading[2]) && !/\bdisabled\b/.test(loading[2])) {
         propose([") : (", ") : null}{("], ['type="submit"', 'type="submit" disabled={' + loading[1] + "}"])
       } else {
-        const visible = keepFormVisible(code, path === "src/App.tsx" && !!claim && !claim.conflict &&
-          !files["server/session.mjs"] && !!files["server/check.mjs"]?.includes("await records(), before"))
+        const visible = keepFormVisible(code, path === "src/App.tsx" && !!form && !form.conflict &&
+          !submitted["server/session.mjs"] && !!submitted["server/check.mjs"]?.includes("await records(), before"))
         const action = visible ? [visible] : loadingAction(code)
         if (action) propose(...action)
       }
