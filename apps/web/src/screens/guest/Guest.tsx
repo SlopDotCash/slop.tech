@@ -4,6 +4,7 @@ import { type Effect, type ManagedRuntime, Stream } from "effect"
 import { createContext, memo, use, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType, type ReactNode } from "react"
 import { clean } from "../../headings.ts"
 import { Icon } from "../../Icon.tsx"
+import { BackendOutcomes } from "../BackendOutcomes.tsx"
 import { GalleryLink, OpeningExample } from "../public/Showcase.tsx"
 import { useLive } from "../../live.ts"
 import { navigate } from "../../location.ts"
@@ -300,7 +301,7 @@ function Plan({
   example: string
   last: ScenePosition
 }) {
-  const { item, docs, linksByPart, scenes, chapters, documentSections, file, codeAt, matches, read } = useLibrary()
+  const { item, docs, linksByPart, scenes, chapters, documentSections, file, codeAt, matches, read, checkedStories } = useLibrary()
   const section =
     mode === "unlocked"
       ? "models"
@@ -316,6 +317,7 @@ function Plan({
   const sub = current !== chapters[0] ? current : undefined
   const visible = sub ? chapters.filter((h) => h.line >= sub.line && h.line < sub.end) : chapters
   const head = sheet?.headings.find((h) => h.line === line)
+  const checked = head && checkedStories.find(group => group.related?.h === head)
   const excerpt = !isDoc && line > 1 ? documentSections(path).find((h) => h.line === line) : undefined
   const start = head?.line ?? excerpt?.line ?? 1
   const broad = head && head.level > 1 ? head : undefined
@@ -393,6 +395,7 @@ function Plan({
             <>
               <div className={styles.tools}>
                 {broad && <a href={pathOf(path)}>Full model</a>}
+                {checked && <a href={"#build/checks/" + checked.key}>{checked.checks.length} backend checks</a>}
                 {scene.index >= 0 && (
                   <a href={sceneOf(scene)}>
                     View {scenes[scene.index].name}
@@ -856,6 +859,43 @@ function Chat({ preview }: { preview: string }) {
     </div>
   )
 }
+function CheckedStories({ action }: { action: string }) {
+  const { applicationCheck, checkedStories, checkedActions } = useLibrary()
+  if (!applicationCheck) return null
+  const selected = checkedStories.find(group => group.key === action)
+  return (
+    <section className={styles.paper}>
+      <article className={cn(styles.reader, styles.status)}>
+        <header className={styles.source}>
+          <a href={selected ? "#build/checks" : "#build"}>
+            <Icon name="arrow" className="rotate-180" />
+            {selected ? "All backend checks" : "Build"}
+          </a>
+          {external("View run", applicationCheck.run)}
+        </header>
+        <h1>{selected?.name ?? "Backend checks"}</h1>
+        <p>
+          {selected?.checks.length ?? applicationCheck.expectations} checks passed in an isolated build with simulated providers.
+        </p>
+        {(selected ? [selected] : checkedStories).map(({ key, name, checks, related }) => (
+          <section key={key} className="my-8">
+            {!selected && <h2>{name}</h2>}
+            <div className="text-sm [&_li]:border-b [&_li]:border-border [&_li]:py-2 [&_li>span:first-child]:text-foreground sm:[&_li>code]:ml-auto max-sm:[&_li>code]:w-fit max-sm:[&_li]:grid max-sm:[&_li]:grid-cols-[1fr_auto] max-sm:[&_li>code]:col-span-full">
+              <BackendOutcomes checks={checks} detail actions={checkedActions} />
+            </div>
+            {related && (
+              <div className={styles.tools}>
+                <a href={"#plan/stories/" + encodeURIComponent(related.d.path) + "/" + related.h.line}>
+                  Read story <span className="sr-only">{name}</span><Icon name="arrow" />
+                </a>
+              </div>
+            )}
+          </section>
+        ))}
+      </article>
+    </section>
+  )
+}
 function Build({ preview }: { preview: string }) {
   const { item, audit, applicationCheck, record, scenes, url } = useLibrary()
   const { pack, hosting, errors, warnings } = audit
@@ -877,7 +917,7 @@ function Build({ preview }: { preview: string }) {
           : applicationCheck ? "Web and backend checks passed" : "Web package verified locally"}</h1>
         {applicationCheck ? (
           <p>
-            An adapted import passed {applicationCheck.expectations} API checks. In a private preview, a test user signed in,
+            An adapted import passed <a href="#build/checks">{applicationCheck.expectations} API checks</a>. In a private preview, a test user signed in,
             posted, received the live update and read the saved post back. {external("View run", applicationCheck.run)}
           </p>
         ) : (
@@ -1082,7 +1122,7 @@ function Publish({ preview }: { preview: string }) {
   )
 }
 function Explore({ GalleryLink, select }: Navigation) {
-  const { item, scenes } = useLibrary()
+  const { item, scenes, applicationCheck } = useLibrary()
   const hash = useSyncExternalStore(refresh, () => location.hash)
   const [raw, mode = "", key = "", detail = ""] = hash.slice(1).split("?")[0].split("/")
   const current = paths.find((s) => s === raw) ?? "design"
@@ -1160,7 +1200,7 @@ function Explore({ GalleryLink, select }: Navigation) {
       {current === "plan" && (
         <Plan mode={mode} part={a === "components" ? b : ""} example={c} keyId={path} line={Number(detail) || 1} last={last} />
       )}
-      {current === "build" && <Build preview={sceneOf(last)} />}
+      {current === "build" && (mode === "checks" && applicationCheck ? <CheckedStories key={key} action={key} /> : <Build preview={sceneOf(last)} />)}
       {current === "publish" && <Publish preview={sceneOf(last)} />}
     </main>
   )

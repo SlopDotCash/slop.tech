@@ -221,6 +221,9 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   the workspace loads the organizations and checks access.
   Each example identifies its source and separates the captured application
   from its build evidence. Links in a plan open the referenced story.
+  When a full build has been verified, follow the count in Build to
+  the tested actions and back to the related stories in Plan. Keep
+  request details on this separate page.
   Visitors can follow links and change scenarios inside a captured app.
   Links to a section of another screen open that section. A preview
   opened in its own tab stays there as visitors navigate between screens.
@@ -584,8 +587,17 @@ Spec: [checks](../checks/). Prototype: `#build`.
   isolated database and private file storage before a preview is ready.
   For a new member-based service, the agent can use the approved routes
   directly to create the handlers, session storage and sign-in support.
+  For larger services, split the approved work into modules. Finish every
+  endpoint and its storage before advancing. Keep the work under the
+  same approval and show the current step without asking the designer
+  to organize implementation files.
   People should be able to return to their own session without exposing
   their data or editing server settings.
+  Connect each user action to the real API. For a shared collection,
+  verify that a guest can read, join and publish, that a second member
+  sees the contribution and that only the author can remove it. Keep
+  this work in Chat without asking the designer to choose field names,
+  edit test scripts or understand session cookies.
   The designer can sign in to an app, follow links and refresh a deep
   link in its private preview. Preview access and the app's own account
   are separate. A client review uses its own origin and stops working
