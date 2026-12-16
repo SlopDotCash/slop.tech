@@ -62,6 +62,6 @@ export const driver: Driver = {
 
 export const options: Options = {
   keys: ["app-a", "app-b"],
-  walks: 40,
+  walks: 200,
   steps: 30,
 };
