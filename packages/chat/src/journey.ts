@@ -1,5 +1,5 @@
 // spec/chat/index.md, "Story: Talk to one chat per project"
-import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program } from "acorn"
+import { parse, type AnyNode, type CallExpression, type Expression, type ObjectExpression, type Program, type Statement } from "acorn"
 
 function fields(object?: ObjectExpression, headers = false) {
   const result = new Map<string, Expression>()
@@ -79,7 +79,7 @@ function response(value: Expression | null | undefined, pages: ReadonlySet<strin
   return !!call && "request" in call
 }
 
-function comparable(program: Program, adapt = false) {
+function comparable(program: Program | Statement, adapt = false) {
   const pages = new Set(["page"])
   const scopes = [{ end: program.end, bindings: new Set<string>() }]
   return JSON.stringify(program, (key: string, node: AnyNode | null | string | number | boolean | bigint) => {
@@ -143,19 +143,99 @@ function removeVisit(program: Program, originalLength: number) {
   if (declaration?.type !== "VariableDeclaration") return false
   const page = declaration.declarations[0].id
   if (page.type !== "Identifier") return false
-  const actions = body.splice(index, body.length - originalLength).slice(1)
+  return waitsForPage(body.splice(index, body.length - originalLength).slice(1), page.name)
+}
+
+function waitsForPage(actions: readonly Statement[], page: string) {
   let waited = false
   for (const action of actions) {
     if (action.type !== "ExpressionStatement" || action.expression.type !== "AwaitExpression" ||
       action.expression.argument.type !== "CallExpression") return false
-    const method = pageMethod(action.expression.argument, page.name)
+    const call = action.expression.argument
+    const method = pageMethod(call, page)
     if (!method) return false
-    if (method === "waitFor" || method === "waitForSelector") waited = true
+    if (method === "waitFor" || method === "waitForSelector") {
+      const options = call.arguments[method === "waitFor" ? 0 : 1]
+      if (options && options.type !== "ObjectExpression") continue
+      const args = fields(options)
+      const state = args?.get("state")
+      if (args && (!state || (state.type === "Literal" && state.value === "visible"))) waited = true
+    }
   }
   return waited
 }
 
 const moduleOptions = { ecmaVersion: "latest", sourceType: "module" } as const
+
+/** @throws {never} */
+export function checksOtherPage(visit: string) {
+  try {
+    return !/\bother\.page\b|\bsite\.open\b/.test(visit) && waitsForPage(parse(visit, moduleOptions).body, "other")
+  } catch {
+    return false
+  }
+}
+
+/** @throws {never} */
+export function requestExpression(source: string) {
+  try {
+    const { body } = parse(source, moduleOptions)
+    const call = body.length === 1 && body[0].type === "ExpressionStatement" && body[0].expression
+    return call && call.type === "CallExpression" && call.end === source.length &&
+      call.callee.type === "Identifier" && !["assert", "other", "page", "site"].includes(call.callee.name)
+  } catch {
+    return false
+  }
+}
+
+function assertionRead(statement: Statement) {
+  if (statement.type !== "ExpressionStatement") return
+  const call = statement.expression
+  if (call.type !== "CallExpression" || !pageMethod(call, "assert")) return
+  const actual = call.arguments[0]
+  if (actual?.type !== "CallExpression" || actual.callee.type !== "MemberExpression" ||
+    actual.callee.property.type !== "Identifier" || !["some", "every"].includes(actual.callee.property.name)) return
+  const predicate = actual.arguments[0]
+  if (predicate?.type !== "ArrowFunctionExpression" || predicate.params[0]?.type !== "Identifier" ||
+    predicate.body.type !== "BinaryExpression" || predicate.body.operator !== "===") return
+  const field = predicate.body.left
+  if (field.type === "MemberExpression" && !field.computed && field.object.type === "Identifier" &&
+    field.object.name === predicate.params[0].name && field.property.type === "Identifier") return field.property
+}
+
+/** @throws {never} */
+export function keepsInterruptedSteps(prior: string, changed: string, line: number) {
+  try {
+    const before = parse(prior, moduleOptions)
+    const after = parse(changed, moduleOptions)
+    const original = steps(before)
+    const proposed = steps(after)
+    if (!original || !proposed) return false
+    let index = 0
+    for (const step of proposed.body) {
+      const saved = original.body[index]
+      if (saved && comparable(saved) === comparable(step)) {
+        index++
+        continue
+      }
+      const field = saved && assertionRead(saved)
+      const next = assertionRead(step)
+      if (field && next && prior.slice(0, saved.start).split("\n").length === line) {
+        next.name = field.name
+        if (comparable(saved) === comparable(step)) {
+          index++
+          continue
+        }
+      }
+      if (step.type !== "ExpressionStatement" && step.type !== "VariableDeclaration") return false
+    }
+    if (index !== original.body.length) return false
+    proposed.body.splice(0, proposed.body.length, ...original.body)
+    return comparable(before) === comparable(after)
+  } catch {
+    return false
+  }
+}
 
 /** @throws {never} */
 export function moduleSyntaxIssue(path: string, source: string) {

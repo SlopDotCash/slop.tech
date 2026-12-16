@@ -187,8 +187,11 @@ Spec: [projects](../projects/). Prototype: `#projects`, `#settings`.
   A missing outcome identifies the affected story in Chat. While the
   submission is failed, Build links to that story in Plan and the affected
   outcome says “Needs attention”. If the story is missing or ambiguous,
-  link to the full PRD. A new submission clears the warning. The agent
-  repairs the implementation against the approved criteria. The app's
+  link to the full PRD. A new submission clears the warning. While a
+  review retries the same commit, Build and Plan show the expected
+  outcomes until the thread and the latest branch checks agree on a
+  result. The agent repairs the implementation against the approved
+  criteria. The app's
   generated request lifecycle and its tested product stories are separate.
   A server build opens the compiled app on a fresh private hostname in
   Chromium. It exercises the main action and checks what another reader
