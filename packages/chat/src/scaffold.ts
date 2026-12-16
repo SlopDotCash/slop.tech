@@ -100,11 +100,31 @@ export interface ThreadBuildState {
 
 export const AppFile = Schema.Struct({ path: Schema.NonEmptyString, content: Schema.String })
 export const initialMigration = "server/migrations/0001_schema.sql"
-export const migrationPath = /^(?:apps\/app\/)?(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/
+const workspace = /(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/)?/.source
+const within = "^(?=.{1,256}$)" + workspace
+export const migrationPath = new RegExp(within + /(?:server\/)?migrations\/[0-9]{4,14}[_-][A-Za-z0-9_-]+\.sql$/.source)
 export const serverModule = /(?:^|\/)(?:server|src\/(?:api|worker))\/.*\.(?:[jt]sx?|mjs|vibe)$/
-export const sourcePath = new RegExp(/^(?=.{1,256}$)(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?(?:src|server|test)\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*(?!package\.json$)[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:tsx?|jsx?|mjs|vibe|css|json|sql)$/.source + "|" + migrationPath.source)
-export const referencePath = /^(?=.{1,256}$)(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?spec\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:md|qnt|proof\.dfy)$/
-export const readablePath = new RegExp([sourcePath, referencePath, /^(?:(?:apps|packages)\/[A-Za-z0-9][A-Za-z0-9_-]*\/)?(?:package\.json|index\.html)$/].map(pattern => pattern.source).join("|"))
+export const sourcePath = new RegExp(within + /(?:src|server|test)\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*(?!package\.json$)[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:tsx?|jsx?|mjs|vibe|css|json|sql)$/.source + "|" + migrationPath.source)
+export const referencePath = new RegExp(within + /spec\/(?:(?!(?:gen|node_modules|dist|vendor)\/)[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:md|qnt|proof\.dfy)$/.source)
+export const readablePath = new RegExp([sourcePath.source, referencePath.source, within + /(?:package\.json|index\.html)$/.source].join("|"))
+export const screenPath = new RegExp(within + /src\/App\.tsx$/.source)
+export const journeyPath = new RegExp(within + /server\/check\.mjs$/.source)
+export const primaryPath = new RegExp(within + /(?:src\/(?:App\.tsx|main\.tsx|server\/(?:index|worker)\.vibe)|server\/(?:index\.(?:mjs|ts)|check\.mjs|resources\.json)|index\.html)$/.source)
+export const sourceFolder = new RegExp(within + /src\//.source)
+export const workerPath = new RegExp(within + /server\/index\.(?:mjs|ts)$/.source)
+
+/** @throws {never} */
+export function singleJourney(files: Readonly<Record<string, string>>) {
+  const paths = Object.keys(files).filter(path => journeyPath.test(path))
+  return paths.length === 1 ? paths[0] : undefined
+}
+
+/** @throws {never} */
+export function journeySource(files: Readonly<Record<string, string>>) {
+  const path = singleJourney(files)
+  return path ? files[path] : undefined
+}
+
 const Inspect = Schema.Struct({
   paths: Schema.Array(Schema.String.check(Schema.isPattern(readablePath))).check(Schema.isMaxLength(12)),
   match: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(100))),
@@ -588,9 +608,8 @@ function listRepairExamples(modules: ReadonlyArray<readonly [string, string]>) {
 }
 
 function missingSelection(files: Readonly<Record<string, string>>, line: number) {
-  const journeys = Object.keys(files).filter(path => /^(?:apps\/app\/)?server\/check\.mjs$/.test(path))
-  if (journeys.length !== 1) return []
-  const path = journeys[0]
+  const path = singleJourney(files)
+  if (!path) return []
   const journey = files[path]
   const view = files[path.replace("server/check.mjs", "src/App.tsx")]
   if (!view || view.match(/<select\b/g)?.length !== 1 || view.match(/<button\b/g)?.length !== 1 || journey.includes(".selectOption(")) return []
@@ -681,7 +700,7 @@ function workerClosure(path: string, source: string, location?: { readonly line:
 function explicitImports(path: string, files: Readonly<Record<string, string>>, names: ReadonlySet<string>, places?: readonly CompilerPoint[]) {
   const code = files[path]
   const edits: Array<typeof Edit.Type> = []
-  const root = /^(?:apps\/app\/)?src\//.exec(path)?.[0]
+  const root = sourceFolder.exec(path)?.[0]
   if (!root || !code || !/\.tsx?$/.test(path) || /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|\.(?:test|spec|check)\./i.test(path)) return edits
   for (const { n: name, d, s, e, ss, se } of declaredImports(code)) {
     if (d !== -1 || !name || !/^(?:\.\.?\/)+[\w-]+(?:\/[\w-]+)*$/.test(name) || code.slice(s, e) !== name) continue
@@ -832,35 +851,41 @@ export function repairOptions(files: Readonly<Record<string, string>>, focus: ty
     }
     return closingRepair(files, matched, focus)
   }
-  const modules = Object.entries(files).filter(([path]) => !checks.test(path))
   if (typeof focus !== "string" && "script" in focus) {
-    const paths = ["server/check.mjs", "apps/app/server/check.mjs"].filter(path => Object.hasOwn(files, path))
-    const edits = paths.length === 1 && standaloneCases(paths[0], files[paths[0]], focus.script, focus.line, focus.column)
+    const target = singleJourney(files)
+    const edits = target && standaloneCases(target, files[target], focus.script, focus.line, focus.column)
     return edits ? [edits] : []
   }
   if (typeof focus !== "string" && "control" in focus && focus.disabled) return missingSelection(files, focus.control)
-  const path = "server/index.mjs"
+  const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
+  const journeys = assertion ? paths.filter(path => journeyPath.test(path)) : []
+  if (assertion && journeys.length !== 1) return []
+  const check = journeys[0] ?? "server/check.mjs"
+  const prefix = check.slice(0, -"server/check.mjs".length)
+  const modules = Object.entries(files).filter(([path]) => !checks.test(path) &&
+    (!assertion || path.startsWith(prefix + "src/") || path.startsWith(prefix + "server/")))
+  const path = prefix + "server/index.mjs"
   if (focus === "console") return recoverClaim(files, focus, form) ?? []
-  if (form?.conflict && files[path] && (focus === "backend" || (typeof focus !== "string" && "assertion" in focus))) {
-    const edit = claimListEdit(path, files[path], form.read.path, files["server/check.mjs"], typeof focus === "string" ? undefined : focus.assertion)
+  if (form?.conflict && files[path] && (focus === "backend" || assertion)) {
+    const edit = claimListEdit(path, files[path], form.read.path, files[check], assertion?.assertion)
     if (edit) return [edit]
   }
-  const exercise = submitted["server/check.mjs"] ?? ""
+  const exercise = submitted[check] ?? ""
   const awaiting = exercise.includes('assert.equal(guarded, true, "Block a second submit while saving")')
-  const failed = typeof focus !== "string" && "assertion" in focus && /^\s*assert.equal\((guarded|retained), true,/.test(exercise.split("\n")[focus.assertion - 1] ?? "")
-  const app = "src/App.tsx"
-  if (form && !form.conflict && files[app] && !submitted["server/session.mjs"] && awaiting && (focus === "backend" || failed)) {
+  const failed = assertion && /^\s*assert.equal\((guarded|retained), true,/.test(exercise.split("\n")[assertion.assertion - 1] ?? "")
+  const app = prefix + "src/App.tsx"
+  if (form && !form.conflict && files[app] && !submitted[prefix + "server/session.mjs"] && awaiting && (focus === "backend" || failed)) {
     const updates = protectDraft(files[app], form.saved.path, awaiting)
     if (updates) return [updates.map(([before, after]) => ({ path: app, before, after }))]
   }
   if (focus === "backend") return rowRepairExamples(modules)
   if (focus === "list") return listRepairExamples(modules).map(edit => [edit])
   const edits: Array<Array<typeof Edit.Type>> = []
-  const assertion = typeof focus !== "string" && "assertion" in focus ? focus : undefined
   if (!assertion && focus !== "reload") return edits
-  const journey = files["server/check.mjs"] ?? files["apps/app/server/check.mjs"]
-  const multiline = assertion && /\b(?:tagName|nodeName|localName)\b.*\btextarea\b/i.test(journey?.split("\n")[assertion.assertion - 1] ?? "")
-  const numeric = modules.some(([path, code]) => migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
+  const multiline = assertion && /\b(?:tagName|nodeName|localName)\b.*\btextarea\b/i.test(exercise.split("\n")[assertion.assertion - 1] ?? "")
+  const numeric = assertion?.order && Object.entries(submitted).some(([path, code]) =>
+    (path.startsWith(prefix + "migrations/") || path.startsWith(prefix + "server/migrations/")) &&
+    migrationPath.test(path) && /\bid\s+integer\s+primary\s+key\b/i.test(code))
   const fields = modules.filter(([path, code]) => path.endsWith(".tsx") && /<input\b/.test(code))
   for (const [path, code] of modules) {
     const propose = (...parts: Array<[string, string]>) => {

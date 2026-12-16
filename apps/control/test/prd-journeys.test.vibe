@@ -40,7 +40,7 @@ import { firstFrame, type Cells } from "../src/cells.vibe"
 import { generationAdmission, policiesFor, projectAdmission, usageSink, workspaceAccess } from "../src/policies.vibe"
 import { checkedFiles, makeLeasedRevisionWork, packageKey } from "../src/revision-work.vibe"
 import { drainArchives, githubConnectionApi, mirrorForChecks } from "../src/source.vibe"
-import { buildRevision, packCommand, prepareWorkspace } from "../src/revision.build.vibe"
+import { buildRevision, packCommand, prepareWorkspace, webBuildCommand } from "../src/revision.build.vibe"
 import { customerDomains, runApplicationSchedules, tenantPublication, trackedDispatch } from "../src/revision.publish.vibe"
 import { productionAreas, restorePolicy, restoreProjectPolicy, threadPolicyHosts } from "../src/revision.policy.vibe"
 import { openEvents, sendTo, sseEvents } from "./http.ts"
@@ -957,7 +957,13 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
           try check(Result.isFailure(unavailable) && unavailable.failure.stage === "sandbox", "failed setup must stop before checkout")
           try same(observations.commands.slice(before).map((command) => command.env), [undefined])
           try same(observations.disposed, 3)
-          const web = try Effect.try(() => packWorkspace(prepareWorkspace, packCommand))
+          const web = try Effect.try(() => packWorkspace(prepareWorkspace, webBuildCommand, packCommand))
+          observations.artifact = web.nested.artifact
+          const books = try buildRevision(config, { ...revision, sha: web.nested.sha }, checkout)
+          try same([books.server?.mode, books.server?.database], ["worker", "CATALOG"])
+          try same(books.assets.map(asset => asset.path), ["/index.html"])
+          try check(new TextDecoder().decode(books.assets[0]?.content).includes("<h1>Reading room</h1>"), "build the selected package with its own library and Worker")
+          try same(observations.disposed, 4)
           const pinned = { ...revision, sha: web.sha }
           observations.artifact = web.artifact
           const workspace = try buildRevision(config, pinned, checkout)
@@ -974,7 +980,7 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             const rejected = try Effect.result(buildRevision(config, pinned, checkout))
             try check(Result.isFailure(rejected) && rejected.failure.stage === "artifact" && !rejected.failure.retryable, "an invalid artifact must not be served")
           }
-          try same(observations.disposed, 7)
+          try same(observations.disposed, 8)
           observations.artifact = web.visits
           const visits = try buildRevision(config, pinned, checkout)
           try same([visits.server?.database, visits.server?.previewRead], ["DB", undefined])
@@ -991,14 +997,14 @@ it.live(`spec/checks/index.md, "Story: Check every change" — build the confirm
             check: "assertion", at: { line: 4, column: 16 }, last: { request: 2, method: "GET", status: 200 },
           }])
           try check(!JSON.stringify(diagnostic.failure).includes("private"), "Backend diagnostics must exclude customer data")
-          try same(observations.disposed, 11)
+          try same(observations.disposed, 12)
           observations.serverFailure = web.conflict
           const conflict = try Effect.result(buildRevision(config, pinned, checkout))
           if (Result.isSuccess(conflict)) return try Effect.die("A broken constraint cannot be published")
           try same([conflict.failure.issue, conflict.failure.probe], ["serverJourney", {
             request: 1, method: "POST", status: 500, database: "conflictKey",
           }])
-          try same(observations.disposed, 12)
+          try same(observations.disposed, 13)
         },
         Effect.sync(() => restore()),
       )
@@ -2409,7 +2415,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               ["Live", replacement, undefined, 200, replacement, 404])
             if (reshare) try reshare(replacement)
             const source = { ...repo, ref: previewRef, sha: replacement, id: pushId(repo, previewRef, replacement) }
-            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole", "mixedExplorer", "mixedTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage", "endOfModule"] as const) {
+            for (const fault of ["network", "invalidReport", "transport", "timeout", "source", "explore", "contradiction", "staleLockfile", "unproved", "staleSpec", "listResponse", "explorerPage", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole", "mixedExplorer", "mixedTest", "nestedTest", "ambiguousTest", "noTestLocation", "testFinding", "wrongTestStage", "importFinding", "wrongImportStage", "endOfModule"] as const) {
               observations.failure = fault
               const sandbox = try work.provision(source, ids.make("IdemKey"), true)
               const attempt = try Effect.result(work.build(source, sandbox.sandboxId))
@@ -2420,10 +2426,11 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               }
               if (Result.isFailure(attempt) || attempt.success.outcome.kind !== "failed") return try Effect.die("Expected a failed revision")
               const outcome = attempt.success.outcome
-              if (fault === "mixedTest" || fault === "noTestLocation") {
+              if (fault === "mixedTest" || fault === "nestedTest" || fault === "ambiguousTest" || fault === "noTestLocation") {
                 const finding = "testFinding" in outcome ? outcome.testFinding : undefined
                 try same([outcome.seconds.length, outcome.failedSeconds, finding], [7, 2, fault === "mixedTest"
-                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" } : undefined])
+                  ? { file: fingerprint(["test/board.test.ts"]), line: 1, reason: "timeout" }
+                  : fault === "nestedTest" ? { file: fingerprint(["apps/reader.web/test/board.test.ts"]), line: 2, reason: "timeout" } : undefined])
                 continue
               }
               if (fault === "testFinding") {
@@ -2458,7 +2465,7 @@ for (const stage of ["staging", "production", "smoke"]) it.live(`spec/projects/i
               if (fault === "explorerEmpty" || fault === "explorerConsole") try same(outcome.failedSeconds, 2)
               if (fault === "explorerReload" || fault === "explorerTimeout") try same(outcome.failedSeconds, 7)
               try same("issue" in outcome ? outcome.issue : undefined, fault === "source" ? undefined : fault)
-              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerTimeout: 8, explorerReload: 8, explorerEmpty: 8, explorerConsole: 8, network: 9, source: 9 }[fault])
+              try same(outcome.seconds.length, { staleLockfile: 0, invalidReport: 2, unproved: 6, staleSpec: 8, listResponse: 8, explorerPage: 8, explorerTimeout: 8, explorerReload: 8, explorerEmpty: 8, explorerConsole: 8, network: 9, source: 9 }[fault])
             }
             observations.failure = undefined
             const outageSandbox = try work.provision(source, ids.make("IdemKey"), true)

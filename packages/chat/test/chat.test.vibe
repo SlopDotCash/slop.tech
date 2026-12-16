@@ -7,6 +7,7 @@ import { Twins, startTwins } from "@vc/twins"
 import { verifyEntries, verifyPrivateDirectory, verifySessionWorker, verifyWorkflow } from "./session-worker.fixture.ts"
 import { sessionRoutes } from "../src/session-routes.ts"
 import { canDescribeWorkflow, workflowFiles } from "../src/workflow.ts"
+import { repairOptions, sourcePath } from "../src/scaffold.ts"
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   ChatProviders,
@@ -1700,6 +1701,23 @@ export default function App() {
     const notes = try Effect.tryPromise(() => sendHttp("GET", `${fresh.repo}/file?ref=${branch}&path=${screen.path}`, { headers: repoHeaders }))
     const edited = client.replace("[...prev, name]", "[name, ...prev]").replace('<input type="text" aria-label="Notes"', '<textarea rows={3} aria-label="Notes" spellCheck')
     try same(notes.text, edited)
+    const readingRoom = "apps/reading.room/"
+    const nestedScreen = readingRoom + screen.path
+    const bookWorker = readingRoom + "server/index.mjs"
+    const bookQuery = 'export const query = "SELECT id FROM books ORDER BY created_at DESC"'
+    const nestedFiles = { [screen.path]: client, "packages/admin/src/App.tsx": client,
+      [nestedScreen]: client, [bookWorker]: bookQuery, "packages/admin/server/index.mjs": bookQuery }
+    const submitted = { ...nestedFiles, [readingRoom + checkPath]: journey, "server/migrations/0001_plants.sql": migration }
+    const scoped = { ...submitted, [readingRoom + "migrations/0001_books.sql"]: "CREATE TABLE books (id INTEGER PRIMARY KEY);" }
+    try Effect.try(() => {
+      assert.deepStrictEqual(repairOptions(scoped, { assertion: 5 }).map(group => group[0].path), [nestedScreen])
+      assert.deepStrictEqual(repairOptions({ [readingRoom + checkPath]: journey, [nestedScreen]: edited, [screen.path]: client }, { assertion: 5 }), [])
+      const ordering = { assertion: 4, order: true as const }
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, submitted).map(group => group[0].path), [nestedScreen])
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, scoped).map(group => group[0].path), [nestedScreen, bookWorker])
+      assert.deepStrictEqual(repairOptions(nestedFiles, ordering, undefined, undefined, { ...scoped, [checkPath]: journey }), [])
+    })
+    try same([100, 101].map(size => sourcePath.test("apps/" + "a".repeat(size) + "/src/App.tsx")), [true, false])
     const pending = try done<ThreadSnapshot>(try fresh.transport.tool("chat_readThread", catalog, ids.make("IdemKey")), "check the form on refresh")
     const pendingKey = pending.buildState.runKey as InstanceKey
     const reload = wireSignal(from, target, catalog.thread as unknown as InstanceKey, "checksResultChat", {
@@ -3209,6 +3227,30 @@ it.live(`Edit an imported application across packages without replacing the fron
     try same((try read(taskList)).text, listingCode.replace("./NewTask", "./NewTask.tsx"))
     try same((try read(newTask)).text, addTask.replace("e.target.title.value", 'String(new FormData(e.currentTarget).get("title") ?? "")'))
     try same((try tip(repo, branch))?.parents, [linked.buildState.sha])
+    const reading = "apps/reading-room/src/App.tsx"
+    const readList = 'import { NewTask } from "./NewTask"\nexport default NewTask\n'
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: {
+      summary: "Use the reading room’s own form.", files: [
+        { path: reading, content: readList },
+        { path: "apps/reading-room/src/NewTask.tsx", content: 'export function NewTask() { return <button>Add book</button> }' },
+        { path: "apps/reading-room/migrations/0001_books.sql", content: "CREATE TABLE books(id INTEGER PRIMARY KEY);" },
+      ],
+    } })
+    try done(try transport.tool("chat_steer", { ...address, note: "Add a book form in the reading room." }, ids.make("IdemKey")), "Create a second web package")
+    try cells.deliverAll()
+    const readingBuild = try done<ThreadSnapshot>(try transport.tool("chat_readThread", address, ids.make("IdemKey")), "Read the book form")
+    const bookKey = readingBuild.buildState.runKey as InstanceKey
+    const nestedIssue = wireSignal(from, target, thread as unknown as InstanceKey, "checksResultChat", {
+      runKey: bookKey, threadId: thread, passed: false, failedStage: "Types", repairable: true,
+      focus: { file: fingerprint([reading]), code: "TS2835", line: 1, column: readList.indexOf('"') + 1 },
+    }, 56)
+    try scriptReplies(endpoints.llm, { kind: "tool_use", name: "build", input: { summary: "Connect the reading room form.", edits: [1] } })
+    try runtime.command({ kind: "signal", signal: { ...nestedIssue, cause: { cell: from, area: "checks", key: bookKey, seq: 56 } } })
+    try cells.deliverAll()
+    try same((try read(reading)).text, readList.replace("./NewTask", "./NewTask.tsx"))
+    try same((try read("apps/reading-room/migrations/0001_books.sql")).text, "CREATE TABLE books(id INTEGER PRIMARY KEY);")
+    try same((try read(taskList)).text, listingCode.replace("./NewTask", "./NewTask.tsx"))
+    try same((try tip(repo, branch))?.parents, [readingBuild.buildState.sha])
     const latestReply = { path: "server/reply.mjs", content: 'export async function latest(env) { const { results: row } = await env.DB.prepare("SELECT id, author FROM replies ORDER BY id DESC LIMIT 1").first(); return row }' }
     const actions = "packages/feed/src/actions.ts"
     const publish = 'export const post = (text: string) => fetch("/api/messages", { method: "POST", body: JSON.stringify({ text }))'

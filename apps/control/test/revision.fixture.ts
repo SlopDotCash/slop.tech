@@ -542,7 +542,92 @@ export function checkBrowserFailures(prepare: string, pack: Pack) {
   });
 }
 
-export function packWorkspace(prepare: string, pack: Pack) {
+function packNested(prepare: string, build: string, pack: Pack) {
+  const cwd = mkdtempSync(join(tmpdir(), "slop-nested-"));
+  const env = { PATH: process.env.PATH };
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const run = (command: string) => execFileSync("sh", ["-ec", command], { cwd, env, encoding: "utf8" }).trim();
+  const app = join(cwd, "apps/reading-room");
+  const library = join(cwd, "packages/copy");
+  const packageFile = (path: string, contents: object) => writeFileSync(join(path, "package.json"), JSON.stringify(contents));
+  try {
+    git("init", "--quiet");
+    mkdirSync(join(app, "server/migrations"), { recursive: true });
+    mkdirSync(library, { recursive: true });
+    writeFileSync(join(cwd, "pnpm-workspace.yaml"), 'packages: ["apps/*", "packages/*"]\n');
+    packageFile(cwd, { private: true, scripts: { build: "exit 1" } });
+    packageFile(library, { name: "@club/copy", version: "1.0.0", scripts: { build: "printf 'Reading room' > heading" } });
+    packageFile(app, {
+      name: "@club/room", dependencies: { "@club/copy": "workspace:*" },
+      scripts: { "build:web": "node build.mjs", "build:worker": "mkdir -p dist/server && cp server/room.mjs dist/server/worker.js" },
+    });
+    writeFileSync(join(cwd, "slop.project.json"), JSON.stringify({
+      server: true, shared: true, apiChecks: [
+        { story: "List books", method: "GET", path: "/api/books", status: 200 },
+        { story: "Add a book", method: "POST", path: "/api/books", status: 201 },
+        { story: "Reject blanks", method: "POST", path: "/api/books", status: 400 },
+      ],
+    }));
+    writeFileSync(join(app, "build.mjs"), `import fs from "node:fs"
+      fs.mkdirSync("dist/web", { recursive: true })
+      const heading = fs.readFileSync("../../packages/copy/heading", "utf8")
+      fs.writeFileSync("dist/web/index.html", fs.readFileSync("index.html", "utf8").replace("TITLE", heading))
+    `);
+    writeFileSync(join(app, "index.html"), `<h1>TITLE</h1><button>Add book</button><ol></ol><script>
+      async function load() {
+        const all = await (await fetch("/api/books")).json()
+        const books = all.map(book => Object.assign(document.createElement("li"), { textContent: book.title }))
+        document.querySelector("ol").replaceChildren(...books)
+      }
+      document.querySelector("button").onclick = async () => {
+        await fetch("/api/books", { method: "POST", body: "A Wizard of Earthsea" })
+        await load()
+      }
+      load()
+    </script>`);
+    writeFileSync(join(app, "server/room.mjs"), `export default { async fetch(request, { CATALOG, ASSETS }) {
+      if (new URL(request.url).pathname !== "/api/books") return ASSETS.fetch(request)
+      if (request.method === "POST") {
+        const title = (await request.text()).trim()
+        if (!title) return new Response(null, { status: 400 })
+        await CATALOG.prepare("INSERT INTO books(title) VALUES (?)").bind(title).run()
+        return Response.json({ title }, { status: 201 })
+      }
+      return Response.json((await CATALOG.prepare("SELECT title FROM books ORDER BY id").all()).results)
+    } }`);
+    writeFileSync(join(app, "server/resources.json"), JSON.stringify({ database: "CATALOG" }));
+    writeFileSync(join(app, "server/migrations/0001_books.sql"), "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL);");
+    writeFileSync(join(app, "server/check.mjs"), `import assert from "node:assert/strict"
+      export default async function check(request, { page, open }) {
+        await page.getByRole("heading", { name: "Reading room" }).waitFor()
+        assert.equal((await request("/api/books", { method: "POST", body: " " })).status, 400)
+        assert.equal((await request("/api/books", { method: "POST", body: "Kindred" })).status, 201)
+        await page.getByRole("button", { name: "Add book" }).click()
+        await page.getByText("A Wizard of Earthsea").waitFor()
+        const visitor = await open()
+        await visitor.getByText("A Wizard of Earthsea").waitFor()
+        assert.deepEqual(await (await request("/api/books")).json(), [{ title: "Kindred" }, { title: "A Wizard of Earthsea" }])
+      }`);
+    git("add", ".");
+    git("-c", "user.email=preview@example.invalid", "-c", "user.name=Preview", "commit", "--quiet", "-m", "Nested web and Worker");
+    const sha = git("rev-parse", "HEAD");
+    mkdirSync(join(cwd, "dist"));
+    writeFileSync(join(cwd, "dist/index.html"), "Stale root");
+    run([prepare, build, pack("books.bin", import.meta.dirname)].join("\n"));
+    git("diff", "--quiet", "HEAD");
+    assert.equal(readFileSync(join(cwd, "dist/index.html"), "utf8"), "Stale root");
+    packageFile(library, { scripts: { "build:web": "exit 1" } });
+    const ambiguous = spawnSync("sh", ["-ec", build], { cwd, env, encoding: "utf8" });
+    assert.notEqual(ambiguous.status, 0);
+    assert.ok(ambiguous.stderr.includes("SLOP_SERVER:appWorkspace"));
+    return { sha, artifact: readFileSync(join(cwd, "books.bin")) };
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+export function packWorkspace(prepare: string, build: string, pack: Pack) {
+  const nested = packNested(prepare, build, pack);
   return withWorkspace(prepare, pack, ({ cwd, dist, sha, env, requirements, failed }) => {
     writeFileSync(join(dist, "first.png"), Buffer.alloc(5 * 1024 * 1024, 0xff));
     writeFileSync(join(dist, "second.png"), Buffer.alloc(4 * 1024 * 1024, 0x80));
@@ -658,7 +743,7 @@ export function packWorkspace(prepare: string, pack: Pack) {
       }`);
     execFileSync("sh", ["-ec", pack("postgres.bin", import.meta.dirname)], { cwd, env });
     return {
-      sha, artifact: readFileSync(join(cwd, "site.bin")),
+      sha, nested, artifact: readFileSync(join(cwd, "site.bin")),
       visits: readFileSync(join(cwd, "visits.bin")),
       ordered: readFileSync(join(cwd, "ordered.bin")),
       postgres: readFileSync(join(cwd, "postgres.bin")), diagnostic, conflict,
@@ -851,7 +936,7 @@ export function gitWorkspace(root: string, archivePath: string, repositoryComman
 }
 
 // spec/checks/index.md, "Story: Check every change"
-function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "importFinding" | "listResponse" | "mixedExplorer") {
+function verifyInBoat(fault: "explorerPage" | "endOfModule" | "mixedTest" | "nestedTest" | "ambiguousTest" | "noTestLocation" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "importFinding" | "listResponse" | "mixedExplorer") {
   const cwd = mkdtempSync(join(tmpdir(), "slop-explore-"));
   try {
     const browser = {
@@ -870,9 +955,14 @@ function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "e
     const violation = { stage: "explore", ok: false, summary: "noUncaughtExceptions", detail: "Uncaught TypeError: response.map is not a function" };
     const failures = fault === "mixedExplorer" ? [browser, violation] : [fault === "listResponse" ? violation : browser];
     const results = ["model", "always", "replay", "types", "proof", "tests"].map(stage => ({ stage, ok: true }));
-    const testFailure = fault === "mixedTest" || fault === "noTestLocation";
+    const nested = fault === "nestedTest" || fault === "ambiguousTest";
+    const testFailure = nested || fault === "mixedTest" || fault === "noTestLocation";
     if (testFailure) {
       mkdirSync(join(cwd, "test"));
+      if (nested) {
+        mkdirSync(join(cwd, "apps/reader.web/test"), { recursive: true });
+        writeFileSync(join(cwd, "apps/reader.web/test/board.test.ts"), '\nit("wait for messages", async () => await next())');
+      }
       writeFileSync(join(cwd, "test/board.test.ts"), [
         'it("wait for messages", async () => await receive())',
         'it("list the rooms", () => expect(rooms).toHaveLength(2))',
@@ -892,29 +982,30 @@ function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "e
     if (testFailure || fault === "importFinding" || fault === "endOfModule") {
       const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
       git("init", "-q");
+      if (nested) git("add", "apps/reader.web/test/board.test.ts");
       git("add", testFailure ? "test/board.test.ts" : "server/index.mjs");
       git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "Board");
     }
     const detail = [
-      " FAIL  node  test/board.test.ts > " + (fault === "mixedTest" ? "wait for messages" : "board > wait for messages"),
+      " FAIL  node  " + (fault === "nestedTest" ? "apps/reader.web/" : "") + "test/board.test.ts > " + (nested || fault === "mixedTest" ? "wait for messages" : "board > wait for messages"),
       " TimeoutError: Test timed out",
       " FAIL  node  test/board.test.ts > list the rooms",
       " AssertionError: private expected value",
       " ❯ test/board.test.ts:2:30",
     ].join("\n");
-    const report = { ok: false, results: fault === "endOfModule"
+    const report = fault === "explorerPage" ? { ok: true, results } : { ok: false, results: fault === "endOfModule"
       ? [...results.slice(0, 3), { stage: "types", ok: false, summary: "Syntax error", detail: "server/index.mjs(4,1): error TS1005: '}' expected." }]
       : testFailure
-      ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail }]
+      ? [...results.slice(0, -1), { stage: "tests", ok: false, summary: "Tests failed", detail, where: nested ? "apps/reader.web" : undefined }]
       : [...results, ...failures] };
-    writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
+    const writeReport = (receipt: { readonly ok: boolean; readonly results: readonly unknown[] }) => writeFileSync(join(cwd, "spec.mjs"), `import fs from "node:fs"
       if (process.argv[2] === "conformance") process.exit(0)
       fs.appendFileSync("attempts", "+")
       const seconds = fs.statSync("attempts").size === 1 ? 2 : 5
       for (const phase of ["generation", "simulation", "replay", "types", "proof", "tests", "explore"]) console.error(" " + phase + " " + seconds + "s")
-      console.log(JSON.stringify(${JSON.stringify(report)}))
-      process.exitCode = 1`);
-    const run = spawnSync(process.execPath, ["--input-type=module"], {
+      console.log(JSON.stringify(${JSON.stringify(receipt)}))
+      process.exitCode = ${receipt.ok ? 0 : 1}`);
+    const verify = () => spawnSync(process.execPath, ["--input-type=module"], {
       cwd, encoding: "utf8", input: `import fs from "node:fs"
         import { spawnSync } from "node:child_process"
         ${applicationVerificationSource}
@@ -922,10 +1013,28 @@ function verifyInBoat(fault: "endOfModule" | "mixedTest" | "noTestLocation" | "e
         console.log(JSON.stringify(report))
         if (!report.ok) process.exitCode = 1`,
     });
+    writeReport(report);
+    const run = verify();
     assert.equal(run.status, 1, run.stderr);
-    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerEmpty" || fault === "explorerConsole" || failures.includes(violation) ? "+" : "++");
+    assert.equal(readFileSync(join(cwd, "attempts"), "utf8"), testFailure || fault === "endOfModule" || fault === "importFinding" || fault === "explorerPage" || fault === "explorerEmpty" || fault === "explorerConsole" || failures.includes(violation) ? "+" : "++");
     assert.notInclude(run.stdout, "private expected value");
     assert.notInclude(run.stdout, "private-");
+    if (fault === "explorerPage") {
+      const observed = (where: string | undefined, matches: boolean) => {
+        writeReport({ ok: true, results: [...results, { stage: "explore", ok: true, where }] });
+        const checked = verify();
+        assert.equal(checked.status, matches ? 0 : 1, checked.stderr || checked.stdout);
+        if (!matches) assert.include(checked.stdout, '"issue":"explorerPage"');
+      };
+      observed(undefined, true);
+      observed("index.html", true);
+      observed("packages/docs", false);
+      mkdirSync(join(cwd, "apps/reading-room"), { recursive: true });
+      writeFileSync(join(cwd, "apps/reading-room/package.json"), JSON.stringify({ scripts: { "build:web": "vite build" } }));
+      observed("packages/docs", false);
+      observed("index.html", false);
+      observed("apps/reading-room", true);
+    }
     return { success: false, exitCode: 1, stdout: run.stdout };
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -958,7 +1067,7 @@ export function stubBoatRevision(
     serverFailure?: string;
     sandboxState?: "provisioning" | "idle" | "running";
     typeError?: { summary: string; compiler: typeof CompilerFinding.Type };
-    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "mixedExplorer" | "mixedTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
+    failure?: "network" | "transport" | "timeout" | "invalidReport" | "source" | "explore" | "contradiction" | "listResponse" | "explorerPage" | "explorerTimeout" | "explorerReload" | "explorerEmpty" | "explorerConsole" | "mixedExplorer" | "mixedTest" | "nestedTest" | "ambiguousTest" | "noTestLocation" | "staleSpec" | "unproved" | "staleLockfile" | "testFinding" | "wrongTestStage" | "importFinding" | "wrongImportStage" | "endOfModule";
     moveDraft?: boolean;
     dropMirrorConfirmation: boolean;
     mirrorAttempts: number;
@@ -1248,8 +1357,8 @@ export function stubBoatRevision(
             ok: false, results: [...results.slice(0, index), { ...results[index], ok: false, testFinding }],
           }) });
         }
-        if (observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" || observations.failure === "explorerConsole" ||
-            observations.failure === "mixedTest" || observations.failure === "noTestLocation" ||
+        if (observations.failure === "explorerPage" || observations.failure === "endOfModule" || observations.failure === "importFinding" || observations.failure === "explorerEmpty" || observations.failure === "explorerConsole" ||
+            observations.failure === "mixedTest" || observations.failure === "nestedTest" || observations.failure === "ambiguousTest" || observations.failure === "noTestLocation" ||
             observations.failure === "mixedExplorer" || observations.failure === "listResponse" ||
             observations.failure === "explorerTimeout" || observations.failure === "explorerReload") {
           assert.include(command.command, applicationVerificationSource);

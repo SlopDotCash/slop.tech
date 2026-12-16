@@ -1359,7 +1359,7 @@
         "08a75e89b8d0"
       ],
       "Story: Talk to one chat per project / A thread is handed in for review only when nothing it started is still running": [
-        "b9f8d94b8e02",
+        "99078f402af5",
         "307f04a4ec8d",
         "39d527e405bc"
       ],
@@ -1612,8 +1612,8 @@
         "d429b6bbd02e"
       ],
       "Story: Check every change / The leased container reports results for the revision it actually checked": [
-        "c6108eb0f685",
-        "cdbb47b9b35e",
+        "e1fa36fb7eac",
+        "31e211cb2e0e",
         "74a1d395d6ee"
       ],
       "Story: Check every change / A stage runs only when every stage before it passed": [
@@ -1667,7 +1667,7 @@
         "28067475eeff"
       ],
       "Story: Check every change / Only failures in editable source can trigger a repair": [
-        "c3ddb19b2592",
+        "8893638e030e",
         "0988d1230b14",
         "05362f5f4e73"
       ],

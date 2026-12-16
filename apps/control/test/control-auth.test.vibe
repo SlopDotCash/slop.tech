@@ -2883,13 +2883,16 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       body: JSON.stringify({ org: target, project: freshProject }),
     }))
     try listMembers(cells, otherOrg)
-    const permitAt = try clock.now
-    const permitBoundary = permitAt + 60_000 - permitAt % 60_000
+    const permitNow = try clock.now
+    const permitBoundary = permitNow - permitNow % 60_000 + 60_000
     try cells.freezeClock(permitBoundary - 1)
     const firstPermit = try repoPermit(`session:${developer}`)
     const secondPermit = try repoPermit(`session:${developer}`)
     const agentPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
-    try cells.setClock(permitBoundary)
+    try cells.freezeClock(permitBoundary)
+    const renewedPermit = try repoPermit(`agent:codex:mcp:${developer}`, otherOrg)
+    const spentPermit = try repoPermit(`session:${developer}`)
+    try cells.setClock(permitBoundary + 60_000)
     const renewed = try repoPermit(`session:${developer}`)
     try promise(async () => {
       const windows = [{ limit: 1, windowMs: 60_000 }]
@@ -3119,6 +3122,9 @@ it.live(`Keep my work mine: create a listed project through Control, then its gi
       assert.strictEqual(agentPermit.status, 503)
       assert.deepInclude(agentPermit.body as Record<string, unknown>, { allowance: "person" })
       assert.strictEqual(renewed.status, 200)
+      assert.strictEqual(renewedPermit.status, 404)
+      assert.strictEqual(spentPermit.status, 503)
+      assert.deepInclude(spentPermit.body as Record<string, unknown>, { allowance: "person" })
     })
   }
 })

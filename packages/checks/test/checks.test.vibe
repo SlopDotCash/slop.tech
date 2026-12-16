@@ -550,6 +550,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["unproved", 6, "Proofs", false],
           ["staleSpec", 8, "Exploration", false],
           ["listResponse", 8, "Exploration", true],
+          ["explorerPage", 8, "Exploration", false],
           ["explorerTimeout", 8, "Exploration", false],
           ["explorerReload", 8, "Exploration", true],
           ["explorerEmpty", 8, "Exploration", true],
@@ -641,6 +642,7 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           if (issue === "explorerConsole") try check(report.focus === "console" && report.diagnostic.includes("logged an error"), "distinguish a console failure from a missing action")
           if (issue === "explorerEmpty") try check(report.focus === "reload" && report.diagnostic.includes("first screen"), "open a project that has no saved records")
           if (issue === "explorerReload") try check(report.focus === "reload" && report.diagnostic.includes("controls"), "keep the controls available during a reload")
+          if (issue === "explorerPage") try check(report.diagnostic.includes("index.html") && report.diagnostic.includes("web package"), "explain which package needs a runnable page")
           if (issue === "explorerTimeout") try check(report.diagnostic.includes("starting") && report.diagnostic.includes("capturing the page"), "a stalled browser needs a retry without changing source")
           if (issue === "serverJourney") try check(report.diagnostic.includes("3 (POST, HTTP 409)"), "the agent can find the failing action without the request payload")
           if (issue === "serverBinding") {

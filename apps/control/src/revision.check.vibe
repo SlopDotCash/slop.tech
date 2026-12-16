@@ -42,6 +42,7 @@ function failure(outcome: BoatCommandResult, seconds: ReadonlyArray<number>, fai
   if (problem) return { kind: "failed", seconds, failedSeconds, issue: problem }
   let issue: RevisionIssue | undefined
   if (text.includes("SLOP_SERVER:serverBrowserSetup")) issue = "serverBrowserSetup"
+  else if (text.includes("SLOP_SERVER:appWorkspace")) issue = "appWorkspace"
   else if (text.includes("SLOP_SETUP:contractTools")) issue = "contractTools"
   else if (/Unsupported (?:vendored )?Vibestack release|Invalid Vibestack archive/.test(text)) issue = "unsupportedToolchain"
   else if (/SLOP_SETUP:staleLockfile|ERR_PNPM_(OUTDATED_LOCKFILE|FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE|NO_LOCKFILE|LOCKFILE_CONFIG_MISMATCH|MISSING_TARBALL_INTEGRITY|TARBALL_INTEGRITY)/.test(text)) issue = "staleLockfile"

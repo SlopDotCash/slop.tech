@@ -212,7 +212,7 @@ export const RevisionArtifactSchema = Schema.Struct({
 })
 
 export const RevisionServerIssue = Schema.Literals([
-  "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
+  "appWorkspace", "serverEntry", "serverBinding", "serverStorage", "serverPostgres", "serverJourney", "serverPersistence", "serverCheckMissing",
   "serverPreviewPage", "serverPreviewRead", "serverMigration", "serverSecret", "serverMail", "serverSchedule", "serverService",
   "serverBrowser", "serverClient", "serverInteraction", "serverBrowserSetup",
 ])
@@ -247,7 +247,7 @@ export const RepairFocus = Schema.Union([
   Schema.Struct({ control: coordinate, disabled: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Literals(["backend", "database", "list", "sharing", "selector", "reload", "console"]),
 ])
-export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole"])
+export const ExplorationIssue = Schema.Literals(["staleSpec", "listResponse", "explorerPage", "explorerTimeout", "explorerReload", "explorerEmpty", "explorerConsole"])
 const revisionIssue = Schema.Union([RevisionServerIssue, ExplorationIssue, Schema.Literals([
   "unsupportedToolchain", "staleLockfile", "contractTools", "missingDependency", "network", "timeout",
   "invalidReport", "invalidArtifact", "previewUpload", "incompatibleTypes", "unproved",
