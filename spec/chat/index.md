@@ -888,6 +888,21 @@ For a compiler failure with a matching file in the checked source,
 show that file first with its diagnostic. Keep the other paths available
 for inspection. Do not narrow an explicit read or a staged review.
 
+When a TypeScript screen reads the value of an element through a
+literal selector, a generic Element does not declare that property.
+A compiler location on that exact value can identify a selector for
+an input, textarea or select. Offer the matching DOM type argument
+without changing the selector, value read or validation. In the same
+file a controlled text field may be missing its state. If the compiler
+points to the undeclared setter in its change handler, confirm the
+matching value, React hook and component scope before offering the
+declaration. Do not trim the draft while typing if submission already
+trims it. When a related error points to a disabled attribute receiving
+a string or null, preserve its truth value with an explicit Boolean.
+Use one reviewable group of edits and recheck the entire application.
+Leave ambiguous selectors, unrelated components, tests
+and unmatched locations alone.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Include a bounded excerpt for each
@@ -1270,6 +1285,15 @@ pure def lawRequireAllHandlers(planned: int, provided: int, matches: bool, parse
   (sessionHandlersComplete(planned, provided, matches, parses) implies
     (2 <= planned and planned <= 12 and planned == provided and matches and parses)) and
   sessionHandlersComplete(3, 3, true, true) and not(sessionHandlersComplete(3, 2, true, true))
+
+pure def suggestFieldRepair(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
+  screen and located and distinct and (typedRead or matchedState)
+
+pure def lawFieldRepairNeedsLocation(screen: bool, located: bool, distinct: bool, typedRead: bool, matchedState: bool): bool =
+  (suggestFieldRepair(screen, located, distinct, typedRead, matchedState) implies
+    (screen and located and distinct and (typedRead or matchedState))) and
+  suggestFieldRepair(true, true, true, true, false) and suggestFieldRepair(true, true, true, false, true) and
+  not(suggestFieldRepair(true, false, true, true, true)) and not(suggestFieldRepair(true, true, false, true, true))
 
 pure def offerSharedLoader(code: str, screen: bool, sameCall: bool, isolated: bool, parses: bool): bool =
   (code == "TS2304" or code == "TS2552") and screen and sameCall and isolated and parses

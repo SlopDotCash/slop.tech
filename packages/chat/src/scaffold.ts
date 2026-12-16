@@ -6,7 +6,7 @@ import { claimExercise, exercise, formJourney, singleExercise, type FormContract
 import { routeFiles, routesGuide, routesTool, type SessionRoute } from "./session-routes.ts"
 import { connect, connectGuide, memberFiles, type MemberContract } from "./member-screen.ts"
 import starter from "./starter.json" with { type: "json" }
-import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, type ApplicationPart, type Mode } from "../gen/chat.ts"
+import { closingAnchor, mayAddJourneySteps, mayOfferClosing, mayReturnColumns, offerInspection, placeInitialWorker, serverBuiltin, storyPlanFits, suggestFieldRepair, type ApplicationPart, type Mode } from "../gen/chat.ts"
 import { checksOtherPage, draftWorker, methodRoutes, observeInput, quoteSelectors, requestExpression, sharedLoader, standaloneCases } from "./journey.ts"
 import type { PromptAttachment } from "./attachments.ts"
 
@@ -635,11 +635,67 @@ function loadingAction(code: string): Array<[string, string]> | undefined {
   return [[boundary, ") : null}{("], [guard[0], "disabled={" + loading + " || (" + guard[1] + ")}"]]
 }
 
+type CompilerPoint = { readonly code: string; readonly line: number; readonly column: number }
+
+function fieldRepairs(path: string, source: string, failure: CompilerPoint & { readonly related?: readonly CompilerPoint[] }) {
+  if (!path.endsWith(".tsx")) return
+  const points = [failure, ...(failure.related ?? [])]
+  const lines = source.split("\n")
+  const changes = new Map<number, string>()
+  const typed = new Set<string>()
+  let state = false
+  for (const { code, line, column } of points) {
+    const before = lines[line - 1]
+    if (!before || column < 1 || column > before.length) continue
+    if (code === "TS2339") {
+      const pattern = /\.querySelector\((['"])(input|textarea|select)(?:[#.][\w-]+|\[(?:id|name|type)=(?:[\w-]+|"[\w-]+"|'[\w-]+')\])?\1\)\??\.value\b/g
+      for (const match of before.matchAll(pattern)) {
+        if (match.index + match[0].length - "value".length !== column - 1) continue
+        const type = match[2] === "input" ? "HTMLInputElement" : match[2] === "textarea" ? "HTMLTextAreaElement" : "HTMLSelectElement"
+        const start = match.index + ".querySelector".length
+        changes.set(line, before.slice(0, start) + "<" + type + ">" + before.slice(start))
+        if (before.slice(match.index + match[0].length).startsWith(".trim()")) typed.add(match[0])
+      }
+    }
+    if (code === "TS2322" && before.slice(column - 1).startsWith("disabled={")) {
+      const expression = /^disabled=\{([a-zA-Z_]\w*(?: \|\| [a-zA-Z_]\w*)*)\}/.exec(before.slice(column - 1))
+      if (expression) changes.set(line, before.slice(0, column - 1) + "disabled={Boolean(" + expression[1] + ")}" + before.slice(column - 1 + expression[0].length))
+    }
+  }
+  for (const { code, line, column } of points) {
+    if (code !== "TS2304" && code !== "TS2552") continue
+    const before = lines[line - 1]
+    const change = before && /^\s*onChange=\{\(?(\w+)\)?\s*=>\s*(set[A-Z]\w*)\(\1\.(?:currentTarget|target)\.value(\.trim\(\))?\)\}\s*$/.exec(before)
+    if (!change || before.indexOf(change[2]) !== column - 1) continue
+    const previous = lines[line - 2]
+    const name = previous && /^\s*value=\{([a-z]\w*)\}\s*$/.exec(previous)?.[1]
+    if (!name || change[2] !== "set" + name[0].toUpperCase() + name.slice(1)) continue
+    const opening = lines.slice(Math.max(0, line - 16), line - 1).join("\n").match(/<(?:input|textarea)\b[^<>]{0,640}$/)?.[0]
+    if (!opening || /type=["'](?:number|file|radio|checkbox|range)["']/.test(opening)) continue
+    const starts = [...source.matchAll(/^export (?:default )?function [A-Z]\w*\(\) \{\r?\n([ \t]+)const \[\w+, \w+\] = (React\.)?useState[<(]/gm)]
+    if (starts.length !== 1 || state) return
+    const start = starts[0]
+    const index = source.slice(0, start.index).split("\n").length
+    if (index >= line || lines.slice(index, line - 1).some(row => /^}/.test(row) ||
+      row.startsWith(start[1] + "const " + name + " ") || row.includes("[" + name + ","))) continue
+    const hook = (start[2] ?? "") + "useState"
+    changes.set(index, lines[index - 1] + "\n" + start[1] + "const [" + name + ", " + change[2] + "] = " + hook + '("")')
+    if (change[3] && [...typed].some(selector => selector.includes('[name="' + name + '"]') || selector.includes("#" + name + '"'))) {
+      changes.set(line, before.replace(".value.trim()", ".value"))
+    }
+    state = true
+  }
+  const edits = [...changes].map(([line, after]) => ({ path, before: lines[line - 1], after }))
+  const distinct = edits.every(({ before }) => before.length <= 2048 && source.indexOf(before) === source.lastIndexOf(before))
+  const read = points.some(point => point.code === "TS2339" && changes.has(point.line))
+  if (suggestFieldRepair(path.endsWith(".tsx"), edits.length > 0, distinct, read, state)) return edits
+}
+
 export function repairOptions(files: Readonly<Record<string, string>>, focus: typeof RepairFocus.Type, matched?: string) {
   const checks = /(?:^|\/)(?:__tests__|tests?|specs?|checks?)\/|(?:^|[./])(?:test|spec|check)\./i
   if (typeof focus !== "string" && "code" in focus) {
     if (matched && !checks.test(matched) && Object.hasOwn(files, matched)) {
-      const edits = sharedLoader(matched, files[matched], focus)
+      const edits = sharedLoader(matched, files[matched], focus) ?? fieldRepairs(matched, files[matched], focus)
       if (edits) return [edits]
     }
     if (focus.code === "TS1128" && matched === "server/index.mjs" && Object.hasOwn(files, matched)) {
