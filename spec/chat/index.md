@@ -446,6 +446,18 @@ For the first write of each missing part, the agent can give the source
 directly. Place it at the Worker, page or journey entry point. With the
 first Worker, ask for the initial SQL migration or an explicit choice
 that none is needed. Save supplied SQL at the first numbered path.
+When the first Worker writes to D1 but supplies no migration, ask the
+builder for the missing schema before proceeding to the interface. Keep
+the submitted Worker. Let it finish any named modules first. Look for
+a write prepared on env.DB using a literal SQL statement or a local
+constant. Skip this request if the server already creates its tables,
+the app has a migration, or the change is to an existing project.
+A repeated draft can still lack the last brace of the exported Worker.
+When the original fails to parse but appending one brace closes the
+default export containing fetch, use that parse to identify missing
+tables. Offer the single insertion in the review of a new Worker.
+Only the agent can select the edit. Keep the same full checks.
+The running app must still pass its data checks.
 For the first interface, ask for imports and type declarations before
 the component. Join them in that order in the same module. A complete
 module also works on its own. If that source already starts with the
@@ -466,8 +478,37 @@ browser, return the draft to the agent once. Keep the first visitor's
 steps and all assertions. Ask it to read back the saved value through
 the other visitor's screen. Do not use this hint for imports, checks
 that delegate to a helper module or a second recovery without progress.
-Only the running application can establish whether the browsers share
-a saved change. At review, lead with confirmation for complete work.
+When drafting the browser journey, identify the form controls that have
+simple, distinct IDs in the staged screens. Use them as suggestions.
+The browser must still find those controls and exercise the form.
+For a new shared list with one successful read, one write and a
+validation refusal, the agent can specify the form, two sets of
+input values, the field to read back and the expected display order.
+Use this only with concrete API paths, a JSON list and a required text
+field. When the staged screens have exactly one input, omit the extra
+fields from the tool. Read an array response directly or the only list
+in a JSON object. Never guess between multiple lists. Keep the full
+journey editor available for any other behavior.
+Make an ordinary, reviewable check file from those choices. Never
+replace existing checks. Use only the methods, paths and statuses from
+the approved plan. Use distinct submitted values. Serialize every
+model-supplied string as data. Exercise the controls twice. Confirm
+both responses, the visible result after each save, a reload and a
+separate browser. Compare order when requested. Read the saved data
+through the API, test missing, empty, blank and non-text input directly
+and verify the refusals leave the saved values unchanged. All of this
+must pass against the running application before it counts as tested.
+When a missing visitor needs a correction, the agent can select one
+of up to six short values the first visitor enters and then waits to
+see as text in the submitted journey. Exclude unconfirmed input, earlier
+waits, hidden text and locators without a wait. Keep the values as data.
+Append a new page and a wait for that exact text to be visible there.
+Keep all original actions and assertions. Refuse an invalid selection,
+a change outside the check, or an insertion that would not preserve
+the original journey. Continue to allow a custom insertion when the
+second visitor needs additional steps. Only the running application can
+establish whether the browsers share a saved change. At review, lead
+with confirmation for complete work.
 When a database result, browser request or missing visitor returns for
 correction, offer the edit and any needed inspection. Keep confirmation
 for the review after the change. Keep the source and the same plan.
@@ -499,7 +540,37 @@ Keep prior batches, including the approved outcomes, and request the
 complete corrected batch once. Never apply this retry to a committed
 file, a staged edit or a previous retry without progress. Leave the
 compiler and application checks authoritative, including when this
-early parser does not recognize the syntax.
+early parser does not recognize the syntax. When the error is inside
+a browser selector, show a valid selector with a distinct quote style.
+
+A Worker passes all the values for a prepared D1 query in one bind
+call. A second call on the same result can lose the first value. In the
+same first-batch review, identify a direct chain of binds on a query
+prepared with env.DB. Point to the location and ask for one call with
+the values in placeholder order. Never join values into the SQL.
+Leave unrelated functions, separate bindings of a reusable statement,
+strings and browser code alone. Use the same single retry as a parser
+failure. Do not rewrite application logic on behalf of the agent.
+
+Check the routing of a new Worker in that same pass. Look for two
+identical literal API paths or HTTP methods in a single switch. The
+first matching label can prevent a later handler from running. Point
+to both labels and ask the agent to handle all the methods for a path
+together. Leave distinct switches, other modules, comments, dynamic
+labels and non-route cases alone. Use a separate check for each path
+and method, and respond on every branch. Use the text value's trim()
+method after a type check. Use the database binding supplied to fetch.
+The first-batch correction still has one try in total.
+
+If a staged Worker still switches on a repeated path, offer one
+group of exact replacements during review. Each path case must
+guard its handler with a literal method of the request and then
+break. Require a final fallback for unmatched requests. Combine
+method and path in the switch and its labels only when every pair
+is unique. Never change the handlers, permissions, storage or
+journey. If the agent selects the correction, show the changed
+Worker for review and check the full revision. Ambiguous cases
+need a custom correction.
 
 Before submitting a new server app, check its static imports. A file
 that points to a missing source module or an unavailable package still
@@ -522,7 +593,10 @@ only unchanged files shown to that review or confirmed earlier. Writing
 a new version cancels that module's confirmation. Ask for just a short
 summary to confirm a review and a separate write to correct a file.
 Accept a summary alone only during a staged application review.
-If a submission includes edits, check and review them as usual.
+An optional selection can arrive as JSON null. Treat that as no
+selection during this review only. Never treat an empty or invalid
+selection as confirmation. If a submission includes edits, check and
+review them as usual.
 Reading files alone cannot confirm a review. Continue automatically under the same approval
 and draft budget. If the review cannot finish, publish nothing.
 For a new app, tell the agent which runtime dependencies the project
@@ -601,6 +675,14 @@ missing, start with the browser journey alone. Preserve its assertions
 and open the other browser after saving. Inspect the interface when a
 second browser opens but fails to read the result. Use distinct values
 for independent writes and check the specific value each action saved.
+For a failing check script, look at the reported line and column in
+the submitted journey first. This file runs as a standalone module. It
+has no test framework globals. If an undefined test runner is the
+cause, offer the agent one change to run the named asynchronous cases
+in order, awaiting each one. Preserve every title, callback and
+assertion. Only offer it for direct calls in the exported check with
+no local binding for the runner. Do not infer a location from an
+unrelated failure. Recheck the whole app after a repair.
 For a stalled browser step, compare the reported line and preceding
 actions with the actual controls. Check a disabled action for a missing
 required value or an unfinished load. If a single form has one required
@@ -614,7 +696,10 @@ the implementation, tests and runtime dependencies intact.
 Read the first screen on an empty database. When a visitor can create
 the first record, that action has to be reachable without any records
 already present. Connect the form to its handler and make failures
-recoverable. During review, look for action handlers that nothing
+recoverable. Keep unfinished form values in local state, separate
+from the records read from the server. Typing never creates a saved
+row. On success, refresh from the server for real IDs and ordering.
+On failure, preserve the draft for retry. During review, look for action handlers that nothing
 calls. When a failed browser check finds no controls and the page has
 one unused handler, one main element and no form, the agent can supply
 the missing form alone. Require the complete form, including a reference
@@ -713,6 +798,14 @@ allow a new application import and direct assertions at the end of that
 test. Preserve every existing line and the execution of every earlier
 check. Rerun every check on the new revision.
 
+During automatic repair, give the agent tools to examine the project
+and correct its code even when a check has no detailed location. Do not
+offer to ask the user to diagnose a technical failure. Preserve questions
+during planning and requests for genuinely missing product decisions.
+For a compiler failure with a matching file in the checked source,
+show that file first with its diagnostic. Keep the other paths available
+for inspection. Do not narrow an explicit read or a staged review.
+
 For an unknown name, show the missing identifier from the verified
 source and ask for its import or declaration in the same repair. Group
 the related locations in this file. Include a bounded excerpt for each
@@ -726,7 +819,12 @@ For a syntax error with a verified closing character, offer the agent
 one group of exact replacements in the matching, fully read source.
 Use only the reported columns. Replace only another closing character,
 or insert without deleting text. Every excerpt must match exactly once
-and the whole group must apply together. Never infer missing identifiers
+and the whole group must apply together. If the location is on an empty
+line or the line repeats, include adjacent unchanged lines until the
+excerpt is nonblank and unique. Keep excerpts disjoint and within
+2,048 characters. For a first draft that ends too early, show the last
+part of the file even when its final line is empty.
+Never infer missing identifiers
 or change what a test asserts. Let the model review the proposed change
 and rerun the entire check after a repair.
 For a missing property, compare the field with the declared type. In a
@@ -815,6 +913,20 @@ pure def lawOnlyOneSplitBeforeProgress(mode: Mode, approved: bool, repairing: bo
   not(maySplitDraft(mode, approved, repairing, true)) and
     (maySplitDraft(mode, approved, repairing, false) implies (mode == Build and (approved or repairing)))
 
+pure def repairSubmittedCode(committed: bool, repairing: bool): bool =
+  committed and repairing
+
+pure def lawRepairUsesSubmittedCode(committed: bool, repairing: bool): bool =
+  (repairSubmittedCode(committed, repairing) iff (committed and repairing))
+
+pure def firstCompilerRead(matched: bool, inspecting: bool, staged: bool): bool =
+  matched and not(inspecting or staged)
+
+pure def lawFocusFirstCompilerRead(matched: bool, inspecting: bool, staged: bool): bool =
+  (firstCompilerRead(matched, inspecting, staged) implies
+    (matched and not(inspecting) and not(staged))) and
+  firstCompilerRead(true, false, false)
+
 pure def offerInspection(committed: bool, staged: bool, shown: bool): bool =
   (committed or staged) and not(shown)
 
@@ -874,6 +986,14 @@ pure def lawClosingNeedsMatchedSource(code: str, sourceMatches: bool, locations:
   mayOfferClosing(code, sourceMatches, locations) implies
     (sourceMatches and code == "TS1005" and locations >= 1 and locations <= 4)
 
+pure def closingAnchor(nonblank: bool, unique: bool, characters: int): bool =
+  nonblank and unique and characters >= 1 and characters <= 2048
+
+pure def lawClosingAnchor(nonblank: bool, unique: bool, characters: int): bool =
+  (closingAnchor(nonblank, unique, characters) implies
+    (nonblank and unique and characters >= 1 and characters <= 2048)) and
+  closingAnchor(true, true, 2048) and not(closingAnchor(true, true, 2049))
+
 pure def mayRepairTest(testFailure: bool, testFile: bool, coverageOnly: bool, keptLines: bool): bool =
   not(testFailure and testFile) or (coverageOnly and keptLines)
 
@@ -908,6 +1028,44 @@ pure def lawReviewInterruptedJourneyOnce(repair: bool, staged: bool, pending: in
 
 pure def revisitSharing(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   shared and standalone and not(mentionsOpen) and not(retrying)
+
+pure def offerFormJourney(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
+  fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused
+
+pure def lawFormJourneyNeedsPlan(fresh: bool, shared: bool, concrete: bool, outcomes: int, readOk: bool, writeOk: bool, refused: bool): bool =
+  (offerFormJourney(fresh, shared, concrete, outcomes, readOk, writeOk, refused) implies
+    (fresh and shared and concrete and outcomes == 3 and readOk and writeOk and refused)) and
+  offerFormJourney(true, true, true, 3, true, true, true) and
+  not(offerFormJourney(true, true, false, 3, true, true, true))
+
+pure def singleFormInput(controls: int): bool = controls == 1
+
+pure def lawSingleInputOmitsExtras(controls: int): bool =
+  (singleFormInput(controls) implies controls == 1) and singleFormInput(1) and
+  not(singleFormInput(0)) and not(singleFormInput(2))
+
+pure def offerDirectCases(errorKind: str, matches: bool, calls: int, references: int): bool =
+  errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references
+
+pure def lawStandaloneCasesKeepCallbacks(errorKind: str, matches: bool, calls: int, references: int): bool =
+  (offerDirectCases(errorKind, matches, calls, references) implies
+    (errorKind == "name" and matches and 0 < calls and calls <= 12 and calls == references)) and
+  offerDirectCases("name", true, 2, 2) and not(offerDirectCases("name", true, 2, 3))
+
+pure def mayRepeatRead(fill: int, read: int): bool =
+  fill >= 0 and read > fill
+
+pure def lawVisibleReadFollowsFill(fill: int, read: int): bool =
+  (mayRepeatRead(fill, read) implies (fill >= 0 and read > fill)) and
+  mayRepeatRead(0, 1) and not(mayRepeatRead(1, 1)) and not(mayRepeatRead(1, 0))
+
+pure def mayObserveInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
+  reviewingVisitor and inputs <= 6 and 1 <= choice and choice <= inputs
+
+pure def lawObserveOnlySubmittedInput(reviewingVisitor: bool, inputs: int, choice: int): bool =
+  (mayObserveInput(reviewingVisitor, inputs, choice) implies
+    (reviewingVisitor and choice >= 1 and choice <= inputs and 1 <= inputs and inputs <= 6)) and
+  mayObserveInput(true, 1, 1) and mayObserveInput(true, 6, 6) and not(mayObserveInput(false, 1, 1))
 
 pure def lawReviewMissingVisitor(shared: bool, standalone: bool, mentionsOpen: bool, retrying: bool): bool =
   (revisitSharing(shared, standalone, mentionsOpen, retrying) implies
@@ -946,6 +1104,32 @@ pure def lawReturnedColumnsStayOnOneWrite(matches: int, columns: int, distinctNa
     (matches == 1 and distinctNames == columns and 1 <= columns and columns <= 32)) and
   mayReturnColumns(1, 1, 1) and mayReturnColumns(1, 32, 32)
 
+pure def reviewBindings(path: str, preparedWithDB: bool, chained: bool): bool =
+  path == "server/index.mjs" and preparedWithDB and chained
+
+pure def lawReviewOnlyChainedBindings(path: str, preparedWithDB: bool, chained: bool): bool =
+  (reviewBindings(path, preparedWithDB, chained) implies
+    (path == "server/index.mjs" and preparedWithDB and chained)) and
+  reviewBindings("server/index.mjs", true, true) and not(reviewBindings("server/check.mjs", true, true))
+
+pure def reviewRouteLabel(path: str, route: bool, repeated: bool): bool =
+  path == "server/index.mjs" and route and repeated
+
+pure def lawRouteLabelsWithinSwitch(path: str, route: bool, repeated: bool): bool =
+  (reviewRouteLabel(path, route, repeated) implies
+    (path == "server/index.mjs" and route and repeated)) and
+  reviewRouteLabel("server/index.mjs", true, true) and
+  not(reviewRouteLabel("server/check.mjs", true, true)) and
+  not(reviewRouteLabel("server/index.mjs", true, false))
+
+pure def offerMethodRoutes(path: str, cases: int, paths: int, pairs: int): bool =
+  path == "server/index.mjs" and cases <= 12 and 0 < paths and paths < cases and cases == pairs
+
+pure def lawRouteEditsKeepDistinctMethods(path: str, cases: int, paths: int, pairs: int): bool =
+  (offerMethodRoutes(path, cases, paths, pairs) implies
+    (path == "server/index.mjs" and 1 < cases and cases <= 12 and paths < cases and cases == pairs)) and
+  offerMethodRoutes("server/index.mjs", 2, 1, 2) and not(offerMethodRoutes("server/index.mjs", 2, 1, 1))
+
 pure def inspectNewModule(part: ApplicationPart, path: str, staged: bool, retrying: bool): bool =
   not(staged) and not(retrying) and
     ((part == AppBackend and path == "server/index.mjs") or
@@ -978,6 +1162,23 @@ pure def lawEntryOnlyForMissingPart(part: ApplicationPart, continuing: bool, sta
 pure def draftComplete(needServer: bool, hasClient: bool, hasServer: bool, hasJourney: bool, hasChecks: bool): bool =
   hasClient and ((not(needServer) and not(hasServer) and not(hasJourney) and not(hasChecks)) or
     (nextApplicationPart(hasClient, hasServer, hasJourney) == AppReview and hasChecks))
+
+pure def offerWorkerEnd(path: str, failedParse: bool, closesWorker: bool): bool =
+  path == "server/index.mjs" and failedParse and closesWorker
+
+pure def lawOnlyCloseWorkerExport(path: str, failedParse: bool, closesWorker: bool): bool =
+  (offerWorkerEnd(path, failedParse, closesWorker) implies
+    (path == "server/index.mjs" and failedParse and closesWorker)) and
+  offerWorkerEnd("server/index.mjs", true, true) and not(offerWorkerEnd("server/index.mjs", false, true))
+
+pure def needsInitialSchema(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
+  part == AppBackend and not(pending) and writesD1 and not(supplied)
+
+pure def lawStageSchemaBeforeInterface(part: ApplicationPart, pending: bool, writesD1: bool, supplied: bool): bool =
+  (needsInitialSchema(part, pending, writesD1, supplied) implies
+    (part == AppBackend and not(pending) and writesD1 and not(supplied))) and
+  needsInitialSchema(AppBackend, false, true, false) and
+  not(needsInitialSchema(AppBackend, false, true, true))
 
 pure def activePart(nextPart: ApplicationPart, writing: ApplicationPart, pending: bool): ApplicationPart =
   if (pending) writing else nextPart

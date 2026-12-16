@@ -725,12 +725,20 @@ it.live(`${storyCheck}; ${storyWires} — report the failing check privately to 
           ["Exploration", "ESBUILD_EXPORT", 1, 2])
         try check(importNotice.diagnostic.includes("does not export") && !importFailure.includes("private-token"),
           "return both broken imports without copying the module name or error text")
-        const stale = try fail(failures.length + 12, "missingDependency", 5)
+        const scriptKey = try fail(failures.length + 12, "serverJourney", 9, undefined, "name")
+        try cells.settle()
+        const scriptNotice = notices.find(entry => entry.message.includes(scriptKey))?.message ?? ""
+        const script = try Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({
+          focus: Schema.Struct({ script: Schema.String, line: Schema.Int, column: Schema.Int }),
+        })))(scriptNotice)
+        try same(script.focus, { script: "name", line: 3, column: 21 })
+        try check(!scriptNotice.includes("private-token"), "forward the script location without the stack")
+        const stale = try fail(failures.length + 13, "missingDependency", 5)
         try runtime.pump
         const failed = try (runtime.watch("checks", stale, builderOf(org, "Developer")) |> Stream.take(%, 1) |> Stream.runCollect(%))
         const waiting = try decodeState(failed[0]?.state)
         try same([waiting.result, waiting.opened], ["Failed", false])
-        try push(failures.length + 13)
+        try push(failures.length + 14)
         try cells.crash(to)
         try cells.settle()
         try check(!notices.some((item) => item.message.includes(stale)), "a superseded source failure cannot open a repair")

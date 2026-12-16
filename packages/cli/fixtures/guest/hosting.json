@@ -42,16 +42,19 @@
       "id": "cash",
       "input": "accepted manifest",
       "pack": "accepted",
-      "sha": "82d95fe18063eeafbf064b59a46af3834d916fdd",
-      "scriptName": "tenant-82d95fe18063-66dd4f96e77a372d0f7c24238e600e400ecf",
+      "sha": "a18b17bda139e8982c429449cec56b779e018748",
+      "scriptName": "tenant-a18b17bda139-a6866bff04e03508768ac5cd4c21e3b58685",
       "files": 111,
-      "bytes": 4275885,
-      "digest": "b8f0c77fd4f8b9a50d37524fdd35e07514cc89477b52e53fe498b40a982fb3e7",
-      "revisionHeader": "82d95fe18063eeafbf064b59a46af3834d916fdd",
+      "bytes": 4422490,
+      "digest": "0377a203a875207649573ff97193773cc0e441a4651f17e664e1b8da2f6c8052",
+      "revisionHeader": "a18b17bda139e8982c429449cec56b779e018748",
       "paths": [
         "/",
         "/showcase-route"
-      ]
+      ],
+      "revision": "f0624b94d5fa201bc3b6995b9941bab93d338b0b",
+      "verifiedAt": "2026-12-16T14:29:14.777Z",
+      "command": "pnpm --filter @vc/control exec vitest run test/cash-site.test.vibe --testTimeout=360000"
     },
     "feed": {
       "id": "feed",

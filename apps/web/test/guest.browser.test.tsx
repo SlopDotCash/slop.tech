@@ -36,7 +36,7 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
   try {
     for (const [project, term, story] of [
       ["operator", "ci", "#plan/file/spec%2Fapp%2Fmaintainer%2Fci.md/7"],
-      ["cash", "ID", "#plan/file/spec%2Fcontracts%2FsolanaEscrow.md/129"],
+      ["cash", "ID", "#plan/file/spec%2Fcontracts%2FsolanaEscrow.md/130"],
       ["feed", "AI", "#plan/file/spec%2Fapp%2Findex.md/256"],
     ] as const) {
       root.render(<Guest key={project} project={project} runtime={runtime} />)
@@ -65,6 +65,13 @@ it('Inspect an isolated example (spec/projects/index.md, "Story: Start a project
           apiChecks: Schema.Array(Schema.Unknown), preview: Schema.Struct({ sha: Schema.String, api: Schema.String, private: Schema.Boolean }),
         })),
       })))(decodeURIComponent(download.href.slice(download.href.indexOf(",") + 1)))
+      if (project === "cash") {
+        assert.equal(record.sha, "a18b17bda139e8982c429449cec56b779e018748")
+        assert.include(host.textContent ?? "", "887 of 887")
+        assert.include(host.textContent ?? "", "111 of 111 matched")
+        assert.include(host.textContent ?? "", "Two points tests timed out.")
+        assert.ok(host.querySelector('a[href$="/49224599571/job/151568394578"]'))
+      }
       if (project === "feed") {
         const checked = record.applicationCheck
         assert.ok(checked && run)

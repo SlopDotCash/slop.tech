@@ -392,7 +392,7 @@
   "              if (!source) return",
   "              const lines = source.split(\"\\n\")",
   "              const positions = locations.sort((a, b) => b.line - a.line || b.column - a.column)",
-  "              if (positions.some(({ line, column }) => !lines[line - 1] || column > lines[line - 1].length + 1)) return",
+  "              if (positions.some(({ line, column }) => lines[line - 1] === undefined || column > lines[line - 1].length + 1)) return",
   "              const { createRequire } = await import(\"node:module\")",
   "              const { transform } = createRequire(tools + \"/package.json\")(\"esbuild\")",
   "              const loader = path.split(\".\").at(-1).replace(/^[cm]/, \"\")",
